@@ -1165,6 +1165,26 @@ _SAFE_GROUPS: set[str] = {
     # active well moving underneath it does not make its answer wrong. Supersession within the group
     # plus the panel's own generation token handle staleness.
     "trends-records",
+    # The Cell Spectra Figure tab's preview render. Same class as the three above: it writes only into
+    # that tab's own preview label, never into savable _state or _art, so a swap cannot land its result
+    # in the session. It is deliberately NOT quiesced for the reason the others are not, and here the
+    # cost is measured rather than argued: qt_worker skips ``busy.finish()`` for a cancelled task
+    # (qt_worker.py, the ``if not cancelled:`` guard), and this job runs under
+    # ``busy=(draw button, status, "Drawing the cell's figure…")``, so a bare cancel_group on a swap
+    # would leave the Draw Figure button disabled and that sentence on screen for ever, with nothing
+    # that re-enables it short of repopulating the cell list. Staleness is handled twice over: the
+    # panel's generation token drops a superseded render, and the job is STAMPED with the well it was
+    # launched for, so a result that arrives after a swap is discarded rather than drawn under the new
+    # well's name (cell_spectra_panel._on_drawn's ``drawn_for`` check).
+    "cell-figure-preview",
+    # The Cell Spectra Figure tab's export. Not quiesced, and for this one cancelling would be WORSE
+    # than letting it finish: it is writing a PNG/PDF/SVG and its CSV sidecar to a path the operator
+    # chose, so a cancel mid-write risks a truncated figure file, while letting it finish writes well
+    # A's figure under well A's own deterministic name — the content and the filename agree, whichever
+    # well is open by the time the bytes land. It writes only to that chosen path, never into savable
+    # _state or _art. The button is reconciled against ``Task.is_alive()`` rather than cached
+    # (cell_spectra_panel._export_running), so no swap can strand it either.
+    "cell-figure-export",
     # The Figure Board's record read. Same class again: it reads the chosen wells' view records off
     # disk and writes only into that tab's grid of pictures, never into savable _state or _art, so a
     # swap cannot land its result on the wrong well. The set it reads is the set the operator TICKED

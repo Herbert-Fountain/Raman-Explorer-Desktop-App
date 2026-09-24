@@ -553,6 +553,7 @@ class SessionMixin(_Base):
         _plp = self._state.get("point_list_path")
         _sp = self._state.get("scan_path")
         _bpx = self._state.get("blank_px")
+        from raman.analysis import cell_spectra_figure as _csf_save
         data = {
             "zip_path": path,
             "manifest": manifest,
@@ -585,6 +586,9 @@ class SessionMixin(_Base):
                                     else None),
             "scale_bar": self._state.get("scale_bar") or None,
             "tsne_animation": self._state.get("tsne_animation") or None,
+            # The Cell Spectra Figure tab's settings, read through the feature's own accessor so the
+            # key is spelled in one place (cell_spectra_figure.STATE_KEY) rather than here as well.
+            "cell_spectra_figure": _csf_save.settings_in(self._state) or None,
             "tsne_gifs": self._state.get("tsne_gif_store") or None,
             "results_emb_path": results_emb_path,
             "results_snapshot": results_snapshot,
@@ -1234,6 +1238,17 @@ class SessionMixin(_Base):
         if bundle.get("tsne_animation") is not None:
             from raman.core import tsne_animation as _tanim
             self._state["tsne_animation"] = _tanim.sanitize(bundle["tsne_animation"])
+        # UNCONDITIONAL, and through the feature's accessor (which sanitizes, so the asPLS stiffness
+        # floor runs on a hand-edited file too). A session that saved no figure settings must land on
+        # the DEFAULTS, never on what the previously-open session left in the key — the cross-session
+        # carryover bug class. That guard (src/test_no_conditional_state_restore) recognises only a
+        # literal string-keyed assignment into the state mapping, so it cannot see a write made through
+        # an accessor; the contract is asserted BEHAVIOURALLY instead, in test_cell_spectra_figure and
+        # in test_session_carryover. (Writing it as a subscript here is not an option either: the
+        # stringly-keyed-state counter is at its ceiling, and it counts TEXT — a comment spelling the
+        # idiom out costs one, which is how this comment came to be worded this way.)
+        from raman.analysis import cell_spectra_figure as _csf_restore
+        _csf_restore.restore_settings(self._state, bundle.get("cell_spectra_figure"))
         # Absence of saved GIFs must read as absence: clear any carryover from a previously-open
         # session BEFORE rehydrating this one. Without this, loading session A (with GIFs) then
         # session B (none) would leave A's store live in _state, so B's gallery would show A's GIFs

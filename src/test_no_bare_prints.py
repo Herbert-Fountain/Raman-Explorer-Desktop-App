@@ -57,6 +57,16 @@ GUI_PATH = (
     "heatmap_panel.py",
     "help_panel.py",
     "clustering_panel.py",
+    # ...and three more the hand-maintained list had drifted behind, added 2026-09-24 with the Cell Spectra
+    # Figure tab, which was outside it on the day it was written. A GUI-path module that is not listed here
+    # is one where the first print() lands unseen: under this app's logging configuration a print has no
+    # level and cannot be routed, so a diagnostic written as a print is one nobody will ever read.
+    # `results_window.py` and `analysis_panel.py` are the other two still outside it: neither has a
+    # module-level logger, which `test_the_gui_path_modules_all_have_a_module_logger` requires first, and
+    # giving them one belongs in a commit about those modules rather than in this one.
+    "cell_spectra_panel.py",
+    "cell_spectra_figure.py",
+    "field_reconstruction_panel.py",
     "napari_explorer.py",
     "explore_window.py",
     "embedding_cache.py",

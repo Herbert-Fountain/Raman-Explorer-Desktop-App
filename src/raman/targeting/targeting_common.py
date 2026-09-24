@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from raman.targeting import targeting_geometry as _tgeo
 from raman.core.app_logging import get_logger as _get_logger
+from raman.core.rgba_overlay import FL_COLORS as _FL_COLORS_FROM_CORE
 
 # Module-level logger. NOT named `_log`: open() defines a GUI-status closure `_log(msg, color=)`
 # that would shadow it inside the builder, so the loud swallow sites use `_logger`
@@ -31,9 +32,11 @@ _REGION_GREY = (150, 150, 150)    # region-of-interest outlines
 # whether a round has candidates left.
 _MEASURED_ROUND_STEEL = (70, 130, 180)
 # FL overlay colour map (name -> RGB); the LUT ramps alpha with intensity. Pure constant.
-_FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
-              "magenta": (230, 0, 230), "cyan": (0, 210, 210),
-              "red": (255, 40, 40), "gray": (235, 235, 235)}
+# The table itself now lives in raman.core.rgba_overlay beside the LUT builder that reads it, so a
+# module outside the Targeting layer can draw a fluorescence channel in the same colour (imports point
+# DOWN the layer order). This name is an ALIAS bound to that same object — not a copy — so the canvas
+# and the exported figure cannot drift apart.
+_FL_COLORS = _FL_COLORS_FROM_CORE
 
 # Default Display opacity, in percent, per image key ("bf" or "fl<cid>"): the bright field draws
 # opaque and each fluorescence color at 70 % over it (the old single slider's default). Display only.

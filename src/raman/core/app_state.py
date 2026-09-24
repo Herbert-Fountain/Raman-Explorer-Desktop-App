@@ -39,6 +39,12 @@ SAVABLE_KEYS = frozenset({
                        # (2026-09-23). Savable so a fit placed in a well is still the scale its areas
                        # are reported at after the session is closed and reopened, and so placing a fit
                        # marks the session dirty.
+    "cell_spectra_figure",   # the Cell Spectra Figure tab's settings (baseline, smoothing, stacking,
+                             # crop, annotation marks, the second image). Savable because they are the
+                             # figure's METHOD: a figure re-drawn next month from the same session has
+                             # to come out of the same processing, and the exported sidecar names these
+                             # values as what made the file. Written only through
+                             # cell_spectra_figure.restore_settings / read through settings_in.
     "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",

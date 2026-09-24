@@ -220,7 +220,11 @@ class _CaptureSplitDialog(QDialog):
         self._plot = pg.PlotWidget(viewBox=self._viewbox)
         self._plot.setAspectLocked(True)
         self._plot.invertY(True)                         # image row-major: y grows downward
-        item = pg.ImageItem(self._image, axisOrder="row-major")
+        item = pg.ImageItem(axisOrder="row-major")
+        # A strided preview of the capture with no measured levels anywhere in reach, so pyqtgraph's own
+        # stretch IS the display rule. Said through setImage rather than through the constructor because
+        # the constructor auto-levels silently and the guard cannot tell that apart from an oversight.
+        item.setImage(self._image)
         self._plot.addItem(item)
         self._plot.autoRange()
         outer.addWidget(self._plot, 1)

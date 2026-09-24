@@ -1,0 +1,1264 @@
+"""The Cell Spectra Figure's model: the baseline is flat AND it did not eat the bands.
+
+The figure this module serves exists to show how one cell's spectrum changes from point to point, so
+every guard here is about a way that story can be silently destroyed rather than about a crash:
+
+* a baseline that leaves a curved background behind (the prototype's chord: +54 counts of climb, half a
+  stacking step and larger than the weakest real trace in the figure),
+* a baseline that buys flatness by removing half the band it is under (asPLS at λ = 1e4: −42 to −53 %
+  of the C-H height, and the across-trace amplitude ratio inflated from 4.67 to 26.3),
+* L2 normalisation, which rescales each trace by its own norm and so erases most of what the figure
+  measures,
+* wiring the operator's display crop into the baseline's analysis window, worth up to 61 % of the
+  plotted amplitude,
+* drawing points whose positions were replayed with a points-per-cell nobody recorded, which on this
+  project's own bundle misplaces most cells by up to 176 px — outside the cell,
+* and a distance axis in micrometres the session cannot actually justify.
+
+The spectra here are SYNTHETIC on purpose: the numbers in the module's docstring were measured on the
+real A5 bundle, which is not in the repository, so these tests build a background with the same three
+parts (pedestal, broad coverslip hump, slow curve) and assert the RELATIONSHIPS that were measured.
+"""
+import csv
+import io
+import json
+import os
+
+import numpy as np
+import pytest
+
+from raman.analysis import cell_spectra_figure as csf
+
+WN = np.linspace(200.0, 3500.0, 1024)
+
+#: (centre, width, per-trace amplitude scale) of the bands the synthetic cell carries. The amplitudes
+#: are scaled per trace by a factor that spans ~7x, which is the across-trace C-H ratio measured on the
+#: real cells (7.22 / 7.05 / 5.18) — the quantity the figure is for.
+_BANDS = ((2934.0, 18.0, 1.0), (2850.0, 14.0, 0.55), (1655.0, 22.0, 0.35),
+          (1450.0, 20.0, 0.30), (1300.0, 18.0, 0.18), (1097.0, 12.0, 0.45), (569.0, 14.0, 0.30))
+
+
+def _gauss(centre, width, height):
+    return height * np.exp(-0.5 * ((WN - centre) / width) ** 2)
+
+
+def _background():
+    """The three parts of the real background: a flat pedestal, a broad coverslip hump at the low end,
+    and a slow curved rise toward the C-H end. A straight chord through the ends of the window cannot
+    follow the last two, which is the whole defect."""
+    pedestal = np.full_like(WN, 690.0)
+    hump = _gauss(430.0, 130.0, 130.0)
+    curve = 70.0 * ((WN - 370.0) / 2730.0) ** 2
+    return pedestal + hump + curve
+
+
+def synthetic_cell(n_points=10, seed=3):
+    """``(wavenumbers, spectra)`` for one cell: the same background under every trace, with band
+    amplitudes spanning ~7x from the first trace to the last."""
+    rng = np.random.default_rng(seed)
+    base = _background()
+    amps = np.linspace(1.0, 7.0, n_points)
+    rows = []
+    for a in amps:
+        y = base.copy()
+        for centre, width, scale in _BANDS:
+            y = y + _gauss(centre, width, 40.0 * scale * a)
+        rows.append(y + rng.normal(0.0, 1.2, WN.size))
+    return WN.copy(), np.array(rows)
+
+
+def _chord(wn, X, window):
+    """The prototype's ``straight_baseline``: one straight chord through the mean of the first and last
+    3 % of the PLOTTED window, subtracted. Reproduced here as the thing the default has to beat."""
+    m = (wn >= window[0]) & (wn <= window[1])
+    x, Y = wn[m], np.atleast_2d(X)[:, m]
+    e = max(3, int(0.03 * x.size))
+    x0, x1 = x[:e].mean(), x[-e:].mean()
+    out = []
+    for row in Y:
+        y0, y1 = row[:e].mean(), row[-e:].mean()
+        out.append(row - (y0 + (x - x0) * ((y1 - y0) / (x1 - x0))))
+    return x, np.array(out)
+
+
+def _cell_geometry(n_points=10):
+    """An elongated mask with ``n_points`` measured spots strung along its long axis.
+
+    The mask is a 61 x 21 ellipse rotated ~26° so the long axis is neither a row nor a column — an axis
+    that happens to be axis-aligned would let a broken projection pass.
+    """
+    H, W = 90, 90
+    yy, xx = np.mgrid[0:H, 0:W]
+    cy, cx = 45.0, 45.0
+    t = np.deg2rad(26.0)
+    u = (xx - cx) * np.cos(t) + (yy - cy) * np.sin(t)
+    v = -(xx - cx) * np.sin(t) + (yy - cy) * np.cos(t)
+    mask = (u / 30.0) ** 2 + (v / 10.0) ** 2 <= 1.0
+    s = np.linspace(-26.0, 26.0, n_points)
+    pts = {i: (cx + si * np.cos(t), cy + si * np.sin(t)) for i, si in enumerate(s)}
+    return mask, pts
+
+
+def _assemble(settings=None, n_points=10):
+    wn, X = synthetic_cell(n_points)
+    mask, pts = _cell_geometry(n_points)
+    return csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(n_points)),
+                        settings=settings, positions=pts, mask=mask, cell_id=790, well="A5")
+
+
+# --------------------------------------------------------------------------------------------------
+# The baseline
+# --------------------------------------------------------------------------------------------------
+def test_the_default_baseline_flattens_a_curved_background():
+    """Both halves of the acceptance criterion, in one test, because flatness alone is satisfiable by a
+    baseline that removes the bands.
+
+    Half one: the prototype's chord leaves tens of counts of climb between two band-free windows and the
+    default leaves ~none. Half two: the across-trace C-H amplitude ratio — what the figure is FOR — is
+    unchanged to within a few percent of the raw, baseline-independent estimate.
+    """
+    wn, X = synthetic_cell()
+    x_chord, Y_chord = _chord(wn, X, (400.0, 3100.0))
+    chord_flat = csf.flatness_of(x_chord, Y_chord, raw_wn=x_chord, raw=X[:, (wn >= 400) & (wn <= 3100)])
+    assert abs(chord_flat.climb) > 40.0, (
+        f"the chord fixture must reproduce the measured defect; climb is {chord_flat.climb:.1f} counts")
+
+    got = _assemble()
+    assert abs(got.flatness.climb) < 2.0, (
+        f"the default baseline left {got.flatness.climb:.2f} counts of climb between "
+        f"{csf.CLIMB_WINDOWS[0]} and {csf.CLIMB_WINDOWS[1]}")
+    assert got.flatness.worst_silent_span < 5.0, (
+        f"the worst trace is not flat across {csf.SILENT_WINDOW}: "
+        f"{got.flatness.worst_silent_span:.2f} counts")
+    # The CONTROL for half two, run before the comparison: the estimator must actually see the ~7x
+    # spread the fixture built. Without it a `band_height` that returned a constant would make the
+    # comparison pass by measuring nothing on both sides — the failure mode this project has been
+    # bitten by before (a guard that checks a binding, not a value).
+    assert got.flatness.raw_ch_ratio is not None and got.flatness.ch_ratio is not None
+    assert got.flatness.raw_ch_ratio > 3.0, (
+        f"the raw across-trace C-H ratio reads {got.flatness.raw_ch_ratio:.2f} on a fixture built with "
+        "a 7x spread, so the estimator is not measuring the amplitude story the next assert compares")
+    # Half two is the DISTORTION, not the ratio. The ratio was the criterion until the 2026-09-24
+    # review measured that it cannot be one: it is a max/min, so the weakest trace sets it, and on this
+    # very fixture the default reads +4.5 % against a 5 % tolerance (0.5 points of margin) while asPLS
+    # at 1e3 — which removes three quarters of the band on real cells — reads +1.0 % and PASSED.
+    assert got.flatness.strong_height_slope is not None
+    assert got.flatness.strong_height_slope >= csf.STRONG_SLOPE_MIN, (
+        f"the default baseline left the strong traces a slope of "
+        f"{got.flatness.strong_height_slope:.3f} against their raw C-H heights, below the "
+        f"{csf.STRONG_SLOPE_MIN} floor — it is eating the band it is under")
+    assert got.flatness.strong_height_recovery is not None
+    assert got.flatness.strong_height_recovery > 0.9, (
+        f"the strong traces kept only {100 * got.flatness.strong_height_recovery:.0f} % of their raw "
+        "C-H height under the shipped default")
+    assert csf.band_cost_warning(got.flatness) == "", (
+        f"the default tripped the band-cost warning: {csf.band_cost_warning(got.flatness)}")
+
+
+#: The 20 real single-cell spectra this repository keeps on purpose (``docs/reference-data``, a
+#: documented exception to "source code only", ~300 KB). The band-eating guard is measured on THEM and
+#: not on the synthetic fixture, because the synthetic background is gentler than the real one and a
+#: baseline that ruins a real cell barely marks the synthetic: asPLS at λ = 1e3 leaves the strong traces
+#: 88 % of their band on the fixture and 24.5 % on these spectra (25.6 % over the 97 real A5 cells).
+_REFERENCE_CSV = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+    "docs", "reference-data", "spectra_raw.csv")
+
+
+def real_reference_block():
+    """``(wavenumbers, (20, 1024) spectra)`` of the committed reference cells, on the native axis.
+
+    Not skipped when the file is missing: a guard that quietly skips is a guard that does not exist, and
+    ``CLAUDE.md`` names this directory as deliberately kept. It fails and says where the file belongs.
+    """
+    assert os.path.exists(_REFERENCE_CSV), (
+        f"{_REFERENCE_CSV} is missing. It is the 20 real spectra CLAUDE.md keeps as a documented "
+        "exception to 'source code only'; the band-eating guard is measured on them because the "
+        "synthetic fixture is too gentle to show the failure. Restore it rather than skipping.")
+    with io.open(_REFERENCE_CSV, newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    wn = np.array([float(h) for h in rows[0][3:]], dtype=float)
+    block = np.array([[float(v) for v in r[3:]] for r in rows[1:]], dtype=float)
+    return wn, block
+
+
+def _distortion(method, lam, *, sg=9):
+    """:class:`Flatness` for the real reference block under one baseline regime.
+
+    Built by hand rather than through :func:`~raman.analysis.cell_spectra_figure.build_preprocessor`
+    for the band eaters, because the settings model REFUSES to produce those configurations.
+    """
+    from raman.imaging.preprocess import RamanPreprocessor
+    wn, X = real_reference_block()
+    pre = RamanPreprocessor(crop_enabled=True, crop_range=csf.ANALYSIS_WINDOW, despike_enabled=True,
+                            despike_threshold=7.0, despike_window=4, baseline_enabled=True,
+                            baseline_method=method, baseline_lam=lam, denoise_enabled=bool(sg),
+                            sg_window=(sg or 9), sg_polyorder=3, normalize_enabled=False)
+    Y = np.asarray(pre.fit_transform(X, wn), dtype=float)
+    keep = (wn >= csf.ANALYSIS_WINDOW[0]) & (wn <= csf.ANALYSIS_WINDOW[1])
+    return csf.flatness_of(np.asarray(pre.wavenumbers_, dtype=float), Y, raw_wn=wn[keep],
+                           raw=X[:, keep])
+
+
+def test_a_flat_baseline_that_eats_the_band_is_caught_on_real_spectra():
+    """Both band eaters are flat, and both are caught — which is the whole acceptance argument.
+
+    Measured on the 20 committed reference spectra (and reproduced over all 97 ten-point cells of the A5
+    bundle, medians in brackets): the strong traces' slope against their raw C-H heights reads 0.966
+    [0.961] under the shipped default, 0.833 [0.833] under asPLS at λ = 1e4 and 0.272 [0.263] under asPLS
+    at λ = 1e3, while every one of those three is flat across the silent region to ~2 counts. The old
+    ratio tolerance caught the first eater and MISSED the second.
+    """
+    ok = _distortion("arpls", 1e6)
+    assert ok.strong_height_slope >= csf.STRONG_SLOPE_MIN, (
+        f"the shipped default reads {ok.strong_height_slope:.3f} on real spectra, below its own floor")
+    assert csf.band_cost_warning(ok) == ""
+    for method, lam in (("aspls", 1e4), ("aspls", 1e3)):
+        flat = _distortion(method, lam)
+        assert flat.worst_silent_span < 5.0, (
+            f"{method} at {lam:g} is supposed to be FLAT — that is the trap; it read "
+            f"{flat.worst_silent_span:.2f} counts across the silent region")
+        assert flat.strong_height_slope < csf.STRONG_SLOPE_MIN, (
+            f"{method} at {lam:g} left the strong traces a slope of {flat.strong_height_slope:.3f}, "
+            f"which is not below the {csf.STRONG_SLOPE_MIN} floor, so the guard would not catch it")
+        assert "REMOVED BAND" in csf.band_cost_warning(flat)
+
+
+def test_the_distortion_is_read_over_the_traces_that_have_signal():
+    """The recovery is a median over the STRONG half, and that restriction is load-bearing.
+
+    The pipeline costs each trace a roughly constant couple of counts, so on a trace whose band is a few
+    counts tall it is a large fraction and says nothing about the baseline: measured on real cells, the
+    worst trace keeps 31 %, 48 %, 66 % and 95 % of its raw height on four cells whose STRONG traces all
+    keep 93–99 %. Read over every trace, the recovery would accuse those figures of a distortion they do
+    not have. Here three of six traces are attenuated by 60 % and the other three left alone: the strong
+    half must still report ~100 %, while the worst trace's loss is reported rather than hidden.
+    """
+    wn, X = synthetic_cell(6)
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    from raman.analysis.substrate_confound import band_height
+    Y = X[:, keep].copy()
+    heights = np.asarray(band_height(Y, wn[keep], csf.CH_BAND, csf.CH_FLANKS), dtype=float)
+    for k in np.argsort(heights)[:3]:
+        Y[k] = Y[k] - 0.60 * (Y[k] - np.median(Y[k]))
+
+    flat = csf.flatness_of(wn[keep], Y, raw_wn=wn[keep], raw=X[:, keep])
+    assert flat.worst_height_recovery < 0.6, (
+        f"the contrived attenuation did not reach the weak traces ({flat.worst_height_recovery}), so "
+        "this test cannot be evidence about which traces the recovery is read over")
+    assert flat.strong_height_recovery > 0.9, (
+        f"the strong traces were left alone and still read {100 * flat.strong_height_recovery:.0f} % — "
+        "the recovery is being read over the weak traces too, which is what makes it unusable")
+    assert csf.band_cost_warning(flat) == "", (
+        "a cell whose weakest traces are near noise is not a cell whose baseline ate the band")
+
+
+def test_the_across_trace_ratio_cannot_be_the_acceptance_measure():
+    """Why the criterion moved off the ratio — measured, in one test, so it cannot be moved back.
+
+    On the real reference spectra the SHIPPED DEFAULT moves the across-trace C-H ratio by ~31 % (a median
+    22.6 % over the 97 real A5 cells, 88 of them past the 5 % tolerance that used to be the guard), while
+    on the synthetic fixture the band eater asPLS at 1e3 moves it by only +1.0 %. So a tolerance tight
+    enough to catch the eater rejects the default, and one loose enough to pass the default passes the
+    eater. The ratio is a ``max/min``: the weakest trace sets it, and the pipeline's cost is a roughly
+    constant couple of counts per trace rather than a fraction of each band.
+    """
+    real_default = _distortion("arpls", 1e6)
+    assert abs(real_default.ratio_change_pct) > 20.0, (
+        f"the default moved the ratio by {real_default.ratio_change_pct:+.1f} % on real spectra; the "
+        "case for dropping the ratio as the criterion rests on this being large")
+    assert real_default.strong_height_slope >= csf.STRONG_SLOPE_MIN, (
+        "...while the distortion measure says the strong traces came through, which is the point")
+
+    from raman.imaging.preprocess import RamanPreprocessor
+    wn, X = synthetic_cell()
+    pre = RamanPreprocessor(crop_enabled=True, crop_range=csf.ANALYSIS_WINDOW, despike_enabled=True,
+                            despike_threshold=7.0, despike_window=4, baseline_enabled=True,
+                            baseline_method="aspls", baseline_lam=1e3, denoise_enabled=True,
+                            sg_window=9, sg_polyorder=3, normalize_enabled=False)
+    Y = np.asarray(pre.fit_transform(X, wn), dtype=float)
+    keep = (wn >= csf.ANALYSIS_WINDOW[0]) & (wn <= csf.ANALYSIS_WINDOW[1])
+    eater = csf.flatness_of(np.asarray(pre.wavenumbers_, dtype=float), Y, raw_wn=wn[keep],
+                            raw=X[:, keep])
+    assert abs(eater.ratio_change_pct) < 5.0, (
+        f"the eater moved the synthetic fixture's ratio by {eater.ratio_change_pct:+.1f} %, so this "
+        "fixture no longer demonstrates that a 5 % ratio tolerance passes a band eater")
+    assert eater.strong_height_slope < real_default.strong_height_slope, (
+        "the distortion measure must order these two the way the science does, whatever the ratio says")
+
+
+def test_the_default_does_not_normalise():
+    """L2 must never be reachable: it cuts the measured amplitude ratio from 7.22 to 4.68 and a third of
+    the along-axis slope, and the figure's whole subject is that amplitude."""
+    params = csf.build_preprocessor(csf.default_settings()).get_params()
+    assert params["normalize_enabled"] is False
+    assert params["baseline_method"] == "arpls"
+    assert params["baseline_lam"] == 1e6
+    assert tuple(params["crop_range"]) == csf.ANALYSIS_WINDOW
+    assert _assemble().preprocess_params["normalize_enabled"] is False
+    # Even the explicitly-labelled per-trace mode is a C-H division, never the preprocessor's L2.
+    scaled = _assemble({"scale_traces_to_ch": True})
+    assert scaled.preprocess_params["normalize_enabled"] is False
+    assert scaled.normalised is True
+    assert any("SHAPES" in line for line in scaled.caption_lines())
+
+
+def test_every_trace_gets_the_same_parameters(monkeypatch):
+    """ONE preprocessor, ONE ``fit_transform`` over the whole block — structurally, not by assertion.
+
+    Counted rather than compared: if the traces were processed row by row, nothing in the output would
+    look different until a parameter drifted, and then it would be a figure whose traces are not
+    comparable while still looking like one.
+    """
+    from raman.imaging import preprocess as _pp
+    seen = {"built": 0, "fits": []}
+    real = _pp.RamanPreprocessor
+
+    class Counting(real):
+        def __init__(self, **kw):
+            seen["built"] += 1
+            super().__init__(**kw)
+
+        def fit_transform(self, X, wavenumbers):
+            seen["fits"].append(int(np.atleast_2d(X).shape[0]))
+            return super().fit_transform(X, wavenumbers)
+
+    monkeypatch.setattr(_pp, "RamanPreprocessor", Counting)
+    got = _assemble(n_points=6)
+    assert got.n_traces == 6
+    assert seen["built"] == 1, f"{seen['built']} preprocessors were built for one figure"
+    assert seen["fits"] == [6], (
+        f"the block was fitted in {len(seen['fits'])} call(s) of {seen['fits']} row(s); one figure is "
+        "one fit_transform over all the traces, which is what makes the parameters identical")
+
+
+def test_display_crop_does_not_change_the_baseline():
+    """The operator's crop is an axis range; the baseline's window is fixed.
+
+    Bit-identical, not merely close: refitting arPLS inside a narrow window moves the baseline by up to
+    53.96 counts on the real cell 790 — 61.4 % of the plotted amplitude — and the 1450 band height by
+    −11.42 counts. Anything less than equality here means the crop reached ``crop_range``.
+    """
+    full = _assemble({"display_from": 370.0, "display_to": 3100.0})
+    narrow = _assemble({"display_from": 1200.0, "display_to": 1800.0})
+    m = (full.wavenumbers >= 1200.0) & (full.wavenumbers <= 1800.0)
+    assert np.array_equal(narrow.wavenumbers, full.wavenumbers[m])
+    assert np.array_equal(narrow.traces, full.traces[:, m]), (
+        "the narrow-crop traces are not the full-window traces restricted to those channels, so the "
+        "display crop is being fitted on")
+    assert tuple(narrow.preprocess_params["crop_range"]) == csf.ANALYSIS_WINDOW
+
+
+def test_the_stiffness_floor_rejects_a_band_eating_lambda():
+    """1e4 is unreachable for every method and 1e5 additionally unreachable for asPLS."""
+    assert csf.STIFFNESS_EXPONENTS == (5, 7)
+    for asked in (1, 3, 4):
+        assert csf.sanitize({"baseline_lam_exponent": asked})["baseline_lam_exponent"] == 5
+    assert csf.sanitize({"baseline_lam_exponent": 99})["baseline_lam_exponent"] == 7
+    aspls = csf.sanitize({"baseline_method": "aspls", "baseline_lam_exponent": 4})
+    assert aspls["baseline_lam_exponent"] == csf.ASPLS_MIN_EXPONENT == 6, (
+        "asPLS reached a λ where it removes 42–53 % of the C-H band")
+    assert csf.baseline_lam({"baseline_method": "aspls", "baseline_lam_exponent": 5}) == 1e6
+    # And the floor survives the JSON a session restores through, not only the spin box.
+    assert csf.from_json(json.dumps({"baseline_method": "aspls",
+                                     "baseline_lam_exponent": 4}))["baseline_lam_exponent"] == 6
+
+
+# --------------------------------------------------------------------------------------------------
+# Ordering
+# --------------------------------------------------------------------------------------------------
+def test_long_axis_order_is_signed_and_stable(monkeypatch):
+    """Trace 1 is the minimum projection, and the eigenvector's sign does not renumber the figure.
+
+    An eigen/SVD routine may return either ``v`` or ``−v`` for the same axis. If the ordering inherited
+    that sign, re-running the same figure could reverse the numbering of every spot on the image and
+    every "N µm" label beside the traces, with nothing on the page saying which run one is looking at.
+    """
+    mask, pts = _cell_geometry(8)
+    points = np.array([pts[i] for i in range(8)])
+    got = csf.order_points(mask, points, um_per_px=None, mode=csf.ORDER_LONG_AXIS)
+    assert got.order == tuple(range(8)) or got.order == tuple(reversed(range(8)))
+    assert got.distance[0] == pytest.approx(0.0), "trace 1 must sit at the minimum projection"
+    assert np.all(np.diff(got.distance) > 0), "the distance coordinate must increase with the stack"
+    assert got.units == "pixels" and got.axis is not None
+
+    from raman.imaging import cell_sampling as _cs
+    real = _cs._elongation_and_axis
+    monkeypatch.setattr(_cs, "_elongation_and_axis",
+                        lambda coords: (lambda t: (t[0], -np.asarray(t[1])))(real(coords)))
+    flipped = csf.order_points(mask, points, um_per_px=None, mode=csf.ORDER_LONG_AXIS)
+    assert flipped.order == got.order, "flipping the eigenvector's sign renumbered the traces"
+    assert np.allclose(flipped.distance, got.distance)
+    assert np.allclose(csf.canonical_axis((0.31, -0.95)), csf.canonical_axis((-0.31, 0.95)))
+
+
+def test_radial_order_option():
+    """The alternative coordinate, and the label that says which coordinate a slope would be in."""
+    mask, _pts = _cell_geometry()
+    centre = (45.0, 45.0)
+    points = np.array([(45.0, 45.0 + r) for r in (12.0, 3.0, 20.0, 7.0)])
+    got = csf.order_points(mask, points, um_per_px=2.0, mode=csf.ORDER_RADIAL, centroid=centre)
+    assert got.order == (1, 3, 0, 2)
+    assert got.units == "µm"
+    assert got.distance == pytest.approx([6.0, 14.0, 24.0, 40.0])
+    assert "centroid" in got.words and "%/µm" in got.words
+    assert got.axis is None
+    # Without a scale the coordinate stays in pixels rather than becoming fabricated micrometres.
+    assert csf.order_points(mask, points, um_per_px=None, mode=csf.ORDER_RADIAL,
+                            centroid=centre).units == "pixels"
+    with pytest.raises(ValueError):
+        csf.order_points(mask, points, mode="whatever")
+
+
+def test_offsets_are_a_multiple_of_the_pooled_span():
+    """The stack step is a fraction of the pooled 1–99 percentile span of the PLOTTED traces.
+
+    A raw count would stop making sense the moment the baseline or the crop changed; 0.62 of the pooled
+    span reproduces the prototype (span 328.7 counts → step 203.8) and 0.00 overlays the traces.
+    """
+    got = _assemble({"trace_spacing": 0.62})
+    lo, hi = np.percentile(got.traces.reshape(-1), [1.0, 99.0])
+    assert got.span == pytest.approx(hi - lo)
+    assert got.step == pytest.approx(0.62 * got.span)
+    assert got.offsets == pytest.approx(np.arange(got.n_traces) * got.step)
+    flat = _assemble({"trace_spacing": 0.0})
+    assert flat.step == 0.0 and np.all(flat.offsets == 0.0)
+    # The span follows the crop, so the spacing control keeps its meaning after a crop.
+    cropped = _assemble({"display_from": 1900.0, "display_to": 2200.0, "trace_spacing": 0.62})
+    assert cropped.span < got.span
+
+
+# --------------------------------------------------------------------------------------------------
+# Positions and the scale
+# --------------------------------------------------------------------------------------------------
+def test_positions_refuse_an_unrecorded_point_count():
+    """A replay with a points-per-cell nobody recorded is refused, not caveated.
+
+    On the real A5 bundle that replay put 194 of 302 cells more than 1 px from the exported point list,
+    up to 176 px — 267 µm, outside the cell the point is labelled with — while the manifest's recorded
+    count put all 2116 points within 0.0000 px. There is no honest way to draw a dot that might be in
+    another cell.
+    """
+    wn, X = synthetic_cell(4)
+    mask, pts = _cell_geometry(4)
+    kw = dict(wavenumbers=wn, spectra=X, sub_indices=[0, 1, 2, 3], positions=pts, mask=mask)
+    for source in csf.REFUSED_POSITION_SOURCES:
+        with pytest.raises(csf.CellFigureRefusal, match="never recorded"):
+            csf.assemble(position_source=source, **kw)
+    with pytest.raises(csf.CellFigureRefusal, match="does not know how to vouch"):
+        csf.assemble(position_source="something_new", **kw)
+    for source in csf.ACCEPTED_POSITION_SOURCES:
+        assert csf.assemble(position_source=source, **kw).n_traces == 4
+    # A point with no position at all is refused too, by sub-index.
+    with pytest.raises(csf.CellFigureRefusal, match="no recorded position"):
+        csf.assemble(position_source="recorded", wavenumbers=wn, spectra=X, sub_indices=[0, 1, 2, 3],
+                     positions={0: pts[0], 2: pts[2], 3: pts[3]}, mask=mask)
+
+
+def test_scale_falls_back_to_pixels_without_a_landmark_fit():
+    """Micrometres only when the scale in force is a landmark fit, or agrees with one.
+
+    The third case is the live one on the A5 bundle: ``measurement_scale`` returns 0.754884 µm/px from
+    the objective pick while the manifest's own 20 landmarks refit to 1.5181909 — a factor of 2.011 on
+    every distance and 4.045 on every area. The figure says pixels and prints both numbers rather than
+    labelling an axis in micrometres that are wrong by a factor of two.
+    """
+    from raman.imaging import image_scale
+
+    nothing = csf.figure_scale({})
+    assert nothing.um_per_px is None and nothing.in_micrometres is False
+    assert nothing.units == "pixels" and "pixels" in nothing.warning
+    # This sentence is PRINTED on the figure, so it has to read as one. It was garbled — "in micrometres
+    # nothing measured" — from the day it was written until the 2026-09-24 review, unpinned by any test.
+    assert nothing.warning.endswith("in micrometres that nothing measured."), (
+        f"the no-scale warning does not read as a sentence: {nothing.warning!r}")
+
+    fit = csf.figure_scale({"um_per_px": 1.5181909})
+    assert fit.in_micrometres is True and fit.source == image_scale.SCALE_SOURCE_FIT
+    assert fit.warning == "" and fit.units == "µm"
+
+    a5 = csf.figure_scale({"image_um_per_px": 0.754884,
+                           "image_um_per_px_source": image_scale.SCALE_SOURCE_OBJECTIVE},
+                          refit_um_per_px=1.5181909)
+    assert a5.in_micrometres is False, "a scale 2.011x from this capture's own landmarks claimed µm"
+    assert a5.units == "pixels"
+    assert "0.754884" in a5.warning and "1.51819" in a5.warning and "PIXELS" in a5.warning
+
+    agrees = csf.figure_scale({"image_um_per_px": 1.52, "image_um_per_px_source": "image_metadata"},
+                              refit_um_per_px=1.5181909)
+    assert agrees.in_micrometres is True
+
+    # And the refusal reaches the figure: no scale in force means a pixel distance axis, said out loud.
+    got = _assemble()
+    assert got.order.units == "pixels" and "pixels" in got.distance_label
+    assert any("pixels" in n for n in got.notes)
+
+
+# --------------------------------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------------------------------
+def test_settings_sanitize_clamps():
+    """Numbers clamped, choices checked, colours validated, unknown keys dropped — and the three
+    cross-field rules a per-field clamp cannot express."""
+    d = csf.default_settings()
+    assert csf.sanitize(None) == d
+    assert csf.sanitize({}) == d
+    assert "nonsense" not in csf.sanitize({"nonsense": 1})
+
+    got = csf.sanitize({"trace_linewidth": 500.0, "outline_thickness": -3.0, "fl_opacity": 900,
+                        "dpi": 9, "spot_marker_pt": "not a number", "trace_colormap": "jet",
+                        "outline_color": "fuchsia", "circle_means": "vibes",
+                        "scale_bar_um": float("nan")})
+    assert got["trace_linewidth"] == 10.0 and got["outline_thickness"] == 0.1
+    assert got["fl_opacity"] == 100 and got["dpi"] == 72
+    assert got["spot_marker_pt"] == d["spot_marker_pt"] and got["trace_colormap"] == "viridis"
+    assert got["outline_color"] == csf.DEFAULT_OUTLINE_COLOR
+    assert got["circle_means"] == csf.CIRCLE_FIT_ACCURACY
+    assert got["scale_bar_um"] == d["scale_bar_um"], "a NaN must not reach the scale bar"
+    assert csf.sanitize({"outline_color": "#abcdef"})["outline_color"] == "#ABCDEF"
+    assert csf.sanitize({"outline_color": (255, 176, 0)})["outline_color"] == "#FFB000"
+
+    # An even Savitzky-Golay window RAISES inside the preprocessor, and an order at or above the window
+    # raises too, so both are resolved here rather than at draw time.
+    assert csf.sanitize({"sg_window": 12})["sg_window"] == 11
+    tight = csf.sanitize({"sg_window": 5, "sg_polyorder": 5})
+    assert tight["sg_polyorder"] == 3
+    csf.build_preprocessor(tight)            # would raise if the rule had not been applied
+
+    # A reversed or degenerate display range would give matplotlib an inverted or empty axis.
+    swapped = csf.sanitize({"display_from": 2000.0, "display_to": 900.0})
+    assert (swapped["display_from"], swapped["display_to"]) == (900.0, 2000.0)
+    degenerate = csf.sanitize({"display_from": 1500.0, "display_to": 1500.0})
+    assert degenerate["display_to"] - degenerate["display_from"] >= csf.MIN_DISPLAY_SPAN
+
+    assert csf.figure_height_in({}, 10) == pytest.approx(max(7.0, 0.62 * 10 + 3.2))
+    assert csf.figure_height_in({"figure_height_in": 9.25}, 10) == 9.25
+
+
+def test_annotation_lines_round_trip():
+    """The seeded marks, an edited one, a removed one, and a JSON round trip that keeps all of it."""
+    lines = csf.default_annotation_lines()
+    assert [ln["wavenumber"] for ln in lines] == [2934, 2850, 1655, 1450, 1300, 1097, 569]
+    kinds = {ln["wavenumber"]: ln["kind"] for ln in lines}
+    assert kinds[1097] == kinds[569] == csf.ANNOTATION_SUBSTRATE
+    assert kinds[2934] == csf.ANNOTATION_CELL
+    # Cell and substrate marks are visually distinguished, as the prototype distinguished them.
+    cell = [ln for ln in lines if ln["kind"] == csf.ANNOTATION_CELL]
+    glass = [ln for ln in lines if ln["kind"] == csf.ANNOTATION_SUBSTRATE]
+    assert {ln["color"] for ln in cell} != {ln["color"] for ln in glass}
+    assert {ln["style"] for ln in cell} != {ln["style"] for ln in glass}
+
+    edited = [dict(lines[0], label="C-H stretch (protein + lipid)", color="#00ff00", opacity=85,
+                   thickness=2.5, style="dashed", font_pt=14, show_label=False),
+              dict(lines[5])]
+    back = csf.from_json(csf.to_json({"annotation_lines": edited}))["annotation_lines"]
+    assert len(back) == 2
+    assert back[0]["label"] == "C-H stretch (protein + lipid)"
+    assert back[0]["color"] == "#00FF00" and back[0]["opacity"] == 85
+    assert back[0]["thickness"] == 2.5 and back[0]["style"] == "dashed"
+    assert back[0]["font_pt"] == 14 and back[0]["show_label"] is False
+    assert back[1]["wavenumber"] == 1097.0
+
+    # An empty list is "the operator removed every mark", not "seed the defaults".
+    assert csf.sanitize({"annotation_lines": []})["annotation_lines"] == []
+    # A missing key IS "the defaults", and a mark off the analysis window is dropped rather than drawn
+    # outside the data it annotates.
+    assert csf.sanitize({})["annotation_lines"] == lines
+    kept = csf.sanitize({"annotation_lines": [{"wavenumber": 40.0, "label": "off axis"},
+                                              {"wavenumber": 1004.0, "label": "Phe"}]})
+    assert [(ln["wavenumber"], ln["label"]) for ln in kept["annotation_lines"]] == [(1004.0, "Phe")]
+    assert set(kept["annotation_lines"][0]) == set(lines[0]), "a partial record must gain every field"
+
+
+def test_the_provenance_and_the_caption_say_what_the_figure_no_longer_shows():
+    """Nothing in this app writes provenance into an exported figure today; a paper figure needs it.
+
+    And the caption has to carry the two ways a background-removed figure can be over-read: zero is not
+    detector dark, and the baseline absorbed broad substrate/fluorescence structure.
+    """
+    got = _assemble()
+    rows = dict(got.provenance_rows())
+    assert rows["well"] == "A5" and rows["cell_id"] == "790"
+    assert rows["analysis_window_cm-1"] == "370-3100"
+    assert rows["display_window_cm-1"] == "400-3100"
+    assert rows["um_per_px_source"] == "not recorded" and rows["distance_units"] == "pixels"
+    assert rows["preprocess.normalize_enabled"] == "False"
+    assert rows["preprocess.baseline_lam"] == "1000000.0"
+    assert rows["ordering"] == csf.ORDER_LONG_AXIS
+    assert float(rows["stack_step_counts"]) == pytest.approx(got.step)
+
+    caption = " ".join(got.caption_lines())
+    assert "BACKGROUND REMOVED" in caption and "no absolute count level" in caption
+    assert "broad background" in caption
+    assert "No trace was normalised" in caption
+    assert "SAME parameters" in caption
+    assert csf.SILENT_WINDOW[0] == 1900.0 and "1900–2200" in caption
+
+
+def test_the_caption_says_the_blank_was_subtracted_and_what_that_does_to_the_glass_marks():
+    """The largest subtraction in the pipeline, and the only one whose consequence is visible.
+
+    The blank carries ~97 counts of the coverslip's 1097 cm⁻¹ band, so wherever the cell displaces the
+    coverslip the subtraction over-corrects: measured over all 97 ten-point cells of the A5 bundle the
+    median trace sits BELOW ZERO at the seeded "Glass" mark 1097 on 37 of them and at 569 on 40, down to
+    −45 counts. Those two marks are the figure's own "this cannot change chemically" control, so a
+    reader who is not told sees two bands labelled Glass pointing at troughs. Until the 2026-09-24 review
+    the caption mentioned a blank only in the NEGATIVE case, and the sidecar's ``blank_subtracted`` row
+    does not travel with the image.
+    """
+    wn, X = synthetic_cell()
+    mask, pts = _cell_geometry()
+    blank = np.full(wn.size, 4.0)
+    subtracted = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(10)), blank=blank,
+                              positions=pts, mask=mask, cell_id=790, well="A5")
+    assert subtracted.blank_subtracted is True
+    said = " ".join(subtracted.caption_lines())
+    assert "MEAN BLANK" in said, f"the caption does not mention the blank at all: {said}"
+    assert "1097" in said and "569" in said and "BELOW ZERO" in said, (
+        "the caption states the subtraction but not its visible consequence on the two Glass marks")
+
+    # The control: with no blank to subtract the figure says THAT instead, and does not warn about
+    # troughs it cannot have.
+    without = _assemble()
+    assert without.blank_subtracted is False
+    other = " ".join(without.caption_lines())
+    assert "MEAN BLANK" not in other and "no blank" in other.lower()
+
+
+def test_a_cell_with_no_spectra_and_an_empty_display_window_are_refused():
+    """Both are cases with a plausible wrong answer available — an empty figure, or one drawn off the
+    recorded axis — so both say why instead."""
+    mask, pts = _cell_geometry(4)
+    with pytest.raises(csf.CellFigureRefusal, match="no measured spectra"):
+        csf.assemble(wavenumbers=WN, spectra=np.zeros((0, WN.size)), positions={}, mask=mask)
+    wn, X = synthetic_cell(4)
+    with pytest.raises(ValueError, match="channels against"):
+        csf.assemble(wavenumbers=WN[:-1], spectra=X, positions=pts, mask=mask)
+
+
+# --------------------------------------------------------------------------------------------------
+# The renderer — asserted through the Figure's ARTISTS, never through pixels
+# --------------------------------------------------------------------------------------------------
+# A pixel comparison of a matplotlib figure is a golden image: it fails on a font, a version bump or a
+# hinting change, and it cannot say WHICH control stopped working. Every test below reads the artist the
+# control is supposed to have produced — the line's data and width, the axis range, the axvline's colour
+# and alpha, the collection's linewidth, the count of circle patches, the label texts.
+
+def _panel(n_points=10):
+    """A bright-field window around the synthetic cell, with its outline ring in full-res pixels."""
+    mask, _pts = _cell_geometry(n_points)
+    ys, xs = np.nonzero(mask)
+    y0, y1 = int(ys.min()) - 4, int(ys.max()) + 5
+    x0, x1 = int(xs.min()) - 4, int(xs.max()) + 5
+    rng = np.random.default_rng(11)
+    image = 0.35 + 0.1 * rng.random((y1 - y0, x1 - x0)) + 0.4 * mask[y0:y1, x0:x1]
+    t = np.linspace(0.0, 2.0 * np.pi, 33)
+    ring = np.column_stack([45.0 + 28.0 * np.cos(t), 45.0 + 12.0 * np.sin(t)])
+    return csf.CellPanel(image=image, origin=(x0, y0), outline=ring, title="Bright field",
+                         outline_source="the cell's stored outline polygon")
+
+
+def _axes(fig, second=False):
+    """``(cell axes, stack axes)`` in the order :func:`render` adds them."""
+    return fig.axes[0], fig.axes[2 if second else 1]
+
+
+def _lines(ax, prefix):
+    return [ln for ln in ax.lines if str(ln.get_label()).startswith(prefix)]
+
+
+def test_the_figure_draws_one_line_per_trace_at_its_own_offset():
+    """One Line2D per measured point, carrying exactly the assembled trace plus its own offset."""
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    traces = _lines(ax, "trace ")
+    assert len(traces) == got.n_traces == 10
+    for k, line in enumerate(traces):
+        x, y = line.get_data()
+        assert np.array_equal(x, got.wavenumbers)
+        assert np.allclose(y, got.traces[k] + got.offsets[k])
+        assert line.get_linewidth() == pytest.approx(got.settings["trace_linewidth"])
+    # Distinct colours, and the dot on the image is the SAME colour as its trace.
+    assert len({tuple(line.get_color()) for line in traces}) == got.n_traces
+    spots = _lines(_axes(fig)[0], "spot ")
+    assert len(spots) == got.n_traces
+    for line, spot in zip(traces, spots):
+        assert tuple(spot.get_color()) == tuple(line.get_color())
+    thick = csf.render(_assemble({"trace_linewidth": 3.5}), panel=_panel())
+    assert _lines(_axes(thick)[1], "trace ")[0].get_linewidth() == pytest.approx(3.5)
+
+
+def test_the_display_crop_is_the_axis_range_and_nothing_else():
+    """Herb's crop is an x limit. The traces handed to the axes are the cropped ones, and the analysis
+    window recorded in the provenance is untouched."""
+    got = _assemble({"display_from": 900.0, "display_to": 1800.0})
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    assert ax.get_xlim() == (900.0, 1800.0)
+    x, _y = _lines(ax, "trace ")[0].get_data()
+    assert x.min() >= 900.0 and x.max() <= 1800.0
+    assert dict(got.provenance_rows())["analysis_window_cm-1"] == "370-3100"
+
+
+def test_the_annotation_lines_carry_their_colour_width_opacity_and_style():
+    """Every property the operator can set on a mark reaches the artist, and a mark outside the displayed
+    window is not drawn at all."""
+    lines = [dict(csf.default_annotation_lines()[0], wavenumber=1450.0, label="CH₂ bend",
+                  color="#123456", thickness=2.25, opacity=65, style="dashed", font_pt=13),
+             dict(csf.default_annotation_lines()[5], wavenumber=1097.0)]
+    got = _assemble({"annotation_lines": lines, "display_from": 1000.0, "display_to": 1600.0})
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    marks = {str(ln.get_label()): ln for ln in _lines(ax, "mark ")}
+    assert set(marks) == {"mark 1450", "mark 1097"}
+    one = marks["mark 1450"]
+    assert one.get_linewidth() == pytest.approx(2.25)
+    assert one.get_alpha() == pytest.approx(0.65)
+    assert one.get_linestyle() == "--"
+    from matplotlib.colors import to_hex
+    assert to_hex(one.get_color()).lower() == "#123456"
+    assert marks["mark 1097"].get_linestyle() == "--"          # the seeded substrate style
+    texts = [t.get_text().strip() for t in ax.texts]
+    assert "CH₂ bend" in texts
+
+    # Removing every mark leaves the traces alone; dropping the labels keeps the lines.
+    bare = csf.render(_assemble({"annotation_lines": []}), panel=_panel())
+    assert _lines(_axes(bare)[1], "mark ") == []
+    assert len(_lines(_axes(bare)[1], "trace ")) == 10
+    quiet = _assemble({"annotation_lines": [dict(lines[0], show_label=False)],
+                       "display_from": 1000.0, "display_to": 1600.0})
+    qfig = csf.render(quiet, panel=_panel())
+    assert len(_lines(_axes(qfig)[1], "mark ")) == 1
+    assert "CH₂ bend" not in [t.get_text().strip() for t in _axes(qfig)[1].texts]
+
+
+def test_the_outline_is_a_collection_at_the_typed_thickness_and_can_be_turned_off():
+    """"Turn the cell segmentation outline on or off and increase or decrease the line thickness by typed
+    pt number" — both, read off the artist."""
+    from matplotlib.collections import LineCollection
+    fig = csf.render(_assemble({"outline_thickness": 3.25, "outline_color": "#00AAFF"}),
+                     panel=_panel())
+    img, _ax = _axes(fig)
+    rings = [c for c in img.collections if isinstance(c, LineCollection)]
+    assert len(rings) == 1
+    assert rings[0].get_linewidth()[0] == pytest.approx(3.25)
+    from matplotlib.colors import to_hex
+    assert to_hex(rings[0].get_colors()[0]).lower() == "#00aaff"
+    off = csf.render(_assemble({"show_outline": False}), panel=_panel())
+    assert [c for c in _axes(off)[0].collections if isinstance(c, LineCollection)] == []
+
+
+def test_there_is_one_circle_per_measured_point_and_they_can_be_turned_off():
+    """"Turn off the error circle outlines around each point if they wish" — and the radius is the one
+    Targeting already draws, never an invented one."""
+    from matplotlib.patches import Circle
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    wn, X = synthetic_cell(6)
+    mask, pts = _cell_geometry(6)
+    got = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)), positions=pts,
+                       mask=mask, scale=scale, cell_id=790, well="A5")
+    fig = csf.render(got, panel=_panel(6), fit_residual_um=3.499)
+    circles = [p for p in _axes(fig)[0].patches if isinstance(p, Circle)]
+    assert len(circles) == 6
+    assert circles[0].get_radius() == pytest.approx(3.499)     # the panel is drawn in micrometres
+    assert any("landmarks this fit was made on, 3.50 µm" in c
+               for c in csf.caption_for(got, csf.circle_spec(got.settings, scale,
+                                                             fit_residual_um=3.499)))
+    spots = [ln for ln in _axes(fig)[0].lines if str(ln.get_label()).startswith("spot ")]
+    assert spots and {str(s.get_markeredgecolor()) for s in spots} == {"white"}
+
+    off_inputs = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)),
+                              positions=pts, mask=mask, scale=scale,
+                              settings={"show_circles": False})
+    off = csf.render(off_inputs, panel=_panel(6), fit_residual_um=3.499)
+    assert [p for p in _axes(off)[0].patches if isinstance(p, Circle)] == []
+    # ...and the WHITE MARKER EDGE goes with them. It is the outline the operator actually sees around
+    # every spot — the prototype's rings were exactly that, `mec="white", mew=1.4` on an 11-point marker
+    # — so until the 2026-09-24 review unchecking the box left the page looking identical.
+    off_spots = [ln for ln in _axes(off)[0].lines if str(ln.get_label()).startswith("spot ")]
+    assert len(off_spots) == 6
+    assert {str(s.get_markeredgecolor()) for s in off_spots} == {"none"}, (
+        "the white outline is still drawn around every spot with the circles turned off, so the control "
+        "removes nothing an operator can see")
+    assert {float(s.get_markeredgewidth()) for s in off_spots} == {0.0}
+
+
+def test_the_spot_number_is_readable_on_its_own_marker():
+    """The number on the dot links it to its trace; drawn black on the dark end of viridis it vanishes.
+
+    Measured on the exported figure of cell 211: spots 2..10 legible, the first (viridis position 0,
+    #440154) showed no number at all. The colour now follows the marker's luminance, so the link the
+    whole figure rests on survives every colour map.
+    """
+    from matplotlib.colors import to_rgb
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    ax = _axes(fig)[0]
+    numbers = {t.get_text(): t for t in ax.texts if t.get_text() in {str(k) for k in range(1, 11)}}
+    assert len(numbers) == got.n_traces, "not every spot carries its number"
+    spots = [ln for ln in ax.lines if str(ln.get_label()).startswith("spot ")]
+    for k, spot in enumerate(spots):
+        r, g, b = to_rgb(spot.get_color())
+        light = (0.299 * r + 0.587 * g + 0.114 * b) > csf._DARK_MARKER_LUMINANCE
+        assert numbers[str(k + 1)].get_color() == ("black" if light else "white"), (
+            f"spot {k + 1}'s number is drawn in {numbers[str(k + 1)].get_color()} on a marker of "
+            f"luminance {0.299 * r + 0.587 * g + 0.114 * b:.2f}")
+    # The control: this fixture must actually CONTAIN a dark marker and a light one, or the assertion
+    # above is satisfied by a colour map that happens to be uniform.
+    assert {numbers[str(k + 1)].get_color() for k in range(len(spots))} == {"black", "white"}
+
+
+def test_a_radius_that_cannot_be_placed_is_not_described_as_if_it_were():
+    """A ring in micrometres on a figure drawn in pixels reaches the page as nothing.
+
+    ``_draw_cell`` adds the patch only when ``radius_px`` is not None, and ``figure_scale`` returns pixels
+    for any session whose scale is not a landmark fit — so the caption used to assert "Circle radius = the
+    worst ... 3.50 µm" on figures carrying no ring at all. A caption describing a mark that is not there
+    is worse than no caption.
+    """
+    from matplotlib.patches import Circle
+    from raman.imaging import image_scale
+    pixels = csf.figure_scale({"image_um_per_px": 0.754884,
+                               "image_um_per_px_source": image_scale.SCALE_SOURCE_OBJECTIVE},
+                              refit_um_per_px=1.5181909)
+    assert pixels.in_micrometres is False
+    got = _assemble()
+    got.scale = pixels
+    circle = csf.circle_spec(got.settings, pixels, fit_residual_um=3.499)
+    assert circle.draw and circle.radius_um is not None and circle.radius_px is None
+    caption = csf.caption_for(got, circle)
+    assert not any("Circle radius =" in line for line in caption), (
+        "the caption asserts a ring radius on a figure that draws no ring")
+    assert any("No ring is drawn" in line and "in pixels" in line for line in caption), (
+        "the caption says nothing about the ring the operator asked for and did not get")
+    fig = csf.render(got, panel=_panel(), fit_residual_um=3.499)
+    assert [p for p in _axes(fig)[0].patches if isinstance(p, Circle)] == [], (
+        "the premise of this test is wrong: a ring WAS drawn")
+    # The marker-edge claims, which describe an edge that IS drawn, still reach the caption.
+    plain = csf.circle_spec({"circle_means": csf.CIRCLE_MARKER_ONLY}, pixels)
+    assert any("no measurement is claimed" in line for line in csf.caption_for(got, plain))
+
+
+def test_the_circle_says_which_position_accuracy_it_claims():
+    """Three different claims, and one of them is "none" — which is what the prototype's white rings
+    actually were. Asking for the fit's accuracy without a recorded residual must not substitute one."""
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    fit = csf.circle_spec({}, scale, fit_residual_um=3.499,
+                          residual_words="a refit of this session's 20 landmarks")
+    assert fit.draw and fit.radius_um == pytest.approx(3.499)
+    assert fit.radius_px == pytest.approx(3.499 / 1.5181909)
+    assert "the worst residual of the landmarks this fit was made on" in fit.words
+    # It says IN-SAMPLE, and it no longer claims to bound where a point may have landed: the in-sample
+    # worst is measured at the points the fit minimised, and A5's leave-one-out worst is 3.901 µm
+    # against this 3.499 µm.
+    assert "IN-SAMPLE" in fit.words and "away from a landmark can be larger" in fit.words
+    assert "may actually have landed" not in fit.words
+    # And it names WHERE the number came from, because there are three possible sources and one of them
+    # is a refit this tab did itself.
+    assert "a refit of this session's 20 landmarks" in fit.words
+
+    spot = csf.circle_spec({"circle_means": csf.CIRCLE_LASER_SPOT}, scale)
+    assert spot.radius_um == pytest.approx(csf.DEFAULT_LASER_SPOT_UM / 2.0)
+    assert "laser spot at true size" in spot.words and "diameter" in spot.words
+
+    plain = csf.circle_spec({"circle_means": csf.CIRCLE_MARKER_ONLY}, scale)
+    assert plain.draw and plain.radius_um is None and "no measurement is claimed" in plain.words
+
+    missing = csf.circle_spec({}, scale, fit_residual_um=None)
+    assert missing.radius_um is None, "a radius was invented for a session with no landmark residual"
+    assert "records no landmark-fit residual" in missing.words
+    assert csf.circle_spec({"show_circles": False}, scale).draw is False
+
+
+def test_the_right_hand_labels_say_the_distance_and_its_unit():
+    """One "N unit" label per trace, in the stack's own order, in the unit the scale can justify."""
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    labels = [t.get_text().strip() for t in ax.texts if t.get_text().strip().endswith("pixels")]
+    assert len(labels) == got.n_traces
+    assert labels[0] == f"{float(got.order.distance[0]):.1f} pixels"
+    assert labels[-1] == f"{float(got.order.distance[-1]):.1f} pixels"
+
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    wn, X = synthetic_cell(4)
+    mask, pts = _cell_geometry(4)
+    micro = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)), positions=pts,
+                         mask=mask, scale=scale)
+    mfig = csf.render(micro, panel=_panel(4))
+    assert [t.get_text().strip() for t in _axes(mfig)[1].texts
+            if t.get_text().strip().endswith("µm")][0].endswith("µm")
+
+
+def test_the_scale_bar_is_drawn_only_when_a_pixel_size_justifies_it():
+    """``figure_board.scale_bar`` REFUSES without a scale, and the refusal is honoured rather than worked
+    around: a bar of confidently wrong length cannot be told from a measured one."""
+    from matplotlib.patches import Rectangle
+
+    def _bars(fig):
+        return [p for p in fig.axes[0].patches
+                if isinstance(p, Rectangle) and str(p.get_label()) == "scale bar"]
+
+    assert _bars(csf.render(_assemble(), panel=_panel())) == [], \
+        "a scale bar was drawn on a figure whose distances are in pixels"
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    wn, X = synthetic_cell(4)
+    mask, pts = _cell_geometry(4)
+    got = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)), positions=pts,
+                       mask=mask, scale=scale, settings={"scale_bar_um": 20.0})
+    bars = _bars(csf.render(got, panel=_panel(4)))
+    assert len(bars) == 1 and bars[0].get_width() == pytest.approx(20.0)
+    assert _bars(csf.render(csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)),
+                                         positions=pts, mask=mask, scale=scale,
+                                         settings={"show_scale_bar": False}),
+                            panel=_panel(4))) == []
+
+
+def test_the_second_box_sits_beside_the_bright_field_and_needs_stated_levels():
+    """"A specific fluorescence overlay or the gradient heatmap ... in a separate box" — its own axes,
+    never composited on the bright field, and a scalar field must state the levels its colours mean."""
+    got = _assemble(n_points=6)
+    rgba = np.zeros((20, 20, 4), dtype=np.uint8)
+    rgba[..., 2] = 200
+    rgba[..., 3] = 180
+    fig = csf.render(got, panel=_panel(6),
+                     second=csf.SecondPanel(image=rgba, title="Blue Fluorescence",
+                                            note="Alignment offset [0, 0]."))
+    assert len(fig.axes) == 3
+    assert fig.axes[1].get_title() == "Blue Fluorescence"
+    assert len(fig.axes[1].images) == 1 and len(fig.axes[0].images) == 1
+    field = np.linspace(700.0, 1000.0, 400).reshape(20, 20)
+    ok = csf.render(got, panel=_panel(6),
+                    second=csf.SecondPanel(image=field, title="Within-Cell Gradient",
+                                           levels=(700.0, 1000.0), colorbar_label="counts"))
+    im = ok.axes[1].images[0]
+    assert im.get_clim() == (700.0, 1000.0)
+    with pytest.raises(csf.CellFigureRefusal, match="no stated levels"):
+        csf.render(got, panel=_panel(6),
+                   second=csf.SecondPanel(image=field, title="Within-Cell Gradient"))
+
+
+def test_the_caption_reaches_the_figure():
+    """The sentences that limit what the figure may be read for are ON the figure, not only in the panel."""
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    printed = " ".join(t.get_text() for t in fig.texts)
+    assert "BACKGROUND REMOVED" in printed
+    assert "broad background" in printed
+    assert "not recorded" in printed and "distances in pixels" in printed
+    assert "stored outline polygon" in printed
+    # The heading is set with loc="left", so it is the LEFT title and not the centre one.
+    heading = fig.axes[1].get_title(loc="left")
+    assert got.order.words in heading
+    assert "Cell 790 of well A5" in heading
+
+
+def test_no_pyplot_import():
+    """``pyplot`` keeps a process-global figure manager and mutates the backend process-wide; two modules
+    in this codebase already mutate it, and this renderer runs on a worker thread. An AST walk, so the
+    ban survives a refactor that moves the import inside a function."""
+    import ast
+    import pathlib
+    tree = ast.parse(pathlib.Path(csf.__file__).read_text(encoding="utf-8"))
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            hits += [a.name for a in node.names if "pyplot" in a.name]
+        elif isinstance(node, ast.ImportFrom):
+            if "pyplot" in str(node.module or ""):
+                hits.append(str(node.module))
+            hits += [a.name for a in node.names if "pyplot" in a.name]
+    assert hits == [], f"the renderer imports pyplot: {hits}"
+
+
+def test_render_runs_on_a_worker_thread_without_pyplot():
+    """The whole build-and-rasterise path off the main thread, which is where it will actually run.
+
+    ``QPixmap`` off the GUI thread is forbidden and an un-``end()``ed ``QPainter`` has taken Qt down in
+    this codebase with no traceback, so the worker's job ends at a numpy array and the pixmap is made by
+    the caller on the GUI thread.
+    """
+    import threading
+    got = _assemble()
+    out = {}
+
+    def work():
+        try:
+            fig = csf.render(got, panel=_panel())
+            out["rgba"] = csf.to_rgba(fig)
+            out["canvas"] = type(fig.canvas).__name__
+            out["manager"] = fig.canvas.manager
+        except BaseException as exc:                      # noqa: BLE001 - reported, not swallowed
+            out["error"] = exc
+
+    t = threading.Thread(target=work)
+    t.start()
+    t.join(120)
+    assert not t.is_alive(), "rendering did not finish on the worker thread"
+    assert "error" not in out, f"rendering raised off the main thread: {out.get('error')!r}"
+    assert out["canvas"] == "FigureCanvasAgg"
+    assert out["manager"] is None, "a pyplot figure manager was attached"
+    rgba = out["rgba"]
+    assert rgba.ndim == 3 and rgba.shape[2] == 4 and rgba.dtype == np.uint8
+    assert rgba.size > 0 and int(rgba[..., :3].max()) > 0
+
+
+def test_saving_offers_png_pdf_and_svg_and_refuses_tiff(tmp_path):
+    """Three formats, chosen by suffix, and TIFF refused BY NAME with the reason.
+
+    Measured on the real figure: pdf@600 0.74 s / 123 KB, svg@600 0.35 s / 250 KB, png@600 0.98 s /
+    1.52 MB — and tif@600 223 MB, because matplotlib writes it uncompressed.
+    """
+    fig = csf.render(_assemble(n_points=4), panel=_panel(4))
+    assert csf.SAVE_FORMATS == ("png", "pdf", "svg")
+    for fmt in csf.SAVE_FORMATS:
+        out = tmp_path / f"cell.{fmt}"
+        csf.save(fig, out, dpi=110)
+        assert out.exists() and out.stat().st_size > 0
+    with pytest.raises(csf.CellFigureRefusal, match="TIFF is deliberately absent"):
+        csf.save(fig, tmp_path / "cell.tif")
+    with pytest.raises(csf.CellFigureRefusal):
+        csf.save(fig, tmp_path / "cell.eps", fmt="eps")
+
+
+def test_an_oversized_figure_is_refused_with_the_arithmetic():
+    """ONE refusal predicate with the numbers in it. A disabled button is not a refusal: 1200 dpi over 20
+    inches asks for about 7 GB and a handler that trusted the button once allocated it."""
+    assert csf.export_refusal({}, 10) == ""
+    refused = csf.export_refusal({"figure_width_in": 24.0, "figure_height_in": 24.0, "dpi": 1200}, 10)
+    assert refused
+    assert "28,800 by 28,800" in refused and f"{csf.MAX_FIGURE_PX:,}" in refused
+    assert "24.00 x 24.00 in at 1200 dpi" in refused
+
+
+# --------------------------------------------------------------------------------------------------
+# Persistence: the state key, and the accessor pair the session chain uses
+# --------------------------------------------------------------------------------------------------
+def test_the_settings_key_is_savable():
+    """A tab whose tuning is lost on every session close is a tab the operator re-tunes every morning.
+    The key is in SAVABLE_KEYS, which is also what makes a change to it mark the session unsaved."""
+    from raman.core.app_state import SAVABLE_KEYS
+    assert csf.STATE_KEY == "cell_spectra_figure"
+    assert csf.STATE_KEY in SAVABLE_KEYS
+
+
+def test_the_accessor_pair_reads_and_writes_the_state_key():
+    """``settings_in`` / ``restore_settings`` are the ONE place the session save and restore touch this
+    key. They exist as functions rather than as a subscript at each site because the codebase's
+    stringly-keyed-state counter is at its ceiling, and because one function is one place to change."""
+    state = {}
+    assert csf.settings_in(state) is None
+    csf.restore_settings(state, {"trace_spacing": 1.25})
+    assert csf.settings_in(state)["trace_spacing"] == 1.25
+    # a bare mapping and an AppState behave the same way
+    from raman.core.app_state import AppState
+    live = AppState()
+    csf.restore_settings(live, {"trace_spacing": 0.9})
+    assert csf.settings_in(live)["trace_spacing"] == 0.9
+
+
+def test_restoring_sanitizes_so_a_hand_edited_file_cannot_re_enter_the_band_eating_regime():
+    """The restore is the one path that does NOT come from a spin box, so it is the path a file with
+    asPLS at 1e4 arrives on. sanitize's asPLS floor has to run here or the model's guarantee is only a
+    guarantee about widgets."""
+    state = {}
+    csf.restore_settings(state, {"baseline_method": "aspls", "baseline_lam_exponent": 4,
+                                 "display_from": 3000.0, "display_to": 500.0})
+    got = csf.settings_in(state)
+    assert got["baseline_lam_exponent"] >= csf.ASPLS_MIN_EXPONENT
+    assert got["display_from"] < got["display_to"], "the display range must come back ordered"
+
+
+def test_restoring_is_unconditional_so_the_previous_sessions_settings_cannot_survive():
+    """The cross-session carryover bug class (src/test_no_conditional_state_restore.py). That guard
+    only sees a literal ``self._state[...]`` assignment, and this restore goes through an accessor, so
+    the contract is asserted BEHAVIOURALLY here instead: opening a session that saved nothing must land
+    on the DEFAULTS, never on what the previously-open session left in the key."""
+    state = {}
+    csf.restore_settings(state, {"trace_spacing": 4.75, "outline_color": "#123456"})
+    assert csf.settings_in(state)["trace_spacing"] == 4.75
+    for absent in (None, {}):
+        csf.restore_settings(state, absent)          # a session with no cell_spectra_figure.json
+        got = csf.settings_in(state)
+        assert got["trace_spacing"] == csf.default_settings()["trace_spacing"], \
+            f"the previous session's spacing survived a restore of {absent!r}"
+        assert got["outline_color"] == csf.default_settings()["outline_color"]
+        csf.restore_settings(state, {"trace_spacing": 4.75, "outline_color": "#123456"})
+
+
+def test_the_json_round_trip_survives_the_session_file():
+    """What the sidecar member actually carries: the settings out through to_json and back through
+    from_json, annotation lines and all, with no field lost and no field invented."""
+    settings = csf.sanitize({"trace_spacing": 1.1, "baseline_method": "airpls",
+                             "annotation_lines": [{"wavenumber": 1655.0, "label": "amide I",
+                                                   "color": "#595959", "substrate": False}]})
+    back = csf.from_json(csf.to_json(settings))
+    assert back == settings
+    assert len(back["annotation_lines"]) == 1
+
+
+#: Every default this feature ships, written out literally. This is the FREEZE: the GUI tree golden
+#: (``src/gui_golden/results.tree.txt``) records each of these values as a widget state, so a default
+#: changed here silently invalidates that file — and re-blessing it needs a real desktop, which the
+#: fast suite has not got. Naming them in Python means a drifted default fails in seconds instead of
+#: surfacing as an unexplained image diff on the machine that can re-bless.
+FROZEN_DEFAULTS = {
+    "ordering": "long_axis",
+    "baseline_enabled": True, "baseline_method": "arpls", "baseline_lam_exponent": 6,
+    "baseline_poly_order": 5, "baseline_asls_p": 0.01,
+    "denoise_enabled": True, "sg_window": 9, "sg_polyorder": 3,
+    "despike_enabled": True, "despike_threshold": 7.0,
+    "subtract_blank": True, "scale_traces_to_ch": False,
+    "display_from": 400.0, "display_to": 3100.0,
+    "trace_spacing": 0.62, "trace_linewidth": 1.1, "distance_label_pt": 9,
+    "trace_colormap": "viridis",
+    "show_outline": True, "outline_thickness": 1.4, "outline_color": "#FFB000",
+    "show_circles": True, "circle_means": "fit_accuracy", "circle_thickness": 1.0,
+    "number_spots": True, "spot_marker_pt": 11.0,
+    "show_scale_bar": True, "scale_bar_um": 10.0,
+    "show_second_image": False, "second_image": "blue_fl",
+    "gradient_interpolator": "", "gradient_center": 2934.0, "gradient_halfwidth": 50.0,
+    "gradient_colormap": "viridis", "per_cell_levels": False, "fl_opacity": 70,
+    "figure_width_in": 16.5, "figure_height_in": 0.0, "dpi": 300,
+}
+
+
+def test_the_defaults_are_frozen():
+    """Field-for-field, with no field missing on either side, so a NEW field also has to be frozen."""
+    got = csf.default_settings()
+    got.pop("annotation_lines")
+    assert set(got) == set(FROZEN_DEFAULTS), (
+        "the settings record gained or lost a field; add it to FROZEN_DEFAULTS and re-bless the "
+        f"Results tree golden. added={sorted(set(got) - set(FROZEN_DEFAULTS))} "
+        f"removed={sorted(set(FROZEN_DEFAULTS) - set(got))}")
+    assert got == FROZEN_DEFAULTS
+
+
+def test_the_seeded_annotation_marks_are_frozen():
+    """The prototype's seven marks, at the wavenumbers and in the two kinds the figure distinguishes.
+    Cell bands and substrate bands must stay visually different: the two glass lines are the figure's
+    "this cannot change chemically" control, and a reader who cannot tell them from the cell bands
+    cannot use them as one."""
+    lines = csf.default_annotation_lines()
+    assert [ln["wavenumber"] for ln in lines] == [2934.0, 2850.0, 1655.0, 1450.0, 1300.0,
+                                                 1097.0, 569.0]
+    assert [ln["kind"] for ln in lines] == ["cell"] * 5 + ["substrate"] * 2
+    cell_colors = {ln["color"] for ln in lines if ln["kind"] == "cell"}
+    substrate_colors = {ln["color"] for ln in lines if ln["kind"] == "substrate"}
+    assert len(cell_colors) == 1 and len(substrate_colors) == 1
+    assert not (cell_colors & substrate_colors), "substrate marks must not look like cell marks"
+    assert all(ln["show_label"] and ln["label"] for ln in lines)
+
+
+# --------------------------------------------------------------------------------------------------
+# What a moved amplitude ratio actually means — measured on the real bundle, not on this fixture
+# --------------------------------------------------------------------------------------------------
+def test_the_ratio_change_is_reported_with_the_per_trace_recovery_that_explains_it():
+    """The across-trace C-H ratio is a ``max/min``, so it is dominated by the WEAKEST trace.
+
+    Measured on four real cells of the A5 bundle with the shipped default (mean blank subtracted, arPLS
+    1e6, Savitzky-Golay 9/3), processed-against-raw ratio change and per-trace correlation:
+
+    ===========  =====  ======  ======  ======
+    cell           211     790     994     737
+    ratio change  +48.9%  +3.0%  +14.3%  +16.1%
+    rho            0.9988  0.9997  0.9994  0.9984
+    ===========  =====  ======  ======  ======
+
+    Cell 211's ratio moves by half again while every trace is recovered at rho = 0.999, because its two
+    weakest traces keep 66 % and 76 % of their raw height where its strongest keeps 99 % — a few counts
+    lost off a 23-count minimum is a large change in a ratio and a small change in the figure. So the
+    ratio alone cannot be read as "this figure distorted the amplitudes by 49 %", and the figure must
+    not invite that reading: the per-trace correlation and the worst trace's recovery are reported with
+    it. (The blueprint's own acceptance argument used exactly this rho.)
+
+    Reproduced here on a synthetic block that attenuates only the weakest trace, so the test pins the
+    MECHANISM rather than re-typing the four numbers above.
+    """
+    wn, X = synthetic_cell(6)
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    Y = X[:, keep].copy()
+    weakest = int(np.argmin(csf.np.atleast_2d(Y)[:, 0] * 0 + [
+        csf.ch_amplitude_ratio(wn[keep], Y[i:i + 1]) or 0 for i in range(Y.shape[0])]))
+    from raman.analysis.substrate_confound import band_height
+    heights = np.asarray(band_height(Y, wn[keep], csf.CH_BAND, csf.CH_FLANKS), dtype=float)
+    weakest = int(np.argmin(heights))
+    # take a third off ONLY the weakest trace's band, leaving every other trace untouched
+    Y[weakest] = Y[weakest] - 0.33 * (Y[weakest] - np.median(Y[weakest]))
+
+    flat = csf.flatness_of(wn[keep], Y, raw_wn=wn[keep], raw=X[:, keep])
+    assert flat.ratio_change_pct is not None and flat.ratio_change_pct > 10.0, (
+        f"the contrived attenuation did not move the ratio ({flat.ratio_change_pct}), so this test "
+        "cannot be evidence about what a moved ratio means")
+    assert flat.height_rho is not None and flat.height_rho > 0.99, (
+        f"one attenuated trace out of six should leave the per-trace correlation high, got "
+        f"{flat.height_rho}")
+    assert flat.worst_height_recovery is not None and flat.worst_height_recovery < 0.9
+    said = flat.note()
+    assert f"{flat.ratio_change_pct:+.1f} %" in said
+    assert "0.99" in said and "per-trace" in said.lower()
+
+
+def test_the_recovery_is_absent_rather_than_invented_without_a_raw_block():
+    """No raw block to compare against means the figure says nothing about recovery — never a 1.0 that
+    would read as 'perfectly recovered'."""
+    wn, X = synthetic_cell(4)
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    flat = csf.flatness_of(wn[keep], X[:, keep])
+    assert flat.height_rho is None and flat.worst_height_recovery is None
+    assert "per-trace" not in flat.note().lower()
+
+
+def test_scaling_each_trace_to_its_own_band_names_the_traces_that_are_noise():
+    """The mode is legitimate and the figure must say what it did to a trace whose band is a few counts.
+
+    Measured over the 97 ten-point cells of the A5 bundle: the weakest trace of a cell has a median C-H
+    SNR of 12.8 against the noise in the clean null window, a 5th percentile of 2.2 and a minimum of 1.3,
+    and 12 of the 97 cells carry a trace under 3 sigma — where the divisor is 1.4-2.5 counts and the mode
+    multiplies that trace up to 105x more than the strongest one in the same figure, drawing it at the same
+    visual amplitude. ``assemble`` refused only a NON-POSITIVE height, which never happens: 0 of the 97
+    cells were refused. So the figure names the trace instead.
+    """
+    wn, X = synthetic_cell(6)
+    mask, pts = _cell_geometry(6)
+    # One trace whose band is flattened to the noise floor, the others untouched: the fixture's noise is
+    # 1.2 counts, so a band of ~2 counts is under 3 sigma.
+    from raman.analysis.substrate_confound import band_height
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    weak = X.copy()
+    k = int(np.argmin(np.asarray(band_height(weak[:, keep], wn[keep], csf.CH_BAND, csf.CH_FLANKS),
+                                 dtype=float)))
+    # The BANDS are attenuated and the noise is re-drawn at the fixture's own 1.2 counts, because
+    # scaling the whole trace toward the background would scale the noise away with it and leave a
+    # noiseless trace with a tiny band — which is not the case being guarded.
+    rng = np.random.default_rng(11)
+    base = _background()
+    weak[k] = base + 0.015 * (X[k] - base) + rng.normal(0.0, 1.2, wn.size)
+
+    got = csf.assemble(wavenumbers=wn, spectra=weak, sub_indices=list(range(6)),
+                       settings={"scale_traces_to_ch": True}, positions=pts, mask=mask,
+                       cell_id=790, well="A5")
+    assert got.normalised is True
+    said = " ".join(got.caption_lines())
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" in said, (
+        f"the figure does not name the noise-level trace at all: {said}")
+    assert "of the noise in 1900\u20132200" in said and "is noise, drawn at the same amplitude" in said
+    # It names WHICH trace, in the numbering on the page, with its height, its SNR and how far it was
+    # multiplied up — the three numbers a reader needs to discount that shape.
+    import re
+    named = re.search(r"trace (\d+) is ([\d.]+) counts at ([\d.]+)\u03c3 and was multiplied (\d+)x", said)
+    assert named is not None, said
+    assert 1 <= int(named.group(1)) <= got.n_traces
+    assert float(named.group(2)) < 5.0 and float(named.group(3)) < csf.CH_NORM_MIN_SNR
+    assert int(named.group(4)) > 5
+
+    # The CONTROL: the same cell without that attenuation says nothing, so the sentence is a measurement
+    # and not a label the mode always wears.
+    fine = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)),
+                        settings={"scale_traces_to_ch": True}, positions=pts, mask=mask)
+    assert fine.normalised is True
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(fine.caption_lines())
+    # ...and the mode off says nothing either, however weak the trace.
+    off = csf.assemble(wavenumbers=wn, spectra=weak, sub_indices=list(range(6)), positions=pts, mask=mask)
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(off.caption_lines())

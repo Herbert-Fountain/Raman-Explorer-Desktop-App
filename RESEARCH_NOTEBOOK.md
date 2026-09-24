@@ -19,10 +19,25 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-446 entries across 4 months, newest first — the same order as the notebook itself.
+461 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 89 entries
+### 2026-09 — 104 entries
 
+- 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
+- 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
+- 2026-09-24 — [Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on](#2026-09-24--two-entries-this-branch-owed-the-figures-renderer-and-the-pixel-a-bright-field-click-lands-on)
+- 2026-09-24 — [Naming a noise-level trace, and three tooltips that were measured wrong](#2026-09-24--naming-a-noise-level-trace-and-three-tooltips-that-were-measured-wrong)
+- 2026-09-24 — [What the cell figure's worker threads were actually doing](#2026-09-24--what-the-cell-figures-worker-threads-were-actually-doing)
+- 2026-09-24 — [What the gradient box mapped, and which well the figure is of](#2026-09-24--what-the-gradient-box-mapped-and-which-well-the-figure-is-of)
+- 2026-09-24 — [The error circle on a reopened well, and the outline an operator can actually remove](#2026-09-24--the-error-circle-on-a-reopened-well-and-the-outline-an-operator-can-actually-remove)
+- 2026-09-24 — [The acceptance criterion for the cell figure's baseline, re-derived on real spectra](#2026-09-24--the-acceptance-criterion-for-the-cell-figures-baseline-re-derived-on-real-spectra)
+- 2026-09-24 — [Driving the cell figure like an operator, on the real well](#2026-09-24--driving-the-cell-figure-like-an-operator-on-the-real-well)
+- 2026-09-24 — [The cell figure was reading the preprocessed spectra, and the first real run said so](#2026-09-24--the-cell-figure-was-reading-the-preprocessed-spectra-and-the-first-real-run-said-so)
+- 2026-09-24 — [A figure's method is part of the session, and one comment cost a subscript](#2026-09-24--a-figures-method-is-part-of-the-session-and-one-comment-cost-a-subscript)
+- 2026-09-24 — [The Cell Spectra Figure is a tab in the application](#2026-09-24--the-cell-spectra-figure-is-a-tab-in-the-application)
+- 2026-09-24 — [Every exported cell figure now carries the parameters that made it](#2026-09-24--every-exported-cell-figure-now-carries-the-parameters-that-made-it)
+- 2026-09-24 — [The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar](#2026-09-24--the-levels-guard-could-not-see-a-constructor-and-one-cell-map-field-was-being-painted-off-its-own-colorbar)
+- 2026-09-24 — [The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it](#2026-09-24--the-incline-in-the-cell-spectra-figure-was-the-baseline-and-flatness-alone-is-the-wrong-test-for-fixing-it)
 - 2026-09-23 — [A day of analysis that lived in `%TEMP%`, and the two places it lives now](#2026-09-23--a-day-of-analysis-that-lived-in-temp-and-the-two-places-it-lives-now)
 - 2026-09-23 — [Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard](#2026-09-23--three-red-tests-nobody-ran-and-the-181-cell-size-defect-they-were-supposed-to-guard)
 - 2026-09-23 — [Merging two builds that both grew the same ceiling: measure, never add the claims](#2026-09-23--merging-two-builds-that-both-grew-the-same-ceiling-measure-never-add-the-claims)
@@ -480,6 +495,1273 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — Two worker groups the swap did not know about, and why cancelling them would be worse
+
+### Motivation
+
+The full suite on `feat/cell-spectra-figure` came back **1 failed, 6122 passed**, and the one failure was
+`test_every_worker_group_is_quiesced_by_the_swap_driver`. Its message is the whole point of the guard:
+*worker group(s) neither quiesced by WellSwapDriver nor documented-safe: ['cell-figure-export',
+'cell-figure-preview'] — a swap could let one apply well-A's result onto well-B.* The new tab had added two
+`run_task` groups and said nothing to the driver about either.
+
+### Methodological decision — these two are documented-safe, and the reason is measured
+
+The obvious repair is to add both to `CANCEL_GROUPS`. That would have been wrong, and `qt_worker` says why:
+the busy convention's `busy.finish()` sits behind an `if not cancelled:` guard, so a cancelled task never
+restores its widget. The preview runs under `busy=(Draw Figure, status, "Drawing the cell's figure…")`, so a
+bare `cancel_group` on a swap would leave that button disabled and that sentence on screen with nothing short
+of repopulating the cell list to clear it — exactly the strand that already forces the band build, Find Wells
+and Remove Debris through their own cancel methods instead.
+
+For the export, cancelling is worse still: it is writing a PNG/PDF/SVG and a CSV sidecar to a path the
+operator chose, so a cancel mid-write risks a truncated figure file, while letting it finish writes well A's
+figure under well A's own deterministic name — content and filename agree whichever well is open when the
+bytes land. Both were therefore classified in `_SAFE_GROUPS` with that rationale written out, in the voice of
+the three record-reading groups already there.
+
+### What that classification owed, and now pays
+
+Not quiescing means a render launched on well A really can deliver while well B is open, and the panel's
+generation token cannot see it — the token counts supersession *within* the panel, not a swap underneath it.
+So the preview job is now STAMPED with the well it was launched for, and `_on_drawn` drops a payload whose
+stamp is not the well now open. Without that, the classification would have been an assertion rather than an
+argument.
+
+### Verification
+
+`test_a_render_that_lands_after_a_well_swap_is_dropped_not_drawn` runs its control first — the same payload
+stamped with the open well must still be drawn — and was seen red before the stamp existed. Mutation: the
+`drawn_for` comparison replaced by `if False:` on a byte copy turned that test red and **left the other 61
+green**, which is what establishes no existing test covered this path; the file was restored and verified
+byte-identical. `test_well_swap.py` 45 passed, the two panel files 107 passed together.
+
+## 2026-09-24 — One render at a time, and a failed export that keeps saying so
+
+### Motivation
+
+Writing the threaded tests for the Cell Spectra Figure turned up two things the review had not reached,
+one of them by crashing.
+
+**Two jobs could render at the same time.** The preview and the export deliberately run in different
+`qt_worker` groups, so that a preview redrawn while an export is writing cannot cancel it half-way through
+a file. Nothing then stopped the two entering matplotlib together — and a cancelled preview keeps
+rendering until its next checkpoint, so two previews could overlap too. That is not safe: matplotlib
+shares font and text-layout state across figures however carefully each job builds its own `Figure` and
+`FigureCanvasAgg`. It is also not theoretical. With five overlapping draws in one pytest process (the whole
+`raman/analysis` package, so everything else loaded too) the interpreter ABORTED outright —
+`Fatal Python error: Aborted`, several worker threads inside `matplotlib.bezier` and
+`matplotlib.lines.set_ydata`.
+
+**A failed export lost its own message.** `_refresh_export_note` rewrites its label from the settings on
+every `_store`, so the sentence naming a failed export was erased by the next checkbox tick and the panel
+went back to describing the figure it *would* write — with no file on disk and nothing on screen saying
+why. It surfaced when a stubbed test writer raised inside the worker: the export failed and the panel said
+nothing about it.
+
+### What was implemented
+
+`_RENDER_LOCK`, one module-level lock, held across the render (and across the export's `save`) in both
+jobs, with a supersession check taken again INSIDE it — so a job that queued behind another render has
+usually been cancelled by the time it gets in and then never renders at all. The lock is never held across
+anything that touches Qt.
+
+`self._export_error` holds the failed export's sentence the way `self._image_refusal` already holds the
+cell image's, so `_refresh_export_note` prefixes it instead of erasing it. A new attempt clears it; a
+successful one leaves nothing behind.
+
+### Methodological decisions
+
+**The threaded tests do not run matplotlib at all.** What they measure is scheduling — how many jobs
+start, which of them stop, what the Export button does, whether a refusal survives a late callback — and
+the artists are asserted by the synchronous tests in the same file, which render for real on the main
+thread. So `_stub_the_render` replaces `render`/`to_rgba`/`save` for the threaded tests, with the reason
+written where the next person will read it. This is a deliberate narrowing: a test that can abort the
+interpreter is not a test the lead can run, and the real threaded render is covered elsewhere — by
+`test_render_runs_on_a_worker_thread_without_pyplot`, and by the requirements driver, which renders about
+fifty figures on worker threads inside the RUNNING application, twice over, without a wobble.
+
+**The abort is a pytest-process hazard, not a product one, and the lock is the right response anyway.**
+The running application does not show it; the fully-loaded test process does. But the lock costs one
+uncontended acquire per figure, removes a class of failure nobody can debug from a traceback (an abort has
+no Python exception), and makes the "one Figure per job" rule mean what it says. The alternative —
+relying on the 150 ms debounce to keep renders apart — is a probability, not a guarantee, because an
+export and a preview never cancel each other by design.
+
+**Each of the two fixes is pinned by a test that goes red without it.** For the lock: an export and a
+preview are put in flight together with a render stub that records when it was inside, and the intervals
+must not overlap (removing the lock reddens it). For the held message: a failing writer, then a checkbox
+tick, and the sentence must still be there — and a second, successful export must not inherit it.
+
+### Verification
+
+`test_cell_spectra_panel.py` (61 tests, six of them threaded) and `test_cell_spectra_figure.py` pass, and
+the whole `raman/analysis` package now runs in one process without aborting, which it did not before this
+change. Mutations seen red, each on a byte copy restored byte-identical: the lock replaced by a
+`nullcontext`; the held message dropped from the note; the held message never cleared.
+
+## 2026-09-24 — Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on
+
+### Motivation
+
+A review of this branch's own record found that four of its eleven commits added substantive code with no
+notebook entry, and that two of those four are described nowhere later either. `CLAUDE.md` asks for a dated
+entry after any significant change, committed with the code; a change to which pixel — and therefore which
+cell — an operator's click resolves to is not a trivial non-scientific tweak. This entry is the record
+those two commits should have carried. It is written late and says so; the other two (the 1 948-line panel
+and the bright-field/fluorescence/gradient boxes) are described by the entry that landed two commits after
+them, so their record is late rather than missing.
+
+### What was implemented — the renderer (`cell_spectra_figure.render` / `to_rgba` / `save`)
+
+The figure is built on a bare `matplotlib.figure.Figure` with a `FigureCanvasAgg` attached, and `pyplot` is
+banned from this module by an AST test. Three reasons, all of them things this repository has already been
+bitten by: `pyplot` keeps a process-global figure manager, so a figure created on a worker thread is
+registered in state the GUI thread also mutates; it switches the backend process-wide, which two other
+modules in this codebase already do (`sweep_gif`); and this drawing happens on a `qt_worker` thread beside
+a live Qt event loop. One `Figure` per job, its own canvas, no global.
+
+The worker hands back a numpy RGBA array from `to_rgba`, never a `QPixmap`: a pixmap constructed off the
+GUI thread is forbidden by Qt, and `buffer_rgba()` is a VIEW onto the canvas's own memory that the next
+draw overwrites, so the array is copied before it crosses the thread boundary. The Qt side makes the pixmap
+in `on_done`, on the main thread, with the load-bearing `.copy()`.
+
+`save` writes PNG, PDF or SVG and refuses anything else BY NAME. **TIFF is deliberately absent**: matplotlib
+writes it uncompressed and the same figure came out at 223 MB against 1.52 MB for PNG at the same 600 dpi.
+`MAX_FIGURE_PX = 60_000_000` is the same ceiling the Figure Board uses for the same measured reason — 1200
+dpi over 20 inches asks for 48 000 by 48 000, about 7 GB, and a handler that trusted a disabled button once
+allocated it. `export_refusal` is ONE predicate so the panel's note and the export handler cannot disagree;
+disabling a button is not a refusal, because a keyboard shortcut, a stale enabled state or a second press
+already queued all reach the handler anyway.
+
+The renderer's tests assert the Figure's ARTISTS — `ax.lines[k].get_data()`, linewidths, the axis limits,
+the annotation lines' colours and alphas, the outline collection, the number of circle patches, the
+right-hand label texts — and never an image. A test that squints at a bitmap proves nothing about what the
+export writes, and this project has been caught before by a renderer that looked right because pyqtgraph
+had kept the previous `setData`.
+
+### What was implemented — the click fan-out, and `floor` instead of `round`
+
+`ctx.print_diag` is a SINGLE slot, already claimed by the clustering panel's shared spectrum viewer and
+read by `embedding_scatter`, and `ResultsWindow._show_selected_spectrum` swallows exceptions — so a second
+panel that reassigned the hook would have taken the spectrum viewer away from the operator with nothing
+said anywhere. Results now carries a `cell_listeners` LIST, shared by identity on the ctx and re-seeded per
+build exactly as `_scatters` is (a listener from a previous build points at widgets that no longer exist),
+and the click notifies `print_diag` AND every listener, each isolated so a panel mid-teardown cannot
+silence the next.
+
+**The methodological half: `_on_bf_click` now floors the scene coordinate instead of rounding it.** Pixel
+(r, c) covers [c, c+1) x [r, r+1), so the pixel under the cursor is the floor. `round()` picks the
+NEIGHBOUR for the far half of every pixel — click at x = 1400.6 and it resolves to 1401 — and for a
+full-resolution single-cell consumer of this click that means resolving to the cell next to the one the
+operator aimed at, on any click that lands in the outer half of a boundary pixel. Explore already floors
+here, so the two viewers now agree about which pixel was clicked. The fan-out guard uses DISTINCT sentinels
+for the two consumers, so it cannot pass by finding one record twice, and runs the control — `print_diag`
+alone — first.
+
+### Verification
+
+Both were verified when they landed and re-verified in this pass: `test_cell_spectra_figure.py` covers the
+renderer through its artists plus `test_no_pyplot_import` (an AST check) and a run on a worker thread;
+`test_results_window.py` covers the fan-out with distinct sentinels and the floor behaviour, and five
+single-statement mutations of the fan-out were each seen red at the time. What was missing was this record,
+not the tests.
+
+## 2026-09-24 — Naming a noise-level trace, and three tooltips that were measured wrong
+
+### Motivation
+
+Three small things on this branch said more than the data supports, and one control could quietly present
+noise as a spectrum.
+
+"Scale Each Trace To Its Own C-H Height" divides every trace by its own band height and draws them all at
+the same visual amplitude, which is what makes shapes comparable. On a trace whose band is a couple of
+counts that is noise multiplied up to a full-height spectrum: measured over the 97 ten-point cells of well
+A5, the weakest trace of a cell has a median C-H SNR of 12.8 against the noise in the clean null window, a
+5th percentile of 2.2 and a minimum of 1.3, and **12 of the 97 cells carry a trace under 3 sigma** — where
+the divisor is 1.4-2.5 counts and the mode multiplies that trace up to **105x more than the strongest one
+in the same figure**. `assemble` refused the mode only on a NON-POSITIVE height, which never happens: 0 of
+the 97 cells were refused.
+
+The tooltips: the Baseline Stiffness tooltip said the background "starts following the bands themselves"
+at 1e4. Measured on this project's own cells it starts at the exposed FLOOR, 1e5 — one click below the
+default. And the smoothing controls repeated the module's "2.4 % of the C-H height, identically on every
+trace", which is wrong in the same two ways the module docstring was: about 5 % of the broad C-H stretch,
+and a near-constant count rather than a constant fraction.
+
+### What was implemented
+
+`silent_noise()` measures each trace's noise over the same clean null window (1900-2200 cm⁻¹) the flatness
+diagnostic reads, and `ch_norm_noise_warning()` names every trace whose band is below
+`CH_NORM_MIN_SNR = 3.0` — with its height in counts, its SNR, and how much further up it was multiplied
+than the strongest trace. The sentence goes into the figure's notes, so it reaches the caption and the
+sidecar. The three tooltips now carry the measured numbers, and the stiffness tooltip says that the floor
+is the worse choice and points the operator at the distortion line rather than at the flatness.
+
+Separately, the zero-print guard was taught about the two new modules. `src/test_no_bare_prints.py`
+maintains `GUI_PATH` by hand and neither `cell_spectra_panel.py` (1 900 lines of Qt) nor
+`cell_spectra_figure.py` was in it, so the zero-print rule was not being enforced on either. Neither
+contains a print today; the point is that the first one would have landed unseen, because under this app's
+logging configuration a print has no level and cannot be routed. `field_reconstruction_panel.py` went in
+with them. `results_window.py` and `analysis_panel.py` are the remaining drift and are deliberately still
+outside: neither has a module-level logger, which the companion guard requires first, and giving them one
+belongs in a commit about those modules.
+
+### Methodological decisions
+
+**The mode names rather than refuses.** The operator asked for shapes and a 1.9-count band is still a
+measurement; what is not acceptable is drawing it at the same amplitude as a 200-count band with nothing
+said. Refusing would also throw away the legitimate use on the other nine traces of the same cell.
+
+**The SNR is measured before the division, on the processed trace the height came off.** After the
+division every trace's band is 1.0 by construction, so a ratio taken there measures nothing. The noise
+window is the project's clean null 1900-2200: 1800-2700 reaches into the C-H foot, and a noise measured
+across a band is not noise. Both choices are mutation-proved — measuring after the division, or across the
+C-H band, reddens the test.
+
+**The trace numbers in the sentence are the numbers on the page.** The warning is built after the stack has
+been ordered, not before, so "trace 3" means the third trace from the bottom of the figure and the third
+numbered dot on the bright field.
+
+### Verification
+
+`test_cell_spectra_figure.py` and `test_cell_spectra_panel.py` pass, as do the static guards. The new test
+builds a cell whose weakest trace has its BANDS attenuated and its noise re-drawn at the fixture's own 1.2
+counts — scaling the whole trace toward the background would have scaled the noise away with it and left a
+noiseless trace with a tiny band, which is not the case being guarded — and it asserts the sentence names
+the trace, its height, its SNR and its multiplier. Two controls: the same cell without the attenuation says
+nothing, and the mode turned off says nothing however weak the trace. Mutations seen red: the warning
+silenced, the noise measured across the C-H band, the noise measured after the division, and a bare print
+inserted into each of the two newly-guarded modules.
+
+## 2026-09-24 — What the cell figure's worker threads were actually doing
+
+### Motivation
+
+The whole 55-test file for this tab, and its mutation sweep, ran with `RAMAN_SYNC_COMPUTE=1` — every
+`qt_worker` job INLINE. In that mode a job returns before `run_task` does, generation tokens can never
+mismatch, `busy.start()`/`busy.finish()` bracket the call so a button is never observably enabled
+mid-write, and a superseded task cannot exist. Three real defects lived in exactly that blind spot, all
+measured on the real panel with real threads:
+
+1. **A drag of either opacity slider started a full render per step, and none of them could stop.** Qt
+   emits `valueChanged` on every step; `_store(redraw=True)` redrew on each. Measured: a 16-step drag left
+   **16 worker threads running at once, 15 of them flagged cancelled and STILL RUNNING**, and 16 renders
+   COMPLETED — 1.9 s on the synthetic fixture at 118 ms a render, and this branch's own measurement on the
+   real well is about a second a draw, so a full sweep of one slider asked for roughly 80 seconds of CPU
+   for figures nobody would see. `run_task`'s group supersession suppresses the stale CALLBACK and nothing
+   else; the job has to check `task.cancelled` itself, and `def _work():` took no Task at all.
+
+2. **The Export button's lock was undone by any control change.** `busy` disables the button for the
+   duration, but `_refresh_export_note` re-enables it from `self._drawn` and is reached from
+   `_refresh_notes` on EVERY control change. Measured: tick a checkbox mid-export and the button comes
+   back; press it and two threads hold the same PNG and the same sidecar open at once, because
+   `suggested_figure_name` is deterministic by design. The first export was cancelled and wrote its file
+   anyway.
+
+3. **A refused snapshot did not bump the generation token**, so an earlier draw still counted as current,
+   landed, and rewrote the status line from the now-empty state. The operator was left looking at a full
+   ten-trace figure over the words "0 measured points, position provenance 'unrecorded'", with Export live.
+
+And a fourth, cheaper one: a bright-field click redrew this figure even when the tab was not the visible
+one. Six clicks made while working in Clustering produced six full renders — about six seconds on the real
+well — of a figure nobody was looking at.
+
+### What was implemented
+
+One redraw per burst: `_schedule_redraw` starts a single-shot `QTimer` of `REDRAW_DEBOUNCE_MS = 150`, and
+every control change and cell click goes through it. While the tab is not visible it records `_stale`
+instead and `showEvent` catches up once. Both jobs now take the Task handle and stop at three stages
+through one predicate, `superseded(task)` — before assembling, before rendering and before the pixmap
+conversion for the preview; before rendering and before touching the filesystem for the export. The
+export holds its lock honestly: `_export_running()` reconciles against `Task.is_alive()`, which
+`qt_worker`'s own docstring names as the ground truth for this desync, and `_on_exported` releases it by
+fact rather than by cache. The injected `pick_save_path` result is now walked past an existing file the
+same way the dialog's default is. A refusal bumps the token and drops `_last`/`_drawn`, so the figure made
+of data that is gone is neither painted over the refusal nor exportable.
+
+### Methodological decisions
+
+**A pending redraw makes an export refuse rather than write.** With a debounce, `self._last` can be older
+than the controls — and the size refusal reads the DRAWN record, so an operator who set 24 in at 1200 dpi
+would have got a silent 16.5 in figure instead of the refusal the note was already showing them. Pressing
+Export while a redraw is pending now flushes the redraw and says so in words. This is a scripted-route
+risk rather than a human one (150 ms), but "the figure written is not the figure the controls describe" is
+exactly the class of defect this project does not ship.
+
+**150 ms.** Below the ~200 ms at which a control reads as laggy, above the interval a mouse drag emits at.
+The number is a named constant with the measurement beside it.
+
+**The tests now run the worker for real.** Four tests flip `set_synchronous(False)` for their own duration
+through a fixture that drains the queue afterwards, and every wait goes through `raman.core.qt_wait.wait_for`
+— never `QTest.qWait`, which starves the very worker under test (measured elsewhere in this repo at
+22-27 s against 0.12-0.19 s for the same work). The sync fixture now SHOWS the panel, because the panel
+deliberately does not redraw while hidden: a fixture that left it hidden would test the skip-and-catch-up
+path everywhere and the live path nowhere. Tests that read a redrawn figure now wait for the debounce
+through a `_settle` helper instead of assuming the redraw already happened.
+
+**Each test states its control before its assertion.** The drag test asserts that renders really did
+overlap before asserting that only one completed; the export-race test asserts the export is still alive
+before asserting the button is disabled; the refusal test asserts a draw is in flight before asserting the
+refusal survives it. A race test that quietly stopped racing would otherwise pass forever.
+
+### Verification
+
+`test_cell_spectra_panel.py` (58 tests, four of them threaded) and `test_cell_spectra_figure.py` pass, as
+do `test_results_window.py`, `test_analysis_panel.py`, `test_rgba_overlay.py` and the static guards.
+
+The three original harnesses were re-run: the 16-step drag now leaves 0 threads and 0 completed renders
+where it left 16 and 16; a checkbox ticked mid-export leaves the button disabled and one PNG is written
+where two threads used to share one path; six clicks on a hidden tab draw nothing.
+
+Every fix was mutation-proved on a byte copy, one statement at a time, restored byte-identical: redrawing
+directly instead of starting the timer reddens the drag test; making `superseded()` always answer no
+reddens the supersession test and NOT the drag test (so the failure localises); giving the preview job a
+defaulted `task=None` parameter — the exact shape of the original defect, which is what stops `qt_worker`
+handing the handle over — reddens it too; re-enabling Export from `_drawn` alone reddens the export-race
+test; drawing while hidden reddens the hidden-tab test; refusing without bumping the token reddens the
+refusal test; and exporting with a redraw pending reddens the oversized-figure test.
+
+## 2026-09-24 — What the gradient box mapped, and which well the figure is of
+
+### Motivation
+
+Two things the exported cell figure said were not true of the figure.
+
+The second box's gradient is computed from the art's PREPROCESSED per-point layer, deliberately, so that
+the box is the colour Explore shows on screen and two figures can be compared. But the shipped
+`configs/config.yaml` sets `normalize_enabled: true`, so on this project's own configuration that layer is
+L2-normalised and its values are not counts — while the colourbar read "Mean intensity in the band
+(counts)" and the note's printed range, formatted with no decimals, came out as "Colours run over 0–0
+counts". A reader of the exported figure could not place the colours on any stated scale. The traces were
+moved off that layer earlier on this branch precisely because it is normalised; the gradient was left on it
+and the label was not adjusted.
+
+The second is smaller and just as fatal for a paper figure: with a well opened from `wells/A5.zip` the
+heading read "Cell 211 — ..." with no well at all and the provenance table's well row was empty, because
+the only source consulted was the acquisition recipe's `well_id`, which that route does not carry.
+
+### What was implemented
+
+`layer_units(spectra, cell_id)` MEASURES the layer it is about to describe — every row's L2 norm — and
+names the quantity accordingly: normalised, arbitrary units, or counts. The note prints the levels with
+three significant figures. `well_name(bag, state)` returns the recipe's `well_id` where there is one and
+otherwise the opened bundle's own file name, labelled as that; `FigureInputs.well_source` carries the
+label into the caption and into a new `well_source` provenance row.
+
+### Methodological decisions
+
+**The units are measured, not inferred from a setting, because the two disagree.** The A5 bundle's STORED
+per-point block has row L2 norms of ~24 400, while the art rebuilt from that same bundle under the shipped
+config has norms of 1.0. Whether the numbers on the colourbar are counts is a property of the array in
+hand, so that is what is tested (1e-3 of 1.0, loose enough for float32 storage and nowhere near a
+count-scale spectrum).
+
+**The gradient stays on the normalised layer.** The alternative was to recompute the band value from
+`point_spectra_raw` and keep "counts", but the whole point of that box is to be the colour Explore draws,
+and Explore's default scale is pooled over the preprocessed layer across the build. Changing the layer
+would have made the figure disagree with the screen; changing the label makes the figure honest. The
+colour rule in force is printed either way.
+
+**A well named from a file name is labelled as such.** A blank well reads as "no well was recorded"
+rather than "this route records none", and a figure that cannot identify its sample cannot be published;
+but a file name is weaker evidence than a recorded id, so the caption says which of the two it is.
+
+### Verification
+
+`test_cell_spectra_panel.py` and `test_cell_spectra_figure.py` pass. Both new tests state their control
+first — that the fixture's preprocessed layer really does have unit norms, and that the level printed is
+the kind of number the old zero-decimal format destroyed — and both were mutation-proved on a byte copy,
+restored byte-identical: hard-coding "counts" back reddens the units test; printing the levels with no
+decimals reddens it; dropping the file-name fallback reddens the well test; naming the well without saying
+the name is weaker reddens it too.
+
+## 2026-09-24 — The error circle on a reopened well, and the outline an operator can actually remove
+
+### Motivation
+
+Two clauses of the request this tab was built for were unmet on the real well, and both were invisible to
+the unit tests because the synthetic fixture carried something the real route does not.
+
+"Turn off the error circle outlines around each point if they wish" was a no-op in BOTH states. With the
+shipped default (Circle Means = "Position Accuracy From The Landmark Fit") no accuracy ring was drawn at
+all on a reopened well, because the radius was read only from `state["calibration_records"]` — and a well
+opened from `wells/<id>.zip` carries none. A5's bundle has no calibration records; the test fixture had
+them, so the test passed. Meanwhile the ring an operator actually SEES around every spot — the white
+marker edge the prototype figure shows, `mec="white"` on an 11-point marker — was drawn unconditionally,
+so unchecking the box left the page looking identical.
+
+The figure then printed "this session records no landmark-fit residual, so no position accuracy is
+claimed by the ring", which is false about that session: its state holds the 20 landmark pairs that
+refit to 3.4994 µm worst in-sample residual (2.1860 µm RMS) — the same number the Targeting window showed
+when the fit was made, and the number decision 4 of the blueprint was taken on.
+
+### What was implemented
+
+`cell_spectra_panel.fit_residual_detail(state)` returns the radius AND where it came from, over three
+sources tried in order: the newest calibration record, when this session made a fit; `_fit_worst_px`,
+the radius the Targeting canvas is drawing right now, multiplied back by the landmark fit's own µm/px and
+ONLY when the scale in force is that fit; and a refit of this session's own landmark pairs through the
+new `manifest_scale.refit_worst_residual_um`, which uses the same pairs and the same
+`registration.residuals` the scale cross-check already fits. The marker-edge refusal survives for the
+case it was written for: no records, no live radius, no landmarks.
+
+The white marker edge is now gated on the same control as the accuracy ring. The caption describes only a
+ring that reached the page: when a radius exists in micrometres but the figure's distances are in pixels
+no patch is drawn, and the caption says that, with the radius recorded in the sidecar instead of asserted
+on the image. The sidecar gained a `circle_drawn` row for the same reason. And the spot numbers now take
+their colour from the marker's luminance, so the first spot's number stops vanishing into the dark end of
+viridis.
+
+### Methodological decisions
+
+**A pixel radius is multiplied back by the scale it was divided by, or not at all.** `_fit_worst_px` is
+stored as µm-worst ÷ the fit's own µm/px. Converting it with "whatever scale is in force" would, on a
+session whose scale is the objective pick, turn 2.30 px into 1.74 µm instead of 3.50 — the same factor of
+two that made this project's own well report areas 4x too small. So that source is used only when
+`measurement_scale` reports a landmark fit, and otherwise the refit is used, which needs no conversion.
+
+**A recovered residual is refused exactly when the fit it comes from is refused.** `refit_worst_residual_um`
+delegates the belief test to `manifest_scale.refit`, so landmarks that contradict each other (the
+documented sign-flip paste hazard fits at ~1800 µm RMS) yield no radius rather than a ring the size of the
+well. A residual recovered from landmarks that disagree is the disagreement, not an accuracy.
+
+**The circle's sentence no longer over-claims.** It said "where a planned point may actually have landed";
+an in-sample residual is measured at the very points the fit minimised, and on A5 the leave-one-out worst
+is 3.901 µm against the in-sample 3.499 µm. It now reads as "the worst residual of the landmarks this fit
+was made on ... an IN-SAMPLE residual, so the error away from a landmark can be larger", and it names its
+source, because a number this tab recovered by refitting is worth labelling as that.
+
+**The white marker edge is part of the same claim.** It could have had its own control. It did not get one
+because the operator asked to be able to remove the outlines around the points, and a second checkbox that
+also removes an outline is a way to leave one of them on by accident.
+
+### Verification
+
+`test_cell_spectra_panel.py`, `test_cell_spectra_figure.py` and `test_manifest_scale.py` pass. The
+fixture gained a REOPENED-WELL mode with no calibration records and eight landmarks on a circle mapped by
+an exact similarity with one stage coordinate displaced 5 µm, where least squares leaves exactly 3.75 µm
+on that landmark — deterministic to 1e-12 and computed from the same primitive the app fits with. A5's own
+3.4994 µm was verified against the bundle directly in this pass and is recorded here rather than pinned in
+a test, because the 20 pairs are data and this repository tracks source.
+
+Every fix was mutation-proved on a byte copy, restored byte-identical: dropping the landmark-refit
+fallback reddens the reopened-well test; converting the live pixel radius with whatever scale is in force
+reddens the scale test; restoring the unconditional white marker edge reddens the circles-off test;
+drawing the spot number black again reddens the readability test; describing the ring whether or not it
+was drawn reddens the placement test; adopting a refused fit's residual, and reporting the RMS instead of
+the worst residual, each redden their own `manifest_scale` test.
+
+## 2026-09-24 — The acceptance criterion for the cell figure's baseline, re-derived on real spectra
+
+### Motivation
+
+An adversarial review of the Cell Spectra Figure branch measured that its own scientific guard does not
+work. The guard exists to stop one specific failure: a baseline that buys flatness by removing the band
+it is under, which produces a flat, beautiful and wrong figure. Its flatness half is sound. Its second
+half was a tolerance on the ACROSS-TRACE C-H AMPLITUDE RATIO — max over min of the band height across
+the cell's traces — held to 5 % of the raw ratio, and that half neither failed a band eater nor passed
+the shipped default.
+
+Measured over all 97 ten-point cells of well A5 (mean blank subtracted, the shipped preprocessor):
+
+| regime | median ratio change | cells past 5 % | median strong-trace recovery | median strong-trace slope |
+|---|---|---|---|---|
+| arPLS 1e6 (the default) | 22.6 % | 88 / 97 | 96.0 % | 0.961 |
+| arPLS 1e5 (the exposed floor) | 65.5 % | 93 / 97 | 94.2 % | 0.946 |
+| asPLS 1e4 (band eater) | 243.6 % | 95 / 97 | 82.1 % | 0.833 |
+| asPLS 1e3 (band eater) | 86.1 % | 91 / 97 | 25.6 % | 0.263 |
+
+So the shipped default fails the old tolerance on 88 of 97 real cells, and on the synthetic fixture the
+acceptance test actually runs, asPLS at 1e3 — which leaves the strong traces a quarter of their band on
+real cells — PASSED it at +1.0 % while the default sat at +4.5 % with half a percentage point of margin.
+
+The reason is now clear and is itself a methodological point: the pipeline costs every trace a roughly
+CONSTANT deficit of apparent C-H height, not a constant fraction. Over 25 real cells, Savitzky-Golay 9/3
+takes a median 2.4 counts (IQR 1.6–3.5) off each trace's C-H height however tall that band is. A max/min
+ratio is therefore a measurement of how small the weakest trace is, not of how much band was removed — on
+a cell whose weakest trace is 5 counts tall, 2.4 counts is half of it, and the ratio moves by a third
+with nothing wrong.
+
+### What was implemented
+
+`Flatness` now carries two new numbers, both read over the STRONG half of the traces (those at or above
+this cell's median raw C-H height): `strong_height_recovery`, the median processed-over-raw band height,
+and `strong_height_slope`, the least-squares slope of the processed heights on the raw ones THROUGH THE
+ORIGIN. The slope is the acceptance measure, floored at `STRONG_SLOPE_MIN = 0.85`, and
+`band_cost_warning()` is the single predicate that reads it — for the panel's live note and for the
+exported caption alike, so the screen and the page cannot disagree. `RATIO_CHANGE_TOL_PCT` is gone; the
+ratio itself stays on the figure and in the sidecar, explicitly labelled as description.
+
+The caption gained the sentence it was missing: that this well's own mean blank was subtracted before
+the baseline was fitted, and that the blank carries the coverslip's own glass bands, so at 1097 and
+569 cm⁻¹ a trace can sit below zero and the marks labelled Glass may point at troughs. The panel said
+this on screen already; the exported figure did not, and the sidecar's `blank_subtracted` row does not
+travel with the image. Measured over the same 97 cells, the median trace is negative at 1097 on 37 of
+them and at 569 on 40, down to −45 counts, so this is the dominant visible feature of the fingerprint
+region and it now carries its explanation.
+
+Three smaller corrections of things the code asserted and the data did not support. The claim that
+Savitzky-Golay 9/3 "costs 2.4 % of the C-H height, identically on every trace" was wrong twice over: it
+costs about 5 % of the broad C-H stretch (95.2 % kept, measured on 25 real cells), and the cost is a
+constant count rather than a constant fraction, which is exactly why a weak trace can keep 31 % of its
+band. The figure now says the cost as a count as well as a percentage. `NO_SCALE_WARNING`, which is
+PRINTED on the figure, was a garbled half-sentence ("...in micrometres nothing measured") from the day
+it was written and no test read it; it is finished, and now pinned. And `figure_scale`'s provenance
+paragraph claimed A5 falls back to pixels because its scale is the objective pick — no longer true since
+the capture-scale work wrote `fit_um_per_px` into that manifest, so the figure draws A5 in micrometres
+from the landmark fit. The 2.011x factor is kept as the dated historical measurement it is.
+
+### Methodological decisions
+
+**The acceptance measure is a slope through the origin, not a fit with an intercept.** A fit with an
+intercept absorbs a constant deficit into the intercept and reads 0.994 at the default and 0.997 under
+asPLS at 1e4 — it cannot tell them apart, because the deficit IS constant. Through the origin the same
+two regimes read 0.961 and 0.833. This is mutation-proved: swapping the one statement for `np.polyfit`
+reddens the guard test.
+
+**The distortion is read only over the traces that have signal.** On four real cells the worst trace
+keeps 31 %, 48 %, 66 % and 95 % of its raw height while every one of those cells' strong traces keep
+93–99 %. Reading the recovery over every trace would accuse those figures of a distortion they do not
+have. The worst trace's loss is still reported — beside the count deficit that explains it — because it
+is a true fact about that trace.
+
+**The threshold is derived from the real cohort, and it is a warning about a figure rather than a verdict
+on a method.** At 0.85 the warning fires on 2 of the 97 real cells under the shipped default, 61 of 97
+under asPLS 1e4 and 97 of 97 under asPLS 1e3. Those two default cells are cells whose strong traces
+really do lose that much; saying so is correct.
+
+**The exposed stiffness floor (arPLS 1e5) was kept, and is now visibly worse rather than invisibly
+worse.** It is one click below the default, reads FLATTER on the panel's own readout (median 1.09 counts
+across the silent region against 2.27) and costs the worst trace 55 % of its band against the default's
+75 %, with 39 of 97 cells carrying a trace under 50 % against 11. Removing the option would have been
+defensible; instead `Flatness.note` now leads with the distortion and labels flatness as one half of two,
+so the flatter-and-worse setting reads as worse on screen. The stiffness tooltip's claim that the
+background "starts following the bands" at 1e4 was also wrong — measured on this project's cells it
+starts at 1e5 — and now says so.
+
+**The guard runs on real spectra.** The band eaters barely mark the synthetic fixture (asPLS 1e3 leaves
+its strong traces 88 % of their band there against 24.5 % on real spectra), which is why a synthetic-only
+guard could be green while the regime it guards against destroys a real figure. The new test reads the
+20 real single-cell spectra in `docs/reference-data/` — the documented exception `CLAUDE.md` keeps for
+this purpose — and reproduces the 97-cell cohort's medians to about a point: 0.966 at the default,
+0.833 under asPLS 1e4, 0.272 under asPLS 1e3. It FAILS rather than skips when that file is absent: a
+guard that quietly skips is a guard that does not exist.
+
+### Verification
+
+`src/raman/analysis/test_cell_spectra_figure.py` and `src/raman/analysis/test_cell_spectra_panel.py`
+pass. Every new assertion was mutation-proved on a byte copy, one statement at a time, restored
+byte-identical each time: the through-origin slope replaced by a fit with an intercept reddens the eater
+test; `band_cost_warning` silenced reddens it; the strong-half restriction removed reddens the test
+written for it and NOT the default-baseline test, so the failure localises; dropping the caption's blank
+sentence, and keeping it but dropping its consequence clause, each redden the caption test; restoring the
+garbled no-scale sentence reddens the scale test.
+
+The cohort numbers above were re-derived in this pass rather than copied from the review: 97 ten-point
+cells of `A5.zip` through `cell_spectra_figure.build_preprocessor`, and the 20 reference spectra through
+the same preprocessor configurations.
+
+## 2026-09-24 — Driving the cell figure like an operator, on the real well
+
+### Motivation
+
+Every claim made about the Cell Spectra Figure so far rested on unit tests over a synthetic cell. The
+tab's construction is boot-only wiring the fast suite cannot reach at all, and the synthetic cell had
+one per-point layer, a blank of the right length, recorded positions and a matching scale — none of
+which is true of the well this feature exists for. The repository already has two harnesses for exactly
+this gap, and until now neither of them opened Results.
+
+### What was implemented
+
+**`gui_capture --scenario cell_spectra_figure`** — the headless verification path. It switches to
+Results through the real mode router, finds the tab by its visible label, asserts it is LAST and that
+the widget is a `CellSpectraFigurePanel` (the class name `src/gui_golden/results.tree.txt` keys on),
+checks the cell combo POPULATED from the real session, presses Draw Figure, and exports through the
+injected `pick_save_path` seam, then screenshots the panel and dumps its widget tree.
+
+**`gui_flows --flow cell_spectra_figure`** — the operator path, and the first flow that reaches Results.
+It opens the well, finds every control by the words beside it (`form_field`), turns the spacing, the
+outline thickness, the display crop and the error circles, adds and removes an annotation line, asks for
+a second image, presses Draw Figure, and exports by ANSWERING the app's own save dialog with
+`FileDialogAnswer` rather than bypassing it — so the picker, its filter policy, its owner resolution and
+its overwrite walk all still run. That is the half the capture harness cannot check, because it injects
+the save path and never opens a dialog. It finishes by reading the settings back out of the session
+state, so "the tuning persists" is checked through the running application and not only in a unit test.
+
+### Methodological decisions
+
+**Waiting is `qt_wait.wait_for`, and it waits on the right thing.** `QTest.qWait` spins on
+`processEvents` holding the GIL and starves the worker thread it is waiting for — measured elsewhere in
+this project at 22–27 s against 0.12–0.19 s for the same job — so a harness that used it would either
+look like a slow product or time out. Both new pieces are asserted to use `wait_for`, over the AST
+rather than the text, because each legitimately mentions `qWait` in prose to say what it must not do and
+a textual check was reddened by its own explanation. Each check carries its own control: the same walk
+over a function that does call `qWait` must flag it.
+
+The first native run then found the second half of that lesson. The capture waited for the exported
+image FILE to appear, and reported "the figure was written without its provenance table" — because the
+worker writes the figure and then the table, and "the png exists" is already true in the gap between
+them. Both harnesses now wait on the export's own completion, which runs on the GUI thread after both
+files exist. A wait on an artefact is a wait on a step of the work; a wait on the completion signal is a
+wait on the work.
+
+**The flow reads real data and says so when it cannot.** It defaults to the A5 well bundle the tab's
+measurements were taken on, which the repository does not track, and fails with one step naming the path
+and the `--session` flag rather than booting the app and producing a cascade of confusing failures. A
+synthetic stand-in was considered and rejected: a figure of one cell's real spectra cannot be checked
+against a fixture with no real positions, no landmark fit and no fluorescence plane — the four defects
+in the entry above are all things a fixture had, and has, no way to show.
+
+### Verification
+
+Both run natively against
+`data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip`:
+
+* `gui_capture --scenario cell_spectra_figure` — **1/1 captured, OK**. Session load 14.2 s; panel
+  screenshot 2564x1479; exported figure 967,861 bytes with a 3,481-byte provenance table beside it.
+* `gui_flows --flow cell_spectra_figure` — **17/17 steps passed**. Well opens in 13 s; Results offers
+  `[Ask, Clustering, Heatmap, Group Stats, Band Assignments, Field Reconstruction, Shape Clusters, Cell
+  Spectra Figure]` with the new tab LAST; 305 measured cells offered; the status line reads "Cell 211 —
+  10 measured points, positions replayed with the recorded points per cell, 1.5182 µm/px from the
+  landmark fit"; stiffness offered as 10^5..10^7 at 10^6; seven seeded annotation marks, 7 → 8 → 7 on add
+  and remove; the figure draws in about a second; the flatness line reads "Silent region 1900–2200 cm⁻¹
+  is flat to 0.8 counts; worst trace 2.0"; the save dialog opens with a real window as its owner; a
+  0.84 MB figure and a 64-line table are written; and the four turned controls are found in the session
+  state afterwards.
+
+The exported figure was inspected: bright field with the stored outline polygon, ten numbered spots
+along the long axis, a 10 µm scale bar, the viridis stack with the seven seeded marks (the two glass
+lines visibly distinguished), per-trace distance labels in µm, and a caption stating the processing, that
+zero is background removed, the flatness, the amplitude recovery, that the ring claims no position
+accuracy on this session, the pixel size with its source, and which outline was drawn.
+
+Nine new fast tests across `src/raman/app/test_gui_capture_scenarios.py` and
+`src/raman/app/test_gui_flows.py`.
+
+### The goldens: measured, and deliberately NOT re-blessed
+
+Both Results goldens were run read-only on a real desktop against the golden suite's own session
+(`Save_Session_21_Date_7_7_26.zip`) to find out what re-blessing them would actually record:
+
+* `results.tree.txt` — **40 added lines, 0 removed**. The portion pytest prints is entirely Shape
+  Clusters' own controls ("Clustering method", "Compute Shape Classes", "Colour-blind safe palette"), a
+  tab that merged well before this work. The file was last blessed on 2026-07-18 and contains no tab
+  labels at all, so it also predates Band Assignments and Field Reconstruction.
+* `results.png` — drift mean 5.321 and 5.393 % of pixels beyond 25, against tolerances of 1.0 and
+  0.1 %.
+
+So a re-bless here would fold two months of unrelated change into a commit that can account for none of
+it, and would leave behind a golden that nobody could later read as evidence of anything in particular.
+They are left alone, and both need a deliberate re-bless of their own on a desktop, as a piece of work
+that owns the drift it is recording.
+
+The tab's presence and position are not left unguarded by that decision. They are proved three ways
+that do not need a desktop-blessed image: the exact eight-label list in `test_analysis_panel.py`
+(mutation-proved in both directions), the widget class name in `test_cell_spectra_panel.py`, and — on
+the real well, in the running application — both harness runs above.
+
+---
+
+## 2026-09-24 — The cell figure was reading the preprocessed spectra, and the first real run said so
+
+### Motivation
+
+The Cell Spectra Figure's unit tests were green over a synthetic cell. The first time the tab was
+driven on the real A5 well, through the headless harness, it refused to draw at all:
+
+    The figure was not drawn: background length 1024 != spectra n_wn 668
+
+That message is a library's `ValueError` escaping a worker thread, and the number in it is the whole
+story. 1024 is this instrument's native wavenumber axis; 668 is what is left after the analysis crop to
+370–3100 cm⁻¹. The mean blank and the cell spectra were being read from two different places, on two
+different axes — and the place the cell spectra were coming from was the wrong one.
+
+### What was implemented
+
+The tab now reads the RAW per-point layer. Three defects fall out of that one correction, plus one
+diagnostic that had to be reported differently once real cells were measured.
+
+**1. The preprocessed layer was the input.** `analysis_ingest` writes two per-point blocks into the
+Explore art under identical `{cell_id: {sub: ...}}` keys. `point_spectra` is the PREPROCESSED block:
+already cropped to the analysis window, already arPLS-baselined, already Savitzky-Golay smoothed and —
+with the shipped `configs/config.yaml`, which sets `normalize_enabled: true` — already **L2-normalised**.
+`point_spectra_raw`, with `wn_raw`, is the raw native-axis block captured immediately before
+`preprocessor.transform`. The tab was reading the first. So it was fitting a baseline under a baseline,
+smoothing a smoothed spectrum, and — worst — taking as its input the one normalisation the whole figure
+argues against. The 2026-09-24 entry below sets out why L2 must never reach this figure: measured on the
+real cells it cuts the across-trace C-H amplitude ratio from 7.22 to 4.68 and costs a third of the
+along-axis slope. It was being let in by the front door, and the axis-length crash is the only reason
+anyone found out.
+
+The raw block is also the right source for a second reason, which is why it is used rather than the
+MergedResult on the session state: it is filtered by the ingest's own rules, so an excluded cell and a
+cosmic-excluded point are absent from it. Reading the MergedResult would be raw and would silently
+re-admit measurements this project's exclusion rule removed from every other viewer and statistic.
+
+The one place that still reads the preprocessed layer is the within-cell gradient box beside the bright
+field, deliberately and in writing: that box has to be the colour Explore shows.
+
+**2. The blank was being subtracted twice.** `point_spectra_raw` is captured AFTER the ingest's own
+background subtraction, so on a session with that switched on the blank is already gone from every row
+the tab is handed. The tab's own "Subtract The Mean Blank Spectrum" would have removed it a second
+time — pushing the silent region negative by a whole background, on a figure whose zero is already
+labelled "background removed", where nothing on the page would show it. The panel now reads the
+session's flag and states, beside the control, which of the two removed the background.
+
+**3. A background on another axis is refused, not resampled and not skipped.** `assemble` now raises
+`CellFigureRefusal` naming both channel counts and what to do about it. The mean blank is the subtrahend
+of the co-primary RAW arm: resampling one onto an axis it was not measured on invents counts, and
+quietly dropping it changes the representation without saying so. Neither is acceptable, so it refuses.
+
+**4. The positions and the traces now come from one accessor.** `_resolved_positions` was keyed off the
+preprocessed block while the traces came from the other one. The two carry identical keys today because
+the ingest builds them in one loop, but a position map keyed off one block and traces from the other is
+a numbered spot drawn for a trace that is not on the page.
+
+### Methodological decisions
+
+**The amplitude-ratio diagnostic is a `max/min`, and on a weak cell it reads alarmingly while nothing is
+wrong.** With the figure finally drawing on real data it printed, in its own caption, "across-trace C-H
+amplitude ratio 6.66 against 4.47 raw (+48.9 %)" — a number that, read alone, says the processing
+distorted the very quantity the figure exists to show by half again. So it was measured properly, at the
+shipped default (mean blank subtracted, arPLS 1e6, Savitzky-Golay 9/3), on the cell the harness picked
+and on the three the baseline work was done on:
+
+| cell | 211 | 790 | 994 | 737 |
+|---|---|---|---|---|
+| raw C-H heights, min / max (counts) | 22.97 / 102.79 | 36.57 / 267.58 | 29.60 / 193.23 | 27.13 / 128.81 |
+| across-trace ratio, raw → processed | 4.47 → 6.66 | 7.32 → 7.54 | 6.53 → 7.46 | 4.75 → 5.51 |
+| ratio change | **+48.9 %** | +3.0 % | +14.3 % | +16.1 % |
+| per-trace correlation of processed to raw heights | **0.9988** | 0.9997 | 0.9994 | 0.9984 |
+| worst-recovered trace keeps | **66 %** | 94.5 % | 87 % | 85.2 % |
+
+The mechanism is in the last two rows. Every trace is recovered at rho ≈ 0.999 — the amplitude ordering
+and spacing the figure is about survive intact — but the loss is not spread evenly: cell 211's two
+weakest traces keep 66 % and 76 % of their raw height where its strongest keeps 99 %. A ratio is
+`max/min`, so a few counts off a 23-count minimum is a large change in the ratio and a small change in
+the figure. Cell 211 is simply a weak cell: its brightest trace is 103 counts where cell 790's is 268.
+
+So the figure and the sidecar now report the per-trace correlation and the worst trace's recovery
+**with** the ratio, in the same sentence, and the caption says outright that the ratio is a `max/min` and
+that the weakest trace moves it. That is the statistic the baseline work's own acceptance argument used
+(rho = 0.999 on all three cells); it was simply not being shown to the reader.
+
+**Two things were deliberately NOT done.** The 5 % ratio-change tolerance the guard test uses was left
+alone: it was measured on the no-blank arm and it holds there, and widening a tolerance because real
+data exceeded it is how a guard becomes decoration. And no fallback well name was invented for the
+sidecar (see below). Both are written up as open items rather than patched over.
+
+### Verification
+
+Found by running the two new headless harnesses against the real bundle
+(`data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip`), which is the entire
+argument for having them: the fast suite was green through all four defects, because a synthetic fixture
+carries one per-point layer and a blank of the right length.
+
+Six new tests, every one seen RED first. The fixture now carries BOTH per-point layers with deliberately
+distinct content — the preprocessed stand-in is cropped and scaled to unit norm — so a figure drawn from
+the wrong one is visibly wrong rather than subtly so, and the guard asserts the drawn traces' amplitude
+ratio, not the getter. The ratio/recovery test reproduces the MECHANISM on a synthetic block that
+attenuates only the weakest trace, rather than re-typing the four measured cells. Afterwards: the tab
+draws cell 211 on the real well in about a second, exports a 0.84 MB figure and its 64-line provenance
+table, and the flatness line reads "Silent region 1900–2200 cm⁻¹ is flat to 0.8 counts; worst trace 2.0"
+— which is the defect this whole feature was asked for.
+
+### Open, and not silently closed
+
+* **The exported sidecar's `well` field comes out empty** when the well is opened as a `wells/*.zip`
+  rather than through Open Well, because `well_id` is set on the acquisition recipe and that route does
+  not carry one. A figure in a paper should name its well. No fallback was invented here: a wrong well
+  name on a figure is worse than no well name, and choosing the right source is Herb's call.
+* **The ratio-change guard's 5 % tolerance does not describe real cells at the shipped default.**
+  Measured above: +3.0 to +48.9 % across four cells, all with rho ≥ 0.9984. Whether the acceptance
+  criterion should become the correlation, or the ratio restricted to traces above some height, is a
+  scientific decision and is left open.
+
+---
+
+## 2026-09-24 — A figure's method is part of the session, and one comment cost a subscript
+
+### Motivation
+
+The Cell Spectra Figure tab's settings ARE the figure's method: which baseline at which stiffness, which
+smoothing window, which crop, which ordering, which marks. A figure redrawn next month from the same
+session has to come out of the same processing, and the provenance sidecar written beside every export
+names these values as what made the file. Until this commit they lived on the widget and died with the
+panel — and the panel dies on every Explore → Results switch, because Results rebuilds it.
+
+### What was implemented
+
+`cell_spectra_figure` gained `STATE_KEY` and the accessor pair `settings_in(state)` /
+`restore_settings(state, payload)`; `cell_spectra_panel.SETTINGS_KEY` is now BOUND to `STATE_KEY` rather
+than spelling the string a second time. `app_state.SAVABLE_KEYS` gained the key, which is also what makes
+changing the tuning mark the session unsaved. `session_io` writes the settings as their own
+`cell_spectra_figure.json` member and reads it back, reporting an unparseable one in `skipped` rather than
+failing the load. `targeting_session` saves through `settings_in` and restores through `restore_settings`.
+The defaults are frozen in `FROZEN_DEFAULTS` and the seeded annotation marks in a companion test.
+
+### Methodological decisions
+
+**The restore is unconditional, and the guard for that had to be behavioural.** One application state
+object is reused for the whole run and mutated in place on every session open, and the session reader
+leaves a member `None` both when it is absent and when its decode raised and was swallowed. A restore
+written as "assign it if the bundle carries it" therefore means "keep whatever the PREVIOUSLY-OPEN session
+left here" — the carryover bug class that has cost this project four real defects, three of them
+scientific. Here it would mean exporting a figure, and labelling its sidecar, with the OTHER session's
+baseline. So a session that saved nothing lands on the defaults.
+
+The structural guard for this class (`src/test_no_conditional_state_restore.py`) recognises only a literal
+string-keyed assignment into the state mapping and so cannot see a write made through an accessor — it
+says as much in its own list of known limits. The contract is therefore pinned behaviourally in
+`test_session_carryover.py`, with session A and session B carrying deliberately DISTINCT values and with
+the control (an incoming payload really arriving) run alongside, so a restorer that wrote the defaults
+every time could not pass. Both were mutation-proved: deleting the restore reddens all three, and
+re-introducing the `if bundle.get(...) is not None:` bug shape reddens exactly the carryover one while
+the control stays green. Sanitising on the way in is part of the same decision — the restore is the one
+path that does not come from a spin box, so it is where a hand-edited file lands, and the asPLS stiffness
+floor that stops a baseline eating half the C-H band has to run on it.
+
+**Why an accessor pair rather than a subscript, and the trap that cost a measurement.** The repository's
+stringly-keyed-state counter (`test_codebase_metrics.MAX_SUBSCRIPTS`) is at 448 of a 448 ceiling with zero
+headroom, and this feature's contract was to add none. Routing the save and the restore through one
+function each does that. What was NOT obvious: the counter is a **textual** regex over the source, so the
+first draft of the comment explaining this decision — which spelled the subscript idiom out inside
+backticks to say what the structural guard looks for — pushed the count to 449 and failed the ceiling with
+no code change at all. The comment is now worded around it, and says so in place. This is the same hazard
+already recorded for the function-length ceiling (an AST span counts comment lines); it applies to the
+subscript ceiling too, and now there is an instance on the record.
+
+**The defaults are frozen in Python, not only in the golden.** `src/gui_golden/results.tree.txt` records
+every default value and every visible string in the Results panel, so a changed default silently
+invalidates it — and re-blessing that file needs a real desktop with a GL context, which the fast suite
+has not got. `FROZEN_DEFAULTS` lists all 40 fields literally and asserts the field SET matches too, so a
+newly added field must also be frozen; a drifted default now fails in half a second instead of surfacing
+as an unexplained image diff on the one machine that can re-bless. Mutation-proved by nudging the
+stacking step from 0.62 to 0.60.
+
+### Verification
+
+`src/raman/analysis/test_cell_spectra_figure.py` (39), `test_cell_spectra_panel.py` (45),
+`test_analysis_panel.py` (14), `src/raman/session/test_session_io.py`,
+`src/raman/targeting/test_session_carryover.py`, `src/test_display_restore.py`,
+`src/raman/session/test_session_incremental.py`, `src/test_no_conditional_state_restore.py` and
+`src/test_codebase_metrics.py` all pass. Eleven new tests, every one seen RED before its code existed or
+mutation-proved afterwards. The end-to-end round trip is driven through the real `session_io` writer and
+reader and a real `AppState` rather than a dict stand-in, into a panel rebuilt on a FRESH state object, so
+nothing can pass by having been left in memory. Measured after the commit: subscripts 448 of 448, longest
+function 800 of 803.
+
+---
+
+## 2026-09-24 — The Cell Spectra Figure is a tab in the application
+
+### Motivation
+
+The model, the renderer, the panel and the export have all been built and unit-tested, but an operator
+could not reach any of it: nothing constructed the panel. This is the wiring commit — the tab exists in
+Results, in the application the operator launches, and the feature Herb asked for is finished rather than
+assembled.
+
+### What was implemented
+
+`AnalysisPanel` takes one more optional builder, `build_cell_spectra_figure`, and appends its widget as
+the tab **"Cell Spectra Figure"**. `napari_explorer._make_analysis_panel_controller` gains
+`_build_cell_spectra_figure_widget`, a thin delegator in the same shape as its six siblings, and passes
+it in. That is the whole of it: seven lines in the panel, seven in the explorer, and no change anywhere
+else in either module.
+
+The tab set the Analysis/Results panel now assembles, in order: Ask, Clustering, Heatmap, Group Stats,
+Band Assignments, Field Reconstruction, Shape Clusters, Cell Spectra Figure.
+
+### Methodological decisions
+
+**Appended LAST, and the test says LAST rather than "present".** `_results_tab_state["top"]` is a raw
+integer index with no index-to-label map anywhere in the codebase — it is how Results reopens on the tab
+the operator left. Inserting a tab anywhere but the end therefore silently re-points "reopen where you
+left off" at a different tab for every existing session. `test_cell_spectra_figure_tab_is_appended_last`
+asserts the exact eight-label list with every optional builder injected, and it was mutation-proved in
+both directions: deleting the `addTab` reddens it, and moving the tab one place earlier (before Shape
+Clusters, where every label is still present and only the order changed) reddens it too. A test that had
+only asserted membership would have passed the second mutation.
+
+**Added unconditionally, and NOT gated on the panel's no-Raman guard.** `build()` skips the four spectral
+tab builders when the ctx carries no per-cell block or no wavenumber axis, because those builders crash on
+a missing axis. This tab reads something else — ONE cell's per-point spectra — which the guard does not
+describe, so it decides for itself and carries its own "No per-point Raman spectra" placeholder. This is
+the same reasoning that took Shape Clusters out of the guard, and it matters for the same reason: a
+segmented well whose band results have not been ingested yet is a state the operator is in, and a tab
+that greys out with the wrong explanation is worse than one that states what it needs.
+`test_cell_spectra_figure_tab_is_not_gated_on_the_no_raman_guard` builds the panel on a spectra-free ctx
+and asserts the builder ran and the real widget arrived; a companion test in
+`test_cell_spectra_panel.py` runs the same assertion through the REAL builder and checks the widget's
+class is `CellSpectraFigurePanel`, which is the name `src/gui_golden/results.tree.txt` keys on.
+
+**Nothing was added to `main()` or to `_make_experiment_controller`.** The function-length ceiling
+(`test_codebase_metrics.MAX_FN_LINES`) is 803 and the longest function in the repository is
+`_make_experiment_controller` at 800 lines — three lines of headroom, and an AST span counts comments, so
+a comment is as expensive as a statement. The delegator went into
+`_make_analysis_panel_controller` (68 lines), which exists precisely to hold new analysis tabs. Measured
+after this commit: longest function still 800, stringly-keyed state subscripts still 448 of a 448 ceiling
+(the delegator reads nothing out of state by string).
+
+### Verification
+
+`src/raman/analysis/test_analysis_panel.py` (14 tests) and
+`src/raman/analysis/test_cell_spectra_panel.py` (44) pass; the three new label-list tests were seen RED
+before the kwarg existed. `src/test_codebase_metrics.py`, `src/test_no_dangling_globals.py`,
+`src/test_self_attrs_exist.py`, `src/test_ui_titlecase.py`, `src/test_no_silent_duplicates.py`,
+`src/test_body_identity.py` and `src/raman/app/test_napari_explorer_helpers.py` all pass over the two
+modified modules. `src/raman/analysis/test_shape_clusters_panel.py`'s own "Shape Clusters is last"
+assertion still passes, because it injects no cell-figure builder — the two contracts do not collide.
+
+---
+
+## 2026-09-24 — Every exported cell figure now carries the parameters that made it
+
+### Motivation
+
+The Cell Spectra Figure has a model (the baseline, the ordering, the stacking arithmetic, the scale) and
+now it has the panel an operator actually turns: one cell's bright field and second image beside its
+stacked spectra, every control the request named, and an export. The reason this entry exists rather than
+being folded into the feature note is the last part. **Until now nothing in this application wrote any
+provenance into an exported figure beyond the DPI tag.** A figure left the app as pixels, and the
+baseline, the smoothing window, the pixel size, the crop and the position provenance behind it lived only
+in the session it was made from — which is exactly the information a methods section needs and the
+information a reviewer asks for.
+
+### What was implemented
+
+`src/raman/analysis/cell_spectra_panel.py`: the Qt shell over `cell_spectra_figure`. Seven groups of
+controls (Cell, Spectrum Processing, Stacked Spectra, Cell Image, Annotation Lines, Overlay Beside The
+Bright Field, Export), the bright-field window around the chosen cell with its outline, its numbered
+spots and their rings, an optional second box carrying either a fluorescence channel or the within-cell
+gradient, a preview drawn on a worker thread, and an export to PNG, PDF or SVG with a provenance table
+written beside it.
+
+The table (`<stem>_figure.csv`) carries, as two-field comment rows and then a per-point table: every
+`RamanPreprocessor` parameter in force; the analysis window and the display window as **separate**
+entries; the µm/px with the word for where it came from; the stacking multiple, the pooled span and the
+resulting step in counts; the flatness diagnostic and the across-trace C-H amplitude ratio before and
+after processing; what the rings claim and at what radius; which outline source was drawn; the second
+box's own qualifying sentences; every caption line, including the ones that limit what the figure may be
+read for; and one row per measured spot with its pixel, its distance along the ordering coordinate and
+its position provenance.
+
+### Methodological decisions
+
+**The operator cannot reach the regime where a flat baseline eats the band.** The stiffness control is
+offered over 1e5 to 1e7 only, and asPLS is floored at 1e6 inside the model's `sanitize`, so a settings
+file restored from a session cannot re-enter it behind the widget's back either. The measurements this
+rests on are in the previous entry and in the module's docstring: asPLS at λ = 1e4 is the flattest option
+measured on the real bundle and removes 42–53 % of the C-H band, inflating the across-trace amplitude
+ratio the figure exists to show from 4.67 to 26.3; arPLS at 1e4 does a milder version of the same thing
+(4.67 → 6.06 on cell 737). Flatness alone is satisfiable by a baseline that removes the signal.
+
+**There is no L2 normalisation control at all.** The only normalising option is an explicit per-trace
+division by that trace's own C-H height, and when it is on the figure says the traces are shapes and
+their heights are no longer comparable. L2 cuts the amplitude ratio from 7.22 to 4.68 and a third of the
+along-axis slope, so it is not something to reach by accident.
+
+**The two crops stay separate, and the sidecar records both.** "Show Wavenumbers From/To" is an axis
+limit applied after processing; the baseline stays fitted over 370–3100 cm⁻¹. Refitting inside a narrow
+window instead changes the baseline by up to 53.96 counts — 61.4 % of the plotted amplitude — and moves
+the 1450 band by −11.42 counts, so the figure and its table name the analysis window and the display
+window as two different things.
+
+**The ring around each spot is the radius Targeting already draws.** `fit_residual_um()` reads the worst
+in-sample landmark residual from the newest calibration record — the same record the export gate reads
+its residuals from — so the two parts of the application cannot show two different position accuracies.
+When the session records no landmark residual, no radius is substituted: the ring falls back to a
+marker edge and both the figure and the table say it claims nothing.
+
+**Point positions replayed with an unrecorded points-per-cell are refused, not caveated.**
+`ResolvedPositions` speaks of "recorded" and "recomputed" and keeps the dangerous case in `guessed_ids`;
+`position_source_for()` maps that onto the figure's own vocabulary, which distinguishes a replay with the
+manifest's recorded count (drawable) from a replay with an inferred one (refused). On this project's own
+bundle the inferred count put 194 of 302 cells more than 1 px from the exported point list, up to 176 px
+— 267 µm, outside the cell the point is labelled with — while the recorded count put all 2116 points
+within 0.0000 px. A dot that might be in the wrong cell cannot go on a figure.
+
+**The fluorescence box is drawn through the application's own lookup table, and says what it is not.**
+`core.rgba_overlay.fl_lut` is the table the Targeting canvas uses, so the stain in the figure is the
+stain on screen; the box states the count range its colours mean and where that range came from, carries
+`fl_slots.alignment_in_use` when an offset is in force, and carries the saturation clause — a cell with
+pixels at or above 98 % of the camera's ceiling has a fluorescence that is a **lower bound**, not a
+level. A plane that is not the bright field's size is refused by name with both sizes rather than
+upsampled, because this project's fluorescence export is a two-thirds-resolution file and an
+interpolated stain edge under a true-resolution outline would look like a measurement.
+
+**The gradient box states which colour rule produced it.** The default is Explore's slide-wide rule —
+zero to the 99th percentile of every per-point value and per-cell mean in the build — so a cell in the
+figure is the colour it is on screen and two figures are comparable; the alternative is this cell's own
+1st–99th percentile, which is more legible and comparable with nothing. It is interpolated by the sparse
+renderer because this bundle records no per-point grid positions, and the note says in as many words
+that a pixel's colour is what the smoothness assumption predicts there rather than what was measured
+there.
+
+### Verification
+
+43 tests in `src/raman/analysis/test_cell_spectra_panel.py`, run as named files; the full suite was not
+run. 55 single-statement mutations were applied one at a time to a byte copy of the panel, each one
+proving a **named** test red and restoring the file byte-identical.
+
+Four defects were found by tests that were red before they were green, and each was real: every
+`QCheckBox` is born unchecked, so the first read of the widgets was collecting away every boolean default
+(the outline, the rings, the baseline itself) and discarding a restored session's tuning; the derived
+figure height was seeded only when the operator switched cells, so every session opened with a ten-trace
+stack in the seven-inch floor; the refusal that explains a missing cell image was overwritten by the
+status line at the moment the figure landed; and a comment row of the provenance table whose value
+contains a comma (`crop_range` is `[370.0, 3100.0]`) came out quoted as a single CSV field, so the line
+no longer began with `#` and every reader that skips comments by that mark read it as data. The table's
+comment rows are now two fields, which also makes the provenance half readable by a spreadsheet.
+
+One mutation came back green and changed a test, which is the same lesson this notebook has recorded
+before: replacing the `fl_lut` lookup with zeros left the fluorescence test passing, because the test
+read the sentence claiming "the same lookup table the Targeting canvas draws this channel with" and never
+the pixels. The test now checks the hottest stain pixel against the shared table's own entry blended at
+the stated opacity.
+
+**Still owed.** Everything above was measured on synthetic spectra built with the same three-part
+background the real bundle has, because the bundle is not in the repository. `assemble` and `render` have
+not been run against the real A5 block from inside this branch, so the reported climb, the C-H ratios and
+the pooled span are still attributed to the mapping pass rather than reproduced here. The tab is also not
+yet wired into the Results tab widget, its settings are not yet in `SAVABLE_KEYS`, and the GUI goldens
+have not been re-blessed.
+## 2026-09-24 — The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar
+
+### Motivation
+
+The Cell Spectra Figure work needs to draw a fluorescence channel and a within-cell gradient outside the
+Targeting layer, which meant reading the shared RGBA levels guard closely enough to trust it. It has one
+hole. `core/test_rgba_overlay.py` walks the AST of every module in the package for `x.setImage(...)` and
+insists that an RGBA overlay passes `levels=RGBA_LEVELS` — but it never looked at `pg.ImageItem(...)`
+**constructors**, and the constructor auto-levels exactly as a bare `setImage` does.
+
+Measured on pyqtgraph 0.14.0: `pg.ImageItem(rgba_with_alpha_190, axisOrder="row-major").levels` comes
+back `[0, 190]`, while the same array through `setImage(rgba, levels=RGBA_LEVELS)` gives `[0, 255]`. So
+the guard's own subject was invisible to it in half the places it can occur.
+
+It was not hypothetical. `field_reconstruction_panel`'s cell-map field was doing precisely that —
+`img = pg.ImageItem(rgba, axisOrder="row-major")` — for the kriged within-cell field, next to a
+`ColorBarItem` set to the field's real `(lo, hi)`. An RGBA field whose brightest byte is below 255 (which
+is what a dim cell on a slide-wide colour scale looks like) was therefore stretched by
+`255 / brightest-byte-present` and painted brighter and more opaque than the colorbar beside it stated.
+That is the same defect, on the same kind of overlay, as the two already recorded in
+`core/rgba_overlay.py`'s docstring: the operator reads a colour off a scale the pixel was never drawn on.
+
+### What was implemented
+
+The guard's walk now covers both forms and returns which one it found, and the rule differs between them
+on purpose. A `setImage` with no levels can legitimately mean "let pyqtgraph choose the stretch, because
+nothing measured one" — that is what the documented `AUTO_LEVEL_IS_THE_INTENT` entries are for. A
+constructor handed an image has **already** auto-levelled before any later `setLevels` can run, and there
+is always an alternative (construct empty, then `setImage`), so the documented allowance is now a
+`setImage` allowance only and a constructor given an image is always flagged.
+
+Extending the guard flagged three live sites, all fixed:
+
+- `field_reconstruction_panel`, the cell-map RGBA field: constructed empty, then
+  `setImage(rgba, levels=RGBA_LEVELS)`. **This is a display correction to a quantitative figure**, not a
+  refactor: the field now shows the colour the code wrote, which is the colour its colorbar describes.
+- `field_reconstruction_panel`, the brightfield reference crop: it was constructed WITH the crop and then
+  given `setLevels(bf_levels)` afterwards, so the auto-level happened first and only the measured branch
+  recovered. It now says which case it is in — measured levels through `setImage(crop, levels=...)`, and
+  an explicit fallback `setImage(crop)` documented as "pyqtgraph's own stretch IS the rule here", the
+  same wording its sibling overview already carried.
+- `capture_split_dialog`, the strided whole-capture preview: same shape, same fix, documented as a
+  fallback with no measured levels anywhere in reach.
+
+Separately, and for the same feature, the fluorescence lookup table moved into `core.rgba_overlay`.
+`fl_lut(color_name)` is the body of `TargetingDisplay._fl_lut` unchanged — 256 x 4 uint8, constant hue,
+alpha proportional to intensity — and `_FL_COLORS` moved with it, because imports point down the layer
+order (app → targeting/analysis → imaging → session → core) and a figure built in `raman.analysis` cannot
+reach into `raman.targeting` for a colour. `targeting_common._FL_COLORS` is now an ALIAS bound to that
+same dict rather than a copy, so the canvas and the exported figure cannot drift apart and no existing
+reader had to change. `DisplayMixin._fl_lut` delegates.
+
+### Methodological decisions
+
+The alpha-proportional-to-intensity LUT is why the RGBA levels matter here at all, and the docstring now
+says so in one place: a dim field's brightest byte is nowhere near 255, so auto-levelling turns a faint
+stain into a bright opaque one. Nothing about how intensity is computed changed — this is only about the
+mapping from a computed value to the pixel the operator reads.
+
+The constructor/`setImage` asymmetry is a judgement, so it is written down where it is enforced: a
+constructor auto-level is never the intent because the empty-constructor form always exists, while a
+`setImage` auto-level can be the honest answer when no measured levels exist.
+
+### Verification
+
+`python -m pytest src/raman/core/test_rgba_overlay.py` — 6 tests. Before relying on the new half, it was
+shown to fire: one test runs the walk over the exact line that was live in the package
+(`pg.ImageItem(rgba, axisOrder="row-major")`) and asserts it is seen as an unlevelled RGBA constructor
+draw, over the shape that replaced it and asserts the empty constructor is NOT a draw, over the
+keyword form so the rule cannot be dodged by naming the argument, and over a single-channel constructor
+to show the documented fallback does not wave it through.
+
+A second test pins the pyqtgraph measurement itself — `[0, 190]` from the constructor, `(0, 255)` from
+`setImage` with the shared levels — so if a future pyqtgraph levels an RGBA constructor correctly on its
+own, the guard's reason is re-read rather than quietly outliving it (verify the diagnostic itself).
+
+Six single-statement mutations, each on a byte copy, each seen RED, each restored byte-identical: the
+three fixed constructors reverted one at a time (all three now caught, where two of them were NOT caught
+before the setImage-only allowance was tightened), the constructor half of the walk switched off, the
+canvas rebuilding its own LUT, and the colour table copied instead of aliased.
+
+The lifted LUT was checked byte-for-byte against the body it replaced for all six slot colours, plus the
+unknown-name fallback to blue. `src/raman/targeting` (1336 tests),
+`src/raman/analysis/test_field_reconstruction_panel.py`, `src/raman/analysis/test_results_window.py` and
+the static guards all pass; the codebase-metric ceilings are unchanged.
+
+## 2026-09-24 — The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it
+
+### Motivation
+
+Herb asked for the `cell_and_spectra.py` prototype figure — one cell's bright field beside its measured
+point spectra, stacked in the order the points sit along the cell — to become a tab in the app, with the
+controls a paper figure needs. One clause of the request was a defect report rather than a feature:
+"you will notice how there is an incline even to the baseline of the spectra in the example figure here,
+this should actually be flat."
+
+He is right, and the incline is not cosmetic. The prototype subtracts ONE STRAIGHT CHORD through the
+mean of the first and last 3 % of the plotted window. The real background under these spectra has three
+parts, and only the first of them is a straight line: a flat electronic pedestal (the raw floor reads
+688.4 counts on cell 790 of the A5 bundle), a broad coverslip hump at the low-wavenumber end, and a slow
+curved rise toward the C-H end. A chord pinned at the two ends of a window cannot follow a curve, so
+what survives it is the curvature — the residual dips negative in the middle and climbs back, which is
+exactly the rise Herb sees between ~1700 and ~2900 cm⁻¹.
+
+### What was implemented
+
+`src/raman/analysis/cell_spectra_figure.py`, the pure model behind the new tab: the settings record with
+its defaults, sanitiser and JSON round trip; the annotation-line records; the two orderings of the
+points along the cell; `assemble()`, which processes, orders, stacks and diagnoses one cell; and the
+flatness and amplitude-ratio diagnostics that decide whether a baseline may be used at all. No Qt, no
+`pyplot`, no I/O. Co-located tests in `src/raman/analysis/test_cell_spectra_figure.py`.
+
+### Methodological decisions
+
+**The default baseline.** One `RamanPreprocessor` per figure — crop 370–3100 cm⁻¹, despike at 7.0σ with
+window 4, arPLS at λ = 1e6 fitted per trace, Savitzky-Golay 9/3, **normalisation off** — applied in ONE
+`fit_transform` call over the whole `(n_points, 1024)` block. That is the shipped pipeline
+(`configs/config.yaml`) with normalisation off, so the figure lives in the same representation as every
+other number in the project, and "identical parameters for every trace" falls out of the construction
+instead of being asserted afterwards. Measured on three real cells of the A5 bundle (790, 994, 737, ten
+measured points each): the chord leaves a climb of +53.9 / +49.4 / +49.4 counts between the band-free
+1900–2000 and 2650–2750 window means, with the worst trace tilting 87 counts per 1000 cm⁻¹; arPLS at 1e6
+leaves +0.19 / −0.41 / −0.33 counts. That is a factor of 130–280, and it keeps 96–98 % of every band's
+raw height. For scale, the prototype's own stacking step is 203.8 counts and its weakest trace's C-H
+band is 37.5 counts, so the artefact was half a step and taller than a real trace.
+
+**Flatness is not the only acceptance criterion — this is the decision that mattered.** asPLS at λ = 1e4
+is the flattest baseline of the eleven measured (climb +0.1 counts) and it removes 42–53 % of the C-H
+band, inflating the across-trace amplitude ratio the figure exists to show from 4.67 to 26.3 on cell
+737. arPLS at 1e4 does a milder version of the same thing (4.67 → 6.06, a 30 % inflation). A stiffness
+control reaching 1e4 would let an operator produce a flat, beautiful and **wrong** figure. So the
+exposed stiffness is floored at 1e5, asPLS is floored harder at 1e6 inside `sanitize()` — in the model,
+not in the spin box, so a restored settings file cannot re-enter that regime behind the widget's back —
+and the acceptance test asserts BOTH halves: that the silent region 1900–2200 cm⁻¹ is flat, AND that the
+across-trace C-H amplitude ratio has not moved more than a few percent from the raw ratio measured with
+`substrate_confound.band_height`, a local two-flank estimator that is baseline-independent and can
+therefore compare a processed trace against the raw one it came from. A companion test builds asPLS at
+1e4 by hand and shows it passing the flatness half while failing the ratio half, so the second half is
+demonstrably not decoration.
+
+**L2 normalisation is off and is not reachable by accident.** It rescales each trace by its own norm,
+which is most of what this figure measures: measured at the default baseline it cuts the across-trace
+C-H ratio from 7.22 to 4.68 on cell 790, drops the correlation of the trace heights to the raw heights
+from 0.9996 to 0.966, and costs a third of the along-axis slope (+0.90 → +0.61 %/µm). `norm_method` only
+accepts `"l2"`, so "do not normalise" is `normalize_enabled=False` and never a sentinel method string.
+The prototype's normalised arm survives as an explicitly labelled per-trace C-H division, which
+re-titles the figure to say the traces are SHAPES and their heights are no longer comparable.
+
+**Per-trace fitting, with identical parameters, is correct here.** The alternative — fit one baseline on
+the cell mean and subtract it from every trace — was measured and is 23x less flat (silent-region offset
+spread 19.5 counts against 0.85) while recovering each trace's raw height no better.
+
+**Two crops, and only one of them is the baseline's.** The analysis window (370–3100 cm⁻¹, 668 channels)
+is fixed and not exposed; Herb's "crop the spectra to focus on a specific region" is a display range
+applied to the already-processed block. Measured on cell 790, refitting arPLS inside a narrow window
+instead of restricting the full-window fit to the same channels moves the baseline by up to 53.96 counts
+— 61.4 % of the plotted amplitude — and the 1450 band height by −11.42 counts; a 900–1200 crop moves
+glass 1097 by −57.46 counts. `test_display_crop_does_not_change_the_baseline` asserts the narrow-crop
+traces are **bit-identical** to the full-window traces restricted to those channels.
+
+**What the figure no longer shows, said on the figure.** `caption_lines()` states that zero on the
+intensity axis is now "background removed" and not "detector dark", so no absolute count level can be
+read off the page; and that the baseline absorbs broad substrate and fluorescence structure along with
+the rest of the curved background, so the figure argues about bands and not about broad background.
+Absolute heights are good to a few percent — Savitzky-Golay 9/3 costs 2.4 % of the C-H height,
+identically on every trace, and the baseline 1–2 % — so ratios and orderings are what may be quoted off
+it.
+
+**The stacking step is a multiple of the pooled span, not a count.** 0.62 of the pooled 1st–99th
+percentile span of the plotted traces reproduces the prototype exactly (span 328.7 counts → step 203.8),
+and it keeps its meaning when the baseline or the crop changes; 0.00 overlays the traces. Percentiles
+rather than min/max so one cosmic spike cannot set the spacing for the whole figure.
+
+**Ordering defaults to the long axis, and the radial alternative names its own coordinate.** Herb asked
+to see "how the entire spectra changes over the cell length", so the default is the projection onto the
+long axis of the cell mask (the eigen decomposition already used by the acquisition planner,
+`cell_sampling._elongation_and_axis`, reused rather than re-derived). The eigenvector's SIGN is
+canonicalised — the component of largest magnitude is made positive — because an eigen solver may return
+either `v` or `−v` for the same axis and the ordering would otherwise renumber every spot on the image
+between two runs of the same figure with nothing on the page saying which run one is looking at. The
+radial ordering is offered as an alternative and its own label says that the cohort's −2.5 to −2.8 %/µm
+within-cell gradient is defined against radius from the centroid, because the long axis's sign varies by
+cell (+1.00 / −0.97 / +2.87 %/µm on the three measured) and a reader has to know which coordinate a
+slope is in.
+
+**Positions are refused rather than guessed.** On the A5 bundle `band_results.npz` carries no
+`point_x`/`point_y`, so positions are replayed from the acquisition plan; with an INFERRED
+points-per-cell, 194 of 302 cells disagree with the exported `point_list.csv` by more than 1 px, up to
+176 px — 267 µm, outside the cell the point is labelled with — while feeding the manifest's recorded
+count puts all 2116 points within 0.0000 px. So the model accepts recorded positions, positions
+inverted from the exported point list, and a replay with the RECORDED count, and raises
+`CellFigureRefusal` for a replay with an observed or defaulted count. A figure cannot carry a dot that
+might be in another cell.
+
+**The scale is reported, never invented, and falls back to pixels.** The pixel size is read only through
+`image_scale.measurement_scale` and its source is named on the figure. When the scale in force is not a
+landmark fit and a refit of the capture's own landmarks disagrees by more than 2 %, the figure is
+labelled in PIXELS and both numbers are printed. That is the live case on A5: `measurement_scale`
+returns 0.754884 µm/px from the objective pick while the manifest's 20 landmarks refit to 1.5181909 — a
+factor of 2.011 on every distance and 4.045 on every area. Two honest fits of one capture agree to
+~0.02 % (1.518191 against 1.518461 over all 190 landmark pairs), so 2 % is far outside fitting noise.
+There is no write-back button here: the capture-scale work already merged makes the landmark fit the
+measurement of record, so this tab uses what is in force and says so.
+
+### Verification
+
+`python -m pytest src/raman/analysis/test_cell_spectra_figure.py` — 15 tests, all passing. Four of them
+were red against the first draft of the model and drove real corrections: an annotation mark at
+40 cm⁻¹ was being CLAMPED onto the window edge (where it would have annotated a band it is not) instead
+of dropped; the "no pixel size recorded" fallback inside `assemble` carried no warning, so a figure with
+a pixel distance axis said nothing about why; the sidecar rounded the stacking step to four significant
+figures, which is not enough to reproduce the figure it describes; and the amplitude-ratio tolerance was
+a bare literal in the test rather than a named constant the model and the guard both read.
+
+Every guard was then mutation-proved: seventeen single-statement reversions on a byte copy of the
+module, each run against its named test, each seen RED, each restored byte-identical (verified by
+SHA-256). Among them: turning the baseline off, wiring the display crop into `crop_range`, processing
+the block row by row instead of in one `fit_transform`, removing the asPLS floor, lowering the shared
+stiffness floor to 1e3, letting the eigen solver choose the axis sign, making the stack step a raw
+count, downgrading the position refusal to a log line, drawing an off-window annotation mark, letting a
+2x-wrong scale claim micrometres, and dropping the caption's "background removed" sentence.
+
+The amplitude-ratio half of the guard got its own control after a mutation exposed it: a `band_height`
+that returned a constant made the before/after ratio comparison pass by measuring nothing on both sides.
+The test now asserts first that the raw ratio reads the ~7x spread the fixture was built with, and only
+then that processing did not move it — the "probe with distinct values, run the control first" rule this
+project has learned the hard way.
+
+The spectra in the tests are synthetic on purpose: the measured numbers above come from the real A5
+bundle, which is not in the repository, so the fixture rebuilds a background with the same three parts
+and the tests assert the RELATIONSHIPS that were measured rather than replaying stored values. The
+codebase-metric ceilings are untouched — this module adds no `_state[` or `art[` subscript and no
+function anywhere near the length ceiling (448/448 and 800/803 both unchanged).
 
 ## 2026-09-23 — A day of analysis that lived in `%TEMP%`, and the two places it lives now
 

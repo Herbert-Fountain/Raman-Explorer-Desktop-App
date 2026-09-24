@@ -272,3 +272,99 @@ def test_both_results_overlays_pin_the_shared_byte_range_levels(_app):
     rw._redraw_bf()
     assert tuple(int(v) for v in rw._cov.levels) == tuple(RGBA_LEVELS), rw._cov.levels
     assert tuple(int(v) for v in rw._sel_cov.levels) == tuple(RGBA_LEVELS), rw._sel_cov.levels
+
+
+# --------------------------------------------------------------------------------------------------
+# a bright-field click reaches EVERY consumer, not only whoever claimed print_diag last
+# --------------------------------------------------------------------------------------------------
+
+def _click_at(rw, x, y):
+    """Drive ``_on_bf_click`` at an image pixel, bypassing the viewport transform of an unshown view."""
+    rw._bf_plot.getViewBox().mapSceneToView = lambda pos: types.SimpleNamespace(
+        x=lambda: float(x), y=lambda: float(y))
+
+    class _Ev:
+        def scenePos(self):
+            return None
+
+        def accept(self):
+            pass
+
+    rw._on_bf_click(_Ev())
+
+
+def test_a_bright_field_click_reaches_both_consumers(_app):
+    """``ctx.print_diag`` is ONE slot, so a second consumer gets a LIST — and both must fire.
+
+    ``print_diag`` is claimed by the clustering panel's shared spectrum viewer and read by
+    ``embedding_scatter``; ``_show_selected_spectrum`` swallows exceptions, so a panel that reassigned
+    the hook would take the spectrum viewer away with nothing said anywhere. The two consumers here
+    record DISTINCT values, so the test cannot pass by finding one consumer's record twice, and the
+    CONTROL — print_diag alone — runs first, so a harness that never reaches the handler at all would
+    fail before the interesting assert.
+    """
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    seen = []
+
+    # The control: the pre-existing single consumer, on its own.
+    rw._ctx.print_diag = lambda cid: seen.append(("spectrum viewer", cid))
+    _click_at(rw, 3.0, 3.0)
+    assert seen == [("spectrum viewer", 1)], "the control failed: print_diag never fired"
+
+    # The list is the SAME object on the ctx and on the window, so a panel built later can append.
+    assert rw._ctx.cell_listeners is rw._cell_listeners
+    seen.clear()
+    rw._ctx.cell_listeners.append(lambda cid: seen.append(("figure tab", cid)))
+    _click_at(rw, 7.0, 7.0)                                  # cell 2, freshly selected
+    assert ("spectrum viewer", 2) in seen, "the existing consumer stopped being told"
+    assert ("figure tab", 2) in seen, "the new listener was never told which cell was clicked"
+    assert len(seen) == 2
+
+    # Deselecting the same cell clears BOTH consumers rather than leaving a stale cell on the figure.
+    seen.clear()
+    _click_at(rw, 7.0, 7.0)
+    assert sorted(seen) == [("figure tab", None), ("spectrum viewer", None)]
+
+
+def test_one_raising_consumer_does_not_silence_the_others(_app):
+    """Each consumer is isolated: a panel mid-teardown must not stop the next one being told."""
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    seen = []
+    rw._ctx.print_diag = lambda cid: seen.append(("spectrum viewer", cid))
+    rw._cell_listeners.append(lambda cid: (_ for _ in ()).throw(RuntimeError("panel is gone")))
+    rw._cell_listeners.append(lambda cid: seen.append(("figure tab", cid)))
+    _click_at(rw, 3.0, 3.0)
+    assert seen == [("spectrum viewer", 1), ("figure tab", 1)]
+
+
+def test_a_rebuild_drops_the_previous_build_s_listeners(_app):
+    """Results rebuilds its panel whenever the token changes; a listener from the old build points at
+    widgets that no longer exist, so the list is re-seeded exactly as ``_scatters`` is."""
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    stale = []
+    rw._cell_listeners.append(lambda cid: stale.append(cid))
+    rw.open(rebuild=True)
+    assert rw._cell_listeners == []
+    assert rw._ctx.cell_listeners is rw._cell_listeners
+    _click_at(rw, 3.0, 3.0)
+    assert stale == [], "a listener from the previous build was still being called"
+
+
+def test_the_clicked_pixel_is_the_floor_not_the_rounded_neighbour(_app):
+    """Pixel (r, c) covers [c, c+1) x [r, r+1), so the pixel under the cursor is the FLOOR.
+
+    ``round()`` picks the NEIGHBOUR for the far half of every pixel. The fixture's cell 1 occupies
+    columns/rows 2 and 3, so a click at 3.6 is inside cell 1 and rounds to 4, which is background — the
+    one-pixel error that matters to a full-resolution single-cell consumer of this click, and which
+    Explore already resolves this way (``explore_window._on_bf_click``).
+    """
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    seen = []
+    rw._cell_listeners.append(lambda cid: seen.append(cid))
+    _click_at(rw, 3.6, 3.6)
+    assert rw._sel == {1}, "the click at 3.6 did not land in the cell that covers pixel 3"
+    assert seen == [1]

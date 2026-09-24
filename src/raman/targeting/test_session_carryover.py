@@ -844,3 +844,52 @@ def test_a_reopened_slide_wells_crop_origin_survives_the_bright_field_loads_clea
     assert ns._state["crop_origin"] == _CROP_B, (
         "the reopened well lost the frame its landmark PIXELS are measured in — the export interlock "
         "would refuse it for landmarks that legitimately sit outside this well's crop")
+
+
+# --- the Cell Spectra Figure tab's settings -----------------------------------------------------
+# Written through cell_spectra_figure.restore_settings rather than as a string-keyed assignment (the
+# repository's subscript counter is at its ceiling), which means src/test_no_conditional_state_restore
+# — a STRUCTURAL guard that recognises only the literal assignment form — cannot see this restore at
+# all. The discipline is therefore pinned behaviourally here, with DISTINCT values, and with the
+# control (an incoming payload really arriving) run alongside so a restorer that wrote nothing at all
+# could not pass.
+_FIGURE_A = {"trace_spacing": 4.75, "outline_color": "#123456"}   # previous session's figure tuning
+_FIGURE_B = {"trace_spacing": 0.31, "outline_color": "#00FF00"}   # incoming session's, both different
+
+
+def test_restore_gates_clears_the_previous_sessions_cell_figure_settings_when_absent(_app):
+    from raman.analysis import cell_spectra_figure as csf
+    ns = _ns()
+    csf.restore_settings(ns._state, _FIGURE_A)          # session A tuned the figure
+    SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
+    got = csf.settings_in(ns._state)
+    assert got is not None, "the key must be WRITTEN on every restore, not left absent"
+    assert got["trace_spacing"] == csf.default_settings()["trace_spacing"], (
+        "the previously-loaded session's stacking step survived — the figure this session exports "
+        "would be drawn, and its sidecar labelled, with the OTHER session's method")
+    assert got["outline_color"] == csf.default_settings()["outline_color"]
+
+
+def test_restore_gates_installs_the_incoming_cell_figure_settings_over_the_previous(_app):
+    """The control: a restorer that simply wrote the defaults every time would pass the test above."""
+    from raman.analysis import cell_spectra_figure as csf
+    ns = _ns()
+    csf.restore_settings(ns._state, _FIGURE_A)
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"cell_spectra_figure": _FIGURE_B}, {}, [], "wellB.zip")
+    got = csf.settings_in(ns._state)
+    assert got["trace_spacing"] == _FIGURE_B["trace_spacing"]
+    assert got["outline_color"] == _FIGURE_B["outline_color"]
+
+
+def test_restore_gates_sanitizes_the_incoming_cell_figure_settings(_app):
+    """The restore is the one path that does not come from a spin box, so it is where a hand-edited
+    file lands. asPLS at 1e4 removes 42-53 % of the C-H band and inflates the very across-trace
+    amplitude ratio the figure exists to show; the floor has to run here."""
+    from raman.analysis import cell_spectra_figure as csf
+    ns = _ns()
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"cell_spectra_figure": {"baseline_method": "aspls", "baseline_lam_exponent": 4}},
+        {}, [], "wellB.zip")
+    got = csf.settings_in(ns._state)
+    assert got["baseline_lam_exponent"] >= csf.ASPLS_MIN_EXPONENT

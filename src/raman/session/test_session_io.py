@@ -447,6 +447,71 @@ def test_read_session_without_tsne_animation_is_none(tmp_path):
     assert bundle["tsne_animation"] is None            # absent -> None, no crash
 
 
+def test_read_session_parses_the_cell_spectra_figure_block(tmp_path):
+    """The Cell Spectra Figure tab's settings travel as their own JSON member, like every other
+    settings block. What comes back is what the file said; the sanitising (and the asPLS stiffness
+    floor) happens on the restore side, so a corrupt value cannot be laundered by the reader."""
+    import zipfile, json
+    zp = tmp_path / "s.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("cell_spectra_figure.json", json.dumps({"trace_spacing": 1.25,
+                                                           "baseline_method": "airpls"}))
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["cell_spectra_figure"]["trace_spacing"] == 1.25
+    assert bundle["cell_spectra_figure"]["baseline_method"] == "airpls"
+
+
+def test_read_session_without_a_cell_spectra_figure_block_is_none(tmp_path):
+    """Absence must read as absence — None, not {} and not a crash — so the restore can tell "this
+    session saved no figure settings" from "this session saved these"."""
+    zp = tmp_path / "s.zip"
+    _zip_with_mosaic_cells(zp, ["id", "x_px", "y_px", "area_px", "outline",
+                                "excluded", "excl_reason", "fl", "provenance"],
+                           [1, "1.0", "1.0", 1, "", "false", "", "", "auto"])
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["cell_spectra_figure"] is None
+
+
+def test_an_unparseable_cell_spectra_figure_block_is_skipped_and_named(tmp_path):
+    """A settings member that will not parse must be reported in ``skipped`` and leave the key None,
+    not take the whole session load down with it."""
+    import zipfile, json
+    zp = tmp_path / "s.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("cell_spectra_figure.json", "{not json at all")
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["cell_spectra_figure"] is None
+    assert any("cell_spectra_figure" in str(x) for x in bundle["skipped"])
+
+
+def test_write_session_zip_carries_the_cell_spectra_figure_block(tmp_path):
+    """The save side: the settings the panel stored have to end up IN the zip, or "persist into the
+    session" is only a claim about memory."""
+    import zipfile, json
+    from raman.analysis import cell_spectra_figure as csf
+    settings = csf.sanitize({"trace_spacing": 1.75, "outline_thickness": 4.5})
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
+    out = tmp_path / "saved.zip"
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3,
+                     "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}},
+        "bf_path": str(bf), "bf_stored": "bf.png",
+        "zip_path": str(out),
+        "cell_spectra_figure": settings,
+    })
+    with zipfile.ZipFile(out) as z:
+        assert "cell_spectra_figure.json" in z.namelist()
+        back = json.loads(z.read("cell_spectra_figure.json").decode())
+    assert back["trace_spacing"] == 1.75 and back["outline_thickness"] == 4.5
+    assert csf.from_json(json.dumps(back)) == settings
+
+
 def test_session_gif_store_roundtrips(tmp_path):
     from raman.session import gif_store as gs
     from raman.session import session_io as sio

@@ -1266,6 +1266,88 @@ def _scenario_band_assignments(objs, out_dir, settle_ms, cap):
     cap("results_band_assignments", "scenario", _do)
 
 
+def _scenario_cell_spectra_figure(objs, out_dir, settle_ms, cap):
+    """Results -> Cell Spectra Figure: the LAST tab, populated from the real session's own measured
+    cells, drawn, and exported through the injected save picker so no dialog is needed.
+
+    What this catches that the fast suite cannot: that the tab is CONSTRUCTED by the running
+    application (the napari_explorer delegator and the AnalysisPanel kwarg are boot-only wiring), that
+    it finds real per-point spectra and real positions rather than a fixture's, and that the whole
+    draw -> export path completes on the real bundle, including the matplotlib render on a worker
+    thread and the provenance sidecar written beside the image.
+
+    The export is driven the way ``FigureBoardPanel`` intends: ``pick_save_path`` is set on the BUILT
+    panel, so the real handler runs (refusal re-read, worker group, generation token, sidecar) with
+    only the modal file dialog replaced. Waiting is ``qt_wait.wait_for``, never ``QTest.qWait``, which
+    starves the worker it is waiting for.
+    """
+    import os as _os
+    from raman.app import gui_probe as gp
+    from qtpy.QtWidgets import QTabWidget
+    from raman.core.qt_wait import wait_for
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+    label = "Cell Spectra Figure"
+
+    def _do(rec):
+        router.switch("Results")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        tw = None
+        for cand in central.findChildren(QTabWidget):
+            if label in [cand.tabText(i) for i in range(cand.count())]:
+                tw = cand
+                break
+        if tw is None:
+            raise RuntimeError(f"{label} tab not found in Results")
+        labels = [tw.tabText(i) for i in range(tw.count())]
+        if labels[-1] != label:
+            raise RuntimeError(f"{label} is not the LAST Results tab: {labels}")
+        idx = labels.index(label)
+        tw.setCurrentIndex(idx)
+        gp.settle(settle_ms)
+        panel = tw.widget(idx)
+        if type(panel).__name__ != "CellSpectraFigurePanel":
+            raise RuntimeError(f"the tab holds a {type(panel).__name__}, not the panel "
+                               "(the tree golden keys on that class name)")
+        # POPULATED on the real session: real measured cells, offered by id.
+        if panel._cell_combo.count() == 0:
+            raise RuntimeError("the cell combo is empty on the real session — no per-point spectra "
+                               f"reached the tab (status: {panel._status.text()!r})")
+        cid = panel._current_cell()
+        # Draw the figure by pressing the button an operator presses.
+        panel._draw_btn.click()
+        if not wait_for(lambda: panel._drawn is not None, timeout_s=180.0):
+            raise RuntimeError(f"the figure never drew for cell {cid} "
+                               f"(status: {panel._status.text()!r})")
+        if panel._preview.pixmap() is None or panel._preview.pixmap().isNull():
+            raise RuntimeError("the figure drew but the preview carries no pixmap")
+        gp.settle(300)
+        _grab_and_tree(gp, central, _os.path.join(out_dir, "results_cell_spectra_figure"), rec)
+        # Export, with only the modal dialog replaced.
+        dest = _os.path.join(out_dir, "cell_spectra_figure_export.png")
+        panel._pick_save_path = lambda _suggested: dest
+        panel._export_btn.click()
+        # Wait on the export's own COMPLETION, not on the image file appearing. The worker writes the
+        # figure and then the provenance table, so "the png exists" is true in the gap between the two
+        # and a scenario that waited on it reported a figure written without its table (measured: it
+        # did, on the first native run). ``_on_exported`` runs on the GUI thread after BOTH.
+        done = wait_for(lambda: panel._export_note.text().startswith("Wrote "), timeout_s=300.0)
+        if not done:
+            raise RuntimeError(f"the export did not finish (note: {panel._export_note.text()!r})")
+        if not _os.path.exists(dest):
+            raise RuntimeError(f"the export reported success but did not write {dest}")
+        from raman.analysis.cell_spectra_panel import sidecar_path
+        table = sidecar_path(dest)
+        if not _os.path.exists(table):
+            raise RuntimeError(f"the figure was written without its provenance table ({table})")
+        rec["exported"] = {"figure": dest, "figure_bytes": _os.path.getsize(dest),
+                           "table": table, "table_bytes": _os.path.getsize(table),
+                           "cell": cid, "note": panel._export_note.text()}
+
+    cap("cell_spectra_figure", "scenario", _do)
+
+
 def _scenario_ml_tab(objs, out_dir, settle_ms, cap):
     """Switch to the Machine Learning MODE — its own top-level central-swap window, to the right of
     Results — and assert its central widget carries the four sub-tabs. Guards the boot-only mode wiring
@@ -1293,6 +1375,7 @@ def _scenario_ml_tab(objs, out_dir, settle_ms, cap):
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
     "band_assignments": _scenario_band_assignments,
+    "cell_spectra_figure": _scenario_cell_spectra_figure,
     "ml_tab": _scenario_ml_tab,
     "sensor_placement": _scenario_sensor_placement,
     "perplexity_live": _scenario_perplexity_live,
