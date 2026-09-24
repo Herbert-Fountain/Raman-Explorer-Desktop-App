@@ -28,6 +28,7 @@ Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``):
     python -m raman.app.gui_flows --flow slide_regions
     python -m raman.app.gui_flows --flow slide_wells --save-wells --wells 18 --slide <slide.tif>
     python -m raman.app.gui_flows --flow fl_channels
+    python -m raman.app.gui_flows --flow cell_spectra_figure --session <well.zip>
 
 Every flow is called as ``flow(objs, workdir, **options)`` with the same option set (``slide``, ``bf``,
 ``fl``, ``save_wells``, ``segment``, ``wells``, ``shot``, ``rss``), so a flow takes the ones it uses and
@@ -2263,8 +2264,202 @@ def _flc_reopen(ctx):
     return True
 
 
+# --- the Cell Spectra Figure tab -----------------------------------------------------------------
+#: The bundle this flow reads by default: the well the tab's defaults and its measurements were taken
+#: on. Not tracked by the repository (the "no data" rule), so the flow SAYS it is missing rather than
+#: standing in a synthetic session — a figure of one cell's real spectra cannot be checked against a
+#: fixture that has no real point positions, no real landmark fit and no real fluorescence plane.
+DEFAULT_FIGURE_SESSION = str(
+    Path("data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip"))
+
+
+def flow_cell_spectra_figure(objs, workdir, session=None, shot=None, **_unused):
+    """An operator who wants a paper figure of one cell: open a well, go to Results, pick the tab, turn
+    the controls that matter, draw, and export the figure with its provenance table.
+
+    This is the first flow that reaches Results, so the mode switch is part of the work. Everything is
+    found the way an operator finds it — the tab by its visible label, each spin box by the words next
+    to it, each button by the text on it — and the save dialog is ANSWERED rather than bypassed, so the
+    app's own picker, its filter policy, its owner resolution and its overwrite walk all still run.
+    That is the half the capture harness cannot check: it injects ``pick_save_path`` and so never opens
+    a dialog at all.
+    """
+    import os as _os
+    import time
+
+    from qtpy.QtWidgets import QComboBox, QDoubleSpinBox, QLabel, QListWidget, QSpinBox, QTabWidget
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+
+    label = "Cell Spectra Figure"
+    src = session or DEFAULT_FIGURE_SESSION
+    if not _os.path.exists(src):
+        step("the well bundle this flow reads exists", False,
+             f"{src} is not here. It is real data and is not tracked by the repository; pass "
+             f"--session <well.zip> (a saved session, or a wells/*.zip) to run this flow.")
+        return
+    ops = objs["targeting_session_ops"]
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+
+    # --- open the well the way the operator does ---------------------------------------------------
+    t0 = time.time()
+    with DialogRecorder() as rec_load:
+        ops.get("load_path")(src)
+        gui_probe.settle(1500)
+    tw = objs["targeting_window"]
+    step("the well opens", bool((tw._state or {}).get("bf_path")) and not rec_load.errors,
+         f"{time.time() - t0:.0f}s; {_os.path.basename(src)}; messages={rec_load.texts}")
+
+    # --- reach Results, through the real mode router -----------------------------------------------
+    t0 = time.time()
+    router.switch("Results")
+    gui_probe.settle(2500)
+    central = qtw.centralWidget()
+    found = [cand for cand in (central.findChildren(QTabWidget) if central is not None else [])
+             if label in [cand.tabText(i) for i in range(cand.count())]]
+    step(f"Results opens and offers a {label!r} tab", bool(found),
+         f"{time.time() - t0:.0f}s; tab sets seen="
+         f"{[[c.tabText(i) for i in range(c.count())] for c in (central.findChildren(QTabWidget) if central is not None else [])]}")
+    if not found:
+        return
+    tabs = found[0]
+    labels = [tabs.tabText(i) for i in range(tabs.count())]
+    step("  ...as the LAST tab, so 'reopen where you left off' still points at the same tabs",
+         labels[-1] == label, f"{labels}")
+    idx = labels.index(label)
+    tabs.setCurrentIndex(idx)
+    gui_probe.settle(800)
+    panel = tabs.widget(idx)
+    root = panel
+
+    # --- the tab found this well's own measured cells ----------------------------------------------
+    combo = form_field(root, "Cell")
+    step("the tab offers this well's measured cells",
+         isinstance(combo, QComboBox) and combo.count() > 0,
+         f"{combo.count()} cells; first={(combo.itemText(0) if combo.count() else None)!r}")
+    if not combo.count():
+        return
+    status = [lb.text() for lb in root.findChildren(QLabel) if "measured points" in lb.text()]
+    step("  ...and states which cell, how many points, where the positions came from and the scale",
+         bool(status) and "positions" in status[0], f"{status[:1]}")
+
+    # --- turn the controls the request named, each found by the words beside it --------------------
+    order = form_field(root, "Order Points By")
+    step("the ordering can be chosen, and the long axis is the default",
+         isinstance(order, QComboBox) and order.currentText().startswith("Long Axis"),
+         f"{order.currentText()!r} of {[order.itemText(i) for i in range(order.count())]}")
+
+    stiffness = form_field(root, "Baseline Stiffness")
+    lo, hi = stiffness.minimum(), stiffness.maximum()
+    step("the baseline stiffness cannot be turned into the band-eating regime",
+         isinstance(stiffness, QSpinBox) and lo >= 5 and hi <= 7 and stiffness.value() == 6,
+         f"10^{lo}..10^{hi}, at 10^{stiffness.value()}")
+
+    spacing = form_field(root, "Vertical Spacing Between Traces")
+    spacing.setValue(0.90)
+    thickness = form_field(root, "Outline Thickness")
+    thickness.setValue(2.5)
+    frm = form_field(root, "Show Wavenumbers From")
+    frm.setValue(900.0)
+    circles = form_field(root, "Show Circles Around Each Point")
+    circles.setChecked(False)
+    gui_probe.settle(200)
+    step("spacing, outline thickness, the display crop and the error circles are all operator-set",
+         isinstance(spacing, QDoubleSpinBox) and spacing.value() == 0.90 and thickness.value() == 2.5
+         and frm.value() == 900.0 and circles.isChecked() is False,
+         f"spacing={spacing.value()} outline={thickness.value()}pt from={frm.value()} "
+         f"circles={circles.isChecked()}")
+
+    marks = root.findChild(QListWidget)
+    seeded = marks.count() if marks is not None else 0
+    click_text(root, "Add Annotation Line")
+    gui_probe.settle(200)
+    added = marks.count() if marks is not None else 0
+    click_text(root, "Remove Annotation Line")
+    gui_probe.settle(200)
+    step("annotation lines can be added and removed",
+         seeded == 7 and added == seeded + 1 and marks.count() == seeded,
+         f"seeded={seeded} after add={added} after remove={marks.count() if marks is not None else None}")
+
+    second = form_field(root, "Show A Second Image Beside The Bright Field")
+    second.setChecked(True)
+    which = form_field(root, "Second Image")
+    gui_probe.settle(300)
+    step("a second image can be asked for beside the bright field",
+         second.isChecked() and isinstance(which, QComboBox) and which.count() >= 4,
+         f"{which.currentText()!r} of {[which.itemText(i) for i in range(which.count())]}")
+
+    # --- draw --------------------------------------------------------------------------------------
+    t0 = time.time()
+    with DialogRecorder() as rec_draw:
+        click_text(root, "Draw Figure")
+        drew = wait_for(lambda: panel._drawn is not None, timeout_s=240.0)
+        gui_probe.settle(400)
+    preview = panel._preview.pixmap()
+    shown = preview is not None and not preview.isNull()
+    step("pressing Draw Figure produces a figure", drew and shown,
+         f"{time.time() - t0:.0f}s; cell={panel._drawn}; "
+         f"preview={(preview.width(), preview.height()) if shown else None}; "
+         f"messages={rec_draw.texts}")
+    if not drew:
+        return
+    flat = [lb.text() for lb in root.findChildren(QLabel) if "Silent region" in lb.text()]
+    step("  ...and it REPORTS the baseline's flatness, which is the defect this figure exists to fix",
+         bool(flat), f"{flat[:1]}")
+    if shot:
+        gui_probe.save_grab(central, shot)
+        step("a screenshot of the drawn figure was saved", _os.path.exists(shot), shot)
+
+    # --- export, answering the app's OWN save dialog -----------------------------------------------
+    dest = _os.path.join(workdir, "harness_cell_figure.png")
+    t0 = time.time()
+    with FileDialogAnswer(save_paths=[dest]) as picker, DialogRecorder() as rec_exp:
+        click_text(root, "Export Figure And Table")
+        # The export's COMPLETION, not the image file appearing: the worker writes the figure and THEN
+        # the provenance table, so "the png exists" is already true in the gap between the two. Waiting
+        # on the file reported a figure written without its table on the first real run.
+        wrote = wait_for(lambda: panel._export_note.text().startswith("Wrote "), timeout_s=300.0)
+        gui_probe.settle(400)
+    step("the export opens the app's own save dialog, with a real window as its owner",
+         any(kind == "save" for kind, _c, _p in picker.calls) and not picker.bad_parents
+         and not picker.unexpected,
+         f"calls={[(k, c) for k, c, _p in picker.calls]} bad_parents={picker.bad_parents} "
+         f"unexpected={picker.unexpected}")
+    step("the figure is written", wrote and _os.path.exists(dest) and not rec_exp.errors,
+         (f"{time.time() - t0:.0f}s; {_os.path.getsize(dest) / 1e6:.2f} MB"
+          if wrote and _os.path.exists(dest)
+          else f"note={panel._export_note.text()!r} messages={rec_exp.texts}"))
+    if not (wrote and _os.path.exists(dest)):
+        return
+    from raman.analysis.cell_spectra_panel import sidecar_path
+    table = sidecar_path(dest)
+    rows = open(table, encoding="utf-8").read() if _os.path.exists(table) else ""
+    want_rows = ("preprocess.baseline_method", "um_per_px_source", "position_source",
+                 "ch_height_rho_processed_vs_raw", "analysis_window_cm-1")
+    missing = [r for r in want_rows if r not in rows]
+    step("  ...with the provenance table beside it, naming the baseline, the scale's SOURCE, where the "
+         "positions came from and what the processing cost",
+         bool(rows) and not missing,
+         f"{_os.path.basename(table)}: {len(rows.splitlines())} lines"
+         + (f"; MISSING {missing}" if missing else ""))
+    note = [lb.text() for lb in root.findChildren(QLabel) if lb.text().startswith("Wrote ")]
+    step("  ...and the panel says where both files went", bool(note), f"{note[:1]}")
+
+    # --- the tuning is the session's, not the widget's ---------------------------------------------
+    from raman.analysis import cell_spectra_figure as csf
+    saved = csf.settings_in(tw._state) or {}
+    want = {"trace_spacing": 0.90, "outline_thickness": 2.5, "display_from": 900.0,
+            "show_circles": False}
+    step("everything the operator turned reached the session state",
+         all(saved.get(k) == v for k, v in want.items()),
+         f"{ {k: saved.get(k) for k in want} }")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
-         "fl_channels": flow_fl_channels}
+         "fl_channels": flow_fl_channels,
+         "cell_spectra_figure": flow_cell_spectra_figure}
 
 
 def main(argv=None):
@@ -2287,6 +2482,9 @@ def main(argv=None):
                     help="slide_wells: how many wells the slide HOLDS, so the flow can assert that Find "
                          "Wells put a circle on every one (18 for the full slide). Left out, the "
                          "detector decides and the count is reported rather than asserted")
+    ap.add_argument("--session", default=None,
+                    help="cell_spectra_figure: the well bundle / saved session to open "
+                         "(default: the A5 well this tab was built and measured against)")
     ap.add_argument("--shot", default=None,
                     help="save a screenshot of the window at the flow's main checkpoint")
     ap.add_argument("--rss-steady-mb", type=float, default=None,
@@ -2309,7 +2507,7 @@ def main(argv=None):
             FLOWS[args.flow](objs, workdir, slide=args.slide, bf=args.bf,
                              fl={"blue": args.fl_blue, "green": args.fl_green, "red": args.fl_red},
                              save_wells=args.save_wells, segment=args.segment, wells=args.wells,
-                             shot=args.shot,
+                             session=args.session, shot=args.shot,
                              rss={"steady": args.rss_steady_mb, "peak": args.rss_peak_mb,
                                   "release_slack": args.rss_release_slack_mb,
                                   "reopen_peak": args.rss_reopen_peak_mb})

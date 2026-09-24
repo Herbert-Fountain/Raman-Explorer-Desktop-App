@@ -384,10 +384,62 @@ def test_flow_slide_regions_accepts_the_shared_keyword_set():
 
 
 def test_every_registered_flow_accepts_the_options_main_passes():
-    assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels"}
+    assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels",
+                                    "cell_spectra_figure"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
-                                   segment=False, wells=None, shot=None, rss={})
+                                   segment=False, wells=None, session=None, shot=None, rss={})
+
+
+def test_the_cell_spectra_figure_flow_is_registered_and_takes_the_shared_keyword_set():
+    """The first flow that reaches Results. Registered by name so `--flow cell_spectra_figure` is a
+    real choice, and taking `session` by name because the bundle it reads is real data the repository
+    does not track — the flow has to be pointable at another one."""
+    assert gui_flows.FLOWS["cell_spectra_figure"] is gui_flows.flow_cell_spectra_figure
+    params = inspect.signature(gui_flows.flow_cell_spectra_figure).parameters
+    assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    assert "session" in params
+
+
+def test_main_passes_the_session_path_through(monkeypatch):
+    seen = {}
+    monkeypatch.setitem(gui_flows.FLOWS, "cell_spectra_figure",
+                        lambda objs, workdir, **kw: seen.update(kw))
+    monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
+    gui_flows.main(["--flow", "cell_spectra_figure", "--session", "somewhere/A5.zip"])
+    assert seen["session"] == "somewhere/A5.zip"
+
+
+def test_the_cell_spectra_figure_flow_says_so_when_its_bundle_is_missing(tmp_path, capsys):
+    """A flow whose data is absent must FAIL with the reason and the way to fix it, not boot the app and
+    then report a cascade of confusing steps. The bundle is real data and is deliberately untracked, so
+    "it is not here" is an ordinary outcome on any machine but Herb's."""
+    before = len(gui_flows._STEPS)
+    out = gui_flows.flow_cell_spectra_figure({}, str(tmp_path),
+                                             session=str(tmp_path / "nope.zip"))
+    assert out is None
+    steps = gui_flows._STEPS[before:]
+    assert len(steps) == 1 and not steps[0]["ok"]
+    assert "--session" in steps[0]["detail"] and "nope.zip" in steps[0]["detail"]
+    del gui_flows._STEPS[before:]
+
+
+def test_the_cell_spectra_figure_flow_waits_on_a_condition_not_on_a_fixed_pump():
+    """QTest.qWait spins on processEvents holding the GIL, which starves the qt_worker thread the draw
+    and the export run on — measured at 22-27 s against 0.12-0.19 s for the same job. Asserted over the
+    AST, because the flow legitimately calls gui_probe.settle for short PAINT settles and a textual
+    check could not tell the two apart."""
+    import ast
+    import textwrap
+    tree = ast.parse(textwrap.dedent(inspect.getsource(gui_flows.flow_cell_spectra_figure)))
+    called = {(n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", ""))
+              for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert "wait_for" in called, f"the flow never waits on a condition: {sorted(called)}"
+    assert "qWait" not in called
+    # the control for the check itself
+    bad = ast.parse("def f():\n    QTest.qWait(50)\n")
+    assert "qWait" in {n.func.attr for n in ast.walk(bad)
+                       if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
 
 
 def test_the_slide_wells_flow_is_registered_and_takes_the_shared_keyword_set():

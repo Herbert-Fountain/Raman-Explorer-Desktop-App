@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-452 entries across 4 months, newest first — the same order as the notebook itself.
+453 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 95 entries
+### 2026-09 — 96 entries
 
+- 2026-09-24 — [Driving the cell figure like an operator, on the real well](#2026-09-24--driving-the-cell-figure-like-an-operator-on-the-real-well)
 - 2026-09-24 — [The cell figure was reading the preprocessed spectra, and the first real run said so](#2026-09-24--the-cell-figure-was-reading-the-preprocessed-spectra-and-the-first-real-run-said-so)
 - 2026-09-24 — [A figure's method is part of the session, and one comment cost a subscript](#2026-09-24--a-figures-method-is-part-of-the-session-and-one-comment-cost-a-subscript)
 - 2026-09-24 — [The Cell Spectra Figure is a tab in the application](#2026-09-24--the-cell-spectra-figure-is-a-tab-in-the-application)
@@ -486,6 +487,107 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — Driving the cell figure like an operator, on the real well
+
+### Motivation
+
+Every claim made about the Cell Spectra Figure so far rested on unit tests over a synthetic cell. The
+tab's construction is boot-only wiring the fast suite cannot reach at all, and the synthetic cell had
+one per-point layer, a blank of the right length, recorded positions and a matching scale — none of
+which is true of the well this feature exists for. The repository already has two harnesses for exactly
+this gap, and until now neither of them opened Results.
+
+### What was implemented
+
+**`gui_capture --scenario cell_spectra_figure`** — the headless verification path. It switches to
+Results through the real mode router, finds the tab by its visible label, asserts it is LAST and that
+the widget is a `CellSpectraFigurePanel` (the class name `src/gui_golden/results.tree.txt` keys on),
+checks the cell combo POPULATED from the real session, presses Draw Figure, and exports through the
+injected `pick_save_path` seam, then screenshots the panel and dumps its widget tree.
+
+**`gui_flows --flow cell_spectra_figure`** — the operator path, and the first flow that reaches Results.
+It opens the well, finds every control by the words beside it (`form_field`), turns the spacing, the
+outline thickness, the display crop and the error circles, adds and removes an annotation line, asks for
+a second image, presses Draw Figure, and exports by ANSWERING the app's own save dialog with
+`FileDialogAnswer` rather than bypassing it — so the picker, its filter policy, its owner resolution and
+its overwrite walk all still run. That is the half the capture harness cannot check, because it injects
+the save path and never opens a dialog. It finishes by reading the settings back out of the session
+state, so "the tuning persists" is checked through the running application and not only in a unit test.
+
+### Methodological decisions
+
+**Waiting is `qt_wait.wait_for`, and it waits on the right thing.** `QTest.qWait` spins on
+`processEvents` holding the GIL and starves the worker thread it is waiting for — measured elsewhere in
+this project at 22–27 s against 0.12–0.19 s for the same job — so a harness that used it would either
+look like a slow product or time out. Both new pieces are asserted to use `wait_for`, over the AST
+rather than the text, because each legitimately mentions `qWait` in prose to say what it must not do and
+a textual check was reddened by its own explanation. Each check carries its own control: the same walk
+over a function that does call `qWait` must flag it.
+
+The first native run then found the second half of that lesson. The capture waited for the exported
+image FILE to appear, and reported "the figure was written without its provenance table" — because the
+worker writes the figure and then the table, and "the png exists" is already true in the gap between
+them. Both harnesses now wait on the export's own completion, which runs on the GUI thread after both
+files exist. A wait on an artefact is a wait on a step of the work; a wait on the completion signal is a
+wait on the work.
+
+**The flow reads real data and says so when it cannot.** It defaults to the A5 well bundle the tab's
+measurements were taken on, which the repository does not track, and fails with one step naming the path
+and the `--session` flag rather than booting the app and producing a cascade of confusing failures. A
+synthetic stand-in was considered and rejected: a figure of one cell's real spectra cannot be checked
+against a fixture with no real positions, no landmark fit and no fluorescence plane — the four defects
+in the entry above are all things a fixture had, and has, no way to show.
+
+### Verification
+
+Both run natively against
+`data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip`:
+
+* `gui_capture --scenario cell_spectra_figure` — **1/1 captured, OK**. Session load 14.2 s; panel
+  screenshot 2564x1479; exported figure 967,861 bytes with a 3,481-byte provenance table beside it.
+* `gui_flows --flow cell_spectra_figure` — **17/17 steps passed**. Well opens in 13 s; Results offers
+  `[Ask, Clustering, Heatmap, Group Stats, Band Assignments, Field Reconstruction, Shape Clusters, Cell
+  Spectra Figure]` with the new tab LAST; 305 measured cells offered; the status line reads "Cell 211 —
+  10 measured points, positions replayed with the recorded points per cell, 1.5182 µm/px from the
+  landmark fit"; stiffness offered as 10^5..10^7 at 10^6; seven seeded annotation marks, 7 → 8 → 7 on add
+  and remove; the figure draws in about a second; the flatness line reads "Silent region 1900–2200 cm⁻¹
+  is flat to 0.8 counts; worst trace 2.0"; the save dialog opens with a real window as its owner; a
+  0.84 MB figure and a 64-line table are written; and the four turned controls are found in the session
+  state afterwards.
+
+The exported figure was inspected: bright field with the stored outline polygon, ten numbered spots
+along the long axis, a 10 µm scale bar, the viridis stack with the seven seeded marks (the two glass
+lines visibly distinguished), per-trace distance labels in µm, and a caption stating the processing, that
+zero is background removed, the flatness, the amplitude recovery, that the ring claims no position
+accuracy on this session, the pixel size with its source, and which outline was drawn.
+
+Nine new fast tests across `src/raman/app/test_gui_capture_scenarios.py` and
+`src/raman/app/test_gui_flows.py`.
+
+### The goldens: measured, and deliberately NOT re-blessed
+
+Both Results goldens were run read-only on a real desktop against the golden suite's own session
+(`Save_Session_21_Date_7_7_26.zip`) to find out what re-blessing them would actually record:
+
+* `results.tree.txt` — **40 added lines, 0 removed**. The portion pytest prints is entirely Shape
+  Clusters' own controls ("Clustering method", "Compute Shape Classes", "Colour-blind safe palette"), a
+  tab that merged well before this work. The file was last blessed on 2026-07-18 and contains no tab
+  labels at all, so it also predates Band Assignments and Field Reconstruction.
+* `results.png` — drift mean 5.321 and 5.393 % of pixels beyond 25, against tolerances of 1.0 and
+  0.1 %.
+
+So a re-bless here would fold two months of unrelated change into a commit that can account for none of
+it, and would leave behind a golden that nobody could later read as evidence of anything in particular.
+They are left alone, and both need a deliberate re-bless of their own on a desktop, as a piece of work
+that owns the drift it is recording.
+
+The tab's presence and position are not left unguarded by that decision. They are proved three ways
+that do not need a desktop-blessed image: the exact eight-label list in `test_analysis_panel.py`
+(mutation-proved in both directions), the widget class name in `test_cell_spectra_panel.py`, and — on
+the real well, in the running application — both harness runs above.
+
+---
 
 ## 2026-09-24 — The cell figure was reading the preprocessed spectra, and the first real run said so
 
