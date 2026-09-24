@@ -30,9 +30,25 @@ Flatness is NOT the only acceptance criterion
 asPLS at λ = 1e4 is the flattest baseline measured here and it removes 42–53 % of the C-H band,
 inflating the across-trace amplitude ratio the figure exists to show from 4.67 to 26.3 on cell 737. A
 stiffness control that reaches 1e4 lets an operator produce a flat, beautiful and WRONG figure. So the
-exposed stiffness is floored at :data:`STIFFNESS_EXPONENTS` ``[0]`` (1e5), asPLS is floored harder at
-:data:`ASPLS_MIN_EXPONENT` (1e6) inside :func:`sanitize`, and :func:`assemble` reports the across-trace
-C-H ratio beside the flatness so a guard can assert BOTH.
+exposed stiffness is floored at :data:`STIFFNESS_EXPONENTS` ``[0]`` (1e5) and asPLS harder at
+:data:`ASPLS_MIN_EXPONENT` (1e6) inside :func:`sanitize`.
+
+**The second half of that criterion is** :data:`STRONG_SLOPE_MIN`, **not the amplitude ratio** — the
+2026-09-24 review measured that the ratio cannot do the job. It is a ``max/min``, so the weakest trace
+sets it, while the pipeline costs each trace a roughly CONSTANT ~2.4 counts of apparent height: over all
+97 ten-point cells of the A5 bundle the shipped default moves the ratio by a median 22.6 % (88 of 97
+cells past the old 5 % tolerance), and asPLS at λ = 1e3, which leaves the strong traces a quarter of
+their band, moves it by +1.0 % on the synthetic fixture. The criterion is now the least-squares slope,
+through the origin, of the processed C-H heights on the raw ones over the STRONG half of the traces:
+0.961 at the default against 0.833 (asPLS 1e4) and 0.263 (asPLS 1e3). :func:`band_cost_warning` is the
+one predicate that reads it, for the panel's live note and the exported caption alike.
+
+**A flatter setting can be the worse figure, and the panel says so.** The exposed floor (arPLS 1e5) is
+one spin-box click below the default and reads FLATTER — a median 1.09 counts across the silent region
+against 2.27 — while costing the worst trace 55 % of its band against the default's 75 %, with 39 of 97
+cells carrying a trace under 50 % against the default's 11. So :meth:`Flatness.note` leads with the
+distortion and labels the ratio as description, and the stiffness control's own tooltip says what the
+floor costs.
 
 L2 normalisation is off and stays off. It rescales each trace by its own norm, which is most of what
 this figure measures: it cuts the amplitude ratio from 7.22 to 4.68 on cell 790 and a third of the
@@ -107,12 +123,25 @@ DEFAULT_STIFFNESS_EXPONENT = 6
 #: asPLS is floored harder than the rest: at 1e4 it removes 42–53 % of the C-H band.
 ASPLS_MIN_EXPONENT = 6
 
-#: How far the across-trace C-H amplitude ratio may move between the RAW spectra and the processed ones
-#: before the baseline is judged to have altered the figure's own subject, in percent. A few percent:
-#: measured on the real cells the default moves the ratio by 0.3–11 % of its raw value while asPLS at
-#: 1e4 moves it by 380–500 % (4.67 -> 26.3 on cell 737), so the two regimes are nowhere near each other
-#: and the threshold does not have to be delicate.
-RATIO_CHANGE_TOL_PCT = 5.0
+#: The acceptance floor on :attr:`Flatness.strong_height_slope` — the least-squares slope, through the
+#: origin, of the processed C-H heights on the raw ones over the STRONG half of the traces (those at or
+#: above this cell's median raw height). 1.0 is "the band came through untouched".
+#:
+#: This replaced an across-trace max/min RATIO tolerance, which could not do the job it was written for
+#: (2026-09-24 review). Measured over all 97 ten-point cells of the A5 bundle and over the 20 real
+#: spectra in ``docs/reference-data``: the pipeline costs each trace a roughly CONSTANT ~2.4 counts of
+#: apparent C-H height rather than a constant fraction, so a max/min ratio measures how small the
+#: weakest trace is and not how much band was removed. At the shipped default the ratio moves by a
+#: median 22.6 % (88 of 97 cells past a 5 % tolerance) while asPLS at λ = 1e3 — which removes three
+#: quarters of even the strong traces' band — moves it by only +1.0 % on the synthetic fixture. The
+#: ratio stays on the figure as DESCRIPTION; it is not the criterion.
+#:
+#: The slope is the criterion because it is set by the traces that have signal. Measured medians:
+#: arPLS 1e6 (the default) 0.961, arPLS 1e5 0.946, arPLS 1e7 0.966, airPLS 1e6 0.967, asPLS 1e6 0.945 —
+#: against asPLS 1e4 at 0.833 and asPLS 1e3 at 0.263. At this floor 2 of 97 real cells trip the warning
+#: under the shipped default (their weakest-but-strong traces really do lose that much, which is a fact
+#: about those cells, not about arPLS), 61 of 97 trip it under asPLS 1e4 and 97 of 97 under asPLS 1e3.
+STRONG_SLOPE_MIN = 0.85
 
 #: Savitzky-Golay polynomial orders offered, as PAIRS. ``savgol_coeffs`` for symmetric smoothing is
 #: identical for order 2 and 3 (max difference 4e-16) and for 4 and 5, so a 2-vs-3 control would be a
@@ -617,8 +646,8 @@ def order_points(mask, points, um_per_px=None, mode=ORDER_LONG_AXIS, centroid=No
 SCALE_REFIT_TOL = 0.02
 
 
-NO_SCALE_WARNING = ("No pixel size is recorded for this image, so distances are in pixels rather than "
-                    "in micrometres nothing measured.")
+NO_SCALE_WARNING = ("No pixel size is recorded for this image, so distances are in pixels rather than in "
+                    "micrometres that nothing measured.")
 
 
 @dataclass(frozen=True)
@@ -652,10 +681,16 @@ def figure_scale(state, refit_um_per_px=None, tol=SCALE_REFIT_TOL):
     Three outcomes, and the third is the one that matters. With a landmark fit in force, micrometres.
     With no scale at all, pixels. With a scale that is NOT a landmark fit and a refit of the available
     landmarks that disagrees by more than ``tol``, also pixels — with both numbers named in the
-    warning. On the A5 bundle that is the live case: ``measurement_scale`` returns 0.754884 µm/px from
-    the objective pick while the manifest's own 20 landmarks refit to 1.5181909, a factor of 2.011 that
-    every µm label, the scale bar, the accuracy circle and the %/µm slope would inherit — and that
-    every AREA would inherit squared.
+    warning.
+
+    That third outcome is exercised by any session whose scale is an objective pick while its landmarks
+    say otherwise. **It is no longer the A5 case**, and this paragraph used to say it was (corrected
+    2026-09-24): measured then, ``measurement_scale`` returned 0.754884 µm/px from the objective pick
+    while the bundle's own 20 landmarks refit to 1.5181909 — a factor of 2.011 on every µm label, the
+    scale bar, the accuracy circle and the %/µm slope, and 4.04 on every area. The capture-scale work
+    has since written ``fit_um_per_px`` into that manifest, so ``measurement_scale`` now returns the
+    landmark fit and the figure draws A5 in micrometres with no warning. The 2.011 stands as a
+    historical measurement of what an unwritten fit cost, not as a description of the data today.
     """
     from raman.imaging import image_scale as _scale
     um, source = _scale.measurement_scale(state)
@@ -730,15 +765,24 @@ class Flatness:
     with the baseline-independent local two-flank estimator — so a baseline that bought its flatness by
     eating the band shows up as a ratio that moved.
 
-    ``height_rho`` / ``worst_height_recovery`` are reported WITH the ratio because the ratio is a
-    ``max/min`` and is therefore dominated by the weakest trace. Measured on four real cells of the A5
-    bundle at the shipped default (mean blank subtracted, arPLS 1e6, Savitzky-Golay 9/3): the ratio
-    moves by +3.0 / +14.3 / +16.1 / +48.9 % on cells 790 / 994 / 737 / 211, while the per-trace
-    correlation of processed against raw heights is 0.9997 / 0.9994 / 0.9984 / 0.9988 throughout. Cell
-    211 is the extreme because its two weakest traces keep 66 % and 76 % of their raw height where its
-    strongest keeps 99 %, and a few counts off a 23-count minimum is a large change in a ratio and a
-    small change in the figure. The ratio on its own would read as "this figure distorted the
-    amplitudes by half again", which the per-trace numbers say it did not.
+    ``strong_height_slope`` is the ACCEPTANCE measure and ``ch_ratio`` is not (2026-09-24 review). The
+    ratio is a ``max/min``, so the weakest trace sets it, and the pipeline costs every trace a roughly
+    constant ~2.4 counts of apparent C-H height rather than a constant fraction: measured over all 97
+    ten-point cells of the A5 bundle the ratio moves by a median 22.6 % under the shipped default, while
+    asPLS at λ = 1e3 — which leaves the strong traces only a quarter of their band — moves it by +1.0 %
+    on the synthetic fixture. A tolerance on the ratio therefore failed the default and passed a band
+    eater. ``strong_height_slope`` and ``strong_height_recovery`` are read over the traces at or above
+    this cell's median raw height, where a couple of counts of estimator bias is negligible, and they
+    separate the two regimes: 0.961 / 96 % at the default against 0.833 / 82 % (asPLS 1e4) and
+    0.263 / 26 % (asPLS 1e3).
+
+    ``height_rho`` / ``worst_height_recovery`` stay because they explain the ratio. Measured on four real
+    cells at the shipped default (mean blank subtracted, arPLS 1e6, Savitzky-Golay 9/3): the ratio moves
+    by +3.0 / +14.3 / +16.1 / +48.9 % on cells 790 / 994 / 737 / 211, while the per-trace correlation of
+    processed against raw heights is 0.9997 / 0.9994 / 0.9984 / 0.9988 throughout. Cell 211 is the
+    extreme because its two weakest traces keep 66 % and 76 % of their raw height where its strongest
+    keeps 99 %, and a few counts off a 23-count minimum is a large change in a ratio and a small change
+    in the figure.
     """
     silent_window: tuple
     silent_span: float
@@ -755,23 +799,45 @@ class Flatness:
     height_rho: Optional[float] = None
     #: The smallest processed/raw height ratio over the traces — which trace paid the most.
     worst_height_recovery: Optional[float] = None
+    #: The median processed/raw C-H height over the traces at or above this cell's MEDIAN raw height.
+    strong_height_recovery: Optional[float] = None
+    #: Least squares through the origin, processed C-H heights on raw ones, over those same strong
+    #: traces. THE acceptance measure — see :data:`STRONG_SLOPE_MIN`.
+    strong_height_slope: Optional[float] = None
 
     def note(self) -> str:
-        """The live one-liner the panel shows, so the operator can see the fix working."""
+        """The live one-liner the panel shows, so the operator can see the fix working.
+
+        The DISTORTION is said before the ratio, and the ratio is labelled as description. A flatter
+        setting can be the worse figure — arPLS at the exposed floor of 1e5 reads a median 1.09 counts
+        across the silent region against the default's 2.27 and costs the worst trace 55 % of its band
+        against the default's 75 % — so a note that led with flatness alone would recommend the wrong
+        control.
+        """
         lo, hi = self.silent_window
         out = (f"Silent region {lo:.0f}–{hi:.0f} cm⁻¹ is flat to {self.silent_span:.1f} counts; "
                f"worst trace {self.worst_silent_span:.1f}.")
+        if self.strong_height_slope is not None:
+            out += (f" The strong traces keep {100.0 * (self.strong_height_recovery or 0.0):.0f} % of "
+                    f"their raw C-H height (slope {self.strong_height_slope:.3f} against the raw "
+                    f"heights, 1.000 = untouched; below {STRONG_SLOPE_MIN:.2f} the baseline is eating "
+                    "the band).")
         if self.ch_ratio is not None and self.raw_ch_ratio is not None:
-            out += (f" Across-trace C-H amplitude ratio {self.ch_ratio:.2f} against {self.raw_ch_ratio:.2f} "
-                    f"raw ({self.ratio_change_pct:+.1f} %).")
+            out += (f" For description only, the across-trace C-H amplitude ratio is {self.ch_ratio:.2f} "
+                    f"against {self.raw_ch_ratio:.2f} raw ({self.ratio_change_pct:+.1f} %): a max/min, so "
+                    "the weakest trace sets it.")
         if self.height_rho is not None:
-            # Said in the same breath as the ratio, never in a different place: the ratio is a max/min
-            # and a weak trace moves it a long way while every trace is recovered.
-            out += (f" The ratio is a max/min, so the weakest trace moves it: per-trace heights "
-                    f"correlate with the raw heights at rho = {self.height_rho:.4f}")
+            out += (f" Per-trace heights correlate with the raw heights at rho = {self.height_rho:.4f}")
             if self.worst_height_recovery is not None:
-                out += f", and the worst-recovered trace keeps {100.0 * self.worst_height_recovery:.0f} %"
-            out += " of its raw height."
+                # Said with the COUNTS, because the pipeline costs each trace a roughly constant ~2.4
+                # counts: a trace whose band is a few counts tall loses a large FRACTION of it while the
+                # figure barely changes, and the percentage alone reads as "a third of that band was
+                # destroyed".
+                out += (f", and the worst-recovered trace keeps "
+                        f"{100.0 * self.worst_height_recovery:.0f} % of its raw height — the cost is a "
+                        "roughly constant few counts per trace, so the smallest band pays the largest "
+                        "fraction")
+            out += "."
         return out
 
 
@@ -810,29 +876,56 @@ def ch_amplitude_ratio(wn, Y):
 
 
 def _height_recovery(wn, Y, raw_wn, raw):
-    """``(rho, worst)`` — how well the PER-TRACE C-H heights survived, or ``(None, None)``.
+    """``(rho, worst, strong_recovery, strong_slope)`` for the C-H heights, or four ``None``.
 
-    The companion to the amplitude ratio, and the reason it exists: the ratio is ``max/min``, so the
-    weakest trace sets it and a few counts lost off a small minimum reads as a large change even when
-    every trace is recovered. ``rho`` is the correlation of processed against raw heights (does the
-    amplitude ORDERING survive) and ``worst`` the smallest processed/raw ratio (which trace paid).
+    ``rho`` is the correlation of processed against raw heights (does the amplitude ORDERING survive),
+    ``worst`` the smallest processed/raw ratio (which trace paid), and the last two are read over the
+    STRONG half of the traces — those at or above this cell's median raw height — which is where the
+    question "did the baseline remove band" can be asked at all: the pipeline's cost is a roughly
+    constant couple of counts per trace, so on a trace whose band is 5 counts tall it is 40 % of the
+    height and says nothing about the baseline. ``strong_slope`` is least squares THROUGH THE ORIGIN,
+    processed on raw, so it is a bias-free scale factor rather than a fit that can hide a deficit in an
+    intercept: measured over the A5 cohort, a fit WITH an intercept reads 0.994 at the shipped default
+    and 0.997 under asPLS at 1e4, which eats a fifth of the band — it cannot tell them apart.
+
     ``None`` rather than a substituted 1.0 when there is nothing to compare against.
     """
+    nothing = (None, None, None, None)
     if raw is None or raw_wn is None:
-        return None, None
+        return nothing
     from raman.analysis.substrate_confound import band_height
     a = band_height(np.atleast_2d(np.asarray(Y, dtype=float)), np.asarray(wn, dtype=float),
                     CH_BAND, CH_FLANKS)
     b = band_height(np.atleast_2d(np.asarray(raw, dtype=float)), np.asarray(raw_wn, dtype=float),
                     CH_BAND, CH_FLANKS)
     if a is None or b is None:
-        return None, None
+        return nothing
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     if a.size != b.size or a.size < 2 or not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
-        return None, None
+        return nothing
     if b.min() <= 0 or np.std(a) <= 0 or np.std(b) <= 0:
-        return None, None
-    return float(np.corrcoef(a, b)[0, 1]), float(np.min(a / b))
+        return nothing
+    strong = b >= float(np.median(b))
+    recovery = float(np.median(a[strong] / b[strong]))
+    slope = float(np.dot(b[strong], a[strong]) / np.dot(b[strong], b[strong]))
+    return float(np.corrcoef(a, b)[0, 1]), float(np.min(a / b)), recovery, slope
+
+
+def band_cost_warning(flatness):
+    """The sentence saying this baseline removed band, or ``""`` — ONE predicate, read by the panel's
+    live note and by the exported caption, so the screen and the page cannot disagree.
+
+    It is a statement about THIS cell's figure and not about the method: 2 of the 97 real A5 cells trip
+    it under the shipped default, because on those cells the default really does cost their strong traces
+    that much.
+    """
+    slope = getattr(flatness, "strong_height_slope", None)
+    if slope is None or not np.isfinite(slope) or slope >= STRONG_SLOPE_MIN:
+        return ""
+    return (f"THE BASELINE REMOVED BAND: the strong traces of this cell keep only "
+            f"{100.0 * slope:.0f} % of their raw C-H height (slope {slope:.3f} against the raw heights, "
+            f"below the {STRONG_SLOPE_MIN:.2f} this figure accepts). A flatter background is not a "
+            "better figure — raise the baseline stiffness, or read the amplitudes off the raw arm.")
 
 
 def flatness_of(wn, Y, raw_wn=None, raw=None):
@@ -851,14 +944,15 @@ def flatness_of(wn, Y, raw_wn=None, raw=None):
                  if raw is not None and raw_wn is not None else None)
     change = (100.0 * (ratio - raw_ratio) / raw_ratio
               if (ratio is not None and raw_ratio) else None)
-    rho, worst_recovery = _height_recovery(wn, Y, raw_wn, raw)
+    rho, worst_recovery, strong_recovery, strong_slope = _height_recovery(wn, Y, raw_wn, raw)
     return Flatness(
         silent_window=SILENT_WINDOW,
         silent_span=float(np.median(spans)), worst_silent_span=float(np.max(spans)),
         climb=float(np.mean(climb)), worst_climb=float(np.max(np.abs(climb))),
         worst_tilt=float(np.max(tilt)),
         ch_ratio=ratio, raw_ch_ratio=raw_ratio, ratio_change_pct=change,
-        height_rho=rho, worst_height_recovery=worst_recovery)
+        height_rho=rho, worst_height_recovery=worst_recovery,
+        strong_height_recovery=strong_recovery, strong_height_slope=strong_slope)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -941,6 +1035,12 @@ class FigureInputs:
              else f"{self.flatness.height_rho:.4f}"),
             ("ch_worst_trace_height_recovery", "" if self.flatness.worst_height_recovery is None
              else f"{self.flatness.worst_height_recovery:.4g}"),
+            # The ACCEPTANCE measure, recorded with the floor it was judged against.
+            ("ch_strong_trace_height_recovery", "" if self.flatness.strong_height_recovery is None
+             else f"{self.flatness.strong_height_recovery:.4g}"),
+            ("ch_strong_trace_height_slope", "" if self.flatness.strong_height_slope is None
+             else f"{self.flatness.strong_height_slope:.4g}"),
+            ("ch_strong_trace_height_slope_floor", f"{STRONG_SLOPE_MIN:g}"),
             ("baseline_nonconverged_rows", "" if self.baseline_nonconverged is None
              else str(int(self.baseline_nonconverged))),
         ]
@@ -951,13 +1051,25 @@ class FigureInputs:
     def caption_lines(self):
         """The caption, including what the figure NO LONGER shows.
 
-        A figure whose background has been removed can be over-read in two specific ways, so both are
-        said out loud: zero is "background removed" and not "detector dark", so no absolute count level
-        can be read off the page; and arPLS absorbs broad substrate/fluorescence structure along with
-        the rest of the curved background, so the figure supports an argument about BANDS and not about
-        broad background. Absolute heights are good to a few percent (Savitzky-Golay 9/3 costs 2.4 % of
-        the C-H height, identically on every trace, and the baseline 1–2 %) — ratios and orderings are
-        what this figure is for.
+        A figure whose background has been removed can be over-read in specific ways, so each is said
+        out loud: zero is "background removed" and not "detector dark", so no absolute count level can be
+        read off the page; arPLS absorbs broad substrate/fluorescence structure along with the rest of
+        the curved background, so the figure supports an argument about BANDS and not about broad
+        background; and the well's own mean blank was subtracted before any of that, which is the
+        LARGEST single subtraction in the pipeline and the one whose consequence is visible on the page.
+
+        The blank sentences were missing until the 2026-09-24 review. The blank carries ~97 counts of the
+        coverslip's 1097 cm⁻¹ band, so wherever the cell displaces the coverslip the subtraction
+        over-corrects: measured over all 97 ten-point cells of the A5 bundle, the median trace sits BELOW
+        ZERO at the seeded "Glass" mark 1097 on 37 of them and at 569 on 40, down to −45 counts. Those
+        two marks are the figure's own "this cannot change chemically" control, so a reader who is not
+        told about the blank sees two bands labelled Glass pointing at troughs.
+
+        Absolute heights are good to a few percent, and the cost is stated as a COUNT rather than only as
+        a percentage: measured over 25 real cells, Savitzky-Golay 9/3 takes a median 2.4 counts of
+        apparent C-H height off each trace — about 5 % of the broad C-H stretch, not the 2.4 % this
+        docstring claimed before the review — so a trace whose band is a few counts tall loses a large
+        fraction of it while the figure barely changes. Ratios and orderings are what this figure is for.
         """
         cfg = self.settings
         meth = str(cfg["baseline_method"])
@@ -979,12 +1091,25 @@ class FigureInputs:
         else:
             lines.append("No baseline was subtracted: these traces still carry the detector pedestal "
                          "and the coverslip's broad background.")
+        if self.blank_subtracted:
+            # The sidecar's blank_subtracted row does not travel with the image, and the panel's own
+            # wording stays on screen. The one artefact that reaches a paper needs the explanation on
+            # the page.
+            lines.append(
+                "This well's own MEAN BLANK spectrum — the points measured with no cell under them — was "
+                "subtracted from every trace before the baseline was fitted. The blank carries the "
+                "coverslip's own glass bands, so at 1097 and 569 cm⁻¹ a trace can sit BELOW ZERO where "
+                "the cell displaces the coverslip, and the marks labelled Glass may point at troughs "
+                "rather than at peaks. That is the subtraction, not the chemistry.")
         if self.normalised:
             lines.append("Each trace was divided by its OWN C-H height, so the traces are SHAPES and "
                          "their heights are no longer comparable.")
         else:
             lines.append("No trace was normalised, so the heights are comparable between traces.")
         lines.append(self.flatness.note())
+        cost = band_cost_warning(self.flatness)
+        if cost:
+            lines.append(cost)
         lines += [n for n in self.notes if n]
         return lines
 

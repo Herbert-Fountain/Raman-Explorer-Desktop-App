@@ -19,7 +19,10 @@ The spectra here are SYNTHETIC on purpose: the numbers in the module's docstring
 real A5 bundle, which is not in the repository, so these tests build a background with the same three
 parts (pedestal, broad coverslip hump, slow curve) and assert the RELATIONSHIPS that were measured.
 """
+import csv
+import io
 import json
+import os
 
 import numpy as np
 import pytest
@@ -129,40 +132,159 @@ def test_the_default_baseline_flattens_a_curved_background():
         f"{got.flatness.worst_silent_span:.2f} counts")
     # The CONTROL for half two, run before the comparison: the estimator must actually see the ~7x
     # spread the fixture built. Without it a `band_height` that returned a constant would make the
-    # ratio comparison pass by measuring nothing on both sides — the failure mode this project has
-    # been bitten by before (a guard that checks a binding, not a value).
+    # comparison pass by measuring nothing on both sides — the failure mode this project has been
+    # bitten by before (a guard that checks a binding, not a value).
     assert got.flatness.raw_ch_ratio is not None and got.flatness.ch_ratio is not None
     assert got.flatness.raw_ch_ratio > 3.0, (
         f"the raw across-trace C-H ratio reads {got.flatness.raw_ch_ratio:.2f} on a fixture built with "
         "a 7x spread, so the estimator is not measuring the amplitude story the next assert compares")
-    assert abs(got.flatness.ratio_change_pct) < csf.RATIO_CHANGE_TOL_PCT, (
-        f"the default baseline moved the across-trace C-H amplitude ratio from "
-        f"{got.flatness.raw_ch_ratio:.2f} to {got.flatness.ch_ratio:.2f} "
-        f"({got.flatness.ratio_change_pct:+.1f} %) — the figure's own subject")
+    # Half two is the DISTORTION, not the ratio. The ratio was the criterion until the 2026-09-24
+    # review measured that it cannot be one: it is a max/min, so the weakest trace sets it, and on this
+    # very fixture the default reads +4.5 % against a 5 % tolerance (0.5 points of margin) while asPLS
+    # at 1e3 — which removes three quarters of the band on real cells — reads +1.0 % and PASSED.
+    assert got.flatness.strong_height_slope is not None
+    assert got.flatness.strong_height_slope >= csf.STRONG_SLOPE_MIN, (
+        f"the default baseline left the strong traces a slope of "
+        f"{got.flatness.strong_height_slope:.3f} against their raw C-H heights, below the "
+        f"{csf.STRONG_SLOPE_MIN} floor — it is eating the band it is under")
+    assert got.flatness.strong_height_recovery is not None
+    assert got.flatness.strong_height_recovery > 0.9, (
+        f"the strong traces kept only {100 * got.flatness.strong_height_recovery:.0f} % of their raw "
+        "C-H height under the shipped default")
+    assert csf.band_cost_warning(got.flatness) == "", (
+        f"the default tripped the band-cost warning: {csf.band_cost_warning(got.flatness)}")
 
 
-def test_a_flat_baseline_that_eats_the_band_fails_the_ratio_half_of_the_guard():
-    """The ratio half of the guard above is not decoration: asPLS at λ = 1e4 passes the flatness half
-    and fails the ratio half, which is exactly why :func:`sanitize` floors it at 1e6.
+#: The 20 real single-cell spectra this repository keeps on purpose (``docs/reference-data``, a
+#: documented exception to "source code only", ~300 KB). The band-eating guard is measured on THEM and
+#: not on the synthetic fixture, because the synthetic background is gentler than the real one and a
+#: baseline that ruins a real cell barely marks the synthetic: asPLS at λ = 1e3 leaves the strong traces
+#: 88 % of their band on the fixture and 24.5 % on these spectra (25.6 % over the 97 real A5 cells).
+_REFERENCE_CSV = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+    "docs", "reference-data", "spectra_raw.csv")
 
-    Built by hand rather than through :func:`~raman.analysis.cell_spectra_figure.build_preprocessor`,
-    because the settings model REFUSES to produce this configuration.
+
+def real_reference_block():
+    """``(wavenumbers, (20, 1024) spectra)`` of the committed reference cells, on the native axis.
+
+    Not skipped when the file is missing: a guard that quietly skips is a guard that does not exist, and
+    ``CLAUDE.md`` names this directory as deliberately kept. It fails and says where the file belongs.
+    """
+    assert os.path.exists(_REFERENCE_CSV), (
+        f"{_REFERENCE_CSV} is missing. It is the 20 real spectra CLAUDE.md keeps as a documented "
+        "exception to 'source code only'; the band-eating guard is measured on them because the "
+        "synthetic fixture is too gentle to show the failure. Restore it rather than skipping.")
+    with io.open(_REFERENCE_CSV, newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    wn = np.array([float(h) for h in rows[0][3:]], dtype=float)
+    block = np.array([[float(v) for v in r[3:]] for r in rows[1:]], dtype=float)
+    return wn, block
+
+
+def _distortion(method, lam, *, sg=9):
+    """:class:`Flatness` for the real reference block under one baseline regime.
+
+    Built by hand rather than through :func:`~raman.analysis.cell_spectra_figure.build_preprocessor`
+    for the band eaters, because the settings model REFUSES to produce those configurations.
     """
     from raman.imaging.preprocess import RamanPreprocessor
-    wn, X = synthetic_cell()
-    pre = RamanPreprocessor(crop_enabled=True, crop_range=csf.ANALYSIS_WINDOW,
-                            baseline_method="aspls", baseline_lam=1e4, normalize_enabled=False)
-    Y = pre.fit_transform(X, wn)
+    wn, X = real_reference_block()
+    pre = RamanPreprocessor(crop_enabled=True, crop_range=csf.ANALYSIS_WINDOW, despike_enabled=True,
+                            despike_threshold=7.0, despike_window=4, baseline_enabled=True,
+                            baseline_method=method, baseline_lam=lam, denoise_enabled=bool(sg),
+                            sg_window=(sg or 9), sg_polyorder=3, normalize_enabled=False)
+    Y = np.asarray(pre.fit_transform(X, wn), dtype=float)
     keep = (wn >= csf.ANALYSIS_WINDOW[0]) & (wn <= csf.ANALYSIS_WINDOW[1])
-    flat = csf.flatness_of(pre.wavenumbers_, Y, raw_wn=wn[keep], raw=X[:, keep])
-    assert abs(flat.climb) < 2.0, "asPLS at 1e4 is supposed to be flat — that is the trap"
-    assert abs(flat.ratio_change_pct) > csf.RATIO_CHANGE_TOL_PCT, (
-        "asPLS at 1e4 is supposed to distort the across-trace amplitude ratio past the threshold the "
-        f"guard uses; it moved it by {flat.ratio_change_pct:+.1f} % against a tolerance of "
-        f"{csf.RATIO_CHANGE_TOL_PCT} %, so the ratio half of the guard would not catch it")
-    # This synthetic background is gentler than the real one, so the distortion here (~8 %) is milder
-    # than the 4.67 -> 26.3 measured on the real cell 737. What the test pins is that the guard's own
-    # threshold separates the two regimes, not the magnitude of a synthetic number.
+    return csf.flatness_of(np.asarray(pre.wavenumbers_, dtype=float), Y, raw_wn=wn[keep],
+                           raw=X[:, keep])
+
+
+def test_a_flat_baseline_that_eats_the_band_is_caught_on_real_spectra():
+    """Both band eaters are flat, and both are caught — which is the whole acceptance argument.
+
+    Measured on the 20 committed reference spectra (and reproduced over all 97 ten-point cells of the A5
+    bundle, medians in brackets): the strong traces' slope against their raw C-H heights reads 0.966
+    [0.961] under the shipped default, 0.833 [0.833] under asPLS at λ = 1e4 and 0.272 [0.263] under asPLS
+    at λ = 1e3, while every one of those three is flat across the silent region to ~2 counts. The old
+    ratio tolerance caught the first eater and MISSED the second.
+    """
+    ok = _distortion("arpls", 1e6)
+    assert ok.strong_height_slope >= csf.STRONG_SLOPE_MIN, (
+        f"the shipped default reads {ok.strong_height_slope:.3f} on real spectra, below its own floor")
+    assert csf.band_cost_warning(ok) == ""
+    for method, lam in (("aspls", 1e4), ("aspls", 1e3)):
+        flat = _distortion(method, lam)
+        assert flat.worst_silent_span < 5.0, (
+            f"{method} at {lam:g} is supposed to be FLAT — that is the trap; it read "
+            f"{flat.worst_silent_span:.2f} counts across the silent region")
+        assert flat.strong_height_slope < csf.STRONG_SLOPE_MIN, (
+            f"{method} at {lam:g} left the strong traces a slope of {flat.strong_height_slope:.3f}, "
+            f"which is not below the {csf.STRONG_SLOPE_MIN} floor, so the guard would not catch it")
+        assert "REMOVED BAND" in csf.band_cost_warning(flat)
+
+
+def test_the_distortion_is_read_over_the_traces_that_have_signal():
+    """The recovery is a median over the STRONG half, and that restriction is load-bearing.
+
+    The pipeline costs each trace a roughly constant couple of counts, so on a trace whose band is a few
+    counts tall it is a large fraction and says nothing about the baseline: measured on real cells, the
+    worst trace keeps 31 %, 48 %, 66 % and 95 % of its raw height on four cells whose STRONG traces all
+    keep 93–99 %. Read over every trace, the recovery would accuse those figures of a distortion they do
+    not have. Here three of six traces are attenuated by 60 % and the other three left alone: the strong
+    half must still report ~100 %, while the worst trace's loss is reported rather than hidden.
+    """
+    wn, X = synthetic_cell(6)
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    from raman.analysis.substrate_confound import band_height
+    Y = X[:, keep].copy()
+    heights = np.asarray(band_height(Y, wn[keep], csf.CH_BAND, csf.CH_FLANKS), dtype=float)
+    for k in np.argsort(heights)[:3]:
+        Y[k] = Y[k] - 0.60 * (Y[k] - np.median(Y[k]))
+
+    flat = csf.flatness_of(wn[keep], Y, raw_wn=wn[keep], raw=X[:, keep])
+    assert flat.worst_height_recovery < 0.6, (
+        f"the contrived attenuation did not reach the weak traces ({flat.worst_height_recovery}), so "
+        "this test cannot be evidence about which traces the recovery is read over")
+    assert flat.strong_height_recovery > 0.9, (
+        f"the strong traces were left alone and still read {100 * flat.strong_height_recovery:.0f} % — "
+        "the recovery is being read over the weak traces too, which is what makes it unusable")
+    assert csf.band_cost_warning(flat) == "", (
+        "a cell whose weakest traces are near noise is not a cell whose baseline ate the band")
+
+
+def test_the_across_trace_ratio_cannot_be_the_acceptance_measure():
+    """Why the criterion moved off the ratio — measured, in one test, so it cannot be moved back.
+
+    On the real reference spectra the SHIPPED DEFAULT moves the across-trace C-H ratio by ~31 % (a median
+    22.6 % over the 97 real A5 cells, 88 of them past the 5 % tolerance that used to be the guard), while
+    on the synthetic fixture the band eater asPLS at 1e3 moves it by only +1.0 %. So a tolerance tight
+    enough to catch the eater rejects the default, and one loose enough to pass the default passes the
+    eater. The ratio is a ``max/min``: the weakest trace sets it, and the pipeline's cost is a roughly
+    constant couple of counts per trace rather than a fraction of each band.
+    """
+    real_default = _distortion("arpls", 1e6)
+    assert abs(real_default.ratio_change_pct) > 20.0, (
+        f"the default moved the ratio by {real_default.ratio_change_pct:+.1f} % on real spectra; the "
+        "case for dropping the ratio as the criterion rests on this being large")
+    assert real_default.strong_height_slope >= csf.STRONG_SLOPE_MIN, (
+        "...while the distortion measure says the strong traces came through, which is the point")
+
+    from raman.imaging.preprocess import RamanPreprocessor
+    wn, X = synthetic_cell()
+    pre = RamanPreprocessor(crop_enabled=True, crop_range=csf.ANALYSIS_WINDOW, despike_enabled=True,
+                            despike_threshold=7.0, despike_window=4, baseline_enabled=True,
+                            baseline_method="aspls", baseline_lam=1e3, denoise_enabled=True,
+                            sg_window=9, sg_polyorder=3, normalize_enabled=False)
+    Y = np.asarray(pre.fit_transform(X, wn), dtype=float)
+    keep = (wn >= csf.ANALYSIS_WINDOW[0]) & (wn <= csf.ANALYSIS_WINDOW[1])
+    eater = csf.flatness_of(np.asarray(pre.wavenumbers_, dtype=float), Y, raw_wn=wn[keep],
+                            raw=X[:, keep])
+    assert abs(eater.ratio_change_pct) < 5.0, (
+        f"the eater moved the synthetic fixture's ratio by {eater.ratio_change_pct:+.1f} %, so this "
+        "fixture no longer demonstrates that a 5 % ratio tolerance passes a band eater")
+    assert eater.strong_height_slope < real_default.strong_height_slope, (
+        "the distortion measure must order these two the way the science does, whatever the ratio says")
 
 
 def test_the_default_does_not_normalise():
@@ -346,6 +468,10 @@ def test_scale_falls_back_to_pixels_without_a_landmark_fit():
     nothing = csf.figure_scale({})
     assert nothing.um_per_px is None and nothing.in_micrometres is False
     assert nothing.units == "pixels" and "pixels" in nothing.warning
+    # This sentence is PRINTED on the figure, so it has to read as one. It was garbled — "in micrometres
+    # nothing measured" — from the day it was written until the 2026-09-24 review, unpinned by any test.
+    assert nothing.warning.endswith("in micrometres that nothing measured."), (
+        f"the no-scale warning does not read as a sentence: {nothing.warning!r}")
 
     fit = csf.figure_scale({"um_per_px": 1.5181909})
     assert fit.in_micrometres is True and fit.source == image_scale.SCALE_SOURCE_FIT
@@ -467,6 +593,36 @@ def test_the_provenance_and_the_caption_say_what_the_figure_no_longer_shows():
     assert "No trace was normalised" in caption
     assert "SAME parameters" in caption
     assert csf.SILENT_WINDOW[0] == 1900.0 and "1900–2200" in caption
+
+
+def test_the_caption_says_the_blank_was_subtracted_and_what_that_does_to_the_glass_marks():
+    """The largest subtraction in the pipeline, and the only one whose consequence is visible.
+
+    The blank carries ~97 counts of the coverslip's 1097 cm⁻¹ band, so wherever the cell displaces the
+    coverslip the subtraction over-corrects: measured over all 97 ten-point cells of the A5 bundle the
+    median trace sits BELOW ZERO at the seeded "Glass" mark 1097 on 37 of them and at 569 on 40, down to
+    −45 counts. Those two marks are the figure's own "this cannot change chemically" control, so a
+    reader who is not told sees two bands labelled Glass pointing at troughs. Until the 2026-09-24 review
+    the caption mentioned a blank only in the NEGATIVE case, and the sidecar's ``blank_subtracted`` row
+    does not travel with the image.
+    """
+    wn, X = synthetic_cell()
+    mask, pts = _cell_geometry()
+    blank = np.full(wn.size, 4.0)
+    subtracted = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(10)), blank=blank,
+                              positions=pts, mask=mask, cell_id=790, well="A5")
+    assert subtracted.blank_subtracted is True
+    said = " ".join(subtracted.caption_lines())
+    assert "MEAN BLANK" in said, f"the caption does not mention the blank at all: {said}"
+    assert "1097" in said and "569" in said and "BELOW ZERO" in said, (
+        "the caption states the subtraction but not its visible consequence on the two Glass marks")
+
+    # The control: with no blank to subtract the figure says THAT instead, and does not warn about
+    # troughs it cannot have.
+    without = _assemble()
+    assert without.blank_subtracted is False
+    other = " ".join(without.caption_lines())
+    assert "MEAN BLANK" not in other and "no blank" in other.lower()
 
 
 def test_a_cell_with_no_spectra_and_an_empty_display_window_are_refused():

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-453 entries across 4 months, newest first — the same order as the notebook itself.
+454 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 96 entries
+### 2026-09 — 97 entries
 
+- 2026-09-24 — [The acceptance criterion for the cell figure's baseline, re-derived on real spectra](#2026-09-24--the-acceptance-criterion-for-the-cell-figures-baseline-re-derived-on-real-spectra)
 - 2026-09-24 — [Driving the cell figure like an operator, on the real well](#2026-09-24--driving-the-cell-figure-like-an-operator-on-the-real-well)
 - 2026-09-24 — [The cell figure was reading the preprocessed spectra, and the first real run said so](#2026-09-24--the-cell-figure-was-reading-the-preprocessed-spectra-and-the-first-real-run-said-so)
 - 2026-09-24 — [A figure's method is part of the session, and one comment cost a subscript](#2026-09-24--a-figures-method-is-part-of-the-session-and-one-comment-cost-a-subscript)
@@ -487,6 +488,116 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — The acceptance criterion for the cell figure's baseline, re-derived on real spectra
+
+### Motivation
+
+An adversarial review of the Cell Spectra Figure branch measured that its own scientific guard does not
+work. The guard exists to stop one specific failure: a baseline that buys flatness by removing the band
+it is under, which produces a flat, beautiful and wrong figure. Its flatness half is sound. Its second
+half was a tolerance on the ACROSS-TRACE C-H AMPLITUDE RATIO — max over min of the band height across
+the cell's traces — held to 5 % of the raw ratio, and that half neither failed a band eater nor passed
+the shipped default.
+
+Measured over all 97 ten-point cells of well A5 (mean blank subtracted, the shipped preprocessor):
+
+| regime | median ratio change | cells past 5 % | median strong-trace recovery | median strong-trace slope |
+|---|---|---|---|---|
+| arPLS 1e6 (the default) | 22.6 % | 88 / 97 | 96.0 % | 0.961 |
+| arPLS 1e5 (the exposed floor) | 65.5 % | 93 / 97 | 94.2 % | 0.946 |
+| asPLS 1e4 (band eater) | 243.6 % | 95 / 97 | 82.1 % | 0.833 |
+| asPLS 1e3 (band eater) | 86.1 % | 91 / 97 | 25.6 % | 0.263 |
+
+So the shipped default fails the old tolerance on 88 of 97 real cells, and on the synthetic fixture the
+acceptance test actually runs, asPLS at 1e3 — which leaves the strong traces a quarter of their band on
+real cells — PASSED it at +1.0 % while the default sat at +4.5 % with half a percentage point of margin.
+
+The reason is now clear and is itself a methodological point: the pipeline costs every trace a roughly
+CONSTANT deficit of apparent C-H height, not a constant fraction. Over 25 real cells, Savitzky-Golay 9/3
+takes a median 2.4 counts (IQR 1.6–3.5) off each trace's C-H height however tall that band is. A max/min
+ratio is therefore a measurement of how small the weakest trace is, not of how much band was removed — on
+a cell whose weakest trace is 5 counts tall, 2.4 counts is half of it, and the ratio moves by a third
+with nothing wrong.
+
+### What was implemented
+
+`Flatness` now carries two new numbers, both read over the STRONG half of the traces (those at or above
+this cell's median raw C-H height): `strong_height_recovery`, the median processed-over-raw band height,
+and `strong_height_slope`, the least-squares slope of the processed heights on the raw ones THROUGH THE
+ORIGIN. The slope is the acceptance measure, floored at `STRONG_SLOPE_MIN = 0.85`, and
+`band_cost_warning()` is the single predicate that reads it — for the panel's live note and for the
+exported caption alike, so the screen and the page cannot disagree. `RATIO_CHANGE_TOL_PCT` is gone; the
+ratio itself stays on the figure and in the sidecar, explicitly labelled as description.
+
+The caption gained the sentence it was missing: that this well's own mean blank was subtracted before
+the baseline was fitted, and that the blank carries the coverslip's own glass bands, so at 1097 and
+569 cm⁻¹ a trace can sit below zero and the marks labelled Glass may point at troughs. The panel said
+this on screen already; the exported figure did not, and the sidecar's `blank_subtracted` row does not
+travel with the image. Measured over the same 97 cells, the median trace is negative at 1097 on 37 of
+them and at 569 on 40, down to −45 counts, so this is the dominant visible feature of the fingerprint
+region and it now carries its explanation.
+
+Three smaller corrections of things the code asserted and the data did not support. The claim that
+Savitzky-Golay 9/3 "costs 2.4 % of the C-H height, identically on every trace" was wrong twice over: it
+costs about 5 % of the broad C-H stretch (95.2 % kept, measured on 25 real cells), and the cost is a
+constant count rather than a constant fraction, which is exactly why a weak trace can keep 31 % of its
+band. The figure now says the cost as a count as well as a percentage. `NO_SCALE_WARNING`, which is
+PRINTED on the figure, was a garbled half-sentence ("...in micrometres nothing measured") from the day
+it was written and no test read it; it is finished, and now pinned. And `figure_scale`'s provenance
+paragraph claimed A5 falls back to pixels because its scale is the objective pick — no longer true since
+the capture-scale work wrote `fit_um_per_px` into that manifest, so the figure draws A5 in micrometres
+from the landmark fit. The 2.011x factor is kept as the dated historical measurement it is.
+
+### Methodological decisions
+
+**The acceptance measure is a slope through the origin, not a fit with an intercept.** A fit with an
+intercept absorbs a constant deficit into the intercept and reads 0.994 at the default and 0.997 under
+asPLS at 1e4 — it cannot tell them apart, because the deficit IS constant. Through the origin the same
+two regimes read 0.961 and 0.833. This is mutation-proved: swapping the one statement for `np.polyfit`
+reddens the guard test.
+
+**The distortion is read only over the traces that have signal.** On four real cells the worst trace
+keeps 31 %, 48 %, 66 % and 95 % of its raw height while every one of those cells' strong traces keep
+93–99 %. Reading the recovery over every trace would accuse those figures of a distortion they do not
+have. The worst trace's loss is still reported — beside the count deficit that explains it — because it
+is a true fact about that trace.
+
+**The threshold is derived from the real cohort, and it is a warning about a figure rather than a verdict
+on a method.** At 0.85 the warning fires on 2 of the 97 real cells under the shipped default, 61 of 97
+under asPLS 1e4 and 97 of 97 under asPLS 1e3. Those two default cells are cells whose strong traces
+really do lose that much; saying so is correct.
+
+**The exposed stiffness floor (arPLS 1e5) was kept, and is now visibly worse rather than invisibly
+worse.** It is one click below the default, reads FLATTER on the panel's own readout (median 1.09 counts
+across the silent region against 2.27) and costs the worst trace 55 % of its band against the default's
+75 %, with 39 of 97 cells carrying a trace under 50 % against 11. Removing the option would have been
+defensible; instead `Flatness.note` now leads with the distortion and labels flatness as one half of two,
+so the flatter-and-worse setting reads as worse on screen. The stiffness tooltip's claim that the
+background "starts following the bands" at 1e4 was also wrong — measured on this project's cells it
+starts at 1e5 — and now says so.
+
+**The guard runs on real spectra.** The band eaters barely mark the synthetic fixture (asPLS 1e3 leaves
+its strong traces 88 % of their band there against 24.5 % on real spectra), which is why a synthetic-only
+guard could be green while the regime it guards against destroys a real figure. The new test reads the
+20 real single-cell spectra in `docs/reference-data/` — the documented exception `CLAUDE.md` keeps for
+this purpose — and reproduces the 97-cell cohort's medians to about a point: 0.966 at the default,
+0.833 under asPLS 1e4, 0.272 under asPLS 1e3. It FAILS rather than skips when that file is absent: a
+guard that quietly skips is a guard that does not exist.
+
+### Verification
+
+`src/raman/analysis/test_cell_spectra_figure.py` and `src/raman/analysis/test_cell_spectra_panel.py`
+pass. Every new assertion was mutation-proved on a byte copy, one statement at a time, restored
+byte-identical each time: the through-origin slope replaced by a fit with an intercept reddens the eater
+test; `band_cost_warning` silenced reddens it; the strong-half restriction removed reddens the test
+written for it and NOT the default-baseline test, so the failure localises; dropping the caption's blank
+sentence, and keeping it but dropping its consequence clause, each redden the caption test; restoring the
+garbled no-scale sentence reddens the scale test.
+
+The cohort numbers above were re-derived in this pass rather than copied from the review: 97 ten-point
+cells of `A5.zip` through `cell_spectra_figure.build_preprocessor`, and the 20 reference spectra through
+the same preprocessor configurations.
 
 ## 2026-09-24 — Driving the cell figure like an operator, on the real well
 
