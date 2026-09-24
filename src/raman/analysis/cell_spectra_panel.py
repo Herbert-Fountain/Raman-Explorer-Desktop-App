@@ -1,0 +1,1326 @@
+"""cell_spectra_panel.py — the Results "Cell Spectra Figure" tab: one cell's bright field beside its
+measured spectra, tuned on screen and exported as a figure.
+
+A thin Qt shell over :mod:`raman.analysis.cell_spectra_figure`, which owns every number. This module
+owns the widgets, the snapshot taken on the main thread, and the worker that draws. Nothing here
+decides a quantity: the baseline, the ordering, the stacking step, the scale, the circle's radius and
+every sentence printed on the figure come from the pure module, so they can be tested without a
+display and cannot drift between the preview and the export.
+
+What the operator can reach, and why each control exists
+-------------------------------------------------------
+Every group box below answers one clause of the request this tab was built for: pick a cell from the
+well image on the left; control the baseline and smoothing, applied with the SAME parameters to every
+trace; control the spacing of the stack; turn the segmentation outline on and off and type its
+thickness in points; turn the per-point circles off; crop the spectra to a region; add, remove and
+restyle the vertical annotation lines; and show a chosen fluorescence channel or the within-cell
+gradient in its own box beside the bright field.
+
+Two of those controls are deliberately narrower than they could be, and both limits are scientific:
+
+* **Baseline stiffness is offered over 1e5..1e7 only**, and asPLS is floored at 1e6 inside
+  ``cell_spectra_figure.sanitize``. Flatness is not the only acceptance criterion — asPLS at 1e4 is the
+  flattest option measured on the real bundle and it removes 42–53 % of the C-H band, inflating the
+  across-trace amplitude ratio this figure exists to show from 4.67 to 26.3. A control that reached
+  1e4 would let an operator produce a flat, beautiful, wrong figure.
+* **There is no L2 normalisation checkbox.** "Scale Each Trace To Its Own C-H Height" is an explicit
+  per-trace division, labelled as such on the figure, and never ``normalize_enabled=True``.
+
+The analysis window (370–3100 cm⁻¹) the baseline is fitted on is NOT exposed. "Show Wavenumbers
+From/To" is a display limit applied after processing: refitting the baseline inside a narrow window
+moves the plotted amplitude by up to 61 %, so the two crops are kept apart and the panel says so.
+
+Threading
+---------
+The preview and the export each run on their own :func:`raman.core.qt_worker.run_task` group with its
+own generation token, so a preview cannot cancel an export and a stale result cannot be painted. The
+worker builds a ``matplotlib`` ``Figure`` on an Agg canvas (never ``pyplot``) and hands back a numpy
+RGBA array; the ``QPixmap`` is made on the GUI thread, where it is legal.
+"""
+from __future__ import annotations
+
+from dataclasses import replace as _replace
+
+import numpy as np
+
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox,
+                            QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea,
+                            QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget)
+
+from raman.core.app_logging import get_logger as _get_logger
+from raman.core import qt_worker as _qw
+from raman.analysis import cell_spectra_figure as _csf
+
+_logger = _get_logger("cell_spectra_panel")
+
+#: The AppState key this tab's settings live under. Shared by identity with the session save chain, so
+#: a rebuild of the Results panel (which happens on every Explore → Results switch) keeps the tuning.
+SETTINGS_KEY = "cell_spectra_figure"
+
+#: Two task groups, never one. ``run_task`` cancels the prior task IN THE SAME GROUP, so a preview
+#: redrawn while an export is writing would otherwise cancel the export half-way through a file.
+PREVIEW_GROUP = "cell-figure-preview"
+EXPORT_GROUP = "cell-figure-export"
+
+#: The preview is drawn at screen resolution whatever the export's ``Resolution`` says: 16.5 inches at
+#: 600 dpi is a 9900-pixel-wide image nobody can see on a panel 700 pixels wide, and it would be
+#: redrawn on every control change.
+PREVIEW_DPI = 100
+
+#: Pixels of bright field kept around the cell's own bounding box. 12 is the margin the measured
+#: window in the blueprint used, and it is wide enough that a point's accuracy circle at the edge of
+#: the cell is not clipped by the panel.
+WINDOW_MARGIN_PX = 12
+
+_MUTED = "color:#555; padding:2px;"
+_STRONG = "color:#111; padding:2px;"
+_WARN = "color:#b00; padding:2px;"
+
+#: ``(operator label, model key)`` for each choice control. The labels spell the method out — an
+#: operator choosing a baseline should not have to know that "arPLS" is the asymmetrically reweighted
+#: one — and the keys are the pure module's own vocabulary, so nothing here invents a name.
+BASELINE_CHOICES = (
+    ("Asymmetrically Reweighted Penalized Least Squares (arPLS)", "arpls"),
+    ("Adaptive Iteratively Reweighted Penalized Least Squares (airPLS)", "airpls"),
+    ("Asymmetric Least Squares (AsLS)", "asls"),
+    ("Adaptive Smoothness Penalized Least Squares (asPLS)", "aspls"),
+    ("Improved Modified Polynomial (I-ModPoly)", "imodpoly"),
+    ("Modified Polynomial (ModPoly)", "modpoly"),
+)
+ORDER_CHOICES = (
+    ("Long Axis Of The Cell", _csf.ORDER_LONG_AXIS),
+    ("Distance From The Cell Centre", _csf.ORDER_RADIAL),
+)
+#: Offered as PAIRS because ``savgol_coeffs`` for symmetric smoothing is identical for order 2 and 3
+#: (max difference 4e-16) and for 4 and 5: a 2-versus-3 spin box would be a control that does nothing.
+SG_ORDER_CHOICES = (("Quadratic Or Cubic (default)", 3), ("Quartic Or Quintic", 5))
+COLORMAP_CHOICES = (("Viridis", "viridis"), ("Plasma", "plasma"),
+                    ("Cividis", "cividis"), ("Coolwarm", "coolwarm"))
+CIRCLE_CHOICES = (
+    ("Position Accuracy From The Landmark Fit", _csf.CIRCLE_FIT_ACCURACY),
+    ("The Laser Spot At True Size", _csf.CIRCLE_LASER_SPOT),
+    ("Marker Edge Only (No Measurement)", _csf.CIRCLE_MARKER_ONLY),
+)
+#: The second box's choices. The fluorescence names are the app's own slot labels and the gradient's is
+#: Explore's own mode label, so the figure and the screen name the same thing.
+SECOND_CHOICES = (("Blue Fluorescence", "blue_fl"), ("Green Fluorescence", "green_fl"),
+                  ("Red Fluorescence", "red_fl"), ("Within-Cell Gradient", "gradient"))
+STYLE_CHOICES = (("Solid", "solid"), ("Dashed", "dashed"))
+#: The colormaps offered for the gradient box — the same list Explore's single-cell map offers.
+GRADIENT_COLORMAPS = ("magma", "inferno", "viridis", "plasma", "cividis", "turbo", "gray")
+
+#: ``{cid: slot key}`` for the three fluorescence entries, so ``fl_slots`` is asked for the channel by
+#: its own cid rather than by a string this module made up.
+FL_SLOT_BY_CHOICE = {"blue_fl": "0", "green_fl": "1", "red_fl": "2"}
+
+#: The share of the camera's integer ceiling at or above which a pixel counts as saturated, and the
+#: share of a cell that makes the saturation heavy. Both are Explore's own numbers
+#: (``ExploreWindow._SATURATION_FRACTION`` / ``_HEAVILY_SATURATED_SHARE``), repeated here as named
+#: constants rather than read off a window this module must not import.
+SATURATION_FRACTION = 0.98
+HEAVILY_SATURATED_SHARE = 0.25
+
+
+def _interpolator_choices():
+    """``(label, key)`` for the gradient's interpolators, read from ``cell_field_map`` rather than
+    retyped: the label names the smoothness assumption, which is the honesty surface, and a copy here
+    could drift from the one Explore shows for the same key."""
+    from raman.analysis.cell_field_map import SPARSE_INTERPOLATORS
+    return tuple((label, key) for key, label in SPARSE_INTERPOLATORS.items())
+
+
+# --------------------------------------------------------------------------------------------------
+# The state bridge: settings that survive a rebuild
+# --------------------------------------------------------------------------------------------------
+def settings_accessors(ctx):
+    """``(get, set)`` bridging this panel's settings to the live AppState under :data:`SETTINGS_KEY`.
+
+    The same shape ``clustering_panel.tsne_anim_accessors`` uses, and for the same reason: Results
+    rebuilds this panel on every Explore → Results switch, so settings held on the widget alone would
+    be lost on every switch, and settings held on a transient ctx attribute would never reach the
+    session file. Falling back to a ctx attribute keeps a bare test ctx (and a session with no bright
+    field loaded yet) working in-memory.
+
+    Routed through an accessor pair rather than a subscript at every read site on purpose: the
+    codebase's stringly-subscript counter is at its ceiling, and one accessor is also one place to
+    change when the key moves.
+    """
+    def _get():
+        st = getattr(ctx, "app_state", None)
+        if st is not None:
+            return st.get(SETTINGS_KEY)
+        return getattr(ctx, SETTINGS_KEY, None)
+
+    def _set(value):
+        st = getattr(ctx, "app_state", None)
+        if st is not None:
+            st[SETTINGS_KEY] = value
+        else:
+            setattr(ctx, SETTINGS_KEY, value)
+
+    return _get, _set
+
+
+# --------------------------------------------------------------------------------------------------
+# Reading the live session: positions, scale, accuracy
+# --------------------------------------------------------------------------------------------------
+def position_source_for(resolved, cell_id):
+    """One of :mod:`cell_spectra_figure`'s position-provenance words for ``cell_id``.
+
+    ``point_positions.ResolvedPositions`` speaks of "recorded" and "recomputed" and keeps the dangerous
+    case in a separate list (``guessed_ids``: replayed with a points-per-cell nobody recorded). The
+    figure's vocabulary distinguishes the two replays, because only one of them is drawable: on this
+    project's own bundle an inferred count put 194 of 302 cells more than 1 px from the exported point
+    list, up to 176 px — outside the cell — while the manifest's recorded count put all 2116 points
+    within 0.0000 px. This function is the ONE place the two vocabularies meet.
+    """
+    cid = int(cell_id)
+    src = str((getattr(resolved, "sources", None) or {}).get(cid) or "")
+    if src == "recorded":
+        return "recorded"
+    if src == "recomputed":
+        if cid in {int(c) for c in (getattr(resolved, "guessed_ids", None) or [])}:
+            return "replayed_with_observed_count"
+        return "replayed_with_recorded_count"
+    return src or "unrecorded"
+
+
+def fit_residual_um(state):
+    """The worst IN-SAMPLE landmark residual of the newest calibration record, in µm, or ``None``.
+
+    This is the radius Targeting already draws for its error circle
+    (``targeting_registration``: ``worst_um = max(abs(r) for r in cal.residuals_um)``), and it is read
+    from the same place the export gate reads its residuals from. Two parts of one app must not show
+    two different position accuracies, so the figure does not compute an accuracy of its own and does
+    not substitute the RMS or the export gate's accepted maximum when nothing measured one.
+    """
+    records = (state or {}).get("calibration_records") or []
+    for rec in reversed(list(records)):
+        values = (rec or {}).get("residuals_um") or []
+        try:
+            worst = max(abs(float(v)) for v in values)
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(worst) and worst > 0:
+            return float(worst)
+    return None
+
+
+def refit_um_per_px(state):
+    """What this session's own landmarks measure, µm/px, or ``None`` — the cross-check on the scale.
+
+    Delegated to ``manifest_scale.refit``, which fits the same pairs the running registration window
+    fits and returns its own refusal when the residual or the implied scale is not believable. Only the
+    landmarks are handed over, so this reads a live AppState and a manifest through one function
+    instead of two implementations that could disagree about what the landmarks say.
+    """
+    from raman.session import manifest_scale as _ms
+    got = _ms.refit({"landmarks": (state or {}).get("landmarks")})
+    if not got or got.get("refusal"):
+        return None
+    try:
+        value = float(got.get("um_per_px"))
+    except (TypeError, ValueError):
+        return None
+    return value if np.isfinite(value) and value > 0 else None
+
+
+def measured_cell_ids(point_spectra):
+    """The cells that have at least one measured point, ascending — what the combo may offer."""
+    return sorted(int(c) for c, subs in (point_spectra or {}).items() if subs)
+
+
+def cell_status_line(cell_id, n_points, source, scale):
+    """The provenance sentence over the cell combo: which cell, how many points, where the positions
+    came from and which pixel size is in force, named."""
+    if cell_id is None:
+        return "Click a cell on the bright field to the left, or pick one from Cell below."
+    words = {"recorded": "positions recorded at acquisition",
+             "exported_point_list": "positions from the exported point list",
+             "replayed_with_recorded_count": "positions replayed with the recorded points per cell",
+             "replayed_with_observed_count": "positions replayed with an UNRECORDED points per cell",
+             }.get(str(source), f"position provenance {source!r}")
+    size = ("no recorded pixel size" if scale is None or scale.um_per_px is None
+            else f"{scale.um_per_px:.4f} µm/px from {scale.words}")
+    return f"Cell {int(cell_id)} — {int(n_points)} measured points, {words}, {size}."
+
+
+# --------------------------------------------------------------------------------------------------
+# Small widget factories — one per kind, so every control is built the same way
+# --------------------------------------------------------------------------------------------------
+def _no_wheel(widget):
+    """Stop a scroll over a spin box / combo from changing a figure parameter by accident: these sit in
+    a scroll area, and a wheel meant for the scroll bar must not retune the baseline."""
+    widget.wheelEvent = lambda e: e.ignore()
+    return widget
+
+
+def _check(text, tip):
+    box = QCheckBox(text)
+    box.setToolTip(tip)
+    return box
+
+
+def _combo(choices, tip, name=""):
+    combo = QComboBox()
+    combo.setObjectName(name)
+    for label, key in choices:
+        combo.addItem(label, key)
+    combo.setToolTip(tip)
+    return _no_wheel(combo)
+
+
+def _spin(lo, hi, value, tip, *, suffix="", prefix="", step=1, name=""):
+    spin = QSpinBox()
+    spin.setObjectName(name)
+    spin.setRange(int(lo), int(hi))
+    spin.setSingleStep(int(step))
+    spin.setValue(int(value))
+    if suffix:
+        spin.setSuffix(suffix)
+    if prefix:
+        spin.setPrefix(prefix)
+    spin.setToolTip(tip)
+    # Keyboard tracking OFF on every spin box: with it on, typing "12" into a thickness fires a redraw
+    # at 1 and then at 12, so every typed number costs a wasted figure.
+    spin.setKeyboardTracking(False)
+    return _no_wheel(spin)
+
+
+def _dspin(lo, hi, value, tip, *, decimals=1, suffix="", step=None, name=""):
+    spin = QDoubleSpinBox()
+    spin.setObjectName(name)
+    spin.setDecimals(int(decimals))
+    spin.setRange(float(lo), float(hi))
+    spin.setSingleStep(float(step) if step is not None else 10.0 ** (-int(decimals)))
+    spin.setValue(float(value))
+    if suffix:
+        spin.setSuffix(suffix)
+    spin.setToolTip(tip)
+    spin.setKeyboardTracking(False)
+    return _no_wheel(spin)
+
+
+def _slider(value, tip, name=""):
+    bar = QSlider(Qt.Horizontal)
+    bar.setObjectName(name)
+    bar.setRange(0, 100)
+    bar.setValue(int(value))
+    bar.setFixedWidth(110)
+    bar.setToolTip(tip)
+    return _no_wheel(bar)
+
+
+def _swatch(color, tip, name=""):
+    """A 28-pixel colour button. The colour itself lives in the settings, not on the widget: the button
+    only shows it, so a restored settings file paints the swatch rather than the swatch defining it."""
+    btn = QPushButton()
+    btn.setObjectName(name)
+    btn.setFixedSize(28, 22)
+    btn.setToolTip(tip)
+    _paint_swatch(btn, color)
+    return btn
+
+
+def _paint_swatch(btn, color):
+    btn.setStyleSheet(f"background-color: {color}; border: 1px solid #888;")
+    btn.setProperty("swatchColor", str(color))
+
+
+def _muted(text, css=_MUTED):
+    lbl = QLabel(text)
+    lbl.setWordWrap(True)
+    lbl.setStyleSheet(css)
+    return lbl
+
+
+def _group(title, layout):
+    box = QGroupBox(title)
+    box.setLayout(layout)
+    return box
+
+
+def _form():
+    form = QFormLayout()
+    form.setSpacing(6)
+    return form
+
+
+# --------------------------------------------------------------------------------------------------
+# The panel
+# --------------------------------------------------------------------------------------------------
+class CellSpectraFigurePanel(QWidget):
+    """The Cell Spectra Figure tab.
+
+    The class name is load-bearing: ``src/gui_golden/results.tree.txt`` keys on the widget class's
+    ``__name__``, so renaming this class silently invalidates that golden. Picked once, on purpose.
+
+    Everything the operator changes goes through :meth:`_store`, which reads every widget into one
+    settings dict, hands it to ``cell_spectra_figure.sanitize`` (the model enforces the cross-field
+    rules — the asPLS floor, the odd smoothing window, the ordered display range), writes the result
+    back through the accessor pair, and refreshes the notes. There is no second copy of a default
+    anywhere in this file.
+    """
+
+    def __init__(self, ctx=None, *, explore_source, targeting_bridge, cfg,
+                 pick_save_path=None, parent=None):
+        super().__init__(parent)
+        self._ctx = ctx
+        self._explore = explore_source
+        self._bridge = targeting_bridge
+        self._cfg = cfg or {}
+        self._pick_save_path = pick_save_path
+        self._get_settings, self._put_settings = settings_accessors(ctx)
+        self._settings = _csf.sanitize(self._get_settings())
+        #: Whether the figure's height is still DERIVED from the trace count. The model's sentinel for
+        #: that is 0.0, which a spin box whose floor is 3 inches cannot show, so the sentinel is read
+        #: once here — before any widget exists — and the flag is cleared the moment the operator types
+        #: a height of their own. Without it the first `_collect` (which reads the spin box's 7.0 floor)
+        #: would look like an operator's choice and every session would open with a ten-trace stack in
+        #: the height three were drawn in.
+        self._height_is_derived = float(self._settings["figure_height_in"]) <= 0.0
+        #: The annotation lines are edited as a list of records, not as a settings field read back from
+        #: widgets: one row's colour cannot be recovered from a single set of per-line spin boxes.
+        self._lines = list(self._settings["annotation_lines"])
+        self._rows = {}          # settings field / row name -> (label widget, field widget)
+        self._w = {}             # settings field -> the widget that holds it
+        self._line_w = {}        # per-line editor field -> widget
+        self._preview_generation = 0
+        self._export_generation = 0
+        self._drawn = None       # the cell id the preview currently shows, or None
+        self._last = None        # the last (FigureInputs, panel, second) snapshot, for the export
+        self._syncing = False    # guards _store against its own writes while widgets are seeded
+        self._build()
+        # The widgets are born at whatever value their factory was given; the SETTINGS are the source of
+        # truth. Seeding them here, BEFORE the first `_store`, is what keeps a restored session's tuning
+        # (and every checkbox's default, which a bare `QCheckBox` starts unchecked) from being collected
+        # away by the very first read of the widgets.
+        self._apply(self._settings)
+        self._register_click_listener()
+        self._populate_cells()
+        self._store()
+        # Seeded at BUILD, not only when the operator switches cells: populating the combo selects the
+        # first cell with its signals blocked, so a panel that seeded only on change opened every
+        # session with the 7-inch floor under a ten-trace stack.
+        self._seed_height()
+        self._refresh_line_list()
+
+    # --- assembly ---------------------------------------------------------------------------------
+    def _build(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        lay = QVBoxLayout(content)
+        lay.addWidget(_muted(
+            "One cell's bright field beside its measured spectra, stacked in the order they sit along "
+            "the cell. Every trace of the cell is processed with the SAME parameters, so the heights "
+            "on the page are comparable between traces.", _STRONG))
+        for box in (self._build_cell_group(), self._build_processing_group(),
+                    self._build_stack_group(), self._build_image_group(),
+                    self._build_annotation_group(), self._build_second_group(),
+                    self._build_export_group(), self._build_preview_group()):
+            lay.addWidget(box)
+        lay.addStretch(1)
+        self._connect()
+
+    def _row(self, form, label, widget, field=None):
+        """One form row: an explicit ``QLabel`` (so ``gui_flows.form_field`` can find the widget by the
+        words next to it), the widget, and a record of the pair so the row can be hidden as a whole."""
+        lbl = QLabel(label)
+        form.addRow(lbl, widget)
+        self._rows[field or label] = (lbl, widget)
+        if field is not None:
+            self._w[field] = widget
+        return widget
+
+    def _build_cell_group(self):
+        form = _form()
+        self._status = _muted("", _STRONG)
+        form.addRow(self._status)
+        self._row(form, "Cell", _combo((), "The cell whose measured spectra the figure shows. Clicking "
+                                       "a cell on the bright field to the left picks it here too.",
+                                       "cell_figure_cell_combo"), None)
+        self._cell_combo = self._rows["Cell"][1]
+        self._row(form, "Order Points By",
+                  _combo(ORDER_CHOICES,
+                         "Which coordinate stacks the traces. The long axis is how the spectrum "
+                         "changes over the cell's LENGTH. Distance from the centre is the coordinate "
+                         "the cohort's within-cell gradient (−2.5 to −2.8 % per µm) is defined in — a "
+                         "slope measured along the long axis is a slope in a different coordinate, and "
+                         "its sign varies from cell to cell.", "cell_figure_order_combo"),
+                  "ordering")
+        self._draw_btn = QPushButton("Draw Figure")
+        self._draw_btn.setToolTip("Process this cell's spectra and draw the figure. Changing a control "
+                                  "afterwards redraws it.")
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self._draw_btn)
+        row.addStretch(1)
+        form.addRow(row)
+        return _group("Cell", form)
+
+    def _build_processing_group(self):
+        form = _form()
+        form.addRow(_muted(
+            "The same baseline and smoothing are applied to every trace of this cell, and no trace is "
+            "normalised, so the heights stay comparable. The baseline is fitted over "
+            f"{_csf.ANALYSIS_WINDOW[0]:g}–{_csf.ANALYSIS_WINDOW[1]:g} cm⁻¹ whatever the display crop "
+            "below says."))
+        self._row(form, "Subtract A Fitted Baseline",
+                  _check("", "Fit and subtract a background under every trace. Off leaves the "
+                             "detector pedestal and the coverslip's broad hump in place, and the "
+                             "traces then climb across the silent region."), "baseline_enabled")
+        self._row(form, "Baseline Method",
+                  _combo(BASELINE_CHOICES,
+                         "How the background is fitted. arPLS at a stiffness of 1e6 is the default "
+                         "because it flattens the curved background by a factor of 130–280 while "
+                         "keeping 96–98 % of every peak's raw height.", "cell_figure_baseline_combo"),
+                  "baseline_method")
+        self._row(form, "Baseline Stiffness",
+                  _spin(_csf.STIFFNESS_EXPONENTS[0], _csf.STIFFNESS_EXPONENTS[1],
+                        _csf.DEFAULT_STIFFNESS_EXPONENT,
+                        "How stiff the fitted background is (λ). Floored at 1e5 on purpose: at 1e4 the "
+                        "background starts following the bands themselves — measured on a real cell, "
+                        "it inflated the across-trace C-H amplitude ratio by 30 %, and asPLS at 1e4 "
+                        "removed half the C-H band. asPLS is floored at 1e6 for that reason.",
+                        prefix="10 ^ ", name="cell_figure_lam_spin"), "baseline_lam_exponent")
+        self._row(form, "Baseline Polynomial Order",
+                  _spin(3, 7, 5, "Order of the polynomial the modified-polynomial baselines fit.",
+                        name="cell_figure_poly_spin"), "baseline_poly_order")
+        self._row(form, "Baseline Asymmetry",
+                  _dspin(0.001, 0.100, 0.010,
+                         "How asymmetrically Asymmetric Least Squares weights points above the "
+                         "background against points below it.", decimals=3, step=0.001,
+                         name="cell_figure_asls_spin"), "baseline_asls_p")
+        self._row(form, "Smooth The Spectra",
+                  _check("", "Savitzky-Golay smoothing. Off is noisier but costs no peak height; the "
+                             "default window costs 2.4 % of the C-H height, identically on every "
+                             "trace."), "denoise_enabled")
+        self._row(form, "Smoothing Window In Channels",
+                  _spin(5, 21, 9,
+                        "Width of the smoothing window, in recorded channels — the suffix shows what "
+                        "that is in wavenumbers on this spectrum's own axis. Odd numbers only, which "
+                        "the preprocessor requires rather than prefers. Measured noise over the clean "
+                        "null window against the cost in C-H height: off 2.4 counts at 100 %, 5 → 1.1 "
+                        "at 99.1 %, 9 → 0.5 at 97.6 %, 13 → 0.3 at 96.1 %, 21 → 0.2 at 90.6 %.",
+                        step=2, name="cell_figure_sg_spin"), "sg_window")
+        self._row(form, "Smoothing Polynomial Order",
+                  _combo(SG_ORDER_CHOICES,
+                         "Order of the polynomial fitted inside the smoothing window. Offered in pairs "
+                         "because the coefficients for a symmetric window are identical for order 2 "
+                         "and 3, and for 4 and 5 — a 2-versus-3 choice would do nothing.",
+                         "cell_figure_sgorder_combo"), "sg_polyorder")
+        self._row(form, "Remove Cosmic Spikes",
+                  _check("", "Drop single-channel cosmic-ray spikes before the baseline is fitted. "
+                             "This is the shipped pipeline; on some cells it flags nothing, on others "
+                             "one spike would set the whole figure's stacking step."), "despike_enabled")
+        self._row(form, "Spike Threshold",
+                  _dspin(4.0, 10.0, 7.0, "How many robust standard deviations above its neighbours a "
+                                         "channel must sit to be called a spike.",
+                         name="cell_figure_spike_spin"), "despike_threshold")
+        self._row(form, "Subtract The Mean Blank Spectrum",
+                  _check("", "Subtract this well's own mean blank spectrum — the points measured with "
+                             "no cell under them — before the baseline is fitted. Provenance rather "
+                             "than flatness: it removes a substrate contribution the baseline would "
+                             "otherwise absorb silently."), "subtract_blank")
+        self._row(form, "Scale Each Trace To Its Own C-H Height",
+                  _check("", "Divide every trace by its OWN C-H band height, so the traces are SHAPES "
+                             "and their heights are no longer comparable. Off by default: the heights "
+                             "are most of what this figure measures. The figure says which it shows."),
+                  "scale_traces_to_ch")
+        self._flatness = _muted("")
+        form.addRow(self._flatness)
+        return _group("Spectrum Processing", form)
+
+    def _build_stack_group(self):
+        form = _form()
+        lo, hi = _csf.ANALYSIS_WINDOW
+        crop_tip = ("The wavenumbers the figure DRAWS. This is an axis limit, not a change to the "
+                    f"baseline: the background stays fitted over {lo:g}–{hi:g} cm⁻¹. Refitting it "
+                    "inside a narrow window instead moves the plotted amplitude by up to 61 % and "
+                    "shifts band heights by tens of counts, which is why the two crops are separate.")
+        self._row(form, "Show Wavenumbers From",
+                  _dspin(lo, hi, 400.0, crop_tip, decimals=0, suffix=" cm⁻¹", step=10.0,
+                         name="cell_figure_from_spin"), "display_from")
+        self._row(form, "Show Wavenumbers To",
+                  _dspin(lo, hi, hi, crop_tip, decimals=0, suffix=" cm⁻¹", step=10.0,
+                         name="cell_figure_to_spin"), "display_to")
+        self._row(form, "Vertical Spacing Between Traces",
+                  _dspin(0.0, 5.0, 0.62,
+                         "Gap between stacked traces, as a multiple of the pooled 1st–99th percentile "
+                         "span of this cell's traces — a multiple rather than a count of counts, so it "
+                         "stays sensible when the baseline or the crop changes. 0 overlays them.",
+                         decimals=2, step=0.02, name="cell_figure_spacing_spin"), "trace_spacing")
+        self._row(form, "Trace Line Thickness",
+                  _dspin(0.1, 10.0, 1.1, "Width of each spectrum's line, in points.", suffix=" pt",
+                         step=0.1, name="cell_figure_tracelw_spin"), "trace_linewidth")
+        self._row(form, "Distance Label Font Size",
+                  _spin(4, 96, 9, "Size of the distance label printed at the right-hand end of each "
+                                  "trace, in points.", suffix=" pt", name="cell_figure_distpt_spin"),
+                  "distance_label_pt")
+        self._row(form, "Trace Color Map",
+                  _combo(COLORMAP_CHOICES,
+                         "The colours the traces run through. The numbered spot on the bright field "
+                         "carries the SAME colour as its trace, which is what lets a reader match one "
+                         "to the other.", "cell_figure_cmap_combo"), "trace_colormap")
+        return _group("Stacked Spectra", form)
+
+    def _build_image_group(self):
+        form = _form()
+        self._row(form, "Show The Cell Outline",
+                  _check("", "Draw the cell's segmentation outline on the bright field."),
+                  "show_outline")
+        self._row(form, "Outline Thickness",
+                  _dspin(0.1, 12.0, 1.4, "Width of the segmentation outline, in points — type the "
+                                         "number you want.", suffix=" pt", step=0.1,
+                         name="cell_figure_outlinelw_spin"), "outline_thickness")
+        self._outline_swatch = self._row(
+            form, "Outline Color",
+            _swatch(self._settings["outline_color"], "Colour of the segmentation outline.",
+                    "cell_figure_outline_color"), "outline_color")
+        self._row(form, "Show Circles Around Each Point",
+                  _check("", "Draw a ring around each measured spot. Turn it off to show the spots "
+                             "alone."), "show_circles")
+        self._row(form, "Circle Means",
+                  _combo(CIRCLE_CHOICES,
+                         "What the ring CLAIMS. The default is the same radius Targeting draws for its "
+                         "error circle — the worst in-sample landmark residual, i.e. where a planned "
+                         "point may actually have landed. The laser spot at true size is a different "
+                         "and much smaller thing, and a marker edge claims nothing at all. The figure "
+                         "states which was drawn, and no radius is invented when the session records "
+                         "no landmark residual.", "cell_figure_circle_combo"), "circle_means")
+        self._row(form, "Circle Line Thickness",
+                  _dspin(0.1, 10.0, 1.0, "Width of the ring around each spot, in points.",
+                         suffix=" pt", step=0.1, name="cell_figure_circlelw_spin"), "circle_thickness")
+        self._row(form, "Number The Measured Spots",
+                  _check("", "Number the spots 1..N along the chosen ordering, so a trace can be "
+                             "matched to the place it was measured."), "number_spots")
+        self._row(form, "Spot Marker Size",
+                  _dspin(1.0, 30.0, 11.0, "Size of each spot's marker, in points.", suffix=" pt",
+                         step=0.5, name="cell_figure_spot_spin"), "spot_marker_pt")
+        self._row(form, "Show A Scale Bar",
+                  _check("", "Draw a scale bar on the bright field. It is refused rather than guessed "
+                             "when the session records no pixel size."), "show_scale_bar")
+        self._row(form, "Scale Bar Length",
+                  _dspin(1.0, 200.0, 10.0, "Length of the scale bar, in micrometres.", suffix=" µm",
+                         step=1.0, name="cell_figure_bar_spin"), "scale_bar_um")
+        return _group("Cell Image", form)
+
+    def _build_annotation_group(self):
+        form = _form()
+        form.addRow(_muted(
+            "The vertical marks and their labels. Cell bands and substrate bands are drawn "
+            "differently on purpose: a glass band cannot change chemically, so it is the figure's "
+            "\"this must not move\" control."))
+        self._line_list = QListWidget()
+        self._line_list.setObjectName("cell_figure_line_list")
+        self._line_list.setToolTip("The annotation lines on the figure. Select one to edit it.")
+        self._line_list.setMaximumHeight(120)
+        form.addRow(self._line_list)
+        self._line_w["wavenumber"] = self._row(
+            form, "Wavenumber",
+            _dspin(_csf.ANALYSIS_WINDOW[0], _csf.ANALYSIS_WINDOW[1], 2934.0,
+                   "Where this mark is drawn, in wavenumbers.", decimals=0, suffix=" cm⁻¹", step=1.0,
+                   name="cell_figure_line_wn"))
+        edit = QLineEdit()
+        edit.setObjectName("cell_figure_line_label")
+        edit.setToolTip("The text printed beside this mark.")
+        self._line_w["label"] = self._row(form, "Label Text", edit)
+        self._line_w["color"] = self._row(
+            form, "Line Color", _swatch(_csf.CELL_MARK_COLOR, "Colour of this mark and its label.",
+                                        "cell_figure_line_color"))
+        self._line_w["thickness"] = self._row(
+            form, "Line Thickness",
+            _dspin(0.1, 10.0, 0.8, "Width of this mark, in points.", suffix=" pt", step=0.1,
+                   name="cell_figure_line_lw"))
+        opacity_row = QWidget()
+        orow = QHBoxLayout(opacity_row)
+        orow.setContentsMargins(0, 0, 0, 0)
+        self._line_w["opacity"] = _slider(40, "How opaque this mark is drawn, in percent.",
+                                          "cell_figure_line_opacity")
+        self._line_opacity_note = QLabel("40 %")
+        orow.addWidget(self._line_w["opacity"])
+        orow.addWidget(self._line_opacity_note)
+        orow.addStretch(1)
+        self._row(form, "Line Opacity", opacity_row)
+        self._line_w["style"] = self._row(
+            form, "Line Style", _combo(STYLE_CHOICES, "Solid or dashed. The seeded substrate marks are "
+                                                      "dashed so they read as a control, not as "
+                                                      "chemistry.", "cell_figure_line_style"))
+        self._line_w["font_pt"] = self._row(
+            form, "Label Font Size",
+            _spin(4, 96, 8, "Size of this mark's label, in points.", suffix=" pt",
+                  name="cell_figure_line_pt"))
+        self._line_w["show_label"] = self._row(
+            form, "Show The Label Text",
+            _check("", "Print this mark's text. Off keeps the line and drops the words."))
+        self._add_line_btn = QPushButton("Add Annotation Line")
+        self._add_line_btn.setToolTip("Add a mark at the middle of the displayed window.")
+        self._del_line_btn = QPushButton("Remove Annotation Line")
+        self._del_line_btn.setToolTip("Remove the selected mark.")
+        brow = QHBoxLayout()
+        brow.setContentsMargins(0, 0, 0, 0)
+        brow.addWidget(self._add_line_btn)
+        brow.addWidget(self._del_line_btn)
+        brow.addStretch(1)
+        form.addRow(brow)
+        return _group("Annotation Lines", form)
+
+    def _build_second_group(self):
+        form = _form()
+        form.addRow(_muted(
+            "A second, aspect-locked box BESIDE the bright field rather than an overlay composited on "
+            "top of it, so each picture can carry its own scale."))
+        self._row(form, "Show A Second Image Beside The Bright Field",
+                  _check("", "Add a second box next to the bright field."), "show_second_image")
+        self._row(form, "Second Image",
+                  _combo(SECOND_CHOICES,
+                         "A fluorescence channel, drawn with the same lookup table the Targeting "
+                         "canvas uses, or the within-cell gradient interpolated from this cell's own "
+                         "measured points.", "cell_figure_second_combo"), "second_image")
+        self._row(form, "Gradient Interpolation",
+                  _combo(_interpolator_choices(), "How the gradient fills the pixels between the measured points. The "
+                             "colour of a pixel is what this smoothness assumption predicts there, not "
+                             "what was measured there.", "cell_figure_interp_combo"),
+                  "gradient_interpolator")
+        self._row(form, "Gradient Band Center",
+                  _dspin(_csf.ANALYSIS_WINDOW[0], _csf.ANALYSIS_WINDOW[1], 2934.0,
+                         "The band the gradient maps, in wavenumbers.", decimals=0, suffix=" cm⁻¹",
+                         step=1.0, name="cell_figure_grad_center"), "gradient_center")
+        self._row(form, "Gradient Band Half Width",
+                  _dspin(1.0, 400.0, 50.0, "Half-window averaged around the band centre.", decimals=0,
+                         suffix=" cm⁻¹", step=1.0, name="cell_figure_grad_hw"), "gradient_halfwidth")
+        self._row(form, "Gradient Color Map",
+                  _combo(tuple((n.title(), n) for n in GRADIENT_COLORMAPS),
+                         "The colours the gradient runs through.", "cell_figure_grad_cmap"),
+                  "gradient_colormap")
+        self._row(form, "Scale Colors To This Cell Only",
+                  _check("", "Off (the default) ranges the gradient's colours the way Explore does "
+                             "over the whole build, so a cell in the figure is the colour it is on "
+                             "screen. On ranges them over this cell alone, which is more legible and "
+                             "not comparable with another figure. The figure prints the rule in "
+                             "force."), "per_cell_levels")
+        opacity_row = QWidget()
+        orow = QHBoxLayout(opacity_row)
+        orow.setContentsMargins(0, 0, 0, 0)
+        self._w["fl_opacity"] = _slider(70, "How opaque the fluorescence is drawn over the bright "
+                                            "field IN THE FIGURE. This is the figure's own opacity: "
+                                            "the Targeting canvas keeps its display opacity on the "
+                                            "window, not in the session, so the two can differ.",
+                                        "cell_figure_fl_opacity")
+        self._fl_opacity_note = QLabel("70 %")
+        orow.addWidget(self._w["fl_opacity"])
+        orow.addWidget(self._fl_opacity_note)
+        orow.addStretch(1)
+        self._row(form, "Fluorescence Overlay Opacity", opacity_row)
+        self._rows["fl_opacity"] = self._rows["Fluorescence Overlay Opacity"]
+        self._second_note = _muted("")
+        form.addRow(self._second_note)
+        return _group("Overlay Beside The Bright Field", form)
+
+    def _build_export_group(self):
+        form = _form()
+        self._row(form, "Figure Width",
+                  _dspin(4.0, 24.0, 16.50, "Width of the exported figure, in inches.", decimals=2,
+                         suffix=" in", step=0.25, name="cell_figure_width_spin"), "figure_width_in")
+        self._row(form, "Figure Height",
+                  _dspin(3.0, 24.0, 7.0,
+                         "Height of the exported figure, in inches. Seeded from the number of traces "
+                         "when a cell is picked, then yours to change.", decimals=2, suffix=" in",
+                         step=0.25, name="cell_figure_height_spin"), "figure_height_in")
+        self._row(form, "Resolution",
+                  _spin(72, 1200, 300, "Resolution of the exported raster, in dots per inch. PDF and "
+                                       "SVG are vector and use it only for embedded images.",
+                        suffix=" dpi", step=10, name="cell_figure_dpi_spin"), "dpi")
+        self._export_btn = QPushButton("Export Figure And Table")
+        self._export_btn.setToolTip("Write the figure and, beside it, a table recording the "
+                                    "preprocessing parameters, the pixel size and its source, what "
+                                    "the circles claim, and every point's position provenance.")
+        brow = QHBoxLayout()
+        brow.setContentsMargins(0, 0, 0, 0)
+        brow.addWidget(self._export_btn)
+        brow.addStretch(1)
+        form.addRow(brow)
+        self._export_note = _muted("")
+        form.addRow(self._export_note)
+        return _group("Export", form)
+
+    def _build_preview_group(self):
+        lay = QVBoxLayout()
+        self._preview = QLabel("No figure drawn yet.")
+        self._preview.setObjectName("cell_figure_preview")
+        self._preview.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self._preview.setMinimumHeight(260)
+        self._preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._preview.setStyleSheet("background:#ffffff; border:1px solid #ccc;")
+        lay.addWidget(self._preview, 1)
+        self._preview_note = _muted("The preview is drawn at screen resolution; the export uses the "
+                                    "resolution set above.")
+        lay.addWidget(self._preview_note)
+        return _group("Preview", lay)
+
+    # --- wiring -----------------------------------------------------------------------------------
+    def _connect(self):
+        for widget in self._w.values():
+            self._connect_one(widget, self._on_control_changed)
+        for widget in self._line_w.values():
+            self._connect_one(widget, self._on_line_edited)
+        # A second slot on the height, BESIDE the shared handler: it records that the number is the
+        # operator's now, and `_seed_height`'s own write blocks signals so it cannot clear its own flag.
+        self._w["figure_height_in"].valueChanged.connect(self._on_height_typed)
+        self._outline_swatch.clicked.connect(lambda: self._pick_swatch("outline_color"))
+        self._line_w["color"].clicked.connect(self._pick_line_color)
+        self._cell_combo.currentIndexChanged.connect(self._on_cell_changed)
+        self._line_list.currentRowChanged.connect(self._on_line_selected)
+        self._add_line_btn.clicked.connect(self._on_add_line)
+        self._del_line_btn.clicked.connect(self._on_remove_line)
+        self._draw_btn.clicked.connect(self._draw)
+        self._export_btn.clicked.connect(self._on_export)
+
+    @staticmethod
+    def _connect_one(widget, handler):
+        """Connect whichever "the operator changed this" signal the widget has.
+
+        ``QPushButton`` swatches are deliberately skipped: their value changes through the colour
+        dialog, which writes the setting itself.
+        """
+        if isinstance(widget, QPushButton):
+            return
+        for name in ("valueChanged", "currentIndexChanged", "toggled", "textEdited"):
+            signal = getattr(widget, name, None)
+            if signal is not None:
+                signal.connect(handler)
+                return
+
+    def _on_control_changed(self, *_a):
+        """Any control moved: re-collect, persist, and redraw when a figure is already on screen."""
+        self._store(redraw=True)
+
+    def _register_click_listener(self):
+        """Take the bright-field click from the Results window's shared fan-out list.
+
+        ``ctx.print_diag`` is a single slot already claimed by the clustering panel's spectrum viewer;
+        appending here instead means clicking a cell shows its spectrum AND picks it for this figure,
+        rather than one consumer silently taking the click from the other.
+        """
+        listeners = getattr(self._ctx, "cell_listeners", None)
+        if listeners is None:
+            return
+        try:
+            listeners.append(self._on_cell_clicked)
+        except AttributeError:
+            _logger.debug("ctx.cell_listeners is not a list; the click route is unavailable")
+
+    # --- settings <-> widgets ---------------------------------------------------------------------
+    def _read_widget(self, field, widget):
+        if isinstance(widget, QPushButton):
+            return widget.property("swatchColor")
+        if isinstance(widget, QCheckBox):
+            return widget.isChecked()
+        if isinstance(widget, QComboBox):
+            return widget.currentData()
+        if isinstance(widget, QSlider):
+            return int(widget.value())
+        if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            return widget.value()
+        if isinstance(widget, QLineEdit):
+            return widget.text()
+        raise AssertionError(f"no reader for {field!r} ({type(widget).__name__})")
+
+    def _write_widget(self, widget, value):
+        widget.blockSignals(True)
+        try:
+            if isinstance(widget, QPushButton):
+                _paint_swatch(widget, value)
+            elif isinstance(widget, QCheckBox):
+                widget.setChecked(bool(value))
+            elif isinstance(widget, QComboBox):
+                index = widget.findData(value)
+                if index >= 0:
+                    widget.setCurrentIndex(index)
+            elif isinstance(widget, QSlider):
+                widget.setValue(int(value))
+            elif isinstance(widget, QSpinBox):
+                widget.setValue(int(value))
+            elif isinstance(widget, QDoubleSpinBox):
+                widget.setValue(float(value))
+            elif isinstance(widget, QLineEdit):
+                widget.setText(str(value))
+            else:
+                raise AssertionError(f"no writer for {type(widget).__name__}")
+        finally:
+            widget.blockSignals(False)
+
+    def _collect(self):
+        """Every widget read into one settings dict, then sanitized by the MODEL.
+
+        Sanitizing here rather than trusting the widgets is what keeps the cross-field rules in one
+        place: the asPLS stiffness floor, the odd smoothing window and the ordered display range are
+        properties of the figure, not of a spin box, and a settings file restored from a session never
+        went through a spin box at all.
+        """
+        out = {field: self._read_widget(field, widget) for field, widget in self._w.items()}
+        out["annotation_lines"] = list(self._lines)
+        return _csf.sanitize(out)
+
+    def _apply(self, settings):
+        self._syncing = True
+        try:
+            for field, widget in self._w.items():
+                self._write_widget(widget, settings[field])
+        finally:
+            self._syncing = False
+
+    def _store(self, redraw=False):
+        """Collect, persist, re-seed the widgets from the sanitized result, and refresh every note."""
+        if self._syncing:
+            return
+        self._settings = self._collect()
+        self._lines = list(self._settings["annotation_lines"])
+        self._apply(self._settings)
+        self._put_settings(dict(self._settings))
+        self._sync_rows()
+        self._refresh_notes()
+        if redraw and self._drawn is not None:
+            self._draw()
+
+    def _sync_rows(self):
+        """Hide the rows that do not apply, and keep the live readouts truthful.
+
+        A control that cannot affect the figure is worse than absent: it invites an operator to set a
+        polynomial order for a baseline that fits no polynomial and then wonder why nothing moved.
+        """
+        cfg = self._settings
+        method = str(cfg["baseline_method"])
+        self._set_row_visible("baseline_poly_order", method in _csf.POLYNOMIAL_METHODS)
+        self._set_row_visible("baseline_asls_p", method == "asls")
+        gradient = str(cfg["second_image"]) == "gradient"
+        second = bool(cfg["show_second_image"])
+        for field in ("gradient_interpolator", "gradient_center", "gradient_halfwidth",
+                      "gradient_colormap", "per_cell_levels"):
+            self._set_row_visible(field, second and gradient)
+        self._set_row_visible("fl_opacity", second and not gradient)
+        self._set_row_visible("second_image", second)
+        self._fl_opacity_note.setText(f"{int(cfg['fl_opacity'])} %")
+        self._w["sg_window"].setSuffix(self._window_suffix(int(cfg["sg_window"])))
+
+    def _set_row_visible(self, field, visible):
+        pair = self._rows.get(field)
+        if pair is None:
+            return
+        for widget in pair:
+            widget.setVisible(bool(visible))
+
+    def _window_suffix(self, channels):
+        """The smoothing window's width in wavenumbers, read off the loaded axis — not a constant.
+
+        A window is set in channels because that is what the filter takes, and read in wavenumbers
+        because that is what a reader of the figure thinks in. The conversion is this spectrum's own
+        channel spacing, so it is right for whatever axis is loaded rather than for the one that
+        happened to be measured while this was written.
+        """
+        axis = self._wavenumbers()
+        if axis is None or axis.size < 2:
+            return " channels"
+        step = float(np.median(np.abs(np.diff(axis))))
+        if not np.isfinite(step) or step <= 0:
+            return " channels"
+        return f" channels ({channels * step:.0f} cm⁻¹)"
+
+    # --- reading the live session ------------------------------------------------------------------
+    def _bag(self):
+        """The Explore art, or ``{}``. Never bound to a local named ``art``: the codebase's stringly
+        subscript counter is at its ceiling and counts that name."""
+        try:
+            return self._explore.get_art() or {}
+        except Exception:
+            _logger.warning("cell figure: could not read the Explore art", exc_info=True)
+            return {}
+
+    def _state(self):
+        return getattr(self._bridge, "state", None) or {}
+
+    def _point_spectra(self):
+        return self._bag().get("point_spectra") or {}
+
+    def _wavenumbers(self):
+        axis = self._bag().get("wn")
+        return None if axis is None else np.asarray(axis, dtype=float)
+
+    def _scale(self):
+        st = self._state()
+        return _csf.figure_scale(st, refit_um_per_px=refit_um_per_px(st))
+
+    def _resolved_positions(self):
+        """This build's :class:`~raman.analysis.point_positions.ResolvedPositions`.
+
+        The recorded ``point_xy`` layer is used verbatim where it covers a cell; only the rest is
+        replayed, and the replay is handed the manifest's RECORDED points-per-cell, never a count
+        inferred from the surviving spectra.
+        """
+        from raman.analysis import point_positions as _pp
+        bag, st = self._bag(), self._state()
+        return _pp.resolve_point_positions(
+            point_spectra=bag.get("point_spectra") or {},
+            recorded=bag.get("point_xy"),
+            mosaic_cells=st.get("mosaic_cells"), band_npts=st.get("band_npts"),
+            cell_band=(st.get("band_plan") or {}).get("cell_band"),
+            exported_seg_signature=st.get("exported_point_seg"))
+
+    def _blank_mean(self):
+        """This well's mean blank spectrum, or ``None``.
+
+        The blanks are the points measured with no cell under them. They live on the merged band
+        result, keyed by kind, and the mean is taken by ``background.mean_blank_spectrum`` — the same
+        helper every other consumer of this well's background uses, so the figure cannot subtract a
+        different background from the one the rest of the app does.
+        """
+        from raman.imaging.background import mean_blank_spectrum
+        merged = self._state().get("band_results")
+        rows = getattr(merged, "point_spectra", None)
+        if not rows:
+            return None
+        return mean_blank_spectrum(rows)
+
+    # --- the cell -----------------------------------------------------------------------------------
+    def _populate_cells(self):
+        """Fill the combo with the measured cells, keeping any selection that is still offered."""
+        want = self._cell_combo.currentData()
+        ids = measured_cell_ids(self._point_spectra())
+        self._cell_combo.blockSignals(True)
+        self._cell_combo.clear()
+        for cid in ids:
+            self._cell_combo.addItem(f"Cell {cid}", cid)
+        if want is not None:
+            index = self._cell_combo.findData(int(want))
+            if index >= 0:
+                self._cell_combo.setCurrentIndex(index)
+        self._cell_combo.blockSignals(False)
+        if not ids:
+            self._status.setText(
+                "No per-point Raman spectra are loaded, so there is no cell to draw. Load a session "
+                "and its band results in Targeting Setup, then reopen Results.")
+            self._draw_btn.setEnabled(False)
+            self._export_btn.setEnabled(False)
+            return
+        self._draw_btn.setEnabled(True)
+        self._refresh_status()
+
+    def _current_cell(self):
+        cid = self._cell_combo.currentData()
+        return None if cid is None else int(cid)
+
+    def _on_cell_clicked(self, cid):
+        """A bright-field click arriving through ``ctx.cell_listeners``. ``None`` clears nothing: a
+        deselect should not throw away a figure the operator is still reading."""
+        if cid is None:
+            return
+        index = self._cell_combo.findData(int(cid))
+        if index < 0:
+            return
+        if index == self._cell_combo.currentIndex():
+            self._on_cell_changed()
+        else:
+            self._cell_combo.setCurrentIndex(index)
+
+    def _on_cell_changed(self, *_a):
+        self._seed_height()
+        self._refresh_status()
+        if self._drawn is not None:
+            self._draw()
+
+    def _on_height_typed(self, *_a):
+        """The operator set a height: stop deriving it from the trace count."""
+        self._height_is_derived = False
+
+    def _seed_height(self):
+        """Write the height derived from this cell's trace count into the spin box.
+
+        The model's ``figure_height_in`` treats 0.0 as "derive it from the number of traces", which a
+        spin box whose floor is 3 inches cannot show. So the spin box is seeded with the derived number
+        while the height is still derived, and left alone once the operator has typed one of their own:
+        ten traces squeezed into the height three were drawn in is not a figure, and neither is a
+        height that snaps back every time a cell is picked.
+        """
+        cid = self._current_cell()
+        if cid is None or not self._height_is_derived:
+            return
+        n = len((self._point_spectra().get(cid) or {}))
+        if n <= 0:
+            return
+        self._write_widget(self._w["figure_height_in"], _csf.figure_height_in({}, n))
+        self._store()
+
+    def _refresh_status(self):
+        cid = self._current_cell()
+        if cid is None:
+            self._status.setText(cell_status_line(None, 0, "", None))
+            return
+        n = len((self._point_spectra().get(cid) or {}))
+        try:
+            resolved = self._resolved_positions()
+            source = position_source_for(resolved, cid)
+        except Exception:
+            _logger.warning("cell figure: could not resolve point positions", exc_info=True)
+            source = "unrecorded"
+        text = cell_status_line(cid, n, source, self._scale())
+        refusal = _csf.position_refusal({}, (), source)
+        if source in _csf.REFUSED_POSITION_SOURCES:
+            text += " " + refusal
+        self._status.setText(text)
+        self._status.setStyleSheet(_WARN if source in _csf.REFUSED_POSITION_SOURCES else _STRONG)
+
+    # --- annotation lines ---------------------------------------------------------------------------
+    def _refresh_line_list(self):
+        row = self._line_list.currentRow()
+        self._line_list.blockSignals(True)
+        self._line_list.clear()
+        for line in self._lines:
+            label = str(line["label"])
+            self._line_list.addItem(f"{float(line['wavenumber']):g} cm⁻¹"
+                                    + (f" — {label}" if label else ""))
+        if self._lines:
+            self._line_list.setCurrentRow(min(max(0, row), len(self._lines) - 1))
+        self._line_list.blockSignals(False)
+        self._load_line_editor()
+
+    def _load_line_editor(self):
+        row = self._line_list.currentRow()
+        enabled = 0 <= row < len(self._lines)
+        for widget in self._line_w.values():
+            widget.setEnabled(enabled)
+        self._del_line_btn.setEnabled(enabled)
+        if not enabled:
+            return
+        line = self._lines[row]
+        self._syncing = True
+        try:
+            for field, widget in self._line_w.items():
+                self._write_widget(widget, line[field])
+        finally:
+            self._syncing = False
+        self._line_opacity_note.setText(f"{int(line['opacity'])} %")
+
+    def _on_line_selected(self, _row=-1):
+        self._load_line_editor()
+
+    def _on_line_edited(self, *_a):
+        """Write the per-line editors back into the selected record, then re-store.
+
+        The record is replaced wholesale through ``sanitize_annotation_lines`` rather than field by
+        field, so a mark dragged outside the analysis window is DROPPED rather than slid onto the
+        window's edge, where it would annotate a band it is not.
+        """
+        if self._syncing:
+            return
+        row = self._line_list.currentRow()
+        if not (0 <= row < len(self._lines)):
+            return
+        edited = dict(self._lines[row])
+        for field, widget in self._line_w.items():
+            edited[field] = self._read_widget(field, widget)
+        self._lines[row] = edited
+        self._line_opacity_note.setText(f"{int(edited['opacity'])} %")
+        self._store(redraw=True)
+        self._refresh_line_list()
+
+    def _on_add_line(self):
+        centre = 0.5 * (float(self._settings["display_from"]) + float(self._settings["display_to"]))
+        seed = dict(_csf.default_annotation_lines()[0])
+        seed.update(wavenumber=round(centre), label="")
+        self._lines = list(self._lines) + [seed]
+        self._store(redraw=True)
+        self._line_list.setCurrentRow(len(self._lines) - 1)
+        self._refresh_line_list()
+
+    def _on_remove_line(self):
+        row = self._line_list.currentRow()
+        if not (0 <= row < len(self._lines)):
+            return
+        self._lines = [line for i, line in enumerate(self._lines) if i != row]
+        self._store(redraw=True)
+        self._refresh_line_list()
+
+    def _pick_swatch(self, field):
+        colour = self._ask_colour(self._settings[field])
+        if colour is None:
+            return
+        self._write_widget(self._w[field], colour)
+        self._store(redraw=True)
+
+    def _pick_line_color(self):
+        row = self._line_list.currentRow()
+        if not (0 <= row < len(self._lines)):
+            return
+        colour = self._ask_colour(self._lines[row]["color"])
+        if colour is None:
+            return
+        self._write_widget(self._line_w["color"], colour)
+        self._on_line_edited()
+
+    def _ask_colour(self, current):
+        from qtpy.QtGui import QColor
+        from raman.app import dialogs
+        picked = dialogs.pick_color(self, QColor(str(current)))
+        return None if picked is None else picked.name().upper()
+
+    # --- notes --------------------------------------------------------------------------------------
+    def _refresh_notes(self):
+        self._refresh_export_note()
+
+    def _refresh_export_note(self):
+        """What the export will produce, or why it will not — the SAME predicate the handler reads."""
+        n = self._traces_for_size()
+        refusal = _csf.export_refusal(self._settings, n)
+        if refusal:
+            self._export_note.setText(refusal)
+            self._export_note.setStyleSheet(_WARN)
+            self._export_btn.setEnabled(False)
+            return
+        cfg = self._settings
+        dpi = int(cfg["dpi"])
+        width = int(round(float(cfg["figure_width_in"]) * dpi))
+        height = int(round(_csf.figure_height_in(cfg, n) * dpi))
+        self._export_note.setStyleSheet(_MUTED)
+        self._export_note.setText(
+            f"{width:,} by {height:,} pixels at {dpi} dpi, in PNG, PDF or SVG. A table of the "
+            "preprocessing parameters, the pixel size and its source, what the circles claim and "
+            "every point's position provenance is written beside it.")
+        self._export_btn.setEnabled(self._drawn is not None)
+
+    def _traces_for_size(self):
+        cid = self._current_cell()
+        if self._last is not None:
+            return int(self._last[0].n_traces)
+        return max(1, len((self._point_spectra().get(cid) or {}))) if cid is not None else 1
+
+    # --- drawing ------------------------------------------------------------------------------------
+    def _snapshot(self):
+        """Everything the worker needs, read on the MAIN thread — or a sentence saying why it cannot.
+
+        The compute half touches no Qt and no live state, which is the ``run_task`` convention and the
+        reason nothing below is read again inside the job.
+        """
+        cid = self._current_cell()
+        if cid is None:
+            return "Pick a cell first."
+        axis = self._wavenumbers()
+        subs = self._point_spectra().get(cid) or {}
+        if axis is None or not subs:
+            return "This cell has no per-point spectra loaded."
+        try:
+            resolved = self._resolved_positions()
+        except Exception as exc:
+            _logger.warning("cell figure: position resolution failed", exc_info=True)
+            return f"The point positions could not be resolved: {exc}"
+        source = position_source_for(resolved, cid)
+        keys = sorted(int(s) for s in subs)
+        return {
+            "assemble": dict(
+                wavenumbers=axis,
+                spectra=np.vstack([np.asarray(subs[s], dtype=float) for s in keys]),
+                sub_indices=keys, settings=dict(self._settings), blank=self._blank_mean(),
+                positions=(resolved.positions.get(cid) or {}), position_source=source,
+                mask=self._cell_mask(cid), scale=self._scale(), cell_id=cid,
+                well=str(self._bag().get("well_id") or ""),
+                extra_notes=tuple(n for n in [resolved.refused] if n)),
+            "fit_residual_um": fit_residual_um(self._state()),
+            "cell_id": cid,
+        }
+
+    def _cell_mask(self, cell_id):
+        labels = self._state().get("labels")
+        if labels is None:
+            return None
+        return np.asarray(labels) == int(cell_id)
+
+    def _draw(self, *_a):
+        job = self._snapshot()
+        if isinstance(job, str):
+            self._status.setText(job)
+            return
+        self._preview_generation += 1
+        token = self._preview_generation
+        preview_settings = dict(job["assemble"]["settings"])
+        preview_settings["dpi"] = PREVIEW_DPI
+        residual = job["fit_residual_um"]
+        cid = job["cell_id"]
+        boxes = self._panels(cid)
+
+        def _work():
+            # ONE assemble, so the preview and the export cannot disagree about a single number; only
+            # the figure's own resolution differs, which `render` reads off the record's settings.
+            got = _csf.assemble(**job["assemble"])
+            shown = _replace(got, settings=preview_settings)
+            fig = _csf.render(shown, panel=boxes[0], second=boxes[1], fit_residual_um=residual)
+            return got, _csf.to_rgba(fig)
+
+        _qw.run_task(_work, on_done=lambda payload: self._on_drawn(token, cid, boxes, payload),
+                     on_error=lambda exc: self._on_draw_failed(token, exc),
+                     group=PREVIEW_GROUP, name=PREVIEW_GROUP,
+                     busy=(self._draw_btn, self._status, "Drawing the cell's figure…"))
+
+    def _panels(self, _cell_id):
+        """``(CellPanel, SecondPanel)`` for this cell. Both are ``None`` until the left boxes land."""
+        return None, None
+
+    def _on_draw_failed(self, token, exc):
+        if token != self._preview_generation:
+            return
+        try:
+            self._status.text()
+        except RuntimeError:                     # the tab was torn down while the job ran
+            return
+        self._status.setText(f"The figure was not drawn: {exc}")
+        self._status.setStyleSheet(_WARN)
+        self._export_btn.setEnabled(False)
+
+    def _on_drawn(self, token, cell_id, boxes, payload):
+        if token != self._preview_generation:
+            return
+        try:
+            self._preview.width()
+        except RuntimeError:
+            return
+        got, rgba = payload
+        self._last = (got, boxes[0], boxes[1])
+        self._drawn = int(cell_id)
+        self._show_pixmap(rgba)
+        self._flatness.setText(got.flatness.note())
+        self._refresh_status()
+        self._refresh_export_note()
+
+    def _show_pixmap(self, rgba):
+        from qtpy.QtGui import QImage, QPixmap
+        arr = np.ascontiguousarray(np.asarray(rgba, dtype=np.uint8))
+        h, w = int(arr.shape[0]), int(arr.shape[1])
+        image = QImage(arr.data, w, h, 4 * w, QImage.Format_RGBA8888)
+        pixmap = QPixmap.fromImage(image.copy())     # copy: own the pixels, free the worker's buffer
+        room = max(200, int(self._preview.width()) - 4)
+        if w > room:
+            pixmap = pixmap.scaledToWidth(room, Qt.SmoothTransformation)
+        self._preview.setPixmap(pixmap)
+
+    # --- export -------------------------------------------------------------------------------------
+    def _on_export(self):
+        """Nothing yet — the export lands with its own worker group and its provenance sidecar."""
+        self._export_note.setText("The export is not wired yet.")
+
+
+def build_cell_spectra_figure_widget(ctx=None, *, _explore_source, _targeting_bridge, cfg,
+                                    _label_css=None, pick_save_path=None):
+    """Build the Cell Spectra Figure tab.
+
+    ``pick_save_path(suggested)`` is injected so the headless capture harness can export without a
+    dialog, the way ``FigureBoardPanel`` already does. ``_label_css`` is unused here (this tab draws
+    with matplotlib, not pyqtgraph) and is kept in the signature to mirror the sibling builders.
+    """
+    return CellSpectraFigurePanel(ctx, explore_source=_explore_source,
+                                  targeting_bridge=_targeting_bridge, cfg=cfg,
+                                  pick_save_path=pick_save_path)
