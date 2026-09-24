@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-446 entries across 4 months, newest first — the same order as the notebook itself.
+447 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 89 entries
+### 2026-09 — 90 entries
 
+- 2026-09-24 — [The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it](#2026-09-24--the-incline-in-the-cell-spectra-figure-was-the-baseline-and-flatness-alone-is-the-wrong-test-for-fixing-it)
 - 2026-09-23 — [A day of analysis that lived in `%TEMP%`, and the two places it lives now](#2026-09-23--a-day-of-analysis-that-lived-in-temp-and-the-two-places-it-lives-now)
 - 2026-09-23 — [Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard](#2026-09-23--three-red-tests-nobody-ran-and-the-181-cell-size-defect-they-were-supposed-to-guard)
 - 2026-09-23 — [Merging two builds that both grew the same ceiling: measure, never add the claims](#2026-09-23--merging-two-builds-that-both-grew-the-same-ceiling-measure-never-add-the-claims)
@@ -480,6 +481,154 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it
+
+### Motivation
+
+Herb asked for the `cell_and_spectra.py` prototype figure — one cell's bright field beside its measured
+point spectra, stacked in the order the points sit along the cell — to become a tab in the app, with the
+controls a paper figure needs. One clause of the request was a defect report rather than a feature:
+"you will notice how there is an incline even to the baseline of the spectra in the example figure here,
+this should actually be flat."
+
+He is right, and the incline is not cosmetic. The prototype subtracts ONE STRAIGHT CHORD through the
+mean of the first and last 3 % of the plotted window. The real background under these spectra has three
+parts, and only the first of them is a straight line: a flat electronic pedestal (the raw floor reads
+688.4 counts on cell 790 of the A5 bundle), a broad coverslip hump at the low-wavenumber end, and a slow
+curved rise toward the C-H end. A chord pinned at the two ends of a window cannot follow a curve, so
+what survives it is the curvature — the residual dips negative in the middle and climbs back, which is
+exactly the rise Herb sees between ~1700 and ~2900 cm⁻¹.
+
+### What was implemented
+
+`src/raman/analysis/cell_spectra_figure.py`, the pure model behind the new tab: the settings record with
+its defaults, sanitiser and JSON round trip; the annotation-line records; the two orderings of the
+points along the cell; `assemble()`, which processes, orders, stacks and diagnoses one cell; and the
+flatness and amplitude-ratio diagnostics that decide whether a baseline may be used at all. No Qt, no
+`pyplot`, no I/O. Co-located tests in `src/raman/analysis/test_cell_spectra_figure.py`.
+
+### Methodological decisions
+
+**The default baseline.** One `RamanPreprocessor` per figure — crop 370–3100 cm⁻¹, despike at 7.0σ with
+window 4, arPLS at λ = 1e6 fitted per trace, Savitzky-Golay 9/3, **normalisation off** — applied in ONE
+`fit_transform` call over the whole `(n_points, 1024)` block. That is the shipped pipeline
+(`configs/config.yaml`) with normalisation off, so the figure lives in the same representation as every
+other number in the project, and "identical parameters for every trace" falls out of the construction
+instead of being asserted afterwards. Measured on three real cells of the A5 bundle (790, 994, 737, ten
+measured points each): the chord leaves a climb of +53.9 / +49.4 / +49.4 counts between the band-free
+1900–2000 and 2650–2750 window means, with the worst trace tilting 87 counts per 1000 cm⁻¹; arPLS at 1e6
+leaves +0.19 / −0.41 / −0.33 counts. That is a factor of 130–280, and it keeps 96–98 % of every band's
+raw height. For scale, the prototype's own stacking step is 203.8 counts and its weakest trace's C-H
+band is 37.5 counts, so the artefact was half a step and taller than a real trace.
+
+**Flatness is not the only acceptance criterion — this is the decision that mattered.** asPLS at λ = 1e4
+is the flattest baseline of the eleven measured (climb +0.1 counts) and it removes 42–53 % of the C-H
+band, inflating the across-trace amplitude ratio the figure exists to show from 4.67 to 26.3 on cell
+737. arPLS at 1e4 does a milder version of the same thing (4.67 → 6.06, a 30 % inflation). A stiffness
+control reaching 1e4 would let an operator produce a flat, beautiful and **wrong** figure. So the
+exposed stiffness is floored at 1e5, asPLS is floored harder at 1e6 inside `sanitize()` — in the model,
+not in the spin box, so a restored settings file cannot re-enter that regime behind the widget's back —
+and the acceptance test asserts BOTH halves: that the silent region 1900–2200 cm⁻¹ is flat, AND that the
+across-trace C-H amplitude ratio has not moved more than a few percent from the raw ratio measured with
+`substrate_confound.band_height`, a local two-flank estimator that is baseline-independent and can
+therefore compare a processed trace against the raw one it came from. A companion test builds asPLS at
+1e4 by hand and shows it passing the flatness half while failing the ratio half, so the second half is
+demonstrably not decoration.
+
+**L2 normalisation is off and is not reachable by accident.** It rescales each trace by its own norm,
+which is most of what this figure measures: measured at the default baseline it cuts the across-trace
+C-H ratio from 7.22 to 4.68 on cell 790, drops the correlation of the trace heights to the raw heights
+from 0.9996 to 0.966, and costs a third of the along-axis slope (+0.90 → +0.61 %/µm). `norm_method` only
+accepts `"l2"`, so "do not normalise" is `normalize_enabled=False` and never a sentinel method string.
+The prototype's normalised arm survives as an explicitly labelled per-trace C-H division, which
+re-titles the figure to say the traces are SHAPES and their heights are no longer comparable.
+
+**Per-trace fitting, with identical parameters, is correct here.** The alternative — fit one baseline on
+the cell mean and subtract it from every trace — was measured and is 23x less flat (silent-region offset
+spread 19.5 counts against 0.85) while recovering each trace's raw height no better.
+
+**Two crops, and only one of them is the baseline's.** The analysis window (370–3100 cm⁻¹, 668 channels)
+is fixed and not exposed; Herb's "crop the spectra to focus on a specific region" is a display range
+applied to the already-processed block. Measured on cell 790, refitting arPLS inside a narrow window
+instead of restricting the full-window fit to the same channels moves the baseline by up to 53.96 counts
+— 61.4 % of the plotted amplitude — and the 1450 band height by −11.42 counts; a 900–1200 crop moves
+glass 1097 by −57.46 counts. `test_display_crop_does_not_change_the_baseline` asserts the narrow-crop
+traces are **bit-identical** to the full-window traces restricted to those channels.
+
+**What the figure no longer shows, said on the figure.** `caption_lines()` states that zero on the
+intensity axis is now "background removed" and not "detector dark", so no absolute count level can be
+read off the page; and that the baseline absorbs broad substrate and fluorescence structure along with
+the rest of the curved background, so the figure argues about bands and not about broad background.
+Absolute heights are good to a few percent — Savitzky-Golay 9/3 costs 2.4 % of the C-H height,
+identically on every trace, and the baseline 1–2 % — so ratios and orderings are what may be quoted off
+it.
+
+**The stacking step is a multiple of the pooled span, not a count.** 0.62 of the pooled 1st–99th
+percentile span of the plotted traces reproduces the prototype exactly (span 328.7 counts → step 203.8),
+and it keeps its meaning when the baseline or the crop changes; 0.00 overlays the traces. Percentiles
+rather than min/max so one cosmic spike cannot set the spacing for the whole figure.
+
+**Ordering defaults to the long axis, and the radial alternative names its own coordinate.** Herb asked
+to see "how the entire spectra changes over the cell length", so the default is the projection onto the
+long axis of the cell mask (the eigen decomposition already used by the acquisition planner,
+`cell_sampling._elongation_and_axis`, reused rather than re-derived). The eigenvector's SIGN is
+canonicalised — the component of largest magnitude is made positive — because an eigen solver may return
+either `v` or `−v` for the same axis and the ordering would otherwise renumber every spot on the image
+between two runs of the same figure with nothing on the page saying which run one is looking at. The
+radial ordering is offered as an alternative and its own label says that the cohort's −2.5 to −2.8 %/µm
+within-cell gradient is defined against radius from the centroid, because the long axis's sign varies by
+cell (+1.00 / −0.97 / +2.87 %/µm on the three measured) and a reader has to know which coordinate a
+slope is in.
+
+**Positions are refused rather than guessed.** On the A5 bundle `band_results.npz` carries no
+`point_x`/`point_y`, so positions are replayed from the acquisition plan; with an INFERRED
+points-per-cell, 194 of 302 cells disagree with the exported `point_list.csv` by more than 1 px, up to
+176 px — 267 µm, outside the cell the point is labelled with — while feeding the manifest's recorded
+count puts all 2116 points within 0.0000 px. So the model accepts recorded positions, positions
+inverted from the exported point list, and a replay with the RECORDED count, and raises
+`CellFigureRefusal` for a replay with an observed or defaulted count. A figure cannot carry a dot that
+might be in another cell.
+
+**The scale is reported, never invented, and falls back to pixels.** The pixel size is read only through
+`image_scale.measurement_scale` and its source is named on the figure. When the scale in force is not a
+landmark fit and a refit of the capture's own landmarks disagrees by more than 2 %, the figure is
+labelled in PIXELS and both numbers are printed. That is the live case on A5: `measurement_scale`
+returns 0.754884 µm/px from the objective pick while the manifest's 20 landmarks refit to 1.5181909 — a
+factor of 2.011 on every distance and 4.045 on every area. Two honest fits of one capture agree to
+~0.02 % (1.518191 against 1.518461 over all 190 landmark pairs), so 2 % is far outside fitting noise.
+There is no write-back button here: the capture-scale work already merged makes the landmark fit the
+measurement of record, so this tab uses what is in force and says so.
+
+### Verification
+
+`python -m pytest src/raman/analysis/test_cell_spectra_figure.py` — 15 tests, all passing. Four of them
+were red against the first draft of the model and drove real corrections: an annotation mark at
+40 cm⁻¹ was being CLAMPED onto the window edge (where it would have annotated a band it is not) instead
+of dropped; the "no pixel size recorded" fallback inside `assemble` carried no warning, so a figure with
+a pixel distance axis said nothing about why; the sidecar rounded the stacking step to four significant
+figures, which is not enough to reproduce the figure it describes; and the amplitude-ratio tolerance was
+a bare literal in the test rather than a named constant the model and the guard both read.
+
+Every guard was then mutation-proved: seventeen single-statement reversions on a byte copy of the
+module, each run against its named test, each seen RED, each restored byte-identical (verified by
+SHA-256). Among them: turning the baseline off, wiring the display crop into `crop_range`, processing
+the block row by row instead of in one `fit_transform`, removing the asPLS floor, lowering the shared
+stiffness floor to 1e3, letting the eigen solver choose the axis sign, making the stack step a raw
+count, downgrading the position refusal to a log line, drawing an off-window annotation mark, letting a
+2x-wrong scale claim micrometres, and dropping the caption's "background removed" sentence.
+
+The amplitude-ratio half of the guard got its own control after a mutation exposed it: a `band_height`
+that returned a constant made the before/after ratio comparison pass by measuring nothing on both sides.
+The test now asserts first that the raw ratio reads the ~7x spread the fixture was built with, and only
+then that processing did not move it — the "probe with distinct values, run the control first" rule this
+project has learned the hard way.
+
+The spectra in the tests are synthetic on purpose: the measured numbers above come from the real A5
+bundle, which is not in the repository, so the fixture rebuilds a background with the same three parts
+and the tests assert the RELATIONSHIPS that were measured rather than replaying stored values. The
+codebase-metric ceilings are untouched — this module adds no `_state[` or `art[` subscript and no
+function anywhere near the length ceiling (448/448 and 800/803 both unchanged).
 
 ## 2026-09-23 — A day of analysis that lived in `%TEMP%`, and the two places it lives now
 

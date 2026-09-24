@@ -1,0 +1,1003 @@
+"""cell_spectra_figure.py — the model behind the Cell Spectra Figure: one cell's bright field beside
+its measured spectra, stacked in the order they sit along the cell.
+
+Pure: no Qt, no ``pyplot``, no I/O. The Qt panel owns the widgets and the worker; everything that
+decides a NUMBER lives here so it can be tested without a display.
+
+Why this module exists rather than the prototype it replaces
+-----------------------------------------------------------
+The prototype (``cell_and_spectra.py``) subtracted ONE STRAIGHT CHORD through the mean of the first and
+last 3 % of the plotted window. The real background under these spectra is not a chord: it is a flat
+electronic pedestal (~688 counts on the A5 bundle), a broad coverslip hump at the low-wavenumber end
+(the bundle's own mean blank reads 864.4 counts over 430–470 against 736.7 over 1900–2000, so ~128
+counts of that hump is substrate and not cell), and a slow curved rise toward the C-H end. A chord
+pinned at the two ends of the window cannot follow a curve, so what survives it is the curvature — the
+residual dips negative in the middle and climbs back, which is the incline visible between ~1700 and
+~2900 cm⁻¹ in the prototype's figure.
+
+Measured, three real cells of the A5 bundle (790 / 994 / 737, 10 measured points each), identical
+parameters per cell: the chord leaves a climb of +53.9 / +49.4 / +49.4 counts between the 1900–2000 and
+2650–2750 window means, with the worst trace tilting 87 counts per 1000 cm⁻¹ over the band-free
+1750–2750. For scale, cell 790's C-H heights run 37.5–269.1 counts and the prototype's own stacking
+step is 203.8 counts, so the artefact is half a stacking step and larger than the weakest real trace in
+the figure. It is not cosmetic.
+
+:data:`DEFAULT_BASELINE_METHOD` at :data:`DEFAULT_STIFFNESS_EXPONENT` (arPLS, λ = 1e6) flattens that
+climb by 130–280x (53.9 → 0.19 counts on cell 790) while keeping 96–98 % of every band's raw height.
+
+Flatness is NOT the only acceptance criterion
+---------------------------------------------
+asPLS at λ = 1e4 is the flattest baseline measured here and it removes 42–53 % of the C-H band,
+inflating the across-trace amplitude ratio the figure exists to show from 4.67 to 26.3 on cell 737. A
+stiffness control that reaches 1e4 lets an operator produce a flat, beautiful and WRONG figure. So the
+exposed stiffness is floored at :data:`STIFFNESS_EXPONENTS` ``[0]`` (1e5), asPLS is floored harder at
+:data:`ASPLS_MIN_EXPONENT` (1e6) inside :func:`sanitize`, and :func:`assemble` reports the across-trace
+C-H ratio beside the flatness so a guard can assert BOTH.
+
+L2 normalisation is off and stays off. It rescales each trace by its own norm, which is most of what
+this figure measures: it cuts the amplitude ratio from 7.22 to 4.68 on cell 790 and a third of the
+along-axis slope. ``normalize_enabled=False`` is therefore not a default that may be flipped; the
+per-trace C-H division remains available as the explicitly labelled
+``scale_traces_to_ch`` mode, which re-titles the figure to say the traces are shapes and not amplitudes.
+
+Two crops, and only one of them is the baseline's
+-------------------------------------------------
+:data:`ANALYSIS_WINDOW` is what the baseline is fitted on and is not exposed. The operator's "crop the
+spectra to focus on a region" is a DISPLAY range applied after the fit. Measured on cell 790, refitting
+arPLS inside a narrow window instead of restricting the full-window fit to the same channels moves the
+baseline by up to 53.96 counts — 61.4 % of the plotted amplitude — and the 1450 band height by −11.42
+counts; a 900–1200 crop moves glass 1097 by −57.46 counts. Wiring the display crop into ``crop_range``
+would therefore change the data the figure argues about, which is what
+``test_display_crop_does_not_change_the_baseline`` exists to prevent.
+
+What the figure no longer shows
+-------------------------------
+:func:`caption_lines` says it on the figure itself: the pedestal is gone, so zero on the y axis is
+"background removed" and no absolute count level can be read off the page; and arPLS absorbs broad
+substrate/fluorescence structure along with the rest of the curved background, so the figure can argue
+about bands and not about broad background.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("cell_spectra_figure")
+
+#: The window the baseline is FITTED on — the project's analysis crop, not the operator's display crop.
+#: 370–3100 cm⁻¹ is 668 channels of the 1024 recorded (see the wavenumber-coverage note in the repo).
+ANALYSIS_WINDOW = (370.0, 3100.0)
+
+#: The band-free window the flatness diagnostic is read in. 1900–2200 is the project's clean null
+#: window: 1800–2700 reaches into the C-H foot, and a "flat" number measured across a band is not a
+#: statement about the baseline.
+SILENT_WINDOW = (1900.0, 2200.0)
+
+#: The two band-free windows whose mean difference is the CLIMB — the quantity measured on the
+#: prototype (+53.9 counts on cell 790) and on every candidate baseline.
+CLIMB_WINDOWS = ((1900.0, 2000.0), (2650.0, 2750.0))
+
+#: The band-free span the worst-trace tilt is fitted over, in cm⁻¹ per 1000 cm⁻¹.
+TILT_WINDOW = (1750.0, 2750.0)
+
+#: The C-H stretch peak-search window and its two local flanks, as
+#: :func:`raman.analysis.substrate_confound.band_height` wants them. That estimator is a local
+#: two-flank height, so it is baseline-INDEPENDENT and can compare a processed trace against the raw
+#: one it came from.
+CH_BAND = (2884.0, 2984.0)
+CH_FLANKS = ((2700.0, 2750.0), (3050.0, 3097.0))
+
+#: The baseline methods ``RamanPreprocessor`` supports. There is no "none" member, which is why the
+#: panel's off switch is ``baseline_enabled`` and not a sentinel method string.
+BASELINE_METHODS = ("arpls", "airpls", "asls", "aspls", "imodpoly", "modpoly")
+#: The methods whose stiffness is a polynomial ORDER rather than a λ.
+POLYNOMIAL_METHODS = ("imodpoly", "modpoly")
+DEFAULT_BASELINE_METHOD = "arpls"
+
+#: The exponent range the stiffness control may reach, ``λ = 10 ** exponent``. Floored at 5 on purpose:
+#: 1e4 inflates cell 737's across-trace C-H ratio by 30 % (4.67 → 6.06) and 1e3 by 5x, because a limp
+#: baseline follows the bands themselves.
+STIFFNESS_EXPONENTS = (5, 7)
+DEFAULT_STIFFNESS_EXPONENT = 6
+#: asPLS is floored harder than the rest: at 1e4 it removes 42–53 % of the C-H band.
+ASPLS_MIN_EXPONENT = 6
+
+#: How far the across-trace C-H amplitude ratio may move between the RAW spectra and the processed ones
+#: before the baseline is judged to have altered the figure's own subject, in percent. A few percent:
+#: measured on the real cells the default moves the ratio by 0.3–11 % of its raw value while asPLS at
+#: 1e4 moves it by 380–500 % (4.67 -> 26.3 on cell 737), so the two regimes are nowhere near each other
+#: and the threshold does not have to be delicate.
+RATIO_CHANGE_TOL_PCT = 5.0
+
+#: Savitzky-Golay polynomial orders offered, as PAIRS. ``savgol_coeffs`` for symmetric smoothing is
+#: identical for order 2 and 3 (max difference 4e-16) and for 4 and 5, so a 2-vs-3 control would be a
+#: no-op dressed as a choice.
+SG_POLYORDERS = (3, 5)
+
+#: How the vertically stacked traces may be ordered along the cell.
+ORDER_LONG_AXIS = "long_axis"
+ORDER_RADIAL = "radial"
+ORDERING_MODES = (ORDER_LONG_AXIS, ORDER_RADIAL)
+
+#: How each ordering names its coordinate on the figure. The radial label states the cohort gradient's
+#: coordinate out loud: the −2.5 to −2.8 %/µm within-cell finding is defined against RADIUS from the
+#: centroid, while the long axis's sign varies by cell (+1.00 / −0.97 / +2.87 %/µm on the three cells
+#: measured), so a reader must be able to see which coordinate a slope is in.
+ORDERING_WORDS = {
+    ORDER_LONG_AXIS: "distance along the cell's long axis",
+    ORDER_RADIAL: ("distance from the cell centroid (the coordinate the cohort's "
+                   "−2.5 to −2.8 %/µm gradient is defined in)"),
+}
+
+#: Position provenance this figure will draw. See :data:`REFUSED_POSITION_SOURCES` for the one it will
+#: not: on A5 an inferred points-per-cell put 194 of 302 cells more than 1 px from the exported point
+#: list, up to 176 px (267 µm — outside the cell), while feeding the manifest's RECORDED count made all
+#: 2116 points agree to 0.0000 px.
+ACCEPTED_POSITION_SOURCES = ("recorded", "exported_point_list", "replayed_with_recorded_count")
+REFUSED_POSITION_SOURCES = ("replayed_with_observed_count", "replayed_with_default_count")
+
+#: What the circle around each measured spot is allowed to CLAIM, and what each claim means. The
+#: default is the same radius Targeting draws for its error circle — the worst in-sample landmark
+#: residual — because two parts of one app must not state two different position accuracies.
+CIRCLE_FIT_ACCURACY = "fit_accuracy"
+CIRCLE_LASER_SPOT = "laser_spot"
+CIRCLE_MARKER_ONLY = "marker_only"
+CIRCLE_MEANINGS = (CIRCLE_FIT_ACCURACY, CIRCLE_LASER_SPOT, CIRCLE_MARKER_ONLY)
+
+#: The trace colour maps offered. Viridis is the prototype's and the default.
+TRACE_COLORMAPS = ("viridis", "plasma", "cividis", "coolwarm")
+
+#: What may sit in the second box beside the bright field.
+SECOND_IMAGES = ("blue_fl", "green_fl", "red_fl", "gradient")
+
+#: The narrowest display window that may be asked for, in cm⁻¹ — below this the axis has no room for a
+#: tick and the pooled span it scales the stack by is read off a handful of channels.
+MIN_DISPLAY_SPAN = 20.0
+
+#: Annotation-line kinds. The distinction is the prototype's and it is scientific, not decorative: a
+#: glass band cannot change chemically, so it is the figure's "this must not move" control.
+ANNOTATION_CELL = "cell"
+ANNOTATION_SUBSTRATE = "substrate"
+ANNOTATION_KINDS = (ANNOTATION_CELL, ANNOTATION_SUBSTRATE)
+ANNOTATION_STYLES = ("solid", "dashed")
+
+CELL_MARK_COLOR = "#595959"
+SUBSTRATE_MARK_COLOR = "#B03060"
+#: The prototype's outline colour. Kept because the operator liked that figure; every colour is editable.
+DEFAULT_OUTLINE_COLOR = "#FFB000"
+
+
+class CellFigureRefusal(ValueError):
+    """The figure cannot be drawn from what was supplied, and says why rather than guessing.
+
+    Raised — never swallowed into a blank panel — for an unrecorded points-per-cell, a point with no
+    position, or a cell with no measured spectra. Each of those has a wrong-but-plausible answer
+    available (replay from an observed count, draw at the cell mean, draw nothing) and the wrong answer
+    puts a point outside the cell it is labelled with.
+    """
+
+
+# --------------------------------------------------------------------------------------------------
+# Annotation lines
+# --------------------------------------------------------------------------------------------------
+def default_annotation_lines():
+    """The prototype's seven marks — five cell bands and the two glass bands.
+
+    Seeded rather than derived: these are the marks on the figure the operator approved. Every field is
+    editable and every line removable, and the panel may attach a citation from
+    ``band_interpretation.load_band_assignment_asset`` where the asset has one, but the seeded SET does
+    not change with the asset.
+    """
+    def _mark(wavenumber, label, kind):
+        cell = kind == ANNOTATION_CELL
+        return {
+            "wavenumber": float(wavenumber),
+            "label": str(label),
+            "kind": kind,
+            "color": CELL_MARK_COLOR if cell else SUBSTRATE_MARK_COLOR,
+            "thickness": 0.8,
+            "opacity": 40,
+            "style": "solid" if cell else "dashed",
+            "font_pt": 8,
+            "show_label": True,
+        }
+    return [
+        _mark(2934, "C-H stretch", ANNOTATION_CELL),
+        _mark(2850, "CH₂ stretch", ANNOTATION_CELL),
+        _mark(1655, "Amide I", ANNOTATION_CELL),
+        _mark(1450, "CH₂ bend", ANNOTATION_CELL),
+        _mark(1300, "Amide III", ANNOTATION_CELL),
+        _mark(1097, "Glass", ANNOTATION_SUBSTRATE),
+        _mark(569, "Glass", ANNOTATION_SUBSTRATE),
+    ]
+
+
+_LINE_FIELDS = {
+    # Deliberately NOT clamped to ANALYSIS_WINDOW: a mark at 40 cm-1 must be dropped by
+    # `sanitize_annotation_lines`, not slid onto 370 where it would annotate a band it is not.
+    "wavenumber": ("float", 0.0, (0.0, 1.0e6)),
+    "label": ("text", "", None),
+    "kind": ("choice", ANNOTATION_CELL, ANNOTATION_KINDS),
+    "color": ("color", CELL_MARK_COLOR, None),
+    "thickness": ("float", 0.8, (0.1, 10.0)),
+    "opacity": ("int", 40, (0, 100)),
+    "style": ("choice", "solid", ANNOTATION_STYLES),
+    "font_pt": ("int", 8, (4, 96)),
+    "show_label": ("bool", True, None),
+}
+
+
+def sanitize_annotation_lines(lines):
+    """Every supplied line coerced onto the record shape, out-of-range numbers clamped, unknown fields
+    dropped, and a line whose wavenumber is off the analysis window dropped entirely.
+
+    A dropped line is a line the figure would have drawn outside the data it is annotating. ``None``
+    and a non-list both give the seeded set back, because a settings file with the key missing means
+    "the defaults", not "no marks".
+    """
+    if lines is None:
+        return default_annotation_lines()
+    if not isinstance(lines, (list, tuple)):
+        _logger.warning("annotation_lines is %s, not a list; seeding the defaults", type(lines).__name__)
+        return default_annotation_lines()
+    out = []
+    lo, hi = ANALYSIS_WINDOW
+    for raw in lines:
+        if not isinstance(raw, dict):
+            continue
+        rec = {}
+        for name, (kind, dflt, extra) in _LINE_FIELDS.items():
+            rec[name] = _coerce(raw.get(name, dflt), kind, dflt, extra)
+        wn = rec["wavenumber"]
+        if not (lo <= wn <= hi):
+            _logger.warning("dropping an annotation line at %.1f cm-1: outside the analysis window", wn)
+            continue
+        out.append(rec)
+    return out
+
+
+# --------------------------------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------------------------------
+#: ``name -> (kind, default, extra)``. One table, so :func:`default_settings`, :func:`sanitize` and the
+#: panel's own house-style test all read the same list of fields instead of three hand-kept copies.
+#: ``extra`` is the ``(lo, hi)`` clamp for a number and the allowed tuple for a choice.
+FIELDS = {
+    # --- which cell, and in what order the traces are stacked -------------------------------------
+    "ordering": ("choice", ORDER_LONG_AXIS, ORDERING_MODES),
+    # --- spectrum processing: one set of parameters, applied to every trace of the cell ------------
+    "baseline_enabled": ("bool", True, None),
+    "baseline_method": ("choice", DEFAULT_BASELINE_METHOD, BASELINE_METHODS),
+    "baseline_lam_exponent": ("int", DEFAULT_STIFFNESS_EXPONENT, STIFFNESS_EXPONENTS),
+    "baseline_poly_order": ("int", 5, (3, 7)),
+    "baseline_asls_p": ("float", 0.01, (0.001, 0.100)),
+    "denoise_enabled": ("bool", True, None),
+    "sg_window": ("odd", 9, (5, 21)),
+    "sg_polyorder": ("choice", 3, SG_POLYORDERS),
+    "despike_enabled": ("bool", True, None),
+    "despike_threshold": ("float", 7.0, (4.0, 10.0)),
+    "subtract_blank": ("bool", True, None),
+    "scale_traces_to_ch": ("bool", False, None),
+    # --- the stacked spectra ----------------------------------------------------------------------
+    "display_from": ("float", 400.0, ANALYSIS_WINDOW),
+    "display_to": ("float", 3100.0, ANALYSIS_WINDOW),
+    "trace_spacing": ("float", 0.62, (0.0, 5.0)),
+    "trace_linewidth": ("float", 1.1, (0.1, 10.0)),
+    "distance_label_pt": ("int", 9, (4, 96)),
+    "trace_colormap": ("choice", "viridis", TRACE_COLORMAPS),
+    # --- the cell image ---------------------------------------------------------------------------
+    "show_outline": ("bool", True, None),
+    "outline_thickness": ("float", 1.4, (0.1, 12.0)),
+    "outline_color": ("color", DEFAULT_OUTLINE_COLOR, None),
+    "show_circles": ("bool", True, None),
+    "circle_means": ("choice", CIRCLE_FIT_ACCURACY, CIRCLE_MEANINGS),
+    "circle_thickness": ("float", 1.0, (0.1, 10.0)),
+    "number_spots": ("bool", True, None),
+    "spot_marker_pt": ("float", 11.0, (1.0, 30.0)),
+    "show_scale_bar": ("bool", True, None),
+    "scale_bar_um": ("float", 10.0, (1.0, 200.0)),
+    # --- the second box beside the bright field ----------------------------------------------------
+    "show_second_image": ("bool", False, None),
+    "second_image": ("choice", "blue_fl", SECOND_IMAGES),
+    "gradient_interpolator": ("text", "", None),
+    "gradient_center": ("float", 2934.0, ANALYSIS_WINDOW),
+    "gradient_halfwidth": ("float", 50.0, (1.0, 400.0)),
+    "gradient_colormap": ("text", "viridis", None),
+    "per_cell_levels": ("bool", False, None),
+    "fl_opacity": ("int", 70, (0, 100)),
+    # --- export -----------------------------------------------------------------------------------
+    "figure_width_in": ("float", 16.50, (4.0, 24.0)),
+    # 0.0 means "derive it from the number of traces" (:func:`figure_height_in`); the panel writes the
+    # derived number into its spin box when a cell is picked, so the operator can then override it.
+    "figure_height_in": ("float", 0.0, (0.0, 24.0)),
+    "dpi": ("int", 300, (72, 1200)),
+}
+
+
+def _valid_color(value, dflt):
+    """``"#RRGGBB"`` upper-cased, or ``dflt``. Accepts ``(r, g, b)`` too, because the colour picker
+    hands back a ``QColor`` the panel converts either way."""
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        try:
+            rgb = [max(0, min(255, int(c))) for c in value]
+        except (TypeError, ValueError):
+            return dflt
+        return "#%02X%02X%02X" % tuple(rgb)
+    if not isinstance(value, str):
+        return dflt
+    text = value.strip()
+    if len(text) == 7 and text.startswith("#"):
+        try:
+            int(text[1:], 16)
+        except ValueError:
+            return dflt
+        return "#" + text[1:].upper()
+    return dflt
+
+
+def _coerce(value, kind, dflt, extra):
+    """One value onto its field's kind, clamped; ``dflt`` for anything uncoercible."""
+    if kind == "bool":
+        return bool(value)
+    if kind == "text":
+        return str(value) if isinstance(value, str) else dflt
+    if kind == "color":
+        return _valid_color(value, dflt)
+    if kind == "choice":
+        return value if value in extra else dflt
+    lo, hi = extra
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return dflt
+    if not np.isfinite(num):
+        return dflt
+    num = max(float(lo), min(float(hi), num))
+    if kind == "float":
+        return float(num)
+    if kind == "int":
+        return int(round(num))
+    if kind == "odd":
+        # `RamanPreprocessor._validate_params` RAISES on an even window, so odd is mandatory here and
+        # not cosmetic: rounding up to odd could leave `hi` (21, odd) — clamp, then step DOWN if even.
+        num = int(round(num))
+        num = max(int(lo), min(int(hi), num))
+        return num if num % 2 else num - 1
+    raise AssertionError(f"unknown field kind {kind!r}")
+
+
+def default_settings():
+    """Every field at its default, plus the seeded annotation lines."""
+    out = {name: dflt for name, (_k, dflt, _e) in FIELDS.items()}
+    out["annotation_lines"] = default_annotation_lines()
+    return out
+
+
+def sanitize(settings):
+    """An arbitrary dict merged onto :func:`default_settings`: numbers clamped, choices checked,
+    colours validated, unknown keys dropped — plus the four cross-field rules that are not clamps.
+
+    The cross-field rules, each of which a clamp alone would get wrong:
+
+    * **asPLS is floored at 1e6.** The shared stiffness range reaches 1e5, which is fine for arPLS and
+      is not fine for asPLS: at 1e4 it removes 42–53 % of the C-H band and inflates the across-trace
+      amplitude ratio from 4.67 to 26.3. The floor is here, in the model, and not in the spin box, so a
+      restored settings file cannot re-enter the band-eating regime behind the widget's back.
+    * **Savitzky-Golay order stays below the window.** ``RamanPreprocessor._validate_params`` RAISES on
+      ``sg_polyorder >= sg_window``, so a 5-channel window with a quintic order would make the figure
+      un-drawable rather than merely odd-looking.
+    * **The display range is ordered and has a floor width.** A reversed pair would give matplotlib an
+      inverted axis; a degenerate one would read the pooled span off a couple of channels.
+    """
+    given = settings or {}
+    out = {}
+    for name, (kind, dflt, extra) in FIELDS.items():
+        out[name] = _coerce(given.get(name, dflt), kind, dflt, extra)
+    out["annotation_lines"] = sanitize_annotation_lines(given.get("annotation_lines"))
+
+    if out["baseline_method"] == "aspls":
+        out["baseline_lam_exponent"] = max(ASPLS_MIN_EXPONENT, out["baseline_lam_exponent"])
+    if out["sg_polyorder"] >= out["sg_window"]:
+        out["sg_polyorder"] = SG_POLYORDERS[0]
+
+    lo, hi = sorted((out["display_from"], out["display_to"]))
+    if hi - lo < MIN_DISPLAY_SPAN:
+        hi = min(ANALYSIS_WINDOW[1], lo + MIN_DISPLAY_SPAN)
+        lo = min(lo, hi - MIN_DISPLAY_SPAN)
+    out["display_from"], out["display_to"] = float(lo), float(hi)
+    return out
+
+
+def to_json(settings):
+    return json.dumps(sanitize(settings), indent=2, ensure_ascii=False)
+
+
+def from_json(text):
+    return sanitize(json.loads(text))
+
+
+def baseline_lam(settings):
+    """``λ`` from the exponent the operator sees, so the UI never shows a raw 1e6."""
+    return float(10.0 ** int(sanitize(settings)["baseline_lam_exponent"]))
+
+
+def figure_height_in(settings, n_traces):
+    """The figure height in inches: the operator's number, or one derived from the trace count.
+
+    A stack of N traces needs vertical room proportional to N; a fixed height squeezes ten traces into
+    the space three were drawn in. ``0.0`` in the settings means "derive it", which is what the panel
+    writes into its spin box the first time a cell is picked.
+    """
+    given = float(sanitize(settings)["figure_height_in"])
+    if given > 0:
+        return given
+    return float(max(7.0, 0.62 * max(1, int(n_traces)) + 3.2))
+
+
+def build_preprocessor(settings):
+    """ONE :class:`~raman.imaging.preprocess.RamanPreprocessor` for the whole figure.
+
+    The point of returning one instance, rather than parameters for the caller to apply row by row, is
+    that "identical parameters for every trace" then falls out of the construction instead of being
+    asserted afterwards. :func:`assemble` calls ``fit_transform`` ONCE, on the whole
+    ``(n_points, 1024)`` block.
+
+    ``normalize_enabled=False`` is passed explicitly and is NOT the constructor's default — see the
+    module docstring on what L2 does to this figure.
+    """
+    cfg = sanitize(settings)
+    from raman.imaging.preprocess import RamanPreprocessor
+    return RamanPreprocessor(
+        crop_enabled=True, crop_range=ANALYSIS_WINDOW,
+        despike_enabled=bool(cfg["despike_enabled"]),
+        despike_threshold=float(cfg["despike_threshold"]), despike_window=4,
+        baseline_enabled=bool(cfg["baseline_enabled"]),
+        baseline_method=str(cfg["baseline_method"]),
+        baseline_lam=float(10.0 ** int(cfg["baseline_lam_exponent"])),
+        baseline_poly_order=int(cfg["baseline_poly_order"]),
+        baseline_asls_p=float(cfg["baseline_asls_p"]),
+        denoise_enabled=bool(cfg["denoise_enabled"]),
+        sg_window=int(cfg["sg_window"]), sg_polyorder=int(cfg["sg_polyorder"]),
+        normalize_enabled=False,
+    )
+
+
+# --------------------------------------------------------------------------------------------------
+# Ordering along the cell
+# --------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PointOrder:
+    """The order the traces are stacked in, and the coordinate that ordered them.
+
+    ``order`` indexes the points as they were supplied; ``distance`` is the coordinate value of each
+    point IN THAT ORDER, already in ``units``. ``axis`` is the unit ``(dx, dy)`` the long-axis mode
+    projected onto, in image pixel coordinates, and ``None`` for the radial mode.
+    """
+    mode: str
+    order: tuple
+    distance: np.ndarray
+    units: str
+    words: str
+    axis: Optional[tuple] = None
+    elongation: Optional[float] = None
+
+
+def canonical_axis(axis):
+    """``axis`` with a DETERMINISTIC sign: the component of largest magnitude is positive.
+
+    An eigen/SVD routine is free to return either ``v`` or ``−v`` for the same axis, and the two give
+    opposite orderings of the same points. Fixing the sign here means the numbering on the figure is a
+    property of the cell and not of whichever sign the linear-algebra library happened to produce, so
+    re-running the figure never silently renumbers the traces.
+    """
+    v = np.asarray(axis, dtype=float).reshape(-1)
+    n = float(np.linalg.norm(v))
+    if not np.isfinite(n) or n <= 0:
+        return np.array([1.0, 0.0])
+    v = v / n
+    lead = int(np.argmax(np.abs(v)))
+    if v[lead] < 0:
+        v = -v
+    return v
+
+
+def long_axis_of_mask(mask):
+    """``(elongation, (dx, dy))`` of the cell's long axis in IMAGE pixel coordinates.
+
+    The eigen decomposition is
+    :func:`raman.imaging.cell_sampling._elongation_and_axis`, which is the same axis the prototype got
+    from an SVD of the mask pixels — reused rather than re-derived so the figure's axis and the
+    acquisition planner's axis cannot drift apart. That helper works in ``(row, col)``, so the vector
+    is flipped to ``(x, y)`` here, and the sign is then canonicalised.
+    """
+    from raman.imaging.cell_sampling import _elongation_and_axis
+    coords = np.argwhere(np.asarray(mask).astype(bool))
+    elong, axis_rc = _elongation_and_axis(coords)
+    axis_xy = canonical_axis((float(axis_rc[1]), float(axis_rc[0])))
+    return float(elong), (float(axis_xy[0]), float(axis_xy[1]))
+
+
+def order_points(mask, points, um_per_px=None, mode=ORDER_LONG_AXIS, centroid=None):
+    """:class:`PointOrder` for ``points`` (an ``(N, 2)`` array of image-pixel ``(x, y)``).
+
+    ``mode`` is :data:`ORDER_LONG_AXIS` — project onto the mask's long axis, trace 1 at the minimum
+    projection — or :data:`ORDER_RADIAL`, distance from the cell's centroid, which is the coordinate
+    the cohort's within-cell gradient is defined in.
+
+    ``um_per_px`` converts the coordinate to micrometres; ``None`` keeps it in PIXELS and says so in
+    ``units``, because a distance in fabricated micrometres is worse than one in honest pixels.
+    """
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    if pts.shape[0] == 0:
+        raise CellFigureRefusal("no measured point positions to order")
+    if mode not in ORDERING_MODES:
+        raise ValueError(f"unknown ordering mode {mode!r}; expected one of {ORDERING_MODES}")
+    scale = None
+    if um_per_px is not None:
+        try:
+            value = float(um_per_px)
+        except (TypeError, ValueError):
+            value = 0.0
+        if np.isfinite(value) and value > 0:
+            scale = value
+    units = "µm" if scale else "pixels"
+
+    if centroid is None:
+        if mask is not None and np.asarray(mask).any():
+            ys, xs = np.nonzero(np.asarray(mask).astype(bool))
+            centroid = (float(xs.mean()), float(ys.mean()))
+        else:
+            centroid = (float(pts[:, 0].mean()), float(pts[:, 1].mean()))
+    cen = np.asarray(centroid, dtype=float).reshape(2)
+
+    axis = elong = None
+    if mode == ORDER_LONG_AXIS:
+        if mask is None or not np.asarray(mask).any():
+            raise CellFigureRefusal(
+                "the long-axis ordering needs the cell's mask; none was supplied")
+        elong, axis = long_axis_of_mask(mask)
+        raw = (pts - cen) @ np.asarray(axis, dtype=float)
+        raw = raw - raw.min()
+    else:
+        raw = np.linalg.norm(pts - cen, axis=1)
+    order = tuple(int(i) for i in np.argsort(raw, kind="stable"))
+    dist = raw[list(order)] * (scale if scale else 1.0)
+    return PointOrder(mode=mode, order=order, distance=np.asarray(dist, dtype=float), units=units,
+                      words=ORDERING_WORDS[mode], axis=axis, elongation=elong)
+
+
+# --------------------------------------------------------------------------------------------------
+# The scale, reported and never invented
+# --------------------------------------------------------------------------------------------------
+#: How far the µm/px in force may differ from a refit of the available landmarks before the figure
+#: stops claiming micrometres. 2 %: two honest fits of the same capture agree to ~0.02 % (measured on
+#: A5: 1.518191 against 1.518461 over all 190 landmark pairs), so 2 % is far outside fitting noise and
+#: far inside the 101 % disagreement A5's recorded objective scale actually shows.
+SCALE_REFIT_TOL = 0.02
+
+
+NO_SCALE_WARNING = ("No pixel size is recorded for this image, so distances are in pixels rather than "
+                    "in micrometres nothing measured.")
+
+
+@dataclass(frozen=True)
+class FigureScale:
+    """The pixel size the figure uses, where it came from, and whether it may be called micrometres.
+
+    Report only. The landmark fit is the measurement of record (the capture-scale work already merged
+    made it so), and this tab uses what is in force and NAMES it; there is no write-back here.
+    """
+    um_per_px: Optional[float]
+    source: Optional[str]
+    words: str
+    in_micrometres: bool
+    warning: str = ""
+
+    @property
+    def units(self) -> str:
+        return "µm" if self.in_micrometres else "pixels"
+
+
+def no_scale(words="no recorded pixel size"):
+    """The ONE "this image has no pixel size" record, so :func:`figure_scale` and :func:`assemble`'s own
+    fallback cannot end up saying it two different ways — or, worse, one of them saying nothing."""
+    return FigureScale(None, None, words, False, NO_SCALE_WARNING)
+
+
+def figure_scale(state, refit_um_per_px=None, tol=SCALE_REFIT_TOL):
+    """:class:`FigureScale` for a live state or a manifest, read ONLY through
+    :func:`raman.imaging.image_scale.measurement_scale`.
+
+    Three outcomes, and the third is the one that matters. With a landmark fit in force, micrometres.
+    With no scale at all, pixels. With a scale that is NOT a landmark fit and a refit of the available
+    landmarks that disagrees by more than ``tol``, also pixels — with both numbers named in the
+    warning. On the A5 bundle that is the live case: ``measurement_scale`` returns 0.754884 µm/px from
+    the objective pick while the manifest's own 20 landmarks refit to 1.5181909, a factor of 2.011 that
+    every µm label, the scale bar, the accuracy circle and the %/µm slope would inherit — and that
+    every AREA would inherit squared.
+    """
+    from raman.imaging import image_scale as _scale
+    um, source = _scale.measurement_scale(state)
+    words = _scale.in_force_words(state) if um is not None else "no recorded pixel size"
+    if um is None:
+        return no_scale(words)
+    fitted = source in (_scale.SCALE_SOURCE_FIT, _scale.SCALE_SOURCE_CAPTURE_FIT)
+    if fitted:
+        return FigureScale(float(um), source, words, True)
+    refit = None
+    try:
+        refit = float(refit_um_per_px) if refit_um_per_px is not None else None
+    except (TypeError, ValueError):
+        refit = None
+    if refit is not None and np.isfinite(refit) and refit > 0:
+        rel = abs(float(um) - refit) / refit
+        if rel > float(tol):
+            return FigureScale(
+                float(um), source, words, False,
+                f"The pixel size in force is {float(um):.6g} µm/px ({words}), but a fit of this "
+                f"capture's own landmarks gives {refit:.6g} µm/px — {rel * 100:.0f} % apart, a factor "
+                f"of {float(um) / refit:.3f} on every distance and {(float(um) / refit) ** 2:.3f} on "
+                "every area. Distances are shown in PIXELS rather than in micrometres that would be "
+                "wrong by that factor.")
+        return FigureScale(float(um), source, words, True)
+    return FigureScale(float(um), source, words, True,
+                       f"The pixel size in force is not a landmark fit ({words}); no landmarks were "
+                       "available to check it against.")
+
+
+# --------------------------------------------------------------------------------------------------
+# Positions
+# --------------------------------------------------------------------------------------------------
+def position_refusal(positions, sub_indices, source):
+    """"" when these positions may be drawn; the reason they may not, otherwise.
+
+    The refused case is a replay of the acquisition plan with a points-per-cell nobody recorded. It is
+    refused rather than caveated because the wrong answer is not visibly wrong: on the A5 bundle an
+    inferred count put 194 of 302 cells more than 1 px from the exported point list, up to 176 px —
+    267 µm, outside the cell the point is labelled with — while the manifest's recorded count put all
+    2116 points within 0.0000 px. A figure cannot carry a dot that might be in the wrong cell.
+    """
+    src = str(source or "")
+    if src in REFUSED_POSITION_SOURCES:
+        return ("These point positions were replayed from the acquisition plan with a points-per-cell "
+                "that was never recorded, which on this project's own bundle misplaces most cells (up "
+                "to 176 px, outside the cell). Re-export the band, or pick a cell whose positions were "
+                "recorded.")
+    if src not in ACCEPTED_POSITION_SOURCES:
+        return (f"The provenance of these point positions is {src or 'unrecorded'!r}, which this figure "
+                "does not know how to vouch for.")
+    have = {int(s) for s in (positions or {})}
+    missing = [int(s) for s in sub_indices if int(s) not in have]
+    if missing:
+        return (f"{len(missing)} measured point(s) of this cell have no recorded position "
+                f"(sub-index {missing[0]} first), so they cannot be placed on the image.")
+    return ""
+
+
+# --------------------------------------------------------------------------------------------------
+# Diagnostics: is the baseline flat, and did it cost the amplitude story
+# --------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Flatness:
+    """Whether the baseline is flat where there is nothing to see — and what it cost to get there.
+
+    Both halves are needed. ``silent_span`` / ``worst_silent_span`` say how flat
+    :data:`SILENT_WINDOW` is, in counts across the window; ``climb`` is the measured quantity from the
+    baseline comparison (the mean difference between :data:`CLIMB_WINDOWS`, +53.9 counts on the
+    prototype's chord and +0.19 on the default). ``ch_ratio`` / ``raw_ch_ratio`` are the across-trace
+    C-H amplitude ratio the figure exists to show, after processing and on the raw spectra, measured
+    with the baseline-independent local two-flank estimator — so a baseline that bought its flatness by
+    eating the band shows up as a ratio that moved.
+    """
+    silent_window: tuple
+    silent_span: float
+    worst_silent_span: float
+    climb: float
+    worst_climb: float
+    worst_tilt: float
+    ch_ratio: Optional[float]
+    raw_ch_ratio: Optional[float]
+    ratio_change_pct: Optional[float]
+
+    def note(self) -> str:
+        """The live one-liner the panel shows, so the operator can see the fix working."""
+        lo, hi = self.silent_window
+        out = (f"Silent region {lo:.0f}–{hi:.0f} cm⁻¹ is flat to {self.silent_span:.1f} counts; "
+               f"worst trace {self.worst_silent_span:.1f}.")
+        if self.ch_ratio is not None and self.raw_ch_ratio is not None:
+            out += (f" Across-trace C-H amplitude ratio {self.ch_ratio:.2f} against {self.raw_ch_ratio:.2f} "
+                    f"raw ({self.ratio_change_pct:+.1f} %).")
+        return out
+
+
+def _window_mean(wn, Y, window):
+    m = (wn >= float(window[0])) & (wn <= float(window[1]))
+    if not m.any():
+        return None
+    return Y[:, m].mean(axis=1)
+
+
+def _span_across(wn, Y, window):
+    """Per trace, the counts a straight fit rises or falls across ``window`` — "flat to N counts"."""
+    m = (wn >= float(window[0])) & (wn <= float(window[1]))
+    if m.sum() < 3:
+        return np.zeros(Y.shape[0])
+    x = wn[m]
+    width = float(x[-1] - x[0])
+    return np.array([abs(np.polyfit(x, row[m], 1)[0]) * width for row in Y])
+
+
+def ch_amplitude_ratio(wn, Y):
+    """max/min of the C-H height across the traces, or ``None`` when the band is off the axis.
+
+    The estimator is ``substrate_confound.band_height``: a peak height above a LOCAL two-flank line, so
+    it is independent of whatever baseline produced ``Y`` and a processed block can be compared with
+    the raw one it came from.
+    """
+    from raman.analysis.substrate_confound import band_height
+    h = band_height(np.atleast_2d(Y), wn, CH_BAND, CH_FLANKS)
+    if h is None:
+        return None
+    h = np.asarray(h, dtype=float)
+    if h.size == 0 or not np.all(np.isfinite(h)) or h.min() <= 0:
+        return None
+    return float(h.max() / h.min())
+
+
+def flatness_of(wn, Y, raw_wn=None, raw=None):
+    """:class:`Flatness` for a processed block ``Y`` on axis ``wn``, against the raw block it came from."""
+    Y = np.atleast_2d(np.asarray(Y, dtype=float))
+    wn = np.asarray(wn, dtype=float)
+    spans = _span_across(wn, Y, SILENT_WINDOW)
+    a = _window_mean(wn, Y, CLIMB_WINDOWS[0])
+    b = _window_mean(wn, Y, CLIMB_WINDOWS[1])
+    climb = (b - a) if (a is not None and b is not None) else np.zeros(Y.shape[0])
+    m = (wn >= TILT_WINDOW[0]) & (wn <= TILT_WINDOW[1])
+    tilt = (np.array([abs(np.polyfit(wn[m], row[m], 1)[0]) * 1000.0 for row in Y])
+            if m.sum() >= 3 else np.zeros(Y.shape[0]))
+    ratio = ch_amplitude_ratio(wn, Y)
+    raw_ratio = (ch_amplitude_ratio(np.asarray(raw_wn, dtype=float), np.asarray(raw, dtype=float))
+                 if raw is not None and raw_wn is not None else None)
+    change = (100.0 * (ratio - raw_ratio) / raw_ratio
+              if (ratio is not None and raw_ratio) else None)
+    return Flatness(
+        silent_window=SILENT_WINDOW,
+        silent_span=float(np.median(spans)), worst_silent_span=float(np.max(spans)),
+        climb=float(np.mean(climb)), worst_climb=float(np.max(np.abs(climb))),
+        worst_tilt=float(np.max(tilt)),
+        ch_ratio=ratio, raw_ch_ratio=raw_ratio, ratio_change_pct=change)
+
+
+# --------------------------------------------------------------------------------------------------
+# Assembly
+# --------------------------------------------------------------------------------------------------
+@dataclass
+class FigureInputs:
+    """Everything the renderer draws, and everything the sidecar records, for ONE cell.
+
+    ``traces`` are on the DISPLAY window (``wavenumbers``), in stacking order: row 0 is the trace drawn
+    at the bottom, ``offsets[0]``. The analysis window the baseline was fitted on is recorded in
+    ``preprocess_params`` and stated in :meth:`provenance_rows`, because the two crops are different
+    things and confusing them is worth up to 61 % of the plotted amplitude.
+    """
+    wavenumbers: np.ndarray
+    traces: np.ndarray
+    offsets: np.ndarray
+    step: float
+    span: float
+    order: PointOrder
+    sub_indices: tuple
+    positions: tuple
+    ch_heights: Optional[np.ndarray]
+    flatness: Flatness
+    preprocess_params: dict
+    settings: dict
+    scale: FigureScale
+    cell_id: Optional[int] = None
+    well: Optional[str] = None
+    normalised: bool = False
+    blank_subtracted: bool = False
+    position_source: str = "recorded"
+    notes: tuple = ()
+    baseline_nonconverged: Optional[int] = None
+
+    @property
+    def n_traces(self) -> int:
+        return int(self.traces.shape[0])
+
+    @property
+    def distance_label(self) -> str:
+        return f"{self.order.words} ({self.order.units})"
+
+    def provenance_rows(self):
+        """``(label, value)`` rows for the sidecar CSV and the figure's provenance block.
+
+        Nothing in this app writes any provenance into an exported figure beyond the DPI tag today. A
+        figure that goes into a paper needs to be able to say which pixel size, which baseline, which
+        crop and which position provenance produced it.
+        """
+        cfg = self.settings
+        rows = [
+            ("well", str(self.well or "")),
+            ("cell_id", "" if self.cell_id is None else str(int(self.cell_id))),
+            ("n_measured_points", str(self.n_traces)),
+            ("ordering", self.order.mode),
+            ("ordering_coordinate", self.order.words),
+            ("distance_units", self.order.units),
+            ("um_per_px", "" if self.scale.um_per_px is None else f"{self.scale.um_per_px:.6g}"),
+            ("um_per_px_source", str(self.scale.source or "not recorded")),
+            ("um_per_px_in_force_words", self.scale.words),
+            ("analysis_window_cm-1", f"{ANALYSIS_WINDOW[0]:g}-{ANALYSIS_WINDOW[1]:g}"),
+            ("display_window_cm-1", f"{cfg['display_from']:g}-{cfg['display_to']:g}"),
+            ("blank_subtracted", str(bool(self.blank_subtracted))),
+            ("per_trace_ch_normalised", str(bool(self.normalised))),
+            ("stack_spacing_multiple", f"{cfg['trace_spacing']:g}"),
+            ("stack_pooled_span_counts", f"{self.span:.10g}"),
+            ("stack_step_counts", f"{self.step:.10g}"),
+            ("position_source", self.position_source),
+            ("silent_window_cm-1", f"{SILENT_WINDOW[0]:g}-{SILENT_WINDOW[1]:g}"),
+            ("silent_flatness_counts_median", f"{self.flatness.silent_span:.4g}"),
+            ("silent_flatness_counts_worst", f"{self.flatness.worst_silent_span:.4g}"),
+            ("climb_counts", f"{self.flatness.climb:.4g}"),
+            ("ch_amplitude_ratio", "" if self.flatness.ch_ratio is None
+             else f"{self.flatness.ch_ratio:.4g}"),
+            ("ch_amplitude_ratio_raw", "" if self.flatness.raw_ch_ratio is None
+             else f"{self.flatness.raw_ch_ratio:.4g}"),
+            ("baseline_nonconverged_rows", "" if self.baseline_nonconverged is None
+             else str(int(self.baseline_nonconverged))),
+        ]
+        rows += [("preprocess." + k, str(v)) for k, v in sorted(self.preprocess_params.items())]
+        rows += [("note", n) for n in self.notes]
+        return rows
+
+    def caption_lines(self):
+        """The caption, including what the figure NO LONGER shows.
+
+        A figure whose background has been removed can be over-read in two specific ways, so both are
+        said out loud: zero is "background removed" and not "detector dark", so no absolute count level
+        can be read off the page; and arPLS absorbs broad substrate/fluorescence structure along with
+        the rest of the curved background, so the figure supports an argument about BANDS and not about
+        broad background. Absolute heights are good to a few percent (Savitzky-Golay 9/3 costs 2.4 % of
+        the C-H height, identically on every trace, and the baseline 1–2 %) — ratios and orderings are
+        what this figure is for.
+        """
+        cfg = self.settings
+        meth = str(cfg["baseline_method"])
+        lines = []
+        if cfg["baseline_enabled"]:
+            lines.append(
+                f"Every trace of this cell was processed with the SAME parameters: crop "
+                f"{ANALYSIS_WINDOW[0]:g}–{ANALYSIS_WINDOW[1]:g} cm⁻¹, "
+                + (f"despike at {cfg['despike_threshold']:g}σ, " if cfg["despike_enabled"] else "")
+                + f"{meth} baseline at λ = 1e{int(cfg['baseline_lam_exponent'])} fitted per trace, "
+                + (f"Savitzky-Golay {int(cfg['sg_window'])}/{int(cfg['sg_polyorder'])}, "
+                   if cfg["denoise_enabled"] else "")
+                + "no normalisation.")
+            lines.append(
+                "Zero on the intensity axis is BACKGROUND REMOVED, not detector dark: the flat "
+                "pedestal is gone, so no absolute count level can be read off this figure. The "
+                "baseline also absorbs broad substrate and fluorescence structure, so the figure "
+                "argues about bands, not about broad background.")
+        else:
+            lines.append("No baseline was subtracted: these traces still carry the detector pedestal "
+                         "and the coverslip's broad background.")
+        if self.normalised:
+            lines.append("Each trace was divided by its OWN C-H height, so the traces are SHAPES and "
+                         "their heights are no longer comparable.")
+        else:
+            lines.append("No trace was normalised, so the heights are comparable between traces.")
+        lines.append(self.flatness.note())
+        lines += [n for n in self.notes if n]
+        return lines
+
+
+def _pooled_span(traces):
+    """The pooled 1st–99th-percentile span of the plotted traces.
+
+    The stack step is a MULTIPLE of this rather than a raw count so the spacing control stays sensible
+    when the baseline or the display crop changes — 0.62 reproduces the prototype exactly (span 328.7
+    counts → step 203.8 on its chord) and 0.00 overlays the traces. Percentiles rather than min/max
+    because one cosmic spike would otherwise set the spacing for the whole figure.
+    """
+    flat = np.asarray(traces, dtype=float).reshape(-1)
+    if flat.size == 0:
+        return 0.0
+    lo, hi = np.percentile(flat, [1.0, 99.0])
+    return float(max(0.0, hi - lo))
+
+
+def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=None,
+             positions=None, position_source="recorded", mask=None, scale=None,
+             cell_id=None, well=None, extra_notes=()):
+    """:class:`FigureInputs` for one cell: process, order, stack, diagnose.
+
+    ``spectra`` is ``(n_points, n_wn)`` of RAW counts row-aligned with ``sub_indices``; ``positions``
+    is ``{sub_index: (x, y)}`` in full-resolution bright-field pixels; ``mask`` is the cell's interior
+    as a boolean array in those same pixel coordinates (only the long-axis ordering needs it);
+    ``scale`` is a :class:`FigureScale` from :func:`figure_scale`, and ``None`` means pixels.
+
+    The whole block goes through ONE preprocessor in ONE ``fit_transform`` call, which is what makes
+    "the same parameters for every trace" structural rather than asserted. The display crop is applied
+    AFTERWARDS, to the processed block, so it cannot move the baseline.
+    """
+    cfg = sanitize(settings)
+    wn = np.asarray(wavenumbers, dtype=float).reshape(-1)
+    X = np.atleast_2d(np.asarray(spectra, dtype=float))
+    if X.shape[0] == 0:
+        raise CellFigureRefusal("this cell has no measured spectra to draw")
+    if X.shape[1] != wn.size:
+        raise ValueError(f"spectra have {X.shape[1]} channels against {wn.size} wavenumbers")
+    subs = tuple(int(s) for s in (sub_indices if sub_indices is not None else range(X.shape[0])))
+    if len(subs) != X.shape[0]:
+        raise ValueError(f"{len(subs)} sub-indices against {X.shape[0]} spectra")
+
+    pos_map = {int(k): (float(v[0]), float(v[1])) for k, v in (positions or {}).items()
+               if v is not None}
+    refusal = position_refusal(pos_map, subs, position_source)
+    if refusal:
+        raise CellFigureRefusal(refusal)
+
+    notes = [n for n in extra_notes if n]
+    blank_used = bool(cfg["subtract_blank"]) and blank is not None
+    if blank_used:
+        from raman.imaging.background import subtract_background
+        X = subtract_background(X, blank)
+    elif cfg["subtract_blank"]:
+        notes.append("No blank spectrum was available for this well, so none was subtracted.")
+
+    pre = build_preprocessor(cfg)
+    Y = np.asarray(pre.fit_transform(X, wn), dtype=float)
+    axis = np.asarray(pre.wavenumbers_, dtype=float)
+    keep = (wn >= ANALYSIS_WINDOW[0]) & (wn <= ANALYSIS_WINDOW[1])
+
+    flat = flatness_of(axis, Y, raw_wn=wn[keep], raw=X[:, keep])
+    ch = None
+    if cfg["scale_traces_to_ch"]:
+        from raman.analysis.substrate_confound import band_height
+        ch = band_height(Y, axis, CH_BAND, CH_FLANKS)
+        if ch is None or not np.all(np.isfinite(ch)) or float(np.min(ch)) <= 0:
+            raise CellFigureRefusal(
+                "cannot divide each trace by its own C-H height: the band is not measurable on every "
+                "trace of this cell")
+        ch = np.asarray(ch, dtype=float)
+        Y = Y / ch[:, None]
+
+    scale = scale if scale is not None else no_scale()
+    pts = np.array([pos_map[int(s)] for s in subs], dtype=float)
+    order = order_points(mask, pts, um_per_px=(scale.um_per_px if scale.in_micrometres else None),
+                         mode=str(cfg["ordering"]))
+    idx = list(order.order)
+    Y = Y[idx]
+    subs = tuple(subs[i] for i in idx)
+    pts = pts[idx]
+    if ch is not None:
+        ch = ch[idx]
+
+    show = (axis >= float(cfg["display_from"])) & (axis <= float(cfg["display_to"]))
+    if not show.any():
+        raise CellFigureRefusal(
+            f"the display window {cfg['display_from']:g}–{cfg['display_to']:g} cm⁻¹ contains no "
+            "recorded channel of this spectrum")
+    traces = Y[:, show]
+    span = _pooled_span(traces)
+    step = float(cfg["trace_spacing"]) * span
+    offsets = np.arange(traces.shape[0], dtype=float) * step
+
+    if scale.warning:
+        notes.append(scale.warning)
+    if pre.last_baseline_nonconverged_:
+        notes.append(f"{int(pre.last_baseline_nonconverged_)} of {traces.shape[0]} baseline fits did "
+                     "not converge; those traces carry whatever the solver reached.")
+    return FigureInputs(
+        wavenumbers=axis[show], traces=traces, offsets=offsets, step=step, span=span,
+        order=order, sub_indices=subs, positions=tuple((float(x), float(y)) for x, y in pts),
+        ch_heights=ch, flatness=flat, preprocess_params=pre.get_params(), settings=cfg,
+        scale=scale, cell_id=(None if cell_id is None else int(cell_id)), well=well,
+        normalised=bool(cfg["scale_traces_to_ch"]), blank_subtracted=blank_used,
+        position_source=str(position_source), notes=tuple(notes),
+        baseline_nonconverged=pre.last_baseline_nonconverged_)
