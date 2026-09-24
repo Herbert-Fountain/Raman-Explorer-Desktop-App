@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-456 entries across 4 months, newest first — the same order as the notebook itself.
+457 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 99 entries
+### 2026-09 — 100 entries
 
+- 2026-09-24 — [What the cell figure's worker threads were actually doing](#2026-09-24--what-the-cell-figures-worker-threads-were-actually-doing)
 - 2026-09-24 — [What the gradient box mapped, and which well the figure is of](#2026-09-24--what-the-gradient-box-mapped-and-which-well-the-figure-is-of)
 - 2026-09-24 — [The error circle on a reopened well, and the outline an operator can actually remove](#2026-09-24--the-error-circle-on-a-reopened-well-and-the-outline-an-operator-can-actually-remove)
 - 2026-09-24 — [The acceptance criterion for the cell figure's baseline, re-derived on real spectra](#2026-09-24--the-acceptance-criterion-for-the-cell-figures-baseline-re-derived-on-real-spectra)
@@ -490,6 +491,94 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — What the cell figure's worker threads were actually doing
+
+### Motivation
+
+The whole 55-test file for this tab, and its mutation sweep, ran with `RAMAN_SYNC_COMPUTE=1` — every
+`qt_worker` job INLINE. In that mode a job returns before `run_task` does, generation tokens can never
+mismatch, `busy.start()`/`busy.finish()` bracket the call so a button is never observably enabled
+mid-write, and a superseded task cannot exist. Three real defects lived in exactly that blind spot, all
+measured on the real panel with real threads:
+
+1. **A drag of either opacity slider started a full render per step, and none of them could stop.** Qt
+   emits `valueChanged` on every step; `_store(redraw=True)` redrew on each. Measured: a 16-step drag left
+   **16 worker threads running at once, 15 of them flagged cancelled and STILL RUNNING**, and 16 renders
+   COMPLETED — 1.9 s on the synthetic fixture at 118 ms a render, and this branch's own measurement on the
+   real well is about a second a draw, so a full sweep of one slider asked for roughly 80 seconds of CPU
+   for figures nobody would see. `run_task`'s group supersession suppresses the stale CALLBACK and nothing
+   else; the job has to check `task.cancelled` itself, and `def _work():` took no Task at all.
+
+2. **The Export button's lock was undone by any control change.** `busy` disables the button for the
+   duration, but `_refresh_export_note` re-enables it from `self._drawn` and is reached from
+   `_refresh_notes` on EVERY control change. Measured: tick a checkbox mid-export and the button comes
+   back; press it and two threads hold the same PNG and the same sidecar open at once, because
+   `suggested_figure_name` is deterministic by design. The first export was cancelled and wrote its file
+   anyway.
+
+3. **A refused snapshot did not bump the generation token**, so an earlier draw still counted as current,
+   landed, and rewrote the status line from the now-empty state. The operator was left looking at a full
+   ten-trace figure over the words "0 measured points, position provenance 'unrecorded'", with Export live.
+
+And a fourth, cheaper one: a bright-field click redrew this figure even when the tab was not the visible
+one. Six clicks made while working in Clustering produced six full renders — about six seconds on the real
+well — of a figure nobody was looking at.
+
+### What was implemented
+
+One redraw per burst: `_schedule_redraw` starts a single-shot `QTimer` of `REDRAW_DEBOUNCE_MS = 150`, and
+every control change and cell click goes through it. While the tab is not visible it records `_stale`
+instead and `showEvent` catches up once. Both jobs now take the Task handle and stop at three stages
+through one predicate, `superseded(task)` — before assembling, before rendering and before the pixmap
+conversion for the preview; before rendering and before touching the filesystem for the export. The
+export holds its lock honestly: `_export_running()` reconciles against `Task.is_alive()`, which
+`qt_worker`'s own docstring names as the ground truth for this desync, and `_on_exported` releases it by
+fact rather than by cache. The injected `pick_save_path` result is now walked past an existing file the
+same way the dialog's default is. A refusal bumps the token and drops `_last`/`_drawn`, so the figure made
+of data that is gone is neither painted over the refusal nor exportable.
+
+### Methodological decisions
+
+**A pending redraw makes an export refuse rather than write.** With a debounce, `self._last` can be older
+than the controls — and the size refusal reads the DRAWN record, so an operator who set 24 in at 1200 dpi
+would have got a silent 16.5 in figure instead of the refusal the note was already showing them. Pressing
+Export while a redraw is pending now flushes the redraw and says so in words. This is a scripted-route
+risk rather than a human one (150 ms), but "the figure written is not the figure the controls describe" is
+exactly the class of defect this project does not ship.
+
+**150 ms.** Below the ~200 ms at which a control reads as laggy, above the interval a mouse drag emits at.
+The number is a named constant with the measurement beside it.
+
+**The tests now run the worker for real.** Four tests flip `set_synchronous(False)` for their own duration
+through a fixture that drains the queue afterwards, and every wait goes through `raman.core.qt_wait.wait_for`
+— never `QTest.qWait`, which starves the very worker under test (measured elsewhere in this repo at
+22-27 s against 0.12-0.19 s for the same work). The sync fixture now SHOWS the panel, because the panel
+deliberately does not redraw while hidden: a fixture that left it hidden would test the skip-and-catch-up
+path everywhere and the live path nowhere. Tests that read a redrawn figure now wait for the debounce
+through a `_settle` helper instead of assuming the redraw already happened.
+
+**Each test states its control before its assertion.** The drag test asserts that renders really did
+overlap before asserting that only one completed; the export-race test asserts the export is still alive
+before asserting the button is disabled; the refusal test asserts a draw is in flight before asserting the
+refusal survives it. A race test that quietly stopped racing would otherwise pass forever.
+
+### Verification
+
+`test_cell_spectra_panel.py` (58 tests, four of them threaded) and `test_cell_spectra_figure.py` pass, as
+do `test_results_window.py`, `test_analysis_panel.py`, `test_rgba_overlay.py` and the static guards.
+
+The three original harnesses were re-run: the 16-step drag now leaves 0 threads and 0 completed renders
+where it left 16 and 16; a checkbox ticked mid-export leaves the button disabled and one PNG is written
+where two threads used to share one path; six clicks on a hidden tab draw nothing.
+
+Every fix was mutation-proved on a byte copy, one statement at a time, restored byte-identical: redrawing
+directly instead of starting the timer reddens the drag test; making `superseded()` always answer no
+reddens the supersession test and NOT the drag test (so the failure localises); giving the preview job a
+defaulted `task=None` parameter — the exact shape of the original defect, which is what stops `qt_worker`
+handing the handle over — reddens it too; re-enabling Export from `_drawn` alone reddens the export-race
+test; drawing while hidden reddens the hidden-tab test; refusing without bumping the token reddens the
+refusal test; and exporting with a redraw pending reddens the oversized-figure test.
 
 ## 2026-09-24 — What the gradient box mapped, and which well the figure is of
 

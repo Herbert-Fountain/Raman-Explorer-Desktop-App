@@ -135,8 +135,28 @@ def _sources(n_points=10, *, with_spectra=True, recorded=True, scale=True, resid
 def _panel(_app, **kw):
     explore, bridge = _sources(**kw)
     ctx = SimpleNamespace(cell_listeners=[], app_state={})
-    return csp.build_cell_spectra_figure_widget(
-        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={}), ctx, bridge
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={})
+    # SHOWN, because the panel deliberately does not redraw while it is not the visible tab: it is one of
+    # eight in Results, and a bright-field click made while the operator works in Clustering used to start
+    # a full render of a figure nobody was looking at. A fixture that left it hidden would test the
+    # skip-and-catch-up path everywhere and the live path nowhere.
+    panel.show()
+    return panel, ctx, bridge
+
+
+def _settle(panel, timeout_s=10.0):
+    """Wait for the panel's DEBOUNCED redraw the way the running app does — never ``QTest.qWait``.
+
+    A control change schedules one redraw after the operator stops moving, so a test that reads
+    ``panel._last`` immediately is reading the previous figure.
+    """
+    from raman.core import qt_wait
+    assert qt_wait.wait_for(lambda: not panel._redraw_timer.isActive(), timeout_s=timeout_s), (
+        "the debounced redraw never fired: " + qt_wait.stall_diagnosis())
+    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=timeout_s), (
+        "the redraw was still in flight: " + qt_wait.stall_diagnosis())
+    return panel._last
 
 
 def _form_rows(root):
@@ -286,7 +306,8 @@ def test_the_display_crop_is_not_the_baselines_analysis_window(_app):
     wide = panel._last[0]
     panel._w["display_from"].setValue(1200.0)
     panel._w["display_to"].setValue(1800.0)
-    narrow = panel._last[0]
+    # ONE redraw for the two changes, after the operator stops — so the test waits the way the app does.
+    narrow = _settle(panel)[0]
     assert narrow is not wide, "changing the crop did not redraw"
     assert tuple(narrow.preprocess_params["crop_range"]) == csf.ANALYSIS_WINDOW
     assert narrow.wavenumbers.min() >= 1200.0 and narrow.wavenumbers.max() <= 1800.0
@@ -456,7 +477,7 @@ def _rendered(panel, bridge):
     the record the panel handed the renderer: a preview that looked right because the test squinted at
     a pixmap would prove nothing about what the export writes.
     """
-    got, cell_box, second_box = panel._last
+    got, cell_box, second_box = _settle(panel)
     return csf.render(got, panel=cell_box, second=second_box,
                       fit_residual_um=csp.fit_residual_um(bridge.state))
 
@@ -639,6 +660,7 @@ def test_the_fluorescence_opacity_changes_what_is_drawn(_app):
     _button(panel, "Draw Figure").click()
     loud = panel._last[2].image.copy()
     panel._w["fl_opacity"].setValue(10)
+    _settle(panel)
     assert not np.array_equal(loud, panel._last[2].image)
     assert "10 % opacity" in panel._last[2].note
 
@@ -976,6 +998,7 @@ def test_the_suggested_name_is_deterministic_and_never_clobbers(_app, tmp_path):
     assert first == csp.suggested_figure_name(got, "png"), "the name is not deterministic"
     assert first == "A5_cell790_arpls-1e6_400-3100cm-1_long-axis.png"
     panel._w["display_from"].setValue(1200.0)
+    _settle(panel)
     assert csp.suggested_figure_name(panel._last[0], "png") != first
     assert csp.suggested_figure_name(got, "pdf").endswith(".pdf")
 
@@ -1208,3 +1231,222 @@ def test_the_blank_is_not_subtracted_twice(_app):
         SimpleNamespace(cell_listeners=[], app_state={}), _explore_source=explore,
         _targeting_bridge=bridge, cfg={})
     assert "ALREADY subtracted" not in " ".join(_labels(plain)), "the control run must not say it too"
+
+
+# --------------------------------------------------------------------------------------------------
+# OFF THE MAIN THREAD — the only tests here that run the worker for real
+#
+# `src/conftest.py` sets RAMAN_SYNC_COMPUTE=1, so every other test in this file runs `run_task` INLINE:
+# the job returns before `run_task` does, the generation tokens can never mismatch, `busy.start()` and
+# `busy.finish()` bracket the call so the Export button is never observably enabled mid-export, and a
+# superseded task cannot exist. Three real defects lived in exactly that blind spot (2026-09-24 review):
+# an uncancellable preview that ran a full render per slider step, an Export button re-enabled mid-write
+# by any control change (two threads at one deterministic path), and a snapshot refusal that let an
+# in-flight draw land on top of it. These tests flip the mode for their own duration and wait with
+# `raman.core.qt_wait.wait_for` — never `QTest.qWait`, which starves the very worker under test.
+# --------------------------------------------------------------------------------------------------
+@pytest.fixture
+def _threads():
+    """Run ``qt_worker`` jobs on real threads for this test only, and drain them before handing back."""
+    from raman.core import qt_wait
+    prev = csp._qw.set_synchronous(False)
+    try:
+        yield
+    finally:
+        qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=30.0)
+        csp._qw.set_synchronous(prev)
+
+
+def _drawn(panel, timeout_s=30.0):
+    from raman.core import qt_wait
+    assert qt_wait.wait_for(lambda: panel._drawn is not None and panel._last is not None,
+                            timeout_s=timeout_s), ("the first figure never landed: "
+                                                   + qt_wait.stall_diagnosis())
+
+
+def test_a_slider_drag_asks_for_one_figure_and_leaves_no_work_running(_app, _threads, monkeypatch):
+    """A mouse drag emits ``valueChanged`` per step, and every step used to start a render nobody waited
+    for.
+
+    Measured before the fix: a 16-step drag of Line Opacity left 16 worker threads running at once, 15 of
+    them flagged cancelled and STILL RUNNING, and 16 renders COMPLETED — 1.9 s on this fixture at 118 ms a
+    render, and about a second a render on the real well. Group supersession suppressed the stale
+    callbacks and paid for every one of the renders.
+    """
+    from raman.core import qt_wait
+    panel, _ctx, _bridge = _panel(_app)
+    assert not csp._qw.is_synchronous(), "this test is meaningless in synchronous mode"
+    _button(panel, "Draw Figure").click()
+    _drawn(panel)
+
+    renders = []
+    real = csf.render
+    monkeypatch.setattr(csf, "render", lambda *a, **kw: (renders.append(1), real(*a, **kw))[1])
+    slider = panel._line_w["opacity"]
+    assert isinstance(slider, QSlider)
+    for value in range(20, 96, 5):              # a real drag: 16 steps, no event loop in between
+        slider.setValue(value)
+    assert panel._redraw_timer.isActive(), "the drag did not schedule a redraw at all"
+    assert renders == [], (
+        f"{len(renders)} render(s) were started DURING the drag; the whole point of the debounce is that "
+        "a drag asks for one figure at the end of it")
+    assert qt_wait.wait_for(lambda: not panel._redraw_timer.isActive() and len(renders) >= 1,
+                            timeout_s=30.0), ("the debounced redraw never ran: "
+                                              + qt_wait.stall_diagnosis())
+    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=30.0)
+    assert len(renders) == 1, f"one drag produced {len(renders)} figures"
+    assert [task for task in csp._qw._LIVE if task.cancelled and task.is_alive()] == [], (
+        "a superseded job is still running: the work was cancelled on paper and paid for in full")
+    row = max(0, panel._line_list.currentRow())
+    assert int(panel._lines[row]["opacity"]) == 95, "the drag did not reach the annotation line"
+
+
+def test_a_control_change_mid_export_cannot_start_a_second_writer(_app, _threads, tmp_path,
+                                                                  monkeypatch):
+    """The Export button's lock has to survive a control change, because the second press writes to the
+    SAME path.
+
+    Measured before the fix: pressing Export disabled the button, ticking any checkbox re-enabled it while
+    the first export was still writing, and a second press put two threads on one PNG and one sidecar at
+    once — the names are deterministic by design, so both aimed at the same file. The first was flagged
+    cancelled and ran ``save`` to completion anyway.
+    """
+    import time
+
+    from raman.core import qt_wait
+    explore, bridge = _sources()
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    target = tmp_path / "race.png"
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda _s: str(target))
+    panel.show()
+    _button(panel, "Draw Figure").click()
+    _drawn(panel)
+
+    real_save = csf.save
+    monkeypatch.setattr(csf, "save", lambda *a, **kw: (time.sleep(0.4), real_save(*a, **kw))[1])
+    panel._on_export()
+    assert panel._export_task is not None and panel._export_task.is_alive(), (
+        "control: the export must still be writing, or this test asserts nothing")
+    assert not _button(panel, "Export Figure").isEnabled()
+
+    box = panel._w["show_outline"]
+    box.setChecked(not box.isChecked())          # -> _store -> _refresh_notes -> _refresh_export_note
+    assert panel._export_task.is_alive(), "control: the export finished before the control was ticked"
+    assert not _button(panel, "Export Figure").isEnabled(), (
+        "a control change re-enabled Export while an export was still writing; the second press writes "
+        "to the same deterministic path as the first")
+    first = panel._export_task
+    panel._on_export()                           # the press the re-enabled button used to allow
+    assert panel._export_task is first, "a second export was started while the first was writing"
+
+    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=30.0)
+    assert target.exists() and target.stat().st_size > 0
+    assert len(list(tmp_path.glob("*.png"))) == 1, "more than one figure was written"
+    assert _button(panel, "Export Figure").isEnabled(), "the lock was never released"
+
+
+def test_a_click_while_this_tab_is_hidden_does_not_draw_until_it_is_shown(_app, _threads, monkeypatch):
+    """Eight tabs share the Results window, and this one is registered in ``ctx.cell_listeners``.
+
+    Measured before the fix: six bright-field clicks made while the operator was working in Clustering
+    produced six full renders of a figure nobody was looking at — 0.7 s on this fixture, about six seconds
+    on the real well — and none of them could be cancelled by the next click.
+    """
+    from raman.core import qt_wait
+    panel, ctx, _bridge = _panel(_app)
+    _button(panel, "Draw Figure").click()
+    _drawn(panel)
+    panel.hide()
+    assert not panel.isVisible()
+
+    renders = []
+    real = csf.render
+    monkeypatch.setattr(csf, "render", lambda *a, **kw: (renders.append(1), real(*a, **kw))[1])
+    for _ in range(6):
+        for listen in list(ctx.cell_listeners):
+            listen(CELL)
+        panel._w["trace_spacing"].setValue(0.62 + 0.01 * len(renders) + 0.01)
+    qt_wait.wait_for(lambda: bool(renders), timeout_s=1.0)
+    assert renders == [], f"{len(renders)} figures were drawn for a tab nobody was looking at"
+    assert panel._stale, "the panel forgot that it owes a redraw"
+
+    panel.show()
+    assert qt_wait.wait_for(lambda: len(renders) == 1, timeout_s=30.0), (
+        "the panel did not catch up when it became visible: " + qt_wait.stall_diagnosis())
+    assert not panel._stale
+
+
+def test_a_refusal_throws_away_the_draw_that_is_still_in_flight(_app, _threads):
+    """A refusal the operator can read, rather than one a late callback overwrites.
+
+    Measured before the fix: the snapshot refusal returned BEFORE bumping the generation token, so an
+    earlier draw still matched, landed, and rewrote the status line from the now-empty state — the
+    operator was left looking at a full ten-trace figure over the words "0 measured points, position
+    provenance 'unrecorded'", with Export live.
+    """
+    from raman.core import qt_wait
+    panel, _ctx, _bridge = _panel(_app)
+    _button(panel, "Draw Figure").click()
+    _drawn(panel)
+    panel._draw()                                     # a second draw, deliberately still in flight
+    assert panel._export_task is None
+    in_flight = csp._qw._GROUPS.get(csp.PREVIEW_GROUP)
+    assert in_flight is not None and in_flight.is_alive(), (
+        "control: a draw must be in flight, or this test asserts nothing")
+
+    panel._bag().pop("point_spectra_raw")             # the data vanishes under the running job
+    panel._draw()
+    refusal = panel._status.text()
+    assert "no per-point spectra" in refusal
+    assert panel._last is None and panel._drawn is None, (
+        "the figure made of data that is gone is still being offered")
+    assert not _button(panel, "Export Figure").isEnabled()
+
+    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=30.0)
+    assert panel._status.text() == refusal, (
+        "the in-flight draw landed on top of the refusal, so the operator is reading a status line that "
+        "contradicts the picture on screen")
+
+
+def test_a_superseded_draw_stops_instead_of_finishing_its_work(_app, _threads, monkeypatch):
+    """Group supersession suppresses the stale callback; stopping the WORK is the job's own duty.
+
+    Five draws in a row (a keyboard shortcut, a script, or the Draw button before it is disabled) each
+    start a job and each cancels the one before it. Before the fix every one of them ran assemble +
+    render + ``to_rgba`` to completion on its own thread, and four of the five results were thrown away
+    after being paid for in full — measured at 118 ms a render on this fixture and about a second on the
+    real well.
+    """
+    import time
+
+    from raman.core import qt_wait
+    panel, _ctx, _bridge = _panel(_app)
+    panel._draw()
+    _drawn(panel)
+
+    starts, finished = [], []
+    real_render = csf.render
+    real_rgba = csf.to_rgba
+
+    def _slow_render(*a, **kw):
+        starts.append(1)
+        time.sleep(0.2)                 # wide enough that the next draw supersedes this one mid-render
+        return real_render(*a, **kw)
+
+    monkeypatch.setattr(csf, "render", _slow_render)
+    monkeypatch.setattr(csf, "to_rgba", lambda fig: (finished.append(1), real_rgba(fig))[1])
+    for _ in range(5):
+        panel._draw()
+        time.sleep(0.02)                # a real burst: each job is under way when the next arrives
+    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=60.0), (
+        "the draws never drained: " + qt_wait.stall_diagnosis())
+
+    assert len(starts) >= 2, (
+        f"control: only {len(starts)} render(s) even began, so the jobs did not overlap and this test "
+        "says nothing about what a superseded one does")
+    assert len(finished) == 1, (
+        f"{len(finished)} of {len(starts)} superseded draws ran to completion; a cancelled job must stop, "
+        "not merely have its result ignored")
+    assert [task for task in csp._qw._LIVE if task.cancelled and task.is_alive()] == []

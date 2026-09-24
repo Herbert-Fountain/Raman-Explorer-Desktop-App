@@ -47,7 +47,7 @@ from typing import Optional
 
 import numpy as np
 
-from qtpy.QtCore import Qt
+from qtpy.QtCore import Qt, QTimer
 from qtpy.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox,
                             QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea,
                             QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget)
@@ -68,6 +68,30 @@ SETTINGS_KEY = _csf.STATE_KEY
 #: redrawn while an export is writing would otherwise cancel the export half-way through a file.
 PREVIEW_GROUP = "cell-figure-preview"
 EXPORT_GROUP = "cell-figure-export"
+
+def superseded(task):
+    """True when this job has been replaced by a newer one in its group and must stop.
+
+    ONE predicate for every stage check in both jobs, rather than three bare ``task.cancelled`` reads, so
+    that "a superseded job stops" is a single testable statement. ``run_task``'s group supersession
+    suppresses the stale CALLBACK and nothing else: the contract for stopping the WORK is cooperative, and
+    a job that does not check runs to completion — which for the export meant a cancelled writer opening
+    the same deterministic path as the one that replaced it.
+    """
+    return bool(getattr(task, "cancelled", False))
+
+
+#: How long the panel waits after the LAST control change before it redraws, in milliseconds.
+#:
+#: Two sliders (line opacity and fluorescence opacity) emit ``valueChanged`` on every step of a drag, and
+#: every step used to start a full assemble + matplotlib render. Measured: a 16-step drag left 16 worker
+#: threads running at once and 16 renders COMPLETED, 15 of them thrown away — 1.9 s on the synthetic
+#: fixture at 118 ms a render, and this branch's own native measurement on the real well is about a second
+#: a draw, so a full sweep of one slider asked for ~80 seconds of CPU nobody was going to look at. Group
+#: supersession only suppresses the stale CALLBACK; the stale work runs to completion unless the job
+#: itself checks ``task.cancelled``, which is now does. 150 ms is below the ~200 ms at which an operator
+#: reads a control as laggy, and above the interval a mouse drag emits at.
+REDRAW_DEBOUNCE_MS = 150
 
 #: The preview is drawn at screen resolution whatever the export's ``Resolution`` says: 16.5 inches at
 #: 600 dpi is a 9900-pixel-wide image nobody can see on a panel 700 pixels wide, and it would be
@@ -922,6 +946,18 @@ class CellSpectraFigurePanel(QWidget):
         self._last = None        # the last (FigureInputs, panel, second) snapshot, for the export
         self._image_refusal = ""  # why the cell image is missing, kept on the status line while it is
         self._syncing = False    # guards _store against its own writes while widgets are seeded
+        self._export_task = None  # the export in flight, reconciled against Task.is_alive()
+        #: A control moved (or a cell was clicked) while this tab was not the visible one, so the figure
+        #: on screen is out of date and will be redrawn when the operator looks at it. One of eight tabs
+        #: in Results: without this, every bright-field click made while working in Clustering or Heatmap
+        #: started a full render of a figure nobody was looking at.
+        self._stale = False
+        #: One redraw per burst of control changes. Created before `_build`, because `_build` connects the
+        #: controls and a signal that arrives during construction must find a timer to start.
+        self._redraw_timer = QTimer(self)
+        self._redraw_timer.setSingleShot(True)
+        self._redraw_timer.setInterval(REDRAW_DEBOUNCE_MS)
+        self._redraw_timer.timeout.connect(self._draw)
         self._build()
         # The widgets are born at whatever value their factory was given; the SETTINGS are the source of
         # truth. Seeding them here, BEFORE the first `_store`, is what keeps a restored session's tuning
@@ -1339,6 +1375,27 @@ class CellSpectraFigurePanel(QWidget):
         """Any control moved: re-collect, persist, and redraw when a figure is already on screen."""
         self._store(redraw=True)
 
+    def _schedule_redraw(self):
+        """One redraw, after the operator stops — and none at all while this tab is not the visible one.
+
+        A drag of either opacity slider emits ``valueChanged`` per step, and a redraw per step left a full
+        uncancellable render running per tick. A click in the bright field arrives here too, and this tab
+        is one of eight: an operator working in Clustering should not be paying for this figure.
+        """
+        if self._drawn is None:
+            return
+        if not self.isVisible():
+            self._stale = True
+            return
+        self._redraw_timer.start()
+
+    def showEvent(self, event):
+        """Catch up on the work that was skipped while this tab was hidden."""
+        super().showEvent(event)
+        if self._stale and self._drawn is not None:
+            self._stale = False
+            self._draw()
+
     def _register_click_listener(self):
         """Take the bright-field click from the Results window's shared fan-out list.
 
@@ -1424,8 +1481,8 @@ class CellSpectraFigurePanel(QWidget):
         self._put_settings(dict(self._settings))
         self._sync_rows()
         self._refresh_notes()
-        if redraw and self._drawn is not None:
-            self._draw()
+        if redraw:
+            self._schedule_redraw()
 
     def _sync_rows(self):
         """Hide the rows that do not apply, and keep the live readouts truthful.
@@ -1623,8 +1680,7 @@ class CellSpectraFigurePanel(QWidget):
     def _on_cell_changed(self, *_a):
         self._seed_height()
         self._refresh_status()
-        if self._drawn is not None:
-            self._draw()
+        self._schedule_redraw()
 
     def _on_height_typed(self, *_a):
         """The operator set a height: stop deriving it from the trace count."""
@@ -1786,7 +1842,20 @@ class CellSpectraFigurePanel(QWidget):
             f"{width:,} by {height:,} pixels at {dpi} dpi, in PNG, PDF or SVG. A table of the "
             "preprocessing parameters, the pixel size and its source, what the circles claim and "
             "every point's position provenance is written beside it.")
-        self._export_btn.setEnabled(self._drawn is not None)
+        self._export_btn.setEnabled(self._drawn is not None and not self._export_running())
+
+    def _export_running(self):
+        """Whether an export is still writing — reconciled against ``Task.is_alive()``, never cached.
+
+        This method IS the lock. ``run_task``'s ``busy`` disables the button for the duration, but
+        ``_refresh_export_note`` is reached from ``_refresh_notes`` on EVERY control change, so a checkbox
+        ticked mid-export used to re-enable the button, and a second press then aimed a second writer at
+        the SAME deterministic path: measured, two threads had one PNG and one sidecar open at once.
+        ``is_alive()`` is the ground truth ``qt_worker`` documents for exactly this desync, because the
+        terminal callback that would clear a cached flag is SUPPRESSED when a task is superseded.
+        """
+        task = self._export_task
+        return task is not None and bool(task.is_alive())
 
     def _traces_for_size(self):
         cid = self._current_cell()
@@ -1842,7 +1911,18 @@ class CellSpectraFigurePanel(QWidget):
     def _draw(self, *_a):
         job = self._snapshot()
         if isinstance(job, str):
+            # The refusal BUMPS the token and throws the figure away, because the data the figure was
+            # made of is gone. Without that, an earlier draw already in flight still matched the token,
+            # landed, and rewrote the status line from the now-empty state: the operator was left looking
+            # at a full ten-trace figure over the words "0 measured points", with Export live.
+            self._preview_generation += 1
+            self._last = None
+            self._drawn = None
+            self._stale = False
+            self._redraw_timer.stop()
             self._status.setText(job)
+            self._status.setStyleSheet(_WARN)
+            self._export_btn.setEnabled(False)
             return
         self._preview_generation += 1
         token = self._preview_generation
@@ -1861,13 +1941,24 @@ class CellSpectraFigurePanel(QWidget):
             self._image_refusal = f"The cell image is not drawn: {refusal}"
             boxes = (None, None)
 
-        def _work():
+        def _work(task):
+            # The Task handle, so a superseded draw STOPS. `run_task`'s group supersession suppresses the
+            # stale callback and nothing more: with a zero-argument job every step of a slider drag ran a
+            # full assemble + matplotlib render to completion on its own thread (measured: 16 threads and
+            # 16 completed renders for one 16-step drag, 15 of them thrown away). The debounce above stops
+            # most of them being STARTED; these three checks stop the rest being PAID for.
+            if superseded(task):
+                return None
             # ONE assemble, so the preview and the export cannot disagree about a single number; only
             # the figure's own resolution differs, which `render` reads off the record's settings.
             got = _csf.assemble(**job["assemble"])
+            if superseded(task):
+                return None
             shown = _replace(got, settings=preview_settings)
             fig = _csf.render(shown, panel=boxes[0], second=boxes[1], fit_residual_um=residual,
                               residual_words=residual_words)
+            if superseded(task):
+                return None
             return got, _csf.to_rgba(fig)
 
         _qw.run_task(_work, on_done=lambda payload: self._on_drawn(token, cid, boxes, payload),
@@ -1918,6 +2009,8 @@ class CellSpectraFigurePanel(QWidget):
 
     def _on_drawn(self, token, cell_id, boxes, payload):
         if token != self._preview_generation:
+            return
+        if payload is None:            # the job bailed out because it was superseded
             return
         try:
             self._preview.width()
@@ -1970,7 +2063,14 @@ class CellSpectraFigurePanel(QWidget):
         """
         suggested = suggested_figure_name(inputs, "png")
         if self._pick_save_path is not None:
-            return self._pick_save_path(suggested)
+            # Walked past whatever is already there, exactly as the dialog default is: a scripted or
+            # captured export is the route with NO operator to be asked about an overwrite, so it is the
+            # one that must not be aimed at a file that already exists.
+            chosen = self._pick_save_path(suggested)
+            if not chosen:
+                return chosen
+            return unique_figure_path(os.path.dirname(str(chosen)) or ".",
+                                      os.path.basename(str(chosen)))
         from raman.app import dialogs
         start = self._start_dir()
         default = os.path.basename(unique_figure_path(start, suggested)) if start else suggested
@@ -1989,6 +2089,23 @@ class CellSpectraFigurePanel(QWidget):
             self._export_note.setText("Draw the figure first, then export it.")
             self._export_note.setStyleSheet(_WARN)
             return
+        if self._redraw_timer.isActive() or self._stale:
+            # The controls have moved since this figure was drawn, so ``self._last`` is not what the
+            # operator is asking for. Exporting it would write a figure whose settings are not the ones on
+            # the panel — and the size refusal below, which reads the DRAWN record, would not even see an
+            # oversized request. So the pending redraw is flushed and the press is refused in words.
+            self._redraw_timer.stop()
+            self._stale = False
+            self._export_note.setText(
+                "The controls changed since this figure was drawn, so it is being redrawn now — press "
+                "Export Figure And Table again when it lands.")
+            self._export_note.setStyleSheet(_WARN)
+            self._draw()
+            return
+        if self._export_running():
+            self._export_note.setText("An export is still being written; wait for it to finish.")
+            self._export_note.setStyleSheet(_WARN)
+            return
         got, cell_box, second_box = self._last
         refusal = _csf.export_refusal(got.settings, got.n_traces)
         if refusal:
@@ -2005,9 +2122,17 @@ class CellSpectraFigurePanel(QWidget):
 
         residual_words = fit_residual_detail(self._state())[1]
 
-        def _work():
+        def _work(task):
+            # The Task handle, because a superseded export MUST NOT touch the filesystem. Group
+            # supersession suppresses the stale CALLBACK and nothing else: with a zero-argument job the
+            # cancelled export ran ``save`` and ``write_sidecar`` to completion anyway, against the same
+            # deterministic path as the export that replaced it.
+            if superseded(task):
+                return None
             figure = _csf.render(got, panel=cell_box, second=second_box,
                                  fit_residual_um=circle.radius_um, residual_words=residual_words)
+            if superseded(task):
+                return None
             written = _csf.save(figure, image_path)
             table = write_sidecar(sidecar_path(written), got, circle, panel=cell_box,
                                   second=second_box)
@@ -2015,19 +2140,24 @@ class CellSpectraFigurePanel(QWidget):
 
         self._export_note.setText(f"Writing {os.path.basename(image_path)}…")
         self._export_note.setStyleSheet(_MUTED)
-        _qw.run_task(_work, on_done=lambda payload: self._on_exported(token, payload),
-                     on_error=lambda exc: self._on_exported(token, None, error=exc),
-                     group=EXPORT_GROUP, name=EXPORT_GROUP,
-                     busy=(self._export_btn, None, None))
+        self._export_task = _qw.run_task(
+            _work, on_done=lambda payload: self._on_exported(token, payload),
+            on_error=lambda exc: self._on_exported(token, None, error=exc),
+            group=EXPORT_GROUP, name=EXPORT_GROUP, busy=(self._export_btn, None, None))
 
     def _on_exported(self, token, payload, error=None):
         if token != self._export_generation:
             return
+        self._export_task = None        # the terminal callback ran: the lock above is released by fact
         try:
             self._export_note.text()
         except RuntimeError:                       # the tab was torn down while the export ran
             return
-        if error is not None or payload is None:
+        if error is None and payload is None:
+            # The job returned early because it was superseded. Nothing was written and nothing is wrong,
+            # so the note the replacing export is writing must not be overwritten with a failure.
+            return
+        if error is not None:
             self._export_note.setText(f"The figure was not written: {error}")
             self._export_note.setStyleSheet(_WARN)
             return
