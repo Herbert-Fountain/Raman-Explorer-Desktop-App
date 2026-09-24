@@ -32,6 +32,8 @@ CELL = 790
 #: draws for its error circle, which is what this tab must reuse rather than re-derive.
 WORST_RESIDUAL_UM = 3.499
 UM_PER_PX = 1.5181909
+#: The contrast the bright field was LOADED with — never a stretch of one cell's own 49x29 crop.
+BF_LEVELS = (0.0, 1.0)
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +41,22 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def _sources(n_points=10, *, with_spectra=True, recorded=True, scale=True, residual=True):
+def _fl_block(shape, mask, *, saturated=True, levels=(100.0, 900.0), size=None):
+    """A fluorescence channel in the app's own record shape: an integer plane, some of it at the
+    camera's ceiling inside the cell, so the saturation clause has something real to report."""
+    plane = np.full(size or shape, 120, dtype=np.uint16)
+    if plane.shape == mask.shape:            # a wrong-size plane is a case in its own right
+        plane[mask] = 800
+        if saturated:
+            ys, xs = np.nonzero(mask)
+            plane[ys[:12], xs[:12]] = np.iinfo(np.uint16).max
+    return {"channels": {"0": {"cid": "0", "slot": "blue", "plane": plane, "name": "Fixable Blue",
+                               "mode": "intensity", "rot": 0, "offset": [0, 0],
+                               "base_levels": levels, "file_missing": False}}}
+
+
+def _sources(n_points=10, *, with_spectra=True, recorded=True, scale=True, residual=True,
+             fl=False, fl_size=None, outline=True, bright=True):
     """An Explore source + a targeting bridge over one synthetic cell, in the app's own shapes."""
     wn, X = synthetic_cell(n_points)
     mask, pts = _cell_geometry(n_points)
@@ -55,11 +72,16 @@ def _sources(n_points=10, *, with_spectra=True, recorded=True, scale=True, resid
         "ids": np.array([CELL]),
     }
     explore = SimpleNamespace(get_art=lambda: bag, get_point_spectra=lambda: bag.get("point_spectra"))
-    cells = [{"id": CELL, "x": 45.0, "y": 45.0, "outline": ring}]
-    state = {"labels": labels, "bf_img": bf, "bf_base_levels": (0.0, 1.0), "mosaic_cells": cells,
+    cells = [{"id": CELL, "x": 45.0, "y": 45.0}]
+    if outline:
+        cells[0]["outline"] = ring
+    state = {"labels": labels, "bf_img": (bf if bright else None),
+             "bf_base_levels": BF_LEVELS, "mosaic_cells": cells,
              "band_results": SimpleNamespace(point_spectra={}, sample_points={}),
              "points_per_cell": n_points, "band_npts": {0: n_points},
              "band_plan": {"cell_band": {CELL: 0}}}
+    if fl:
+        state["fl"] = _fl_block(labels.shape, mask, size=fl_size)
     if scale:
         state["um_per_px"] = UM_PER_PX
     if residual:
@@ -330,6 +352,295 @@ def test_a_mark_dragged_off_the_analysis_window_is_dropped_not_slid_onto_its_edg
     assert all(csf.ANALYSIS_WINDOW[0] <= line["wavenumber"] <= csf.ANALYSIS_WINDOW[1]
                for line in panel._settings["annotation_lines"])
 
+
+# --------------------------------------------------------------------------------------------------
+# The left boxes: the bright field, the outline, the spots, and the second image
+# --------------------------------------------------------------------------------------------------
+def _rendered(panel, bridge):
+    """The Figure the panel's own snapshot produces — the artists, not the pixels.
+
+    Re-rendered from ``panel._last`` rather than read out of the preview bitmap, so what is asserted is
+    the record the panel handed the renderer: a preview that looked right because the test squinted at
+    a pixmap would prove nothing about what the export writes.
+    """
+    got, cell_box, second_box = panel._last
+    return csf.render(got, panel=cell_box, second=second_box,
+                      fit_residual_um=csp.fit_residual_um(bridge.state))
+
+
+def test_the_bright_field_box_is_a_window_around_the_cell_at_the_loaded_contrast(_app):
+    """A window, not the well: the cell is ~60 by 30 px inside a 90 by 90 image here, and the real
+    capture is ~770 MB, so the box is a slice of what is already in memory.
+
+    The contrast is the one the bright field was LOADED with. Stretching a one-cell crop on its own min
+    and max would make a dim cell look exactly as bright as a bright one, which is the defect the
+    shared levels constant exists to stop — here in matplotlib rather than in pyqtgraph, same rule.
+    """
+    panel, _ctx, bridge = _panel(_app)
+    window = csp.cell_window(bridge.state, CELL)
+    y0, y1, x0, x1 = window.bbox
+    labels = bridge.state["labels"]
+    ys, xs = np.nonzero(labels == CELL)
+    assert y0 == max(0, ys.min() - csp.WINDOW_MARGIN_PX)
+    assert x1 == min(labels.shape[1], xs.max() + 1 + csp.WINDOW_MARGIN_PX)
+    assert window.image.shape == (y1 - y0, x1 - x0)
+    assert window.image.size < labels.size, "the whole image was taken instead of a window"
+    assert window.levels == BF_LEVELS
+
+    box = csp.bright_field_panel(bridge.state, CELL, window=window)
+    assert box.levels == BF_LEVELS, "the bright field was drawn on a stretch nobody stated"
+    assert box.origin == (float(x0), float(y0))
+    assert box.outline is not None and len(box.outline) > 3
+    assert box.outline_source == "the cell's stored outline polygon"
+    # The outline is in FULL-RESOLUTION pixels, which is the frame the point positions are in: an
+    # outline pre-shifted into window coordinates would draw the ring away from its own dots. The
+    # fixture's cell is centred on (45, 45) of the full image; shifting it into the window would put its
+    # centre at (45 - x0, 45 - y0).
+    assert box.outline[:, 0].mean() == pytest.approx(45.0, abs=2.0)
+    assert box.outline[:, 1].mean() == pytest.approx(45.0, abs=2.0)
+
+
+def test_the_outline_falls_back_to_the_raster_and_says_which_one_it_drew(_app):
+    """A hand-edited polygon and the raster it was edited from can differ, so the figure names which of
+    the two it drew instead of leaving the reader to assume."""
+    _explore, bridge = _sources(outline=False)
+    ring, source = csp.cell_outline(bridge.state, CELL)
+    assert ring is not None and "segmentation raster" in source
+    assert "no stored polygon" in source
+    # In (x, y), like every other position in this figure. The fixture's cell is an ellipse elongated
+    # mostly along x, so a ring handed back in (row, col) comes out narrower than it is tall.
+    width = ring[:, 0].max() - ring[:, 0].min()
+    height = ring[:, 1].max() - ring[:, 1].min()
+    assert width > height, "the fallback ring is in (row, col), not (x, y)"
+    both, polygon_source = csp.cell_outline(_sources()[1].state, CELL)
+    assert both is not None and polygon_source == "the cell's stored outline polygon"
+
+
+def test_a_cell_with_no_bright_field_is_refused_rather_than_drawn_blank(_app):
+    """A blank box reads as "this cell has no image". The refusal says what is missing."""
+    _explore, bridge = _sources(bright=False)
+    with pytest.raises(csf.CellFigureRefusal) as caught:
+        csp.cell_window(bridge.state, CELL)
+    assert "no bright field" in str(caught.value)
+    panel, _ctx, _bridge = _panel(_app, bright=False)
+    _button(panel, "Draw Figure").click()
+    assert panel._drawn == CELL, "the stack is still drawable without the cell image"
+    assert panel._last[1] is None
+    assert "no bright field" in panel._status.text()
+
+
+def test_each_spot_is_drawn_in_its_own_traces_colour_and_numbered(_app):
+    """The rule that lets a reader match a trace to the place it was measured. Read off the artists: the
+    marker for spot k and the line for trace k must be the SAME colour, and the numbers run 1..N along
+    the chosen ordering."""
+    panel, _ctx, bridge = _panel(_app)
+    _button(panel, "Draw Figure").click()
+    fig = _rendered(panel, bridge)
+    image_ax, stack_ax = fig.axes[0], fig.axes[-1]
+    spots = {str(ln.get_label()): ln for ln in image_ax.lines if str(ln.get_label()).startswith("spot ")}
+    traces = {str(ln.get_label()): ln for ln in stack_ax.lines
+              if str(ln.get_label()).startswith("trace ")}
+    assert len(spots) == len(traces) == 10
+    for k in range(10):
+        assert tuple(spots[f"spot {k}"].get_color()) == tuple(traces[f"trace {k}"].get_color()), (
+            f"spot {k} is not the colour of its own trace")
+    numbers = sorted(int(t.get_text()) for t in image_ax.texts if t.get_text().strip().isdigit())
+    assert numbers == list(range(1, 11))
+
+
+def test_the_circles_are_drawn_at_targetings_own_radius_and_can_be_turned_off(_app):
+    """One ring per measured point, at the worst in-sample landmark residual — the radius Targeting
+    already draws — and gone when the operator turns them off."""
+    from matplotlib.patches import Circle
+    panel, _ctx, bridge = _panel(_app)
+    _button(panel, "Draw Figure").click()
+    rings = [p for p in _rendered(panel, bridge).axes[0].patches if isinstance(p, Circle)]
+    assert len(rings) == 10
+    assert rings[0].get_radius() == pytest.approx(WORST_RESIDUAL_UM), (
+        "the ring claims a position accuracy this session did not measure")
+    panel._w["show_circles"].setChecked(False)
+    assert [p for p in _rendered(panel, bridge).axes[0].patches if isinstance(p, Circle)] == []
+
+
+def test_the_outline_thickness_is_the_typed_number_and_the_outline_can_be_turned_off(_app):
+    from matplotlib.collections import LineCollection
+    panel, _ctx, bridge = _panel(_app)
+    panel._w["outline_thickness"].setValue(3.8)
+    _button(panel, "Draw Figure").click()
+    rings = [c for c in _rendered(panel, bridge).axes[0].collections if isinstance(c, LineCollection)]
+    assert len(rings) == 1 and rings[0].get_linewidth()[0] == pytest.approx(3.8)
+    panel._w["show_outline"].setChecked(False)
+    assert [c for c in _rendered(panel, bridge).axes[0].collections
+            if isinstance(c, LineCollection)] == []
+
+
+# --- the second box -------------------------------------------------------------------------------
+def test_the_fluorescence_box_names_its_levels_its_alignment_and_its_saturation(_app):
+    """The second box is the bright-field window with the stain over it, through the SAME lookup table
+    the Targeting canvas uses, and it carries the three sentences the app already owns: what range the
+    colours mean, whether an alignment offset is in use, and that a saturated cell's fluorescence is a
+    lower bound rather than a level."""
+    panel, _ctx, bridge = _panel(_app, fl=True)
+    panel._w["show_second_image"].setChecked(True)
+    _button(panel, "Draw Figure").click()
+    box = panel._last[2]
+    assert box is not None, "the second box was not built"
+    assert box.title == "Blue (Fixable Blue) fluorescence"
+    assert box.image.ndim == 3 and box.image.dtype == np.uint8
+    assert box.image.shape[:2] == panel._last[1].image.shape[:2], (
+        "the second box is not the same window as the bright field")
+    assert "100–900 counts" in box.note and "the channel's own display levels" in box.note
+    assert "70 % opacity (the figure's own opacity)" in box.note
+    assert "LOWER BOUND" in box.note, "a saturated cell was reported as a measured level"
+    assert "same lookup table the Targeting canvas draws" in box.note
+    # The claim in that last sentence, checked against the shared table itself rather than taken on
+    # trust: a bypassed lookup left the note saying "the same lookup table" while the composite was the
+    # bare grey bright field, and the note alone could not tell the difference.
+    from raman.core.rgba_overlay import fl_lut
+    lut = fl_lut("blue")
+    window = csp.cell_window(bridge.state, CELL)
+    y0, y1, x0, x1 = window.bbox
+    crop = np.asarray(bridge.state["fl"]["channels"]["0"]["plane"])[y0:y1, x0:x1]
+    hot = np.unravel_index(int(np.argmax(crop)), crop.shape)
+    alpha = (float(lut[255][3]) / 255.0) * 0.70
+    base = csp._grey_rgb(window.image, BF_LEVELS)[hot].astype(float)
+    expect = np.clip(np.rint(base * (1.0 - alpha) + lut[255][:3].astype(float) * alpha), 0, 255)
+    assert tuple(int(v) for v in box.image[hot]) == tuple(int(v) for v in expect)
+    blue_over_red = box.image[..., 2].astype(int) - box.image[..., 0].astype(int)
+    assert blue_over_red.max() > 30, "the stain was not drawn in the channel's own colour"
+    fig = csf.render(panel._last[0], panel=panel._last[1], second=box)
+    assert len(fig.axes) == 3 and fig.axes[1].get_title() == box.title
+
+
+def test_an_alignment_offset_is_applied_and_said_out_loud(_app):
+    """A non-zero alignment offset changes WHERE the stain is sampled, so it must reach the pixels and it
+    must be named: the app already owns that sentence (``fl_slots.alignment_in_use``) and a figure that
+    applied the shift silently would look identical to one that did not apply it at all."""
+    panel, _ctx, bridge = _panel(_app, fl=True)
+    panel._w["show_second_image"].setChecked(True)
+    _button(panel, "Draw Figure").click()
+    square = panel._last[2].image.copy()
+    bridge.state["fl"]["channels"]["0"]["offset"] = [3, 2]
+    _button(panel, "Draw Figure").click()
+    assert not np.array_equal(square, panel._last[2].image), "the alignment offset was not applied"
+    assert "alignment offset of (3, 2) pixels" in panel._last[2].note
+
+
+def test_a_float_plane_has_no_ceiling_so_nothing_is_claimed_about_saturation():
+    """Only an integer plane has a camera ceiling. "0 % saturated" about a float plane would be a claim
+    nothing measured, so the clause is empty instead."""
+    mask = np.zeros((8, 8), dtype=bool)
+    mask[2:6, 2:6] = True
+    ints = np.full((8, 8), 120, dtype=np.uint16)
+    ints[mask] = np.iinfo(np.uint16).max
+    assert "LOWER BOUND" in csp.saturation_clause(ints, mask)
+    assert csp.saturation_clause(ints.astype(float), mask) == ""
+    assert csp.saturation_clause(np.full((8, 8), 10, dtype=np.uint16), mask) == ""
+
+
+def test_the_fluorescence_opacity_changes_what_is_drawn(_app):
+    """The opacity control is the figure's own, so it has to reach the pixels: two settings that painted
+    the same picture would be a control that does nothing."""
+    panel, _ctx, bridge = _panel(_app, fl=True)
+    panel._w["show_second_image"].setChecked(True)
+    _button(panel, "Draw Figure").click()
+    loud = panel._last[2].image.copy()
+    panel._w["fl_opacity"].setValue(10)
+    assert not np.array_equal(loud, panel._last[2].image)
+    assert "10 % opacity" in panel._last[2].note
+
+
+def test_a_fluorescence_plane_at_the_wrong_resolution_is_refused_by_name(_app):
+    """This project's own fluorescence export is a two-thirds-resolution RGB; a plane that is not the
+    bright field's size cannot be placed on a cell, and guessing an upsample would draw a stain edge
+    that is interpolation under a true-resolution outline with nothing saying so."""
+    panel, _ctx, _bridge = _panel(_app, fl=True, fl_size=(60, 60))
+    panel._w["show_second_image"].setChecked(True)
+    _button(panel, "Draw Figure").click()
+    assert panel._last[2] is None
+    note = panel._second_note.text()
+    assert "60 by 60" in note and "90 by 90" in note and "Re-export" in note
+
+
+def test_a_channel_that_is_not_loaded_is_said_rather_than_drawn_empty(_app):
+    panel, _ctx, _bridge = _panel(_app)
+    panel._w["show_second_image"].setChecked(True)
+    _button(panel, "Draw Figure").click()
+    assert panel._last[2] is None
+    assert "Blue fluorescence is not loaded" in panel._second_note.text()
+
+
+def test_the_gradient_box_uses_the_sparse_renderer_and_states_its_colour_rule(_app):
+    """The bundle this tab was built for carries NO per-point grid positions, so the dense-kriging path
+    short-circuits to "no grid positions" and would draw an empty box. The sparse renderer maps the cell
+    from its own measured points, and the box states the interpolation and the colour rule in force."""
+    panel, _ctx, _bridge = _panel(_app)
+    assert not panel._bridge.state["band_results"].sample_points, (
+        "the fixture must have no grid positions — that is the case being guarded")
+    panel._w["show_second_image"].setChecked(True)
+    combo = panel._w["second_image"]
+    combo.setCurrentIndex(combo.findData("gradient"))
+    _button(panel, "Draw Figure").click()
+    box = panel._last[2]
+    assert box is not None, "the gradient was not drawn on a bundle with no grid positions"
+    assert box.title == "Within-cell gradient"
+    assert box.image.ndim == 2 and np.isfinite(box.image).any()
+    assert box.levels is not None, "a scalar field with no stated levels is not data"
+    assert "Kriging" in box.note and "2934 ± 50 cm⁻¹" in box.note
+    assert "not what was measured there" in box.note
+    assert "99th percentile" in box.note and "Explore draws on screen" in box.note
+    fig = csf.render(panel._last[0], panel=panel._last[1], second=box)
+    assert fig.axes[1].get_title() == "Within-cell gradient"
+
+
+def test_the_gradient_colour_scale_is_the_slide_wide_one_unless_the_operator_says_otherwise():
+    """Default: zero to the 99th percentile of every per-point value and per-cell mean in the build, so a
+    cell in the figure is the colour it is on screen and two figures can be compared. The option is this
+    cell's own stretch, which is more legible and comparable with nothing — and the figure prints which
+    rule it used either way."""
+    here = (np.zeros((4, 2)), np.array([100.0, 110.0, 120.0, 130.0]))
+    elsewhere = (np.zeros((4, 2)), np.array([400.0, 800.0, 900.0, 1000.0]))
+    pooled = {CELL: here, 991: elsewhere}
+    wide, wide_words = csp.gradient_levels(pooled, CELL, per_cell=False)
+    own, own_words = csp.gradient_levels(pooled, CELL, per_cell=True)
+    assert wide[0] == 0.0 and wide[1] > 500.0, "the default scale is not the slide-wide one"
+    assert own[1] < 140.0 and own[0] > 90.0, "the per-cell option did not narrow to this cell"
+    assert "Explore draws on screen" in wide_words
+    assert "this cell's own" in own_words
+    empty, empty_words = csp.gradient_levels({}, CELL, per_cell=False)
+    assert empty == (0.0, 1.0) and "fallback range" in empty_words
+
+
+def test_a_cell_with_too_few_located_points_says_so_rather_than_drawing_a_ramp(_app):
+    """Two points draw a straight ramp across the whole cell from one pair of measurements. The floor is
+    ``cell_field_map.MIN_FIELD_POINTS``, and it is stated rather than worked around."""
+    from raman.analysis.cell_field_map import MIN_FIELD_POINTS
+    panel, _ctx, _bridge = _panel(_app, n_points=2)
+    panel._w["show_second_image"].setChecked(True)
+    combo = panel._w["second_image"]
+    combo.setCurrentIndex(combo.findData("gradient"))
+    _button(panel, "Draw Figure").click()
+    assert panel._last[2] is None
+    note = panel._second_note.text()
+    assert "2 located measured point" in note and str(MIN_FIELD_POINTS) in note
+
+
+def test_no_box_is_drawn_on_a_stretch_nobody_stated(_app):
+    """The levels rule, stated once for all three regimes this tab draws.
+
+    The bright field carries the contrast it was loaded with; the fluorescence composite is already in
+    display bytes (and its own range is printed); and a scalar gradient without levels is REFUSED by the
+    renderer, because a colour a reader cannot place on a stated scale is not data.
+    """
+    panel, _ctx, bridge = _panel(_app, fl=True)
+    panel._w["show_second_image"].setChecked(True)
+    _button(panel, "Draw Figure").click()
+    assert panel._last[1].levels == BF_LEVELS
+    assert panel._last[2].image.dtype == np.uint8 and panel._last[2].levels is None
+    field = np.linspace(700.0, 1000.0, 400).reshape(20, 20)
+    with pytest.raises(csf.CellFigureRefusal):
+        csf.render(panel._last[0], panel=panel._last[1],
+                   second=csf.SecondPanel(image=field, title="Within-cell gradient"))
 
 # --------------------------------------------------------------------------------------------------
 # Persistence and the empty state

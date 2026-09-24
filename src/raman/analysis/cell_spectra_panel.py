@@ -39,7 +39,8 @@ RGBA array; the ``QPixmap`` is made on the GUI thread, where it is legal.
 """
 from __future__ import annotations
 
-from dataclasses import replace as _replace
+from dataclasses import dataclass, replace as _replace
+from typing import Optional
 
 import numpy as np
 
@@ -109,6 +110,11 @@ SECOND_CHOICES = (("Blue Fluorescence", "blue_fl"), ("Green Fluorescence", "gree
 STYLE_CHOICES = (("Solid", "solid"), ("Dashed", "dashed"))
 #: The colormaps offered for the gradient box — the same list Explore's single-cell map offers.
 GRADIENT_COLORMAPS = ("magma", "inferno", "viridis", "plasma", "cividis", "turbo", "gray")
+
+#: The percentile the gradient's slide-wide colour scale tops out at — ``explore_window``'s own
+#: ``HEAT_VMAX_PERCENTILE``. A percentile rather than a maximum, so one hot acquisition cannot push
+#: every other cell into the bottom of the colormap.
+GRADIENT_VMAX_PERCENTILE = 99.0
 
 #: ``{cid: slot key}`` for the three fluorescence entries, so ``fl_slots`` is asked for the channel by
 #: its own cid rather than by a string this module made up.
@@ -348,6 +354,310 @@ def _form():
 
 
 # --------------------------------------------------------------------------------------------------
+# The left boxes: the bright field around the cell, and the second image beside it
+# --------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class CellWindow:
+    """The window the left boxes are drawn in: one cell's own bounding box, grown by a margin.
+
+    ``bbox`` is ``(y0, y1, x0, x1)`` in FULL-RESOLUTION bright-field pixels, which is the frame the
+    point positions and the outline live in, so nothing has to be pre-shifted. ``labels`` is the label
+    crop over the same window, which is what the gradient is interpolated over.
+    """
+    bbox: tuple
+    image: np.ndarray
+    labels: np.ndarray
+    levels: Optional[tuple]
+
+    @property
+    def origin(self):
+        return (float(self.bbox[2]), float(self.bbox[0]))
+
+
+def cell_window(state, cell_id, margin=WINDOW_MARGIN_PX):
+    """:class:`CellWindow` for ``cell_id``, or a ``CellFigureRefusal`` saying why there is none.
+
+    The window is SLICED from the bright field already in memory. An open well's ``bf_img`` is the well
+    crop, cut at decode, so the slice costs nothing; there is deliberately no path here that decodes a
+    capture, because the only full-resolution reader in the app decodes the whole frame before cropping
+    and this project's capture is ~770 MB. With no bright field loaded the box is REFUSED and says so,
+    rather than drawing a blank panel that reads as "this cell has no image".
+    """
+    from raman.analysis.cell_field_map import interior_bbox
+    labels = state.get("labels")
+    bright = state.get("bf_img")
+    if labels is None or bright is None:
+        raise _csf.CellFigureRefusal(
+            "this session has no bright field and segmentation in memory, so the cell image cannot be "
+            "drawn. Open the well in Targeting Setup first.")
+    box = interior_bbox(labels, int(cell_id), margin=int(margin))
+    if box is None:
+        raise _csf.CellFigureRefusal(
+            f"cell {int(cell_id)} has no pixels in the current segmentation, so there is no window to "
+            "draw it in.")
+    y0, y1, x0, x1 = box
+    levels = state.get("bf_base_levels")
+    return CellWindow(
+        bbox=(int(y0), int(y1), int(x0), int(x1)),
+        image=np.ascontiguousarray(np.asarray(bright)[y0:y1, x0:x1]),
+        labels=np.ascontiguousarray(np.asarray(labels)[y0:y1, x0:x1]),
+        levels=(None if not levels else (float(levels[0]), float(levels[1]))))
+
+
+def cell_outline(state, cell_id, labels=None):
+    """``(ring, source words)`` for the cell's boundary in full-resolution pixels, or ``(None, "")``.
+
+    The stored outline POLYGON is preferred, through ``shape_descriptors.contour_from_cell``, so the
+    figure's ring is the same ring every shape measurement in this project is made on. A cell whose
+    record carries no usable polygon falls back to a contour of ``labels == cell_id``, and the two are
+    NOT interchangeable — a hand-edited polygon and the raster it was edited from can differ — so which
+    one was drawn is named on the figure rather than left for the reader to assume.
+    """
+    from raman.imaging.shape_descriptors import contour_from_cell
+    for cell in (state.get("mosaic_cells") or []):
+        try:
+            same = int(cell.get("id")) == int(cell_id)
+        except (TypeError, ValueError):
+            continue
+        if not same:
+            continue
+        ring, why = contour_from_cell(cell)
+        if ring is not None:
+            return np.asarray(ring, dtype=float), "the cell's stored outline polygon"
+        _logger.debug("cell %s has no usable outline polygon (%s); falling back to the label raster",
+                      cell_id, why)
+        break
+    return _contour_of_mask(labels if labels is not None else state.get("labels"), cell_id)
+
+
+def _contour_of_mask(labels, cell_id):
+    """The longest contour of ``labels == cell_id``, in full-resolution pixels — the fallback ring.
+
+    The longest-ring selection is ``segment_mosaic``'s own rule, so a cell with a hole or a detached
+    speck hands the figure the same boundary the segmenter reported.
+    """
+    if labels is None:
+        return None, ""
+    mask = np.asarray(labels) == int(cell_id)
+    if not mask.any():
+        return None, ""
+    try:
+        from skimage.measure import find_contours
+    except ImportError:
+        _logger.debug("no find_contours available; the cell outline is omitted", exc_info=True)
+        return None, ""
+    rings = find_contours(mask.astype(float), 0.5)
+    if not rings:
+        return None, ""
+    ring = max(rings, key=len)
+    out = np.column_stack([ring[:, 1], ring[:, 0]])
+    return np.vstack([out, out[0]]), "a contour of the segmentation raster (no stored polygon)"
+
+
+def bright_field_panel(state, cell_id, window=None):
+    """The ``CellPanel`` for the bright-field box.
+
+    ``levels`` is the contrast the bright field was LOADED with (``bf_base_levels``), never a stretch of
+    this window's own pixels: a 49-by-29-pixel crop of one cell has its own min and max, and stretching
+    to them would make a dim cell look exactly as bright as a bright one.
+    """
+    win = window if window is not None else cell_window(state, cell_id)
+    ring, source = cell_outline(state, cell_id, labels=state.get("labels"))
+    return _csf.CellPanel(image=win.image, origin=win.origin, outline=ring, levels=win.levels,
+                          title="Bright field", outline_source=source)
+
+
+# --- the second box: a fluorescence channel -------------------------------------------------------
+def fl_levels(record, plane_crop):
+    """``((lo, hi), words)`` the fluorescence is mapped over.
+
+    The channel's own loaded display levels when it has them, so the figure's stain is the brightness
+    the operator set on the canvas; otherwise this window's 1st–99.5th percentile, named as such. Either
+    way the rule is PRINTED, because a colour a reader cannot place on a stated range is not data.
+    """
+    stated = (record or {}).get("base_levels")
+    if stated:
+        return (float(stated[0]), float(stated[1])), "the channel's own display levels"
+    v = np.asarray(plane_crop, dtype=float)
+    v = v[np.isfinite(v)]
+    if v.size == 0:
+        return (0.0, 1.0), "a fallback range (this window carries no finite pixel)"
+    lo, hi = float(np.percentile(v, 1.0)), float(np.percentile(v, 99.5))
+    if hi <= lo:
+        hi = lo + 1.0
+    return (lo, hi), "this window's own 1st to 99.5th percentile"
+
+
+def saturation_clause(plane_crop, mask_crop):
+    """How much of this cell sits at the camera's ceiling — the sentence that makes its fluorescence a
+    LOWER BOUND — or ``""`` when the question cannot be answered.
+
+    Only an integer plane has a ceiling; a float one has none, and saying nothing is then the honest
+    answer rather than "0 % saturated". The cut is Explore's own :data:`SATURATION_FRACTION` of the
+    dtype's maximum, so the figure and the screen call the same pixels saturated.
+    """
+    arr = np.asarray(plane_crop)
+    if not np.issubdtype(arr.dtype, np.integer):
+        return ""
+    inside = np.asarray(mask_crop, dtype=bool)
+    if not inside.any():
+        return ""
+    cut = int(np.ceil(SATURATION_FRACTION * float(np.iinfo(arr.dtype).max)))
+    share = float((arr[inside] >= cut).mean())
+    if share <= 0:
+        return ""
+    heavy = " — a quarter or more of the cell" if share >= HEAVILY_SATURATED_SHARE else ""
+    return (f"{100.0 * share:.1f} % of this cell's pixels are at or above the camera's "
+            f"{100.0 * SATURATION_FRACTION:.0f} % ceiling{heavy}, so its fluorescence is a LOWER "
+            "BOUND, not a measured level.")
+
+
+def fl_composite(bright, levels_bf, plane, levels_fl, colour, opacity_pct):
+    """``(H, W, 3)`` uint8: the bright-field window with the fluorescence drawn over it.
+
+    The lookup table is :func:`raman.core.rgba_overlay.fl_lut` — the SAME table the Targeting canvas
+    draws this channel through, so an operator comparing the figure with the screen is comparing one
+    mapping and not two. Alpha rises with intensity in that table, which is what lets the stain's shape
+    read over the bright field; the operator's opacity scales it and is named on the figure as the
+    FIGURE's opacity, because the canvas keeps its own on the window rather than in the session.
+    """
+    from raman.core.rgba_overlay import fl_lut
+    base = _grey_rgb(bright, levels_bf)
+    lo, hi = float(levels_fl[0]), float(levels_fl[1])
+    span = (hi - lo) if hi > lo else 1.0
+    idx = np.clip((np.asarray(plane, dtype=float) - lo) / span, 0.0, 1.0)
+    taken = fl_lut(colour)[np.rint(idx * 255.0).astype(np.intp)]
+    alpha = (taken[..., 3].astype(float) / 255.0) * (float(opacity_pct) / 100.0)
+    over = base.astype(float) * (1.0 - alpha[..., None])
+    over = over + taken[..., :3].astype(float) * alpha[..., None]
+    return np.clip(np.rint(over), 0, 255).astype(np.uint8)
+
+
+def _grey_rgb(image, levels):
+    """The bright field as ``(H, W, 3)`` uint8 grey over ``levels`` — its LOADED contrast, or its own
+    min and max when nothing recorded one, which is the same documented fallback the canvas uses."""
+    arr = np.asarray(image, dtype=float)
+    if levels:
+        lo, hi = float(levels[0]), float(levels[1])
+    else:
+        lo, hi = float(np.nanmin(arr)), float(np.nanmax(arr))
+    span = (hi - lo) if hi > lo else 1.0
+    grey = np.clip((arr - lo) / span, 0.0, 1.0) * 255.0
+    return np.repeat(np.rint(grey).astype(np.uint8)[..., None], 3, axis=2)
+
+
+def fl_second_panel(state, choice, window, opacity_pct):
+    """``(SecondPanel, "")`` for one fluorescence channel, or ``(None, refusal)``.
+
+    Composited over the SAME bright-field window rather than shown as a bare stain plane: the operator
+    asked for "a specific fluorescence overlay ... of the bright field image in a separate box", and a
+    stain with no cell under it cannot be read for WHERE the signal sits.
+    """
+    from raman.imaging import fl_slots as _fl
+    cid = FL_SLOT_BY_CHOICE.get(str(choice))
+    block = state.get("fl") or {}
+    if cid is None:
+        return None, f"{choice!r} is not a fluorescence channel."
+    label = _fl.SLOT_BY_CID[cid].label
+    record = _fl.channel(block, cid)
+    plane = _fl.plane(block, cid)
+    if plane is None:
+        return None, (f"{label} fluorescence is not loaded for this well, so there is no second image "
+                      "to draw.")
+    shifted = np.asarray(_fl.shift_plane_to_bf(plane, (record or {}).get("offset") or [0, 0]))
+    shape_bf = np.asarray(state.get("bf_img")).shape[:2]
+    if shifted.shape[:2] != shape_bf:
+        return None, (f"the {label} fluorescence plane is {shifted.shape[1]} by {shifted.shape[0]} "
+                      f"pixels against the bright field's {shape_bf[1]} by {shape_bf[0]}, so it cannot "
+                      "be placed on this cell. Re-export the fluorescence at the bright field's own "
+                      "resolution.")
+    y0, y1, x0, x1 = window.bbox
+    crop = shifted[y0:y1, x0:x1]
+    levels, level_words = fl_levels(record, crop)
+    image = fl_composite(window.image, window.levels, crop, levels,
+                         _fl.SLOT_BY_CID[cid].key, opacity_pct)
+    notes = [f"{_fl.channel_label(block, cid)} fluorescence over the bright field at "
+             f"{int(opacity_pct)} % opacity (the figure's own opacity), mapped over "
+             f"{levels[0]:.0f}–{levels[1]:.0f} counts from {level_words}, through the same lookup "
+             "table the Targeting canvas draws this channel with."]
+    notes += list(_fl.alignment_in_use(block))
+    sat = saturation_clause(crop, window.labels != 0)
+    if sat:
+        notes.append(sat)
+    return _csf.SecondPanel(image=image, title=f"{_fl.channel_label(block, cid)} fluorescence",
+                            note=" ".join(notes)), ""
+
+
+# --- the second box: the within-cell gradient -----------------------------------------------------
+def gradient_levels(points_by_cell, cell_id, per_cell):
+    """``((lo, hi), words)`` for the gradient's colours.
+
+    Two rules, and the figure prints the one in force. The DEFAULT is Explore's: zero to the 99th
+    percentile of every per-point value and every per-cell mean in the build, so a cell in the figure is
+    the colour it is on screen and two figures can be compared. The option is this cell's own
+    1st–99th percentile (``cell_field_map._levels``, the stretch the single-cell map uses), which is
+    more legible and comparable with nothing.
+    """
+    from raman.analysis.cell_field_map import _levels
+    entry = (points_by_cell or {}).get(int(cell_id))
+    if per_cell:
+        own = np.asarray(entry[1], dtype=float) if entry is not None else np.zeros(0)
+        return _levels(own), "this cell's own 1st to 99th percentile"
+    pool = []
+    for (_xy, scalar) in (points_by_cell or {}).values():
+        values = np.asarray(scalar, dtype=float).ravel()
+        pool += [float(v) for v in values]
+        if values.size:
+            pool.append(float(np.mean(values)))
+    finite = np.asarray([v for v in pool if np.isfinite(v)], dtype=float)
+    if finite.size == 0:
+        return (0.0, 1.0), "a fallback range (no finite per-point value in this build)"
+    top = float(np.percentile(finite, GRADIENT_VMAX_PERCENTILE))
+    if not np.isfinite(top) or top <= 0:
+        top = float(finite.max()) or 1.0
+    return (0.0, top), (f"zero to the {GRADIENT_VMAX_PERCENTILE:g}th percentile of every per-point "
+                        "value and per-cell mean in this build, the scale Explore draws on screen")
+
+
+def gradient_second_panel(bag, state, cell_id, window, cfg, positions):
+    """``(SecondPanel, "")`` for the within-cell gradient, or ``(None, refusal)``.
+
+    Interpolated by ``cell_field_map.render_labelled_field`` — the SPARSE renderer, deliberately. The
+    dense-kriging path needs the per-point grid positions only a sensor-placement acquisition persists,
+    and an ordinary banded acquisition has none, so that path short-circuits to "no grid positions" and
+    would draw an empty box for a cell whose gradient is perfectly drawable from its own points.
+    """
+    from raman.analysis import cell_field_map as _cfm
+    axis = bag.get("wn")
+    spectra = bag.get("point_spectra") or {}
+    if axis is None or not spectra:
+        return None, "no per-point spectra are loaded, so there is no gradient to draw."
+    centre, half = float(cfg["gradient_center"]), float(cfg["gradient_halfwidth"])
+    located = _cfm.located_points(spectra, positions, np.asarray(axis, dtype=float), centre, half)
+    entry = located.get(int(cell_id))
+    have = 0 if entry is None else int(np.asarray(entry[0]).shape[0])
+    if have < _cfm.MIN_FIELD_POINTS:
+        return None, (f"this cell has {have} located measured point(s); the gradient needs at least "
+                      f"{_cfm.MIN_FIELD_POINTS} before there is any spatial information to "
+                      "interpolate, rather than a mean.")
+    y0, _y1, x0, _x1 = window.bbox
+    kind = str(cfg["gradient_interpolator"]) or "krige"
+    field, stats = _cfm.render_labelled_field(window.labels, {int(cell_id): entry}, x0=x0, y0=y0,
+                                              kind=kind, scope_ids={int(cell_id)})
+    if not stats.get("mapped"):
+        return None, "the gradient could not be interpolated over this cell's pixels."
+    levels, level_words = gradient_levels(located, cell_id, bool(cfg["per_cell_levels"]))
+    kind_words = _cfm.SPARSE_INTERPOLATORS.get(kind, _cfm.SPARSE_INTERPOLATORS["krige"])
+    note = (f"Within-cell gradient of the {centre:g} ± {half:g} cm⁻¹ band, interpolated from this "
+            f"cell's {have} measured points by {kind_words}. A pixel's colour is what that smoothness "
+            "assumption predicts there, not what was measured there; the measured points themselves "
+            f"are drawn on the bright field beside it. Colours run over {levels[0]:.0f}–"
+            f"{levels[1]:.0f} counts: {level_words}.")
+    return _csf.SecondPanel(image=field, title="Within-cell gradient", levels=levels,
+                            colormap=str(cfg["gradient_colormap"]),
+                            colorbar_label="Mean intensity in the band (counts)", note=note), ""
+
+# --------------------------------------------------------------------------------------------------
 # The panel
 # --------------------------------------------------------------------------------------------------
 class CellSpectraFigurePanel(QWidget):
@@ -390,6 +700,7 @@ class CellSpectraFigurePanel(QWidget):
         self._export_generation = 0
         self._drawn = None       # the cell id the preview currently shows, or None
         self._last = None        # the last (FigureInputs, panel, second) snapshot, for the export
+        self._image_refusal = ""  # why the cell image is missing, kept on the status line while it is
         self._syncing = False    # guards _store against its own writes while widgets are seeded
         self._build()
         # The widgets are born at whatever value their factory was given; the SETTINGS are the source of
@@ -1070,11 +1381,13 @@ class CellSpectraFigurePanel(QWidget):
             _logger.warning("cell figure: could not resolve point positions", exc_info=True)
             source = "unrecorded"
         text = cell_status_line(cid, n, source, self._scale())
-        refusal = _csf.position_refusal({}, (), source)
-        if source in _csf.REFUSED_POSITION_SOURCES:
-            text += " " + refusal
+        refused = source in _csf.REFUSED_POSITION_SOURCES
+        if refused:
+            text += " " + _csf.position_refusal({}, (), source)
+        if self._image_refusal:
+            text += " " + self._image_refusal
         self._status.setText(text)
-        self._status.setStyleSheet(_WARN if source in _csf.REFUSED_POSITION_SOURCES else _STRONG)
+        self._status.setStyleSheet(_WARN if (refused or self._image_refusal) else _STRONG)
 
     # --- annotation lines ---------------------------------------------------------------------------
     def _refresh_line_list(self):
@@ -1232,6 +1545,10 @@ class CellSpectraFigurePanel(QWidget):
                 extra_notes=tuple(n for n in [resolved.refused] if n)),
             "fit_residual_um": fit_residual_um(self._state()),
             "cell_id": cid,
+            # EVERY cell's positions, not only this one's: the gradient's default colour scale is the
+            # slide-wide one, so a cell in the figure is the colour it is on screen, and that scale is
+            # pooled over the whole build's per-point values.
+            "positions": dict(resolved.positions),
         }
 
     def _cell_mask(self, cell_id):
@@ -1251,7 +1568,16 @@ class CellSpectraFigurePanel(QWidget):
         preview_settings["dpi"] = PREVIEW_DPI
         residual = job["fit_residual_um"]
         cid = job["cell_id"]
-        boxes = self._panels(cid)
+        self._image_refusal = ""
+        try:
+            boxes = self._panels(cid, positions=job["positions"])
+        except _csf.CellFigureRefusal as refusal:
+            # The stack is still drawable without the cell image, and the refusal names what is missing
+            # rather than leaving a blank box that reads as "this cell has no image". It is HELD rather
+            # than merely printed: the status line is rewritten when the figure lands, and a refusal
+            # that only survived until then would vanish at the moment the operator looked at it.
+            self._image_refusal = f"The cell image is not drawn: {refusal}"
+            boxes = (None, None)
 
         def _work():
             # ONE assemble, so the preview and the export cannot disagree about a single number; only
@@ -1266,9 +1592,35 @@ class CellSpectraFigurePanel(QWidget):
                      group=PREVIEW_GROUP, name=PREVIEW_GROUP,
                      busy=(self._draw_btn, self._status, "Drawing the cell's figure…"))
 
-    def _panels(self, _cell_id):
-        """``(CellPanel, SecondPanel)`` for this cell. Both are ``None`` until the left boxes land."""
-        return None, None
+    def _panels(self, cell_id, positions=None):
+        """``(CellPanel, SecondPanel)`` for this cell, built on the MAIN thread.
+
+        Both boxes are snapshotted here rather than inside the worker, because both are slices of live
+        state: the bright field, the segmentation and the fluorescence planes are all shared objects the
+        rest of the app may replace under a running job.
+
+        A refused second box is not a failure of the figure. It is a sentence — no fluorescence loaded,
+        a plane at the wrong resolution, too few located points to interpolate — shown beside the
+        control that asked for it, with the bright field drawn as usual.
+        """
+        window = cell_window(self._state(), int(cell_id))
+        panel = bright_field_panel(self._state(), int(cell_id), window=window)
+        second, refusal = self._second_panel(cell_id, window, positions)
+        self._second_note.setText(refusal or (second.note if second is not None else ""))
+        self._second_note.setStyleSheet(_WARN if refusal else _MUTED)
+        return panel, second
+
+    def _second_panel(self, cell_id, window, positions):
+        """``(SecondPanel, refusal)`` for the box beside the bright field — a fluorescence channel or the
+        gradient — or ``(None, "")`` when the operator has not asked for one."""
+        cfg = self._settings
+        if not cfg["show_second_image"]:
+            return None, ""
+        choice = str(cfg["second_image"])
+        if choice != "gradient":
+            return fl_second_panel(self._state(), choice, window, int(cfg["fl_opacity"]))
+        return gradient_second_panel(self._bag(), self._state(), int(cell_id), window, cfg,
+                                     positions if positions is not None else {})
 
     def _on_draw_failed(self, token, exc):
         if token != self._preview_generation:
