@@ -1261,12 +1261,15 @@ class CircleSpec:
     words: str
 
 
-def circle_spec(settings, scale, fit_residual_um=None, laser_spot_um=DEFAULT_LASER_SPOT_UM):
+def circle_spec(settings, scale, fit_residual_um=None, laser_spot_um=DEFAULT_LASER_SPOT_UM,
+                residual_words=""):
     """:class:`CircleSpec` for these settings — never an invented radius.
 
     Asking for the fit's accuracy in a session that records no landmark residual falls back to the
     no-measurement marker edge and SAYS so, rather than substituting the export gate's accepted maximum
-    and letting the figure assert an accuracy nothing measured.
+    and letting the figure assert an accuracy nothing measured. ``residual_words`` names WHERE the
+    residual came from (the panel's ``fit_residual_detail`` has three sources), and it is printed: a
+    number recovered by refitting this session's landmarks is worth having and worth labelling as that.
     """
     cfg = sanitize(settings)
     means = str(cfg["circle_means"])
@@ -1287,8 +1290,14 @@ def circle_spec(settings, scale, fit_residual_um=None, laser_spot_um=DEFAULT_LAS
             return CircleSpec(True, None, None,
                               "Marker edge only: this session records no landmark-fit residual, so no "
                               "position accuracy is claimed by the ring.")
-        return _ring(residual, f"Circle radius = the worst in-sample landmark residual, "
-                               f"{residual:.2f} µm: where a planned point may actually have landed.")
+        # "the worst residual of the landmarks the fit was made ON", not "where a planned point may
+        # actually have landed": an IN-SAMPLE residual is measured at the points the fit minimised, so it
+        # understates the error anywhere else. On A5 the leave-one-out worst is 3.901 µm against this
+        # 3.499 µm. The circle is the same radius Targeting draws, and it is now described as that.
+        whence = f" ({residual_words})" if residual_words else ""
+        return _ring(residual, f"Circle radius = the worst residual of the landmarks this fit was made "
+                               f"on, {residual:.2f} µm{whence} — an "
+                               "IN-SAMPLE residual, so the error away from a landmark can be larger.")
     if means == CIRCLE_LASER_SPOT:
         return _ring(float(laser_spot_um) / 2.0,
                      f"Circle = the laser spot at true size ({float(laser_spot_um):.1f} µm diameter), "
@@ -1437,6 +1446,23 @@ def _panel_extent(panel, umpp):
     return [0.0, w * per, h * per, 0.0], per
 
 
+#: Above this relative luminance a marker is "light" and takes black text. 0.5 sits between viridis's
+#: dark end (#440154, luminance 0.11) and its light end (#B5DE2B, 0.79).
+_DARK_MARKER_LUMINANCE = 0.5
+
+
+def _readable_on(color):
+    """``"black"`` or ``"white"`` — whichever the spot NUMBER can be read in on this marker.
+
+    The number was always black, so on the dark end of viridis (and of plasma and cividis) the first
+    spot's number was invisible, breaking the one link that makes this figure readable: the numbered dot
+    on the bright field and its trace in the stack. Rec. 601 luminance, which is what the eye weights.
+    """
+    from matplotlib.colors import to_rgb
+    r, g, b = to_rgb(color)
+    return "black" if (0.299 * r + 0.587 * g + 0.114 * b) > _DARK_MARKER_LUMINANCE else "white"
+
+
 def _draw_cell(ax, inputs, panel, circle):
     """Bright field + outline + numbered spots + rings + scale bar, in the measured unit."""
     from matplotlib.collections import LineCollection
@@ -1459,15 +1485,21 @@ def _draw_cell(ax, inputs, panel, circle):
                                          linewidths=float(cfg["outline_thickness"]),
                                          label="cell outline", zorder=4))
     colors = _trace_colors(cfg["trace_colormap"], inputs.n_traces)
+    # The white marker edge is the outline an operator actually SEES around every spot — it is what the
+    # prototype's rings were — so it answers the same request as the accuracy circle and is turned off by
+    # the same control. Until the 2026-09-24 review it was unconditional, so unchecking "Show Circles
+    # Around Each Point" left the page looking identical.
+    rings = bool(cfg["show_circles"])
     for k, (px, py) in enumerate(inputs.positions):
         cx, cy = _to_panel(px, py)
         ax.plot([cx], [cy], marker="o", color=colors[k], markersize=float(cfg["spot_marker_pt"]),
-                mec="white", mew=float(cfg["circle_thickness"]), label=f"spot {k}", zorder=5)
+                mec=("white" if rings else "none"),
+                mew=(float(cfg["circle_thickness"]) if rings else 0.0), label=f"spot {k}", zorder=5)
         if circle.draw and circle.radius_px is not None:
             ax.add_patch(Circle((cx, cy), circle.radius_px * per, fill=False, edgecolor=colors[k],
                                 lw=float(cfg["circle_thickness"]), label=f"circle {k}", zorder=6))
         if cfg["number_spots"]:
-            ax.text(cx, cy, str(k + 1), color="black", ha="center", va="center",
+            ax.text(cx, cy, str(k + 1), color=_readable_on(colors[k]), ha="center", va="center",
                     fontsize=max(4, int(float(cfg["spot_marker_pt"]) * 0.7)), zorder=7)
     _draw_scale_bar(ax, inputs, extent)
     ax.set_title(panel.title, fontsize=10)
@@ -1533,7 +1565,17 @@ def _wrap(lines, width=190):
 def caption_for(inputs, circle, panel=None, second=None):
     """Every sentence printed under the figure, including the ones that limit what it may be read for."""
     out = list(inputs.caption_lines())
-    if circle.words:
+    # Only describe a ring that reached the page. `_draw_cell` adds a patch when `radius_px` is not None,
+    # so a radius in micrometres on a figure drawn in pixels draws NOTHING — and until the 2026-09-24
+    # review the caption asserted "Circle radius = ... 3.50 µm" on exactly those figures. A caption
+    # describing a mark that is not there is worse than no caption.
+    if circle.radius_px is not None:
+        out.append(circle.words)
+    elif circle.draw and circle.radius_um is not None:
+        out.append(f"No ring is drawn around the measured points: its radius is {circle.radius_um:.2f} µm "
+                   "and the distances on this figure are in pixels, so it cannot be placed. The radius "
+                   "is recorded in the table beside this figure.")
+    elif circle.words:
         out.append(circle.words)
     size = ("not recorded" if inputs.scale.um_per_px is None
             else f"{inputs.scale.um_per_px:.6g} µm/px")
@@ -1546,7 +1588,7 @@ def caption_for(inputs, circle, panel=None, second=None):
 
 
 def render(inputs, panel=None, second=None, fit_residual_um=None,
-           laser_spot_um=DEFAULT_LASER_SPOT_UM):
+           laser_spot_um=DEFAULT_LASER_SPOT_UM, residual_words=""):
     """A ``matplotlib.figure.Figure`` for one cell — built with ``Figure`` + ``FigureCanvasAgg``.
 
     Never ``pyplot``: it keeps a process-global figure manager and mutates the backend, and this runs on
@@ -1555,7 +1597,7 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
     """
     cfg = inputs.settings
     circle = circle_spec(cfg, inputs.scale, fit_residual_um=fit_residual_um,
-                         laser_spot_um=laser_spot_um)
+                         laser_spot_um=laser_spot_um, residual_words=residual_words)
     fig = _new_figure(inputs)
     boxes = [b for b in (panel, second) if b is not None]
     widths = [1.0] * len(boxes) + [2.6]

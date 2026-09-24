@@ -197,25 +197,61 @@ def position_source_for(resolved, cell_id):
     return src or "unrecorded"
 
 
-def fit_residual_um(state):
-    """The worst IN-SAMPLE landmark residual of the newest calibration record, in µm, or ``None``.
+def fit_residual_detail(state):
+    """``(worst_in_sample_residual_um, where it came from)`` — or ``(None, "")``.
 
     This is the radius Targeting already draws for its error circle
-    (``targeting_registration``: ``worst_um = max(abs(r) for r in cal.residuals_um)``), and it is read
-    from the same place the export gate reads its residuals from. Two parts of one app must not show
-    two different position accuracies, so the figure does not compute an accuracy of its own and does
-    not substitute the RMS or the export gate's accepted maximum when nothing measured one.
+    (``targeting_registration``: ``worst_um = max(abs(r) for r in cal.residuals_um)``). Two parts of one
+    app must not show two different position accuracies, so the figure never computes an accuracy of its
+    own and never substitutes the RMS or the export gate's accepted maximum.
+
+    THREE sources, in order, because the first one is empty on the route this tab is used from (2026-09-24
+    review). A well reopened from ``wells/<id>.zip`` carries no ``calibration_records`` — measured: A5's
+    bundle has none — and ``AppState._fit_worst_px`` is runtime-only and never persisted, so reading only
+    the records made the shipped default circle degrade to "this session records no landmark-fit residual"
+    and print that on the figure, which is false about a session holding 20 landmarks that refit to
+    3.4994 µm. So:
+
+    1. the newest calibration record's worst residual, when this session made a fit;
+    2. ``_fit_worst_px``, the radius the Targeting canvas is drawing right now, converted with the
+       landmark fit's own µm/px — and only when the scale in force IS that fit, because that pixel radius
+       was divided by it;
+    3. a refit of this session's own landmark pairs
+       (``manifest_scale.refit_worst_residual_um``, the same pairs and the same fit the scale
+       cross-check already uses), which reproduces 3.4994 µm on A5.
+
+    The marker-edge refusal is kept for the case it was written for: no records, no live radius and no
+    landmarks either.
     """
-    records = (state or {}).get("calibration_records") or []
-    for rec in reversed(list(records)):
+    st = state or {}
+    for rec in reversed(list(st.get("calibration_records") or [])):
         values = (rec or {}).get("residuals_um") or []
         try:
             worst = max(abs(float(v)) for v in values)
         except (TypeError, ValueError):
             continue
         if np.isfinite(worst) and worst > 0:
-            return float(worst)
-    return None
+            return float(worst), "this session's landmark fit"
+    from raman.imaging import image_scale as _scale
+    from raman.session import manifest_scale as _ms
+    umpp, source = _scale.measurement_scale(st)
+    live = st.get("_fit_worst_px")
+    if live is not None and umpp and source in (_scale.SCALE_SOURCE_FIT, _scale.SCALE_SOURCE_CAPTURE_FIT):
+        try:
+            worst = abs(float(live)) * float(umpp)
+        except (TypeError, ValueError):
+            worst = None
+        if worst is not None and np.isfinite(worst) and worst > 0:
+            return float(worst), "the error circle Targeting is drawing for this fit"
+    worst, n = _ms.refit_worst_residual_um({"landmarks": st.get("landmarks")})
+    if worst is not None:
+        return float(worst), f"a refit of this session's {int(n)} landmarks"
+    return None, ""
+
+
+def fit_residual_um(state):
+    """The radius of :func:`fit_residual_detail`, in µm, or ``None``."""
+    return fit_residual_detail(state)[0]
 
 
 def refit_um_per_px(state):
@@ -735,6 +771,10 @@ def sidecar_rows(inputs, circle, panel=None, second=None):
     comments.append(("circle_radius_um", "" if circle.radius_um is None
                      else f"{float(circle.radius_um):.6g}"))
     comments.append(("circle_claim", circle.words or "no circle drawn"))
+    # Whether a ring actually REACHED the page, which is not the same question as what it claims: a
+    # radius in micrometres cannot be placed on a figure whose distances are in pixels, and the caption
+    # says so rather than describing a mark that is not there.
+    comments.append(("circle_drawn", str(circle.radius_px is not None)))
     if panel is not None and panel.outline_source:
         comments.append(("cell_outline_source", panel.outline_source))
     if second is not None:
@@ -1023,16 +1063,20 @@ class CellSpectraFigurePanel(QWidget):
             _swatch(self._settings["outline_color"], "Colour of the segmentation outline.",
                     "cell_figure_outline_color"), "outline_color")
         self._row(form, "Show Circles Around Each Point",
-                  _check("", "Draw a ring around each measured spot. Turn it off to show the spots "
-                             "alone."), "show_circles")
+                  _check("", "Draw a ring around each measured spot, AND the white outline that sits on "
+                             "every spot marker. Turn it off for bare dots — both go, because the white "
+                             "outline is the ring an operator actually sees."), "show_circles")
         self._row(form, "Circle Means",
                   _combo(CIRCLE_CHOICES,
                          "What the ring CLAIMS. The default is the same radius Targeting draws for its "
-                         "error circle — the worst in-sample landmark residual, i.e. where a planned "
-                         "point may actually have landed. The laser spot at true size is a different "
-                         "and much smaller thing, and a marker edge claims nothing at all. The figure "
-                         "states which was drawn, and no radius is invented when the session records "
-                         "no landmark residual.", "cell_figure_circle_combo"), "circle_means")
+                         "error circle — the worst residual of the landmarks the fit was made on, which "
+                         "is an IN-SAMPLE number, so the error away from a landmark can be larger (on "
+                         "this project's own well, 3.50 µm in-sample against a 3.90 µm leave-one-out "
+                         "worst). The laser spot at true size is a different and much smaller thing, and "
+                         "a marker edge claims nothing at all. The figure states which was drawn and "
+                         "where the number came from, and no radius is invented: with no calibration "
+                         "record, no live fit and no landmarks, the ring claims nothing.",
+                         "cell_figure_circle_combo"), "circle_means")
         self._row(form, "Circle Line Thickness",
                   _dspin(0.1, 10.0, 1.0, "Width of the ring around each spot, in points.",
                          suffix=" pt", step=0.1, name="cell_figure_circlelw_spin"), "circle_thickness")
@@ -1725,7 +1769,7 @@ class CellSpectraFigurePanel(QWidget):
                 mask=self._cell_mask(cid), scale=self._scale(), cell_id=cid,
                 well=str(self._bag().get("well_id") or ""),
                 extra_notes=tuple(n for n in [resolved.refused] if n)),
-            "fit_residual_um": fit_residual_um(self._state()),
+            "fit_residual": fit_residual_detail(self._state()),
             "cell_id": cid,
             # EVERY cell's positions, not only this one's: the gradient's default colour scale is the
             # slide-wide one, so a cell in the figure is the colour it is on screen, and that scale is
@@ -1748,7 +1792,7 @@ class CellSpectraFigurePanel(QWidget):
         token = self._preview_generation
         preview_settings = dict(job["assemble"]["settings"])
         preview_settings["dpi"] = PREVIEW_DPI
-        residual = job["fit_residual_um"]
+        residual, residual_words = job["fit_residual"]
         cid = job["cell_id"]
         self._image_refusal = ""
         try:
@@ -1766,7 +1810,8 @@ class CellSpectraFigurePanel(QWidget):
             # the figure's own resolution differs, which `render` reads off the record's settings.
             got = _csf.assemble(**job["assemble"])
             shown = _replace(got, settings=preview_settings)
-            fig = _csf.render(shown, panel=boxes[0], second=boxes[1], fit_residual_um=residual)
+            fig = _csf.render(shown, panel=boxes[0], second=boxes[1], fit_residual_um=residual,
+                              residual_words=residual_words)
             return got, _csf.to_rgba(fig)
 
         _qw.run_task(_work, on_done=lambda payload: self._on_drawn(token, cid, boxes, payload),
@@ -1845,8 +1890,9 @@ class CellSpectraFigurePanel(QWidget):
     def _circle(self, inputs):
         """What the ring around each spot claims, for this figure — one call site, so the figure, the
         caption and the sidecar cannot end up describing three different radii."""
-        return _csf.circle_spec(inputs.settings, inputs.scale,
-                                fit_residual_um=fit_residual_um(self._state()))
+        residual, words = fit_residual_detail(self._state())
+        return _csf.circle_spec(inputs.settings, inputs.scale, fit_residual_um=residual,
+                                residual_words=words)
 
     def _start_dir(self):
         """Where the save dialog opens: beside the bright field this session was loaded from, which is
@@ -1901,9 +1947,11 @@ class CellSpectraFigurePanel(QWidget):
         token = self._export_generation
         image_path = str(chosen)
 
+        residual_words = fit_residual_detail(self._state())[1]
+
         def _work():
             figure = _csf.render(got, panel=cell_box, second=second_box,
-                                 fit_residual_um=circle.radius_um)
+                                 fit_residual_um=circle.radius_um, residual_words=residual_words)
             written = _csf.save(figure, image_path)
             table = write_sidecar(sidecar_path(written), got, circle, panel=cell_box,
                                   second=second_box)

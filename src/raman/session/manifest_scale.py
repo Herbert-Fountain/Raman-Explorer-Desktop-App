@@ -229,6 +229,41 @@ def manifest_fit_detail(manifest):
             "n_landmarks": got["n_landmarks"]}
 
 
+def refit_worst_residual_um(manifest):
+    """``(worst_um, n_landmarks)`` of the fit to this bundle's OWN landmark pairs, or ``(None, 0)``.
+
+    The worst IN-SAMPLE residual, which is the radius Targeting draws for its error circle
+    (``targeting_registration``: ``worst_um = max(abs(r) for r in cal.residuals_um)``). It is recovered
+    here, from the same pairs and the same fit :func:`_fit_manifest` uses for the scale, because that
+    radius is RUNTIME state — ``AppState._fit_worst_px`` is never persisted, and a well bundle carries no
+    ``calibration_records`` either — so a reopened well knows its own position accuracy only by
+    re-deriving it. Measured on well A5 of Herb's Doxo slide: its 20 recorded pairs give 3.4994 µm worst
+    against 2.1860 µm RMS, which is the number the running window showed when the fit was made.
+
+    ``None`` when the same tests :func:`refit` applies refuse the fit, because a residual recovered from
+    landmarks that do not agree with each other is not a position accuracy — it is the disagreement. The
+    refusal is already logged there.
+    """
+    got = refit(manifest)
+    if got is None or got.get("refusal"):
+        return None, 0
+    pix, stage = _paired(manifest)
+    try:
+        import numpy as np
+
+        from raman.imaging import registration as _reg
+        src = np.asarray(pix, dtype=float)
+        dst = np.asarray(stage, dtype=float)
+        res = np.asarray(_reg.residuals(_reg.fit_similarity(src, dst), src, dst), dtype=float)
+        worst = float(np.max(np.abs(res)))
+        if not (np.isfinite(worst) and worst > 0):
+            return None, 0
+    except Exception:
+        logger.debug("could not recover a manifest's worst landmark residual", exc_info=True)
+        return None, 0
+    return worst, int(len(pix))
+
+
 def fit_contradiction(detail):
     """Why a bundle's stated fit may not be propagated BEYOND the bundle that states it, or None.
 

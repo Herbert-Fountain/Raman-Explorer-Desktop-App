@@ -56,6 +56,25 @@ def _fl_block(shape, mask, *, saturated=True, levels=(100.0, 900.0), size=None):
                                "base_levels": levels, "file_missing": False}}}
 
 
+#: Eight landmarks on a circle mapped by an EXACT similarity at :data:`UM_PER_PX`, with one stage X
+#: displaced by 5 µm. Least squares leaves exactly 3.75 µm of that displacement on that landmark, which
+#: is the worst IN-SAMPLE residual — the radius Targeting draws. Deterministic to 1e-12, and computed
+#: from the same primitive the app fits with, so the fixture states a geometry rather than a magic number.
+LANDMARK_DISPLACEMENT_UM = 5.0
+LANDMARK_WORST_RESIDUAL_UM = 3.75
+
+
+def _landmarks(n=8, displace_um=LANDMARK_DISPLACEMENT_UM):
+    ang = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
+    pix = np.column_stack([1500.0 + 900.0 * np.cos(ang), 1500.0 + 900.0 * np.sin(ang)])
+    t = np.deg2rad(7.0)
+    rot = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    stage = (pix @ rot.T) * UM_PER_PX + np.array([2000.0, 300.0])
+    stage[0, 0] += float(displace_um)
+    return [{"label": f"L{i + 1}", "pixel": [float(pix[i, 0]), float(pix[i, 1])],
+             "stage": [float(stage[i, 0]), float(stage[i, 1])], "z": 0.0} for i in range(n)]
+
+
 def _sources(n_points=10, *, with_spectra=True, recorded=True, scale=True, residual=True,
              fl=False, fl_size=None, outline=True, bright=True):
     """An Explore source + a targeting bridge over one synthetic cell, in the app's own shapes."""
@@ -95,7 +114,17 @@ def _sources(n_points=10, *, with_spectra=True, recorded=True, scale=True, resid
         state["fl"] = _fl_block(labels.shape, mask, size=fl_size)
     if scale:
         state["um_per_px"] = UM_PER_PX
-    if residual:
+    if residual == "landmarks":
+        # The REOPENED-WELL case, which is the route this tab is used from: a well bundle carries no
+        # calibration_records (measured: A5's has none) and `_fit_worst_px` is runtime-only and never
+        # persisted, so the only thing left holding this session's position accuracy is its own landmarks.
+        state["landmarks"] = _landmarks()
+        state["fit_um_per_px"] = UM_PER_PX
+    elif residual == "live":
+        # A fit made in THIS session: the radius the Targeting canvas is drawing, in pixels.
+        state["_fit_worst_px"] = WORST_RESIDUAL_UM / UM_PER_PX
+        state["fit_um_per_px"] = UM_PER_PX
+    elif residual:
         state["calibration_records"] = [
             {"rms_residual_um": 2.186,
              "residuals_um": [1.1, -2.4, WORST_RESIDUAL_UM, 0.8, -1.9]}]
@@ -321,7 +350,60 @@ def test_the_circle_radius_is_the_one_targeting_already_draws(_app):
     spec = csf.circle_spec(panel._settings, panel._last[0].scale,
                            fit_residual_um=csp.fit_residual_um(_bridge.state))
     assert spec.radius_um == pytest.approx(WORST_RESIDUAL_UM)
-    assert "worst in-sample landmark residual" in spec.words
+    assert "landmarks this fit was made on" in spec.words
+
+
+def test_a_reopened_well_still_knows_its_own_position_accuracy(_app):
+    """The default circle must not claim "no measurement" on a session that holds the measurement.
+
+    This is the route the tab is used from, and it was the blocker: a well reopened from
+    ``wells/<id>.zip`` carries NO ``calibration_records`` (measured — A5's bundle has none) and
+    ``AppState._fit_worst_px`` is runtime-only and never persisted, so with the shipped default
+    ("Position Accuracy From The Landmark Fit") no ring was drawn on ANY reopened well, the checkbox was
+    a no-op in both states, and the figure printed "this session records no landmark-fit residual" —
+    false about a session holding the landmarks that produce it. On A5 those 20 landmarks refit to
+    3.4994 µm, the same number Targeting showed when the fit was made.
+    """
+    from matplotlib.patches import Circle
+    _explore, bridge = _sources(residual="landmarks")
+    assert not bridge.state.get("calibration_records")
+    got, words = csp.fit_residual_detail(bridge.state)
+    assert got == pytest.approx(LANDMARK_WORST_RESIDUAL_UM, rel=1e-6), (
+        "the radius was not recovered from this session's own landmarks")
+    assert "refit" in words and "8 landmarks" in words, f"the source is not named: {words!r}"
+
+    panel, _ctx, _bridge = _panel(_app, residual="landmarks")
+    _button(panel, "Draw Figure").click()
+    fig = csf.render(panel._last[0], panel=panel._last[1], second=panel._last[2],
+                     fit_residual_um=got, residual_words=words)
+    circles = [p for ax in fig.axes for p in ax.patches if isinstance(p, Circle)]
+    assert len(circles) == panel._last[0].n_traces, (
+        f"{len(circles)} rings for {panel._last[0].n_traces} points on a well that knows its accuracy")
+    said = " ".join(csf.caption_for(panel._last[0], panel._circle(panel._last[0])))
+    assert f"{LANDMARK_WORST_RESIDUAL_UM:.2f}" in said and "refit" in said
+    assert "records no landmark-fit residual" not in said
+
+
+def test_a_live_fit_radius_is_only_converted_with_the_scale_it_was_divided_by(_app):
+    """``_fit_worst_px`` is the ring Targeting is drawing, in PIXELS, divided by the fit's own µm/px.
+
+    So it is multiplied back by the landmark fit and by nothing else. A session whose scale in force is an
+    objective pick would turn 2.30 px into 1.74 µm instead of 3.50 — a position accuracy off by the same
+    factor of two that made the areas in this project's own well 4x wrong.
+    """
+    _explore, live = _sources(residual="live")
+    got, words = csp.fit_residual_detail(live.state)
+    assert got == pytest.approx(WORST_RESIDUAL_UM, rel=1e-9)
+    assert "Targeting is drawing" in words
+
+    from raman.imaging import image_scale
+    objective = dict(live.state)
+    objective.pop("fit_um_per_px", None)
+    objective.pop("um_per_px", None)
+    objective["image_um_per_px"] = 0.754884
+    objective["image_um_per_px_source"] = image_scale.SCALE_SOURCE_OBJECTIVE
+    assert csp.fit_residual_um(objective) is None, (
+        "a pixel radius was multiplied by a scale it was not divided by")
 
 
 def test_a_session_with_no_pixel_size_says_pixels_rather_than_inventing_micrometres(_app):
@@ -711,7 +793,7 @@ def test_the_sidecar_records_the_preprocessing_the_scale_and_every_points_proven
     # what the ring claims
     assert "# circle_means,fit_accuracy" in text
     assert "# circle_radius_um,3.499" in text
-    assert "worst in-sample landmark residual" in text
+    assert "landmarks this fit was made on" in text
     # which outline was drawn, and what the figure no longer shows
     assert "# cell_outline_source,the cell's stored outline polygon" in text
     assert "BACKGROUND REMOVED" in text

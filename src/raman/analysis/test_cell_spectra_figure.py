@@ -762,24 +762,101 @@ def test_there_is_one_circle_per_measured_point_and_they_can_be_turned_off():
     circles = [p for p in _axes(fig)[0].patches if isinstance(p, Circle)]
     assert len(circles) == 6
     assert circles[0].get_radius() == pytest.approx(3.499)     # the panel is drawn in micrometres
-    assert any("worst in-sample landmark residual, 3.50 µm" in c
+    assert any("landmarks this fit was made on, 3.50 µm" in c
                for c in csf.caption_for(got, csf.circle_spec(got.settings, scale,
                                                              fit_residual_um=3.499)))
-    off = csf.render(csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)),
-                                  positions=pts, mask=mask, scale=scale,
-                                  settings={"show_circles": False}),
-                     panel=_panel(6), fit_residual_um=3.499)
+    spots = [ln for ln in _axes(fig)[0].lines if str(ln.get_label()).startswith("spot ")]
+    assert spots and {str(s.get_markeredgecolor()) for s in spots} == {"white"}
+
+    off_inputs = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)),
+                              positions=pts, mask=mask, scale=scale,
+                              settings={"show_circles": False})
+    off = csf.render(off_inputs, panel=_panel(6), fit_residual_um=3.499)
     assert [p for p in _axes(off)[0].patches if isinstance(p, Circle)] == []
+    # ...and the WHITE MARKER EDGE goes with them. It is the outline the operator actually sees around
+    # every spot — the prototype's rings were exactly that, `mec="white", mew=1.4` on an 11-point marker
+    # — so until the 2026-09-24 review unchecking the box left the page looking identical.
+    off_spots = [ln for ln in _axes(off)[0].lines if str(ln.get_label()).startswith("spot ")]
+    assert len(off_spots) == 6
+    assert {str(s.get_markeredgecolor()) for s in off_spots} == {"none"}, (
+        "the white outline is still drawn around every spot with the circles turned off, so the control "
+        "removes nothing an operator can see")
+    assert {float(s.get_markeredgewidth()) for s in off_spots} == {0.0}
+
+
+def test_the_spot_number_is_readable_on_its_own_marker():
+    """The number on the dot links it to its trace; drawn black on the dark end of viridis it vanishes.
+
+    Measured on the exported figure of cell 211: spots 2..10 legible, the first (viridis position 0,
+    #440154) showed no number at all. The colour now follows the marker's luminance, so the link the
+    whole figure rests on survives every colour map.
+    """
+    from matplotlib.colors import to_rgb
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    ax = _axes(fig)[0]
+    numbers = {t.get_text(): t for t in ax.texts if t.get_text() in {str(k) for k in range(1, 11)}}
+    assert len(numbers) == got.n_traces, "not every spot carries its number"
+    spots = [ln for ln in ax.lines if str(ln.get_label()).startswith("spot ")]
+    for k, spot in enumerate(spots):
+        r, g, b = to_rgb(spot.get_color())
+        light = (0.299 * r + 0.587 * g + 0.114 * b) > csf._DARK_MARKER_LUMINANCE
+        assert numbers[str(k + 1)].get_color() == ("black" if light else "white"), (
+            f"spot {k + 1}'s number is drawn in {numbers[str(k + 1)].get_color()} on a marker of "
+            f"luminance {0.299 * r + 0.587 * g + 0.114 * b:.2f}")
+    # The control: this fixture must actually CONTAIN a dark marker and a light one, or the assertion
+    # above is satisfied by a colour map that happens to be uniform.
+    assert {numbers[str(k + 1)].get_color() for k in range(len(spots))} == {"black", "white"}
+
+
+def test_a_radius_that_cannot_be_placed_is_not_described_as_if_it_were():
+    """A ring in micrometres on a figure drawn in pixels reaches the page as nothing.
+
+    ``_draw_cell`` adds the patch only when ``radius_px`` is not None, and ``figure_scale`` returns pixels
+    for any session whose scale is not a landmark fit — so the caption used to assert "Circle radius = the
+    worst ... 3.50 µm" on figures carrying no ring at all. A caption describing a mark that is not there
+    is worse than no caption.
+    """
+    from matplotlib.patches import Circle
+    from raman.imaging import image_scale
+    pixels = csf.figure_scale({"image_um_per_px": 0.754884,
+                               "image_um_per_px_source": image_scale.SCALE_SOURCE_OBJECTIVE},
+                              refit_um_per_px=1.5181909)
+    assert pixels.in_micrometres is False
+    got = _assemble()
+    got.scale = pixels
+    circle = csf.circle_spec(got.settings, pixels, fit_residual_um=3.499)
+    assert circle.draw and circle.radius_um is not None and circle.radius_px is None
+    caption = csf.caption_for(got, circle)
+    assert not any("Circle radius =" in line for line in caption), (
+        "the caption asserts a ring radius on a figure that draws no ring")
+    assert any("No ring is drawn" in line and "in pixels" in line for line in caption), (
+        "the caption says nothing about the ring the operator asked for and did not get")
+    fig = csf.render(got, panel=_panel(), fit_residual_um=3.499)
+    assert [p for p in _axes(fig)[0].patches if isinstance(p, Circle)] == [], (
+        "the premise of this test is wrong: a ring WAS drawn")
+    # The marker-edge claims, which describe an edge that IS drawn, still reach the caption.
+    plain = csf.circle_spec({"circle_means": csf.CIRCLE_MARKER_ONLY}, pixels)
+    assert any("no measurement is claimed" in line for line in csf.caption_for(got, plain))
 
 
 def test_the_circle_says_which_position_accuracy_it_claims():
     """Three different claims, and one of them is "none" — which is what the prototype's white rings
     actually were. Asking for the fit's accuracy without a recorded residual must not substitute one."""
     scale = csf.figure_scale({"um_per_px": 1.5181909})
-    fit = csf.circle_spec({}, scale, fit_residual_um=3.499)
+    fit = csf.circle_spec({}, scale, fit_residual_um=3.499,
+                          residual_words="a refit of this session's 20 landmarks")
     assert fit.draw and fit.radius_um == pytest.approx(3.499)
     assert fit.radius_px == pytest.approx(3.499 / 1.5181909)
-    assert "worst in-sample landmark residual" in fit.words
+    assert "the worst residual of the landmarks this fit was made on" in fit.words
+    # It says IN-SAMPLE, and it no longer claims to bound where a point may have landed: the in-sample
+    # worst is measured at the points the fit minimised, and A5's leave-one-out worst is 3.901 µm
+    # against this 3.499 µm.
+    assert "IN-SAMPLE" in fit.words and "away from a landmark can be larger" in fit.words
+    assert "may actually have landed" not in fit.words
+    # And it names WHERE the number came from, because there are three possible sources and one of them
+    # is a refit this tab did itself.
+    assert "a refit of this session's 20 landmarks" in fit.words
 
     spot = csf.circle_spec({"circle_means": csf.CIRCLE_LASER_SPOT}, scale)
     assert spot.radius_um == pytest.approx(csf.DEFAULT_LASER_SPOT_UM / 2.0)

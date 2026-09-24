@@ -231,3 +231,50 @@ def test_the_rms_is_the_same_number_the_live_window_would_print():
     got = ms.refit(_manifest(stages))
     assert got["rms_um"] == pytest.approx(expect, rel=1e-9)
     assert got["um_per_px"] == pytest.approx(abs(fit.a), rel=1e-12)
+
+
+def test_the_worst_in_sample_residual_is_recovered_for_the_error_circle():
+    """The radius Targeting draws, recovered from the bundle's own pairs.
+
+    ``AppState._fit_worst_px`` is runtime state and is never persisted, and a well bundle carries no
+    ``calibration_records`` either — measured on well A5 of Herb's Doxo slide, whose manifest holds 20
+    landmark pairs and no records at all. So a reopened well can only know its own position accuracy by
+    re-deriving it, and the Cell Spectra Figure's default circle IS that accuracy. A5's 20 pairs give
+    3.4994 µm worst against 2.1860 µm RMS, which is what the running window showed when the fit was made.
+
+    Not a second implementation: the same ``registration.residuals`` over the same pairs the scale
+    cross-check fits, so the circle and the window cannot disagree.
+    """
+    from raman.imaging.registration import fit_similarity, residuals
+    stages = _clean_stages()
+    stages[1] = [stages[1][0] + 3.0, stages[1][1]]          # one landmark off by 3 µm in stage X
+    man = _manifest(stages)
+    pix = np.asarray(_pixels(), dtype=float)
+    dst = np.asarray(stages, dtype=float)
+    expect = float(np.max(np.abs(residuals(fit_similarity(pix, dst), pix, dst))))
+    assert expect > 1.0, f"control: the displaced landmark really does leave a residual, got {expect}"
+
+    worst, n = ms.refit_worst_residual_um(man)
+    assert n == 6 and worst == pytest.approx(expect, rel=1e-9)
+    assert worst > ms.refit(man)["rms_um"], (
+        "the WORST in-sample residual cannot be smaller than the RMS of the same fit")
+
+    # Nothing to fit, nothing claimed — rather than a zero radius, which would draw as a dot and read as
+    # a perfect position accuracy.
+    assert ms.refit_worst_residual_um({}) == (None, 0)
+    assert ms.refit_worst_residual_um({"landmarks": []}) == (None, 0)
+    # Landmarks that fit exactly report what they measured — a residual at the numerical floor — rather
+    # than a substituted number. The ring is then too small to see, which is what a perfect fit means.
+    clean, clean_n = ms.refit_worst_residual_um(_manifest(_clean_stages()))
+    assert clean_n == 6 and clean is not None and clean < 1e-6
+
+
+def test_a_refused_fit_yields_no_error_circle_radius_at_all():
+    """A residual recovered from landmarks that contradict each other is the contradiction, not an
+    accuracy. The sign flip fits at ~1800 µm RMS; drawing a ring of that radius around every measured
+    point would assert a position accuracy the size of the well."""
+    stages = _clean_stages()
+    stages[2] = [stages[2][0], -stages[2][1]]
+    man = _manifest(stages)
+    assert ms.refit(man)["refusal"], "control: this fit is supposed to be refused"
+    assert ms.refit_worst_residual_um(man) == (None, 0)

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-454 entries across 4 months, newest first — the same order as the notebook itself.
+455 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 97 entries
+### 2026-09 — 98 entries
 
+- 2026-09-24 — [The error circle on a reopened well, and the outline an operator can actually remove](#2026-09-24--the-error-circle-on-a-reopened-well-and-the-outline-an-operator-can-actually-remove)
 - 2026-09-24 — [The acceptance criterion for the cell figure's baseline, re-derived on real spectra](#2026-09-24--the-acceptance-criterion-for-the-cell-figures-baseline-re-derived-on-real-spectra)
 - 2026-09-24 — [Driving the cell figure like an operator, on the real well](#2026-09-24--driving-the-cell-figure-like-an-operator-on-the-real-well)
 - 2026-09-24 — [The cell figure was reading the preprocessed spectra, and the first real run said so](#2026-09-24--the-cell-figure-was-reading-the-preprocessed-spectra-and-the-first-real-run-said-so)
@@ -488,6 +489,82 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — The error circle on a reopened well, and the outline an operator can actually remove
+
+### Motivation
+
+Two clauses of the request this tab was built for were unmet on the real well, and both were invisible to
+the unit tests because the synthetic fixture carried something the real route does not.
+
+"Turn off the error circle outlines around each point if they wish" was a no-op in BOTH states. With the
+shipped default (Circle Means = "Position Accuracy From The Landmark Fit") no accuracy ring was drawn at
+all on a reopened well, because the radius was read only from `state["calibration_records"]` — and a well
+opened from `wells/<id>.zip` carries none. A5's bundle has no calibration records; the test fixture had
+them, so the test passed. Meanwhile the ring an operator actually SEES around every spot — the white
+marker edge the prototype figure shows, `mec="white"` on an 11-point marker — was drawn unconditionally,
+so unchecking the box left the page looking identical.
+
+The figure then printed "this session records no landmark-fit residual, so no position accuracy is
+claimed by the ring", which is false about that session: its state holds the 20 landmark pairs that
+refit to 3.4994 µm worst in-sample residual (2.1860 µm RMS) — the same number the Targeting window showed
+when the fit was made, and the number decision 4 of the blueprint was taken on.
+
+### What was implemented
+
+`cell_spectra_panel.fit_residual_detail(state)` returns the radius AND where it came from, over three
+sources tried in order: the newest calibration record, when this session made a fit; `_fit_worst_px`,
+the radius the Targeting canvas is drawing right now, multiplied back by the landmark fit's own µm/px and
+ONLY when the scale in force is that fit; and a refit of this session's own landmark pairs through the
+new `manifest_scale.refit_worst_residual_um`, which uses the same pairs and the same
+`registration.residuals` the scale cross-check already fits. The marker-edge refusal survives for the
+case it was written for: no records, no live radius, no landmarks.
+
+The white marker edge is now gated on the same control as the accuracy ring. The caption describes only a
+ring that reached the page: when a radius exists in micrometres but the figure's distances are in pixels
+no patch is drawn, and the caption says that, with the radius recorded in the sidecar instead of asserted
+on the image. The sidecar gained a `circle_drawn` row for the same reason. And the spot numbers now take
+their colour from the marker's luminance, so the first spot's number stops vanishing into the dark end of
+viridis.
+
+### Methodological decisions
+
+**A pixel radius is multiplied back by the scale it was divided by, or not at all.** `_fit_worst_px` is
+stored as µm-worst ÷ the fit's own µm/px. Converting it with "whatever scale is in force" would, on a
+session whose scale is the objective pick, turn 2.30 px into 1.74 µm instead of 3.50 — the same factor of
+two that made this project's own well report areas 4x too small. So that source is used only when
+`measurement_scale` reports a landmark fit, and otherwise the refit is used, which needs no conversion.
+
+**A recovered residual is refused exactly when the fit it comes from is refused.** `refit_worst_residual_um`
+delegates the belief test to `manifest_scale.refit`, so landmarks that contradict each other (the
+documented sign-flip paste hazard fits at ~1800 µm RMS) yield no radius rather than a ring the size of the
+well. A residual recovered from landmarks that disagree is the disagreement, not an accuracy.
+
+**The circle's sentence no longer over-claims.** It said "where a planned point may actually have landed";
+an in-sample residual is measured at the very points the fit minimised, and on A5 the leave-one-out worst
+is 3.901 µm against the in-sample 3.499 µm. It now reads as "the worst residual of the landmarks this fit
+was made on ... an IN-SAMPLE residual, so the error away from a landmark can be larger", and it names its
+source, because a number this tab recovered by refitting is worth labelling as that.
+
+**The white marker edge is part of the same claim.** It could have had its own control. It did not get one
+because the operator asked to be able to remove the outlines around the points, and a second checkbox that
+also removes an outline is a way to leave one of them on by accident.
+
+### Verification
+
+`test_cell_spectra_panel.py`, `test_cell_spectra_figure.py` and `test_manifest_scale.py` pass. The
+fixture gained a REOPENED-WELL mode with no calibration records and eight landmarks on a circle mapped by
+an exact similarity with one stage coordinate displaced 5 µm, where least squares leaves exactly 3.75 µm
+on that landmark — deterministic to 1e-12 and computed from the same primitive the app fits with. A5's own
+3.4994 µm was verified against the bundle directly in this pass and is recorded here rather than pinned in
+a test, because the 20 pairs are data and this repository tracks source.
+
+Every fix was mutation-proved on a byte copy, restored byte-identical: dropping the landmark-refit
+fallback reddens the reopened-well test; converting the live pixel radius with whatever scale is in force
+reddens the scale test; restoring the unconditional white marker edge reddens the circles-off test;
+drawing the spot number black again reddens the readability test; describing the ring whether or not it
+was drawn reddens the placement test; adopting a refused fit's residual, and reporting the RMS instead of
+the worst residual, each redden their own `manifest_scale` test.
 
 ## 2026-09-24 — The acceptance criterion for the cell figure's baseline, re-derived on real spectra
 
