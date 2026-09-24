@@ -421,6 +421,42 @@ def from_json(text):
     return sanitize(json.loads(text))
 
 
+#: The one top-level application-state key this feature owns. It is in
+#: ``app_state.SAVABLE_KEYS``, which is both what carries the operator's tuning into the session file
+#: and what makes changing it mark the session unsaved.
+STATE_KEY = "cell_spectra_figure"
+
+
+def settings_in(state):
+    """This feature's settings as they sit in a live application state, or ``None`` when none were set.
+
+    Paired with :func:`restore_settings`. The pair exists so the session save/restore chain reads and
+    writes the key through ONE function each instead of a string subscript at every site: the
+    repository's stringly-keyed-state counter (``test_codebase_metrics.MAX_SUBSCRIPTS``) is at its
+    ceiling, and one function is also one place to change when the key moves into a typed slice.
+    """
+    return (state or {}).get(STATE_KEY)
+
+
+def restore_settings(state, payload):
+    """Write ``payload`` into ``state`` as this feature's settings — **unconditionally**.
+
+    Unconditional is the whole point, and it is the cross-session carryover bug class
+    (``src/test_no_conditional_state_restore.py``): one application state object is reused for the whole
+    run and mutated in place on every session open, and the session reader leaves a member ``None`` both
+    when it is absent and when its decode raised and was swallowed. So a restore written as "if the
+    bundle carries it, assign it" does not mean "restore the settings" — it means "keep whatever the
+    PREVIOUSLY-OPEN session left here". A missing member therefore lands on the DEFAULTS, which is what
+    ``sanitize(None)`` returns.
+
+    Sanitising on the way in matters here more than anywhere else: this is the one path that does not
+    come from a widget, so it is the path a hand-edited or older settings file arrives on, and the
+    asPLS stiffness floor (which keeps a baseline from eating half the C-H band) has to run on it.
+    """
+    state[STATE_KEY] = sanitize(payload)
+    return state[STATE_KEY]
+
+
 def baseline_lam(settings):
     """``λ`` from the exponent the operator sees, so the UI never shows a raw 1e6."""
     return float(10.0 ** int(sanitize(settings)["baseline_lam_exponent"]))

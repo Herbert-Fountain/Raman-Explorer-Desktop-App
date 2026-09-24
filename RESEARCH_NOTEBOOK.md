@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-450 entries across 4 months, newest first — the same order as the notebook itself.
+451 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 93 entries
+### 2026-09 — 94 entries
 
+- 2026-09-24 — [A figure's method is part of the session, and one comment cost a subscript](#2026-09-24--a-figures-method-is-part-of-the-session-and-one-comment-cost-a-subscript)
 - 2026-09-24 — [The Cell Spectra Figure is a tab in the application](#2026-09-24--the-cell-spectra-figure-is-a-tab-in-the-application)
 - 2026-09-24 — [Every exported cell figure now carries the parameters that made it](#2026-09-24--every-exported-cell-figure-now-carries-the-parameters-that-made-it)
 - 2026-09-24 — [The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar](#2026-09-24--the-levels-guard-could-not-see-a-constructor-and-one-cell-map-field-was-being-painted-off-its-own-colorbar)
@@ -484,6 +485,79 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — A figure's method is part of the session, and one comment cost a subscript
+
+### Motivation
+
+The Cell Spectra Figure tab's settings ARE the figure's method: which baseline at which stiffness, which
+smoothing window, which crop, which ordering, which marks. A figure redrawn next month from the same
+session has to come out of the same processing, and the provenance sidecar written beside every export
+names these values as what made the file. Until this commit they lived on the widget and died with the
+panel — and the panel dies on every Explore → Results switch, because Results rebuilds it.
+
+### What was implemented
+
+`cell_spectra_figure` gained `STATE_KEY` and the accessor pair `settings_in(state)` /
+`restore_settings(state, payload)`; `cell_spectra_panel.SETTINGS_KEY` is now BOUND to `STATE_KEY` rather
+than spelling the string a second time. `app_state.SAVABLE_KEYS` gained the key, which is also what makes
+changing the tuning mark the session unsaved. `session_io` writes the settings as their own
+`cell_spectra_figure.json` member and reads it back, reporting an unparseable one in `skipped` rather than
+failing the load. `targeting_session` saves through `settings_in` and restores through `restore_settings`.
+The defaults are frozen in `FROZEN_DEFAULTS` and the seeded annotation marks in a companion test.
+
+### Methodological decisions
+
+**The restore is unconditional, and the guard for that had to be behavioural.** One application state
+object is reused for the whole run and mutated in place on every session open, and the session reader
+leaves a member `None` both when it is absent and when its decode raised and was swallowed. A restore
+written as "assign it if the bundle carries it" therefore means "keep whatever the PREVIOUSLY-OPEN session
+left here" — the carryover bug class that has cost this project four real defects, three of them
+scientific. Here it would mean exporting a figure, and labelling its sidecar, with the OTHER session's
+baseline. So a session that saved nothing lands on the defaults.
+
+The structural guard for this class (`src/test_no_conditional_state_restore.py`) recognises only a literal
+string-keyed assignment into the state mapping and so cannot see a write made through an accessor — it
+says as much in its own list of known limits. The contract is therefore pinned behaviourally in
+`test_session_carryover.py`, with session A and session B carrying deliberately DISTINCT values and with
+the control (an incoming payload really arriving) run alongside, so a restorer that wrote the defaults
+every time could not pass. Both were mutation-proved: deleting the restore reddens all three, and
+re-introducing the `if bundle.get(...) is not None:` bug shape reddens exactly the carryover one while
+the control stays green. Sanitising on the way in is part of the same decision — the restore is the one
+path that does not come from a spin box, so it is where a hand-edited file lands, and the asPLS stiffness
+floor that stops a baseline eating half the C-H band has to run on it.
+
+**Why an accessor pair rather than a subscript, and the trap that cost a measurement.** The repository's
+stringly-keyed-state counter (`test_codebase_metrics.MAX_SUBSCRIPTS`) is at 448 of a 448 ceiling with zero
+headroom, and this feature's contract was to add none. Routing the save and the restore through one
+function each does that. What was NOT obvious: the counter is a **textual** regex over the source, so the
+first draft of the comment explaining this decision — which spelled the subscript idiom out inside
+backticks to say what the structural guard looks for — pushed the count to 449 and failed the ceiling with
+no code change at all. The comment is now worded around it, and says so in place. This is the same hazard
+already recorded for the function-length ceiling (an AST span counts comment lines); it applies to the
+subscript ceiling too, and now there is an instance on the record.
+
+**The defaults are frozen in Python, not only in the golden.** `src/gui_golden/results.tree.txt` records
+every default value and every visible string in the Results panel, so a changed default silently
+invalidates it — and re-blessing that file needs a real desktop with a GL context, which the fast suite
+has not got. `FROZEN_DEFAULTS` lists all 40 fields literally and asserts the field SET matches too, so a
+newly added field must also be frozen; a drifted default now fails in half a second instead of surfacing
+as an unexplained image diff on the one machine that can re-bless. Mutation-proved by nudging the
+stacking step from 0.62 to 0.60.
+
+### Verification
+
+`src/raman/analysis/test_cell_spectra_figure.py` (39), `test_cell_spectra_panel.py` (45),
+`test_analysis_panel.py` (14), `src/raman/session/test_session_io.py`,
+`src/raman/targeting/test_session_carryover.py`, `src/test_display_restore.py`,
+`src/raman/session/test_session_incremental.py`, `src/test_no_conditional_state_restore.py` and
+`src/test_codebase_metrics.py` all pass. Eleven new tests, every one seen RED before its code existed or
+mutation-proved afterwards. The end-to-end round trip is driven through the real `session_io` writer and
+reader and a real `AppState` rather than a dict stand-in, into a panel rebuilt on a FRESH state object, so
+nothing can pass by having been left in memory. Measured after the commit: subscripts 448 of 448, longest
+function 800 of 803.
+
+---
 
 ## 2026-09-24 — The Cell Spectra Figure is a tab in the application
 

@@ -887,3 +887,54 @@ def test_the_real_builder_is_the_last_tab_of_the_analysis_panel(_app):
     assert type(tabs.widget(last)).__name__ == "CellSpectraFigurePanel"
     assert any("No per-point Raman spectra" in t for t in _labels(tabs.widget(last))), \
         "with no spectra the REAL tab must show its own placeholder, not the no-Raman one"
+
+
+def test_the_tuning_survives_a_real_session_save_and_load(_app, tmp_path):
+    """The other half of persistence: not just a panel rebuild inside one run, but out to a session
+    zip and back. Driven through the REAL ``session_io`` writer and reader and the REAL restore
+    accessor, over a REAL ``AppState`` (routed keys behave differently from a dict stand-in), because
+    every one of those is a place the settings could be dropped silently — the writer skips a falsy
+    member, the reader leaves an unparseable one None, and the restore is the only sanitising step."""
+    import numpy as np
+    from raman.core.app_state import AppState
+    from raman.session import session_io
+
+    explore, bridge = _sources()
+    live = AppState()
+    ctx = SimpleNamespace(cell_listeners=[], app_state=live)
+    panel = csp.build_cell_spectra_figure_widget(ctx, _explore_source=explore,
+                                                 _targeting_bridge=bridge, cfg={})
+    # the operator tunes four controls of four different kinds
+    panel._w["trace_spacing"].setValue(1.35)
+    panel._w["outline_thickness"].setValue(3.8)
+    panel._w["display_from"].setValue(900.0)
+    panel._w["show_circles"].setChecked(False)
+    tuned = dict(csf.settings_in(live))
+    assert tuned["trace_spacing"] == pytest.approx(1.35)
+
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
+    out = tmp_path / "session.zip"
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3,
+                     "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out),
+        # exactly what targeting_session's save dict puts in this slot
+        "cell_spectra_figure": csf.settings_in(live) or None,
+    })
+    bundle = session_io.read_session(
+        str(out), read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 2))},
+        read_fl_arrays=lambda *a, **k: None,
+        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+        results_embcache_path=lambda: tmp_path / "emb.npz")
+
+    # a FRESH run: the state object is new, so nothing can pass by having been left in memory
+    reopened = AppState()
+    csf.restore_settings(reopened, bundle.get("cell_spectra_figure"))
+    assert csf.settings_in(reopened) == tuned
+    again = csp.build_cell_spectra_figure_widget(
+        SimpleNamespace(cell_listeners=[], app_state=reopened),
+        _explore_source=explore, _targeting_bridge=bridge, cfg={})
+    assert again._w["trace_spacing"].value() == pytest.approx(1.35)
+    assert again._w["outline_thickness"].value() == pytest.approx(3.8)
+    assert again._w["display_from"].value() == pytest.approx(900.0)
+    assert again._w["show_circles"].isChecked() is False

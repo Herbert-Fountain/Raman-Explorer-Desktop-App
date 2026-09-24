@@ -797,3 +797,122 @@ def test_an_oversized_figure_is_refused_with_the_arithmetic():
     assert refused
     assert "28,800 by 28,800" in refused and f"{csf.MAX_FIGURE_PX:,}" in refused
     assert "24.00 x 24.00 in at 1200 dpi" in refused
+
+
+# --------------------------------------------------------------------------------------------------
+# Persistence: the state key, and the accessor pair the session chain uses
+# --------------------------------------------------------------------------------------------------
+def test_the_settings_key_is_savable():
+    """A tab whose tuning is lost on every session close is a tab the operator re-tunes every morning.
+    The key is in SAVABLE_KEYS, which is also what makes a change to it mark the session unsaved."""
+    from raman.core.app_state import SAVABLE_KEYS
+    assert csf.STATE_KEY == "cell_spectra_figure"
+    assert csf.STATE_KEY in SAVABLE_KEYS
+
+
+def test_the_accessor_pair_reads_and_writes_the_state_key():
+    """``settings_in`` / ``restore_settings`` are the ONE place the session save and restore touch this
+    key. They exist as functions rather than as a subscript at each site because the codebase's
+    stringly-keyed-state counter is at its ceiling, and because one function is one place to change."""
+    state = {}
+    assert csf.settings_in(state) is None
+    csf.restore_settings(state, {"trace_spacing": 1.25})
+    assert csf.settings_in(state)["trace_spacing"] == 1.25
+    # a bare mapping and an AppState behave the same way
+    from raman.core.app_state import AppState
+    live = AppState()
+    csf.restore_settings(live, {"trace_spacing": 0.9})
+    assert csf.settings_in(live)["trace_spacing"] == 0.9
+
+
+def test_restoring_sanitizes_so_a_hand_edited_file_cannot_re_enter_the_band_eating_regime():
+    """The restore is the one path that does NOT come from a spin box, so it is the path a file with
+    asPLS at 1e4 arrives on. sanitize's asPLS floor has to run here or the model's guarantee is only a
+    guarantee about widgets."""
+    state = {}
+    csf.restore_settings(state, {"baseline_method": "aspls", "baseline_lam_exponent": 4,
+                                 "display_from": 3000.0, "display_to": 500.0})
+    got = csf.settings_in(state)
+    assert got["baseline_lam_exponent"] >= csf.ASPLS_MIN_EXPONENT
+    assert got["display_from"] < got["display_to"], "the display range must come back ordered"
+
+
+def test_restoring_is_unconditional_so_the_previous_sessions_settings_cannot_survive():
+    """The cross-session carryover bug class (src/test_no_conditional_state_restore.py). That guard
+    only sees a literal ``self._state[...]`` assignment, and this restore goes through an accessor, so
+    the contract is asserted BEHAVIOURALLY here instead: opening a session that saved nothing must land
+    on the DEFAULTS, never on what the previously-open session left in the key."""
+    state = {}
+    csf.restore_settings(state, {"trace_spacing": 4.75, "outline_color": "#123456"})
+    assert csf.settings_in(state)["trace_spacing"] == 4.75
+    for absent in (None, {}):
+        csf.restore_settings(state, absent)          # a session with no cell_spectra_figure.json
+        got = csf.settings_in(state)
+        assert got["trace_spacing"] == csf.default_settings()["trace_spacing"], \
+            f"the previous session's spacing survived a restore of {absent!r}"
+        assert got["outline_color"] == csf.default_settings()["outline_color"]
+        csf.restore_settings(state, {"trace_spacing": 4.75, "outline_color": "#123456"})
+
+
+def test_the_json_round_trip_survives_the_session_file():
+    """What the sidecar member actually carries: the settings out through to_json and back through
+    from_json, annotation lines and all, with no field lost and no field invented."""
+    settings = csf.sanitize({"trace_spacing": 1.1, "baseline_method": "airpls",
+                             "annotation_lines": [{"wavenumber": 1655.0, "label": "amide I",
+                                                   "color": "#595959", "substrate": False}]})
+    back = csf.from_json(csf.to_json(settings))
+    assert back == settings
+    assert len(back["annotation_lines"]) == 1
+
+
+#: Every default this feature ships, written out literally. This is the FREEZE: the GUI tree golden
+#: (``src/gui_golden/results.tree.txt``) records each of these values as a widget state, so a default
+#: changed here silently invalidates that file — and re-blessing it needs a real desktop, which the
+#: fast suite has not got. Naming them in Python means a drifted default fails in seconds instead of
+#: surfacing as an unexplained image diff on the machine that can re-bless.
+FROZEN_DEFAULTS = {
+    "ordering": "long_axis",
+    "baseline_enabled": True, "baseline_method": "arpls", "baseline_lam_exponent": 6,
+    "baseline_poly_order": 5, "baseline_asls_p": 0.01,
+    "denoise_enabled": True, "sg_window": 9, "sg_polyorder": 3,
+    "despike_enabled": True, "despike_threshold": 7.0,
+    "subtract_blank": True, "scale_traces_to_ch": False,
+    "display_from": 400.0, "display_to": 3100.0,
+    "trace_spacing": 0.62, "trace_linewidth": 1.1, "distance_label_pt": 9,
+    "trace_colormap": "viridis",
+    "show_outline": True, "outline_thickness": 1.4, "outline_color": "#FFB000",
+    "show_circles": True, "circle_means": "fit_accuracy", "circle_thickness": 1.0,
+    "number_spots": True, "spot_marker_pt": 11.0,
+    "show_scale_bar": True, "scale_bar_um": 10.0,
+    "show_second_image": False, "second_image": "blue_fl",
+    "gradient_interpolator": "", "gradient_center": 2934.0, "gradient_halfwidth": 50.0,
+    "gradient_colormap": "viridis", "per_cell_levels": False, "fl_opacity": 70,
+    "figure_width_in": 16.5, "figure_height_in": 0.0, "dpi": 300,
+}
+
+
+def test_the_defaults_are_frozen():
+    """Field-for-field, with no field missing on either side, so a NEW field also has to be frozen."""
+    got = csf.default_settings()
+    got.pop("annotation_lines")
+    assert set(got) == set(FROZEN_DEFAULTS), (
+        "the settings record gained or lost a field; add it to FROZEN_DEFAULTS and re-bless the "
+        f"Results tree golden. added={sorted(set(got) - set(FROZEN_DEFAULTS))} "
+        f"removed={sorted(set(FROZEN_DEFAULTS) - set(got))}")
+    assert got == FROZEN_DEFAULTS
+
+
+def test_the_seeded_annotation_marks_are_frozen():
+    """The prototype's seven marks, at the wavenumbers and in the two kinds the figure distinguishes.
+    Cell bands and substrate bands must stay visually different: the two glass lines are the figure's
+    "this cannot change chemically" control, and a reader who cannot tell them from the cell bands
+    cannot use them as one."""
+    lines = csf.default_annotation_lines()
+    assert [ln["wavenumber"] for ln in lines] == [2934.0, 2850.0, 1655.0, 1450.0, 1300.0,
+                                                 1097.0, 569.0]
+    assert [ln["kind"] for ln in lines] == ["cell"] * 5 + ["substrate"] * 2
+    cell_colors = {ln["color"] for ln in lines if ln["kind"] == "cell"}
+    substrate_colors = {ln["color"] for ln in lines if ln["kind"] == "substrate"}
+    assert len(cell_colors) == 1 and len(substrate_colors) == 1
+    assert not (cell_colors & substrate_colors), "substrate marks must not look like cell marks"
+    assert all(ln["show_label"] and ln["label"] for ln in lines)

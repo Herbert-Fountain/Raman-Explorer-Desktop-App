@@ -58,9 +58,11 @@ from raman.analysis import cell_spectra_figure as _csf
 
 _logger = _get_logger("cell_spectra_panel")
 
-#: The AppState key this tab's settings live under. Shared by identity with the session save chain, so
-#: a rebuild of the Results panel (which happens on every Explore → Results switch) keeps the tuning.
-SETTINGS_KEY = "cell_spectra_figure"
+#: The AppState key this tab's settings live under — BOUND to the model's ``STATE_KEY`` rather than
+#: spelled again, so the panel, ``app_state.SAVABLE_KEYS`` and the session sidecar cannot drift apart.
+#: Shared by identity with the session save chain, so a rebuild of the Results panel (which happens on
+#: every Explore → Results switch) keeps the tuning.
+SETTINGS_KEY = _csf.STATE_KEY
 
 #: Two task groups, never one. ``run_task`` cancels the prior task IN THE SAME GROUP, so a preview
 #: redrawn while an export is writing would otherwise cancel the export half-way through a file.

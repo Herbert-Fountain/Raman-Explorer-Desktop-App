@@ -939,6 +939,10 @@ def write_session_zip(data):
                           ("nucleus_cell_status.json", "nucleus_cell_status"),
                           ("scale_bar.json", "scale_bar"),
                           ("tsne_animation.json", "tsne_animation"),
+                          # The Cell Spectra Figure tab's settings — the METHOD an exported figure was
+                          # drawn with (baseline, smoothing, stacking, crop, marks), so redrawing it
+                          # next month from the same session gives the same processing.
+                          ("cell_spectra_figure.json", "cell_spectra_figure"),
                           # Cross-session re-acquisition: the per-round session list + append-only
                           # calibration records travel as plain JSON alongside the other sub-datasets.
                           ("acquisition_sessions.json", "acquisition_sessions"),
@@ -1478,6 +1482,14 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _te:
                 bundle["skipped"].append("tsne_animation")
                 _log.warning("tsne_animation parse skipped: %s", _te)
+        bundle["cell_spectra_figure"] = None
+        if "cell_spectra_figure.json" in names:
+            try:
+                bundle["cell_spectra_figure"] = _json.loads(
+                    z.read("cell_spectra_figure.json").decode())
+            except Exception as _cse:
+                bundle["skipped"].append("cell_spectra_figure")
+                _log.warning("cell_spectra_figure parse skipped: %s", _cse)
         bundle["tsne_gifs_meta"] = []
         if "tsne_gifs.json" in names:
             try:
