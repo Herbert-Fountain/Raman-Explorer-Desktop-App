@@ -931,10 +931,13 @@ def band_cost_warning(flatness):
     slope = getattr(flatness, "strong_height_slope", None)
     if slope is None or not np.isfinite(slope) or slope >= STRONG_SLOPE_MIN:
         return ""
-    return (f"THE BASELINE REMOVED BAND: the strong traces of this cell keep only "
-            f"{100.0 * slope:.0f} % of their raw C-H height (slope {slope:.3f} against the raw heights, "
-            f"below the {STRONG_SLOPE_MIN:.2f} this figure accepts). A flatter background is not a "
-            "better figure — raise the baseline stiffness, or read the amplitudes off the raw arm.")
+    kept = getattr(flatness, "strong_height_recovery", None)
+    how_much = ("" if kept is None or not np.isfinite(kept)
+                else f", and keep a median {100.0 * kept:.0f} % of their raw height")
+    return (f"THE BASELINE REMOVED BAND: this cell's strong traces come through at a slope of "
+            f"{slope:.3f} against their raw C-H heights{how_much}, below the {STRONG_SLOPE_MIN:.2f} this "
+            "figure accepts (1.000 would be untouched). A flatter background is not a better figure — "
+            "raise the baseline stiffness, or read the amplitudes off the raw arm.")
 
 
 def silent_noise(wn, Y):
