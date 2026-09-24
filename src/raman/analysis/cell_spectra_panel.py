@@ -273,6 +273,29 @@ def refit_um_per_px(state):
     return value if np.isfinite(value) and value > 0 else None
 
 
+def well_name(bag, state):
+    """``(well, how it was named)`` — never a silent blank.
+
+    The acquisition recipe's ``well_id`` where there is one, and it needs no explanation. Otherwise the
+    opened bundle's own file name, LABELLED as that: a well opened from ``wells/A5.zip`` is A5 and the
+    figure can say so, while the recipe carried no well id at all on that route (measured — neither the
+    Explore art nor the manifest of A5's bundle has one). Before the 2026-09-24 review the heading and the
+    provenance table simply left the well empty, which reads as "no well was recorded" rather than as
+    "this route records none", and a figure that cannot identify its sample cannot go in a paper.
+    """
+    recorded = str((bag or {}).get("well_id") or "").strip()
+    if recorded:
+        return recorded, ""
+    path = (state or {}).get("session_path")
+    try:
+        stem = os.path.splitext(os.path.basename(str(path)))[0].strip() if path else ""
+    except (TypeError, ValueError):
+        stem = ""
+    if stem:
+        return stem, f"from the name of the file it was opened from ({os.path.basename(str(path))})"
+    return "", ""
+
+
 def measured_cell_ids(point_spectra):
     """The cells that have at least one measured point, ascending — what the combo may offer."""
     return sorted(int(c) for c, subs in (point_spectra or {}).items() if subs)
@@ -660,6 +683,35 @@ def gradient_levels(points_by_cell, cell_id, per_cell):
                         "value and per-cell mean in this build, the scale Explore draws on screen")
 
 
+#: How far a row's L2 norm may sit from 1.0 and still be called normalised. The preprocessor's only
+#: ``norm_method`` is l2, so a normalised row's norm is 1 to floating-point precision; 1e-3 is loose
+#: enough for float32 storage and nowhere near a count-scale spectrum (the A5 bundle's own stored rows
+#: read ~24 400).
+NORMALISED_NORM_TOL = 1e-3
+
+
+def layer_units(spectra, cell_id):
+    """``(colourbar label, units phrase)`` for the per-point layer the gradient reads — MEASURED.
+
+    The gradient is computed from the art's PREPROCESSED per-point layer on purpose: that box has to be
+    the colour Explore shows on screen, and Explore's scale is pooled over that layer. But the shipped
+    ``configs/config.yaml`` sets ``normalize_enabled: true``, so on this project's own configuration the
+    layer is L2-NORMALISED and its values are not counts — and the colourbar said "counts" anyway until the
+    2026-09-24 review, with a printed range that formatted to "0–0".
+
+    It is measured rather than read off a setting because the two disagree in practice: the A5 bundle's
+    STORED per-point block has row norms of ~24 400 while the art rebuilt from it under the shipped config
+    has norms of 1.0. What the box mapped is a property of the array in hand.
+    """
+    rows = [np.asarray(v, dtype=float).ravel() for v in (spectra or {}).get(int(cell_id), {}).values()]
+    norms = [float(np.linalg.norm(r)) for r in rows if r.size]
+    if norms and all(abs(n - 1.0) <= NORMALISED_NORM_TOL for n in norms):
+        return ("Mean intensity in the band (L2-normalised, arbitrary units)",
+                "normalised intensity (each point's spectrum scaled to unit L2 norm, so these are "
+                "arbitrary units and not counts)")
+    return "Mean intensity in the band (counts)", "counts"
+
+
 def gradient_second_panel(bag, state, cell_id, window, cfg, positions):
     """``(SecondPanel, "")`` for the within-cell gradient, or ``(None, refusal)``.
 
@@ -689,14 +741,17 @@ def gradient_second_panel(bag, state, cell_id, window, cfg, positions):
         return None, "the gradient could not be interpolated over this cell's pixels."
     levels, level_words = gradient_levels(located, cell_id, bool(cfg["per_cell_levels"]))
     kind_words = _cfm.SPARSE_INTERPOLATORS.get(kind, _cfm.SPARSE_INTERPOLATORS["krige"])
+    bar_label, unit_words = layer_units(spectra, cell_id)
+    # `:.3g`, not `:.0f`: the normalised layer's 99th percentile is ~0.1, which printed as "0-0 counts"
+    # and told a reader nothing about the scale the colours are on.
     note = (f"Within-cell gradient of the {centre:g} ± {half:g} cm⁻¹ band, interpolated from this "
             f"cell's {have} measured points by {kind_words}. A pixel's colour is what that smoothness "
             "assumption predicts there, not what was measured there; the measured points themselves "
-            f"are drawn on the bright field beside it. Colours run over {levels[0]:.0f}–"
-            f"{levels[1]:.0f} counts: {level_words}.")
+            f"are drawn on the bright field beside it. Colours run over {levels[0]:.3g}–"
+            f"{levels[1]:.3g} in {unit_words}: {level_words}.")
     return _csf.SecondPanel(image=field, title="Within-cell gradient", levels=levels,
                             colormap=str(cfg["gradient_colormap"]),
-                            colorbar_label="Mean intensity in the band (counts)", note=note), ""
+                            colorbar_label=bar_label, note=note), ""
 
 # --------------------------------------------------------------------------------------------------
 # Export: the image, and the table that says how it was made
@@ -1759,6 +1814,7 @@ class CellSpectraFigurePanel(QWidget):
             _logger.warning("cell figure: position resolution failed", exc_info=True)
             return f"The point positions could not be resolved: {exc}"
         source = position_source_for(resolved, cid)
+        named = well_name(self._bag(), self._state())
         keys = sorted(int(s) for s in subs)
         return {
             "assemble": dict(
@@ -1767,7 +1823,7 @@ class CellSpectraFigurePanel(QWidget):
                 sub_indices=keys, settings=dict(self._settings), blank=self._blank_mean(),
                 positions=(resolved.positions.get(cid) or {}), position_source=source,
                 mask=self._cell_mask(cid), scale=self._scale(), cell_id=cid,
-                well=str(self._bag().get("well_id") or ""),
+                well=named[0], well_source=named[1],
                 extra_notes=tuple(n for n in [resolved.refused] if n)),
             "fit_residual": fit_residual_detail(self._state()),
             "cell_id": cid,

@@ -982,6 +982,11 @@ class FigureInputs:
     scale: FigureScale
     cell_id: Optional[int] = None
     well: Optional[str] = None
+    #: How the well got its name — "" when it was recorded by the acquisition, otherwise a phrase naming
+    #: the weaker source it was taken from, which the caption prints. A figure that cannot identify its
+    #: sample is unusable in a paper, and a BLANK well reads as "no well recorded" rather than as "this
+    #: route carries none".
+    well_source: str = ""
     normalised: bool = False
     blank_subtracted: bool = False
     position_source: str = "recorded"
@@ -1006,6 +1011,7 @@ class FigureInputs:
         cfg = self.settings
         rows = [
             ("well", str(self.well or "")),
+            ("well_source", self.well_source or ("recorded by the acquisition" if self.well else "")),
             ("cell_id", "" if self.cell_id is None else str(int(self.cell_id))),
             ("n_measured_points", str(self.n_traces)),
             ("ordering", self.order.mode),
@@ -1101,6 +1107,9 @@ class FigureInputs:
                 "coverslip's own glass bands, so at 1097 and 569 cm⁻¹ a trace can sit BELOW ZERO where "
                 "the cell displaces the coverslip, and the marks labelled Glass may point at troughs "
                 "rather than at peaks. That is the subtraction, not the chemistry.")
+        if self.well and self.well_source:
+            lines.append(f"Well {self.well} is identified {self.well_source} — this acquisition recorded "
+                         "no well id of its own.")
         if self.normalised:
             lines.append("Each trace was divided by its OWN C-H height, so the traces are SHAPES and "
                          "their heights are no longer comparable.")
@@ -1131,7 +1140,7 @@ def _pooled_span(traces):
 
 def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=None,
              positions=None, position_source="recorded", mask=None, scale=None,
-             cell_id=None, well=None, extra_notes=()):
+             cell_id=None, well=None, well_source="", extra_notes=()):
     """:class:`FigureInputs` for one cell: process, order, stack, diagnose.
 
     ``spectra`` is ``(n_points, n_wn)`` of RAW counts row-aligned with ``sub_indices``; ``positions``
@@ -1230,6 +1239,7 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
         order=order, sub_indices=subs, positions=tuple((float(x), float(y)) for x, y in pts),
         ch_heights=ch, flatness=flat, preprocess_params=pre.get_params(), settings=cfg,
         scale=scale, cell_id=(None if cell_id is None else int(cell_id)), well=well,
+        well_source=str(well_source or ""),
         normalised=bool(cfg["scale_traces_to_ch"]), blank_subtracted=blank_used,
         position_source=str(position_source), notes=tuple(notes),
         baseline_nonconverged=pre.last_baseline_nonconverged_)

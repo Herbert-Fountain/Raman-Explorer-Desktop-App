@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-455 entries across 4 months, newest first — the same order as the notebook itself.
+456 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 98 entries
+### 2026-09 — 99 entries
 
+- 2026-09-24 — [What the gradient box mapped, and which well the figure is of](#2026-09-24--what-the-gradient-box-mapped-and-which-well-the-figure-is-of)
 - 2026-09-24 — [The error circle on a reopened well, and the outline an operator can actually remove](#2026-09-24--the-error-circle-on-a-reopened-well-and-the-outline-an-operator-can-actually-remove)
 - 2026-09-24 — [The acceptance criterion for the cell figure's baseline, re-derived on real spectra](#2026-09-24--the-acceptance-criterion-for-the-cell-figures-baseline-re-derived-on-real-spectra)
 - 2026-09-24 — [Driving the cell figure like an operator, on the real well](#2026-09-24--driving-the-cell-figure-like-an-operator-on-the-real-well)
@@ -489,6 +490,60 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — What the gradient box mapped, and which well the figure is of
+
+### Motivation
+
+Two things the exported cell figure said were not true of the figure.
+
+The second box's gradient is computed from the art's PREPROCESSED per-point layer, deliberately, so that
+the box is the colour Explore shows on screen and two figures can be compared. But the shipped
+`configs/config.yaml` sets `normalize_enabled: true`, so on this project's own configuration that layer is
+L2-normalised and its values are not counts — while the colourbar read "Mean intensity in the band
+(counts)" and the note's printed range, formatted with no decimals, came out as "Colours run over 0–0
+counts". A reader of the exported figure could not place the colours on any stated scale. The traces were
+moved off that layer earlier on this branch precisely because it is normalised; the gradient was left on it
+and the label was not adjusted.
+
+The second is smaller and just as fatal for a paper figure: with a well opened from `wells/A5.zip` the
+heading read "Cell 211 — ..." with no well at all and the provenance table's well row was empty, because
+the only source consulted was the acquisition recipe's `well_id`, which that route does not carry.
+
+### What was implemented
+
+`layer_units(spectra, cell_id)` MEASURES the layer it is about to describe — every row's L2 norm — and
+names the quantity accordingly: normalised, arbitrary units, or counts. The note prints the levels with
+three significant figures. `well_name(bag, state)` returns the recipe's `well_id` where there is one and
+otherwise the opened bundle's own file name, labelled as that; `FigureInputs.well_source` carries the
+label into the caption and into a new `well_source` provenance row.
+
+### Methodological decisions
+
+**The units are measured, not inferred from a setting, because the two disagree.** The A5 bundle's STORED
+per-point block has row L2 norms of ~24 400, while the art rebuilt from that same bundle under the shipped
+config has norms of 1.0. Whether the numbers on the colourbar are counts is a property of the array in
+hand, so that is what is tested (1e-3 of 1.0, loose enough for float32 storage and nowhere near a
+count-scale spectrum).
+
+**The gradient stays on the normalised layer.** The alternative was to recompute the band value from
+`point_spectra_raw` and keep "counts", but the whole point of that box is to be the colour Explore draws,
+and Explore's default scale is pooled over the preprocessed layer across the build. Changing the layer
+would have made the figure disagree with the screen; changing the label makes the figure honest. The
+colour rule in force is printed either way.
+
+**A well named from a file name is labelled as such.** A blank well reads as "no well was recorded"
+rather than "this route records none", and a figure that cannot identify its sample cannot be published;
+but a file name is weaker evidence than a recorded id, so the caption says which of the two it is.
+
+### Verification
+
+`test_cell_spectra_panel.py` and `test_cell_spectra_figure.py` pass. Both new tests state their control
+first — that the fixture's preprocessed layer really does have unit norms, and that the level printed is
+the kind of number the old zero-decimal format destroyed — and both were mutation-proved on a byte copy,
+restored byte-identical: hard-coding "counts" back reddens the units test; printing the levels with no
+decimals reddens it; dropping the file-name fallback reddens the well test; naming the well without saying
+the name is weaker reddens it too.
 
 ## 2026-09-24 — The error circle on a reopened well, and the outline an operator can actually remove
 

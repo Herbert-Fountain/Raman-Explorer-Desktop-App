@@ -686,6 +686,75 @@ def test_the_gradient_box_uses_the_sparse_renderer_and_states_its_colour_rule(_a
     assert fig.axes[1].get_title() == "Within-cell gradient"
 
 
+def test_the_gradient_names_the_quantity_it_actually_mapped(_app):
+    """The colourbar must describe the array that was mapped, not the one it would have liked.
+
+    The gradient reads the art's PREPROCESSED per-point layer deliberately, so the box is the colour
+    Explore shows — and the shipped ``configs/config.yaml`` sets ``normalize_enabled: true``, so that layer
+    is L2-normalised and its values are not counts. Until the 2026-09-24 review the colourbar said
+    "(counts)" anyway and the note's printed range formatted to "0–0 counts", so a reader of the exported
+    figure could not place the colours on any stated scale.
+    """
+    panel, _ctx, _bridge = _panel(_app)
+    layer = panel._bag()["point_spectra"]
+    norms = [float(np.linalg.norm(np.asarray(v, dtype=float))) for v in layer[CELL].values()]
+    assert max(abs(n - 1.0) for n in norms) < 1e-6, (
+        "control: the fixture's preprocessed layer must be the normalised one, as the shipped config "
+        "produces, or this test is not about anything")
+    panel._w["show_second_image"].setChecked(True)
+    combo = panel._w["second_image"]
+    combo.setCurrentIndex(combo.findData("gradient"))
+    _button(panel, "Draw Figure").click()
+    box = panel._last[2]
+    assert "normalised" in box.colorbar_label and "arbitrary units" in box.colorbar_label, (
+        f"the colourbar describes a quantity the box did not map: {box.colorbar_label!r}")
+    assert "counts" not in box.colorbar_label
+    assert "arbitrary units and not counts" in box.note
+    # The printed range has to be a range. The normalised layer's 99th percentile is ~0.1, which `:.0f`
+    # rendered as "0-0".
+    lo, hi = box.levels
+    assert f"{lo:.3g}–{hi:.3g}" in box.note and hi < 1.0
+    assert float(f"{hi:.3g}") > 0.0, (
+        f"the printed top of the range rounds to zero ({hi:.3g}), which is what '0-0 counts' was")
+    assert f"{hi:.0f}" == "0", (
+        "control: this level really is the kind of number the old 0-decimal format destroyed")
+
+    # And the other branch: a layer in counts is called counts. Measured, not assumed — the A5 bundle's
+    # STORED per-point rows have norms of ~24 400 while the art rebuilt from them has norms of 1.0.
+    counts = {CELL: {k: np.asarray(v, dtype=float) * 24_400.0 for k, v in layer[CELL].items()}}
+    label, words = csp.layer_units(counts, CELL)
+    assert label.endswith("(counts)") and words == "counts"
+
+
+def test_the_figure_names_the_well_the_cell_came_from(_app):
+    """A figure with no well is as unusable in a paper as one with the wrong well.
+
+    The acquisition recipe's ``well_id`` where there is one; otherwise the opened bundle's own file name,
+    said to be that. Neither the Explore art nor the manifest of a well opened from ``wells/A5.zip``
+    carries a well id, and the heading and the provenance table were simply blank there.
+    """
+    recorded, how = csp.well_name({"well_id": "A5"}, {})
+    assert (recorded, how) == ("A5", ""), "a recorded well id needs no explanation"
+
+    reopened, how = csp.well_name({}, {"session_path": r"C:/data/Doxo.rexp/wells/A5.zip"})
+    assert reopened == "A5" and "A5.zip" in how and "file" in how
+
+    assert csp.well_name({}, {}) == ("", ""), "a well was invented out of nothing"
+
+    # ...and it reaches the figure, with the weaker source named in the caption and the table.
+    panel, _ctx, bridge = _panel(_app)
+    panel._bag().pop("well_id")
+    bridge.state["session_path"] = r"C:/data/Doxo.rexp/wells/A5.zip"
+    _button(panel, "Draw Figure").click()
+    got = panel._last[0]
+    assert got.well == "A5" and "file" in got.well_source
+    rows = dict(got.provenance_rows())
+    assert rows["well"] == "A5" and "file" in rows["well_source"]
+    assert any("Well A5 is identified" in line for line in got.caption_lines())
+    fig = csf.render(got, panel=panel._last[1])
+    assert "well A5" in fig.axes[-1].get_title(loc="left")
+
+
 def test_the_gradient_colour_scale_is_the_slide_wide_one_unless_the_operator_says_otherwise():
     """Default: zero to the 99th percentile of every per-point value and per-cell mean in the build, so a
     cell in the figure is the colour it is on screen and two figures can be compared. The option is this
