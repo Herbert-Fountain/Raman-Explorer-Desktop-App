@@ -1208,3 +1208,57 @@ def test_the_recovery_is_absent_rather_than_invented_without_a_raw_block():
     flat = csf.flatness_of(wn[keep], X[:, keep])
     assert flat.height_rho is None and flat.worst_height_recovery is None
     assert "per-trace" not in flat.note().lower()
+
+
+def test_scaling_each_trace_to_its_own_band_names_the_traces_that_are_noise():
+    """The mode is legitimate and the figure must say what it did to a trace whose band is a few counts.
+
+    Measured over the 97 ten-point cells of the A5 bundle: the weakest trace of a cell has a median C-H
+    SNR of 12.8 against the noise in the clean null window, a 5th percentile of 2.2 and a minimum of 1.3,
+    and 12 of the 97 cells carry a trace under 3 sigma — where the divisor is 1.4-2.5 counts and the mode
+    multiplies that trace up to 105x more than the strongest one in the same figure, drawing it at the same
+    visual amplitude. ``assemble`` refused only a NON-POSITIVE height, which never happens: 0 of the 97
+    cells were refused. So the figure names the trace instead.
+    """
+    wn, X = synthetic_cell(6)
+    mask, pts = _cell_geometry(6)
+    # One trace whose band is flattened to the noise floor, the others untouched: the fixture's noise is
+    # 1.2 counts, so a band of ~2 counts is under 3 sigma.
+    from raman.analysis.substrate_confound import band_height
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    weak = X.copy()
+    k = int(np.argmin(np.asarray(band_height(weak[:, keep], wn[keep], csf.CH_BAND, csf.CH_FLANKS),
+                                 dtype=float)))
+    # The BANDS are attenuated and the noise is re-drawn at the fixture's own 1.2 counts, because
+    # scaling the whole trace toward the background would scale the noise away with it and leave a
+    # noiseless trace with a tiny band — which is not the case being guarded.
+    rng = np.random.default_rng(11)
+    base = _background()
+    weak[k] = base + 0.015 * (X[k] - base) + rng.normal(0.0, 1.2, wn.size)
+
+    got = csf.assemble(wavenumbers=wn, spectra=weak, sub_indices=list(range(6)),
+                       settings={"scale_traces_to_ch": True}, positions=pts, mask=mask,
+                       cell_id=790, well="A5")
+    assert got.normalised is True
+    said = " ".join(got.caption_lines())
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" in said, (
+        f"the figure does not name the noise-level trace at all: {said}")
+    assert "of the noise in 1900\u20132200" in said and "is noise, drawn at the same amplitude" in said
+    # It names WHICH trace, in the numbering on the page, with its height, its SNR and how far it was
+    # multiplied up — the three numbers a reader needs to discount that shape.
+    import re
+    named = re.search(r"trace (\d+) is ([\d.]+) counts at ([\d.]+)\u03c3 and was multiplied (\d+)x", said)
+    assert named is not None, said
+    assert 1 <= int(named.group(1)) <= got.n_traces
+    assert float(named.group(2)) < 5.0 and float(named.group(3)) < csf.CH_NORM_MIN_SNR
+    assert int(named.group(4)) > 5
+
+    # The CONTROL: the same cell without that attenuation says nothing, so the sentence is a measurement
+    # and not a label the mode always wears.
+    fine = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)),
+                        settings={"scale_traces_to_ch": True}, positions=pts, mask=mask)
+    assert fine.normalised is True
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(fine.caption_lines())
+    # ...and the mode off says nothing either, however weak the trace.
+    off = csf.assemble(wavenumbers=wn, spectra=weak, sub_indices=list(range(6)), positions=pts, mask=mask)
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(off.caption_lines())

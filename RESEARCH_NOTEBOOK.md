@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-457 entries across 4 months, newest first — the same order as the notebook itself.
+458 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 100 entries
+### 2026-09 — 101 entries
 
+- 2026-09-24 — [Naming a noise-level trace, and three tooltips that were measured wrong](#2026-09-24--naming-a-noise-level-trace-and-three-tooltips-that-were-measured-wrong)
 - 2026-09-24 — [What the cell figure's worker threads were actually doing](#2026-09-24--what-the-cell-figures-worker-threads-were-actually-doing)
 - 2026-09-24 — [What the gradient box mapped, and which well the figure is of](#2026-09-24--what-the-gradient-box-mapped-and-which-well-the-figure-is-of)
 - 2026-09-24 — [The error circle on a reopened well, and the outline an operator can actually remove](#2026-09-24--the-error-circle-on-a-reopened-well-and-the-outline-an-operator-can-actually-remove)
@@ -491,6 +492,73 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — Naming a noise-level trace, and three tooltips that were measured wrong
+
+### Motivation
+
+Three small things on this branch said more than the data supports, and one control could quietly present
+noise as a spectrum.
+
+"Scale Each Trace To Its Own C-H Height" divides every trace by its own band height and draws them all at
+the same visual amplitude, which is what makes shapes comparable. On a trace whose band is a couple of
+counts that is noise multiplied up to a full-height spectrum: measured over the 97 ten-point cells of well
+A5, the weakest trace of a cell has a median C-H SNR of 12.8 against the noise in the clean null window, a
+5th percentile of 2.2 and a minimum of 1.3, and **12 of the 97 cells carry a trace under 3 sigma** — where
+the divisor is 1.4-2.5 counts and the mode multiplies that trace up to **105x more than the strongest one
+in the same figure**. `assemble` refused the mode only on a NON-POSITIVE height, which never happens: 0 of
+the 97 cells were refused.
+
+The tooltips: the Baseline Stiffness tooltip said the background "starts following the bands themselves"
+at 1e4. Measured on this project's own cells it starts at the exposed FLOOR, 1e5 — one click below the
+default. And the smoothing controls repeated the module's "2.4 % of the C-H height, identically on every
+trace", which is wrong in the same two ways the module docstring was: about 5 % of the broad C-H stretch,
+and a near-constant count rather than a constant fraction.
+
+### What was implemented
+
+`silent_noise()` measures each trace's noise over the same clean null window (1900-2200 cm⁻¹) the flatness
+diagnostic reads, and `ch_norm_noise_warning()` names every trace whose band is below
+`CH_NORM_MIN_SNR = 3.0` — with its height in counts, its SNR, and how much further up it was multiplied
+than the strongest trace. The sentence goes into the figure's notes, so it reaches the caption and the
+sidecar. The three tooltips now carry the measured numbers, and the stiffness tooltip says that the floor
+is the worse choice and points the operator at the distortion line rather than at the flatness.
+
+Separately, the zero-print guard was taught about the two new modules. `src/test_no_bare_prints.py`
+maintains `GUI_PATH` by hand and neither `cell_spectra_panel.py` (1 900 lines of Qt) nor
+`cell_spectra_figure.py` was in it, so the zero-print rule was not being enforced on either. Neither
+contains a print today; the point is that the first one would have landed unseen, because under this app's
+logging configuration a print has no level and cannot be routed. `field_reconstruction_panel.py` went in
+with them. `results_window.py` and `analysis_panel.py` are the remaining drift and are deliberately still
+outside: neither has a module-level logger, which the companion guard requires first, and giving them one
+belongs in a commit about those modules.
+
+### Methodological decisions
+
+**The mode names rather than refuses.** The operator asked for shapes and a 1.9-count band is still a
+measurement; what is not acceptable is drawing it at the same amplitude as a 200-count band with nothing
+said. Refusing would also throw away the legitimate use on the other nine traces of the same cell.
+
+**The SNR is measured before the division, on the processed trace the height came off.** After the
+division every trace's band is 1.0 by construction, so a ratio taken there measures nothing. The noise
+window is the project's clean null 1900-2200: 1800-2700 reaches into the C-H foot, and a noise measured
+across a band is not noise. Both choices are mutation-proved — measuring after the division, or across the
+C-H band, reddens the test.
+
+**The trace numbers in the sentence are the numbers on the page.** The warning is built after the stack has
+been ordered, not before, so "trace 3" means the third trace from the bottom of the figure and the third
+numbered dot on the bright field.
+
+### Verification
+
+`test_cell_spectra_figure.py` and `test_cell_spectra_panel.py` pass, as do the static guards. The new test
+builds a cell whose weakest trace has its BANDS attenuated and its noise re-drawn at the fixture's own 1.2
+counts — scaling the whole trace toward the background would have scaled the noise away with it and left a
+noiseless trace with a tiny band, which is not the case being guarded — and it asserts the sentence names
+the trace, its height, its SNR and its multiplier. Two controls: the same cell without the attenuation says
+nothing, and the mode turned off says nothing however weak the trace. Mutations seen red: the warning
+silenced, the noise measured across the C-H band, the noise measured after the division, and a bare print
+inserted into each of the two newly-guarded modules.
 
 ## 2026-09-24 — What the cell figure's worker threads were actually doing
 

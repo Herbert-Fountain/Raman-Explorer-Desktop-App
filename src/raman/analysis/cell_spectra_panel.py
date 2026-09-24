@@ -1052,10 +1052,14 @@ class CellSpectraFigurePanel(QWidget):
         self._row(form, "Baseline Stiffness",
                   _spin(_csf.STIFFNESS_EXPONENTS[0], _csf.STIFFNESS_EXPONENTS[1],
                         _csf.DEFAULT_STIFFNESS_EXPONENT,
-                        "How stiff the fitted background is (λ). Floored at 1e5 on purpose: at 1e4 the "
-                        "background starts following the bands themselves — measured on a real cell, "
-                        "it inflated the across-trace C-H amplitude ratio by 30 %, and asPLS at 1e4 "
-                        "removed half the C-H band. asPLS is floored at 1e6 for that reason.",
+                        "How stiff the fitted background is (λ). Floored at 1e5, and 1e5 is already "
+                        "the worse choice: measured over this project's own 97 ten-point cells the floor "
+                        "looks FLATTER than the 1e6 default (1.09 counts across the silent region against "
+                        "2.27) while costing the worst trace 55 % of its band against 75 %, with 39 of 97 "
+                        "cells carrying a trace under half its raw height against 11. Lower still and the "
+                        "background follows the bands themselves; asPLS is floored at 1e6, where at 1e4 it "
+                        "removes half the C-H band. Read the distortion in the note below, not the "
+                        "flatness alone.",
                         prefix="10 ^ ", name="cell_figure_lam_spin"), "baseline_lam_exponent")
         self._row(form, "Baseline Polynomial Order",
                   _spin(3, 7, 5, "Order of the polynomial the modified-polynomial baselines fit.",
@@ -1066,16 +1070,20 @@ class CellSpectraFigurePanel(QWidget):
                          "background against points below it.", decimals=3, step=0.001,
                          name="cell_figure_asls_spin"), "baseline_asls_p")
         self._row(form, "Smooth The Spectra",
-                  _check("", "Savitzky-Golay smoothing. Off is noisier but costs no peak height; the "
-                             "default window costs 2.4 % of the C-H height, identically on every "
-                             "trace."), "denoise_enabled")
+                  _check("", "Savitzky-Golay smoothing. Off is noisier but costs no peak height. Measured "
+                             "over 25 real cells, the default window takes a median 2.4 COUNTS of "
+                             "apparent C-H height off each trace — about 5 % of the broad C-H "
+                             "stretch, and a large fraction of a band only a few counts tall."),
+                  "denoise_enabled")
         self._row(form, "Smoothing Window In Channels",
                   _spin(5, 21, 9,
                         "Width of the smoothing window, in recorded channels — the suffix shows what "
                         "that is in wavenumbers on this spectrum's own axis. Odd numbers only, which "
                         "the preprocessor requires rather than prefers. Measured noise over the clean "
-                        "null window against the cost in C-H height: off 2.4 counts at 100 %, 5 → 1.1 "
-                        "at 99.1 %, 9 → 0.5 at 97.6 %, 13 → 0.3 at 96.1 %, 21 → 0.2 at 90.6 %.",
+                        "null window against the cost in C-H height on a synthetic cell: off 2.4 counts "
+                        "at 100 %, 5 → 1.1 at 99.1 %, 9 → 0.5 at 97.6 %, 13 → 0.3 at "
+                        "96.1 %, 21 → 0.2 at 90.6 %. On REAL cells the default costs about 5 % of the "
+                        "broad C-H stretch, as a near-constant 2.4 counts per trace.",
                         step=2, name="cell_figure_sg_spin"), "sg_window")
         self._row(form, "Smoothing Polynomial Order",
                   _combo(SG_ORDER_CHOICES,
@@ -1101,7 +1109,10 @@ class CellSpectraFigurePanel(QWidget):
         self._row(form, "Scale Each Trace To Its Own C-H Height",
                   _check("", "Divide every trace by its OWN C-H band height, so the traces are SHAPES "
                              "and their heights are no longer comparable. Off by default: the heights "
-                             "are most of what this figure measures. The figure says which it shows."),
+                             "are most of what this figure measures. The figure says which it shows, and "
+                             "it names any trace whose band is below 3σ of the noise — on this "
+                             "project's cells the weakest trace can be 1.4 counts and be multiplied 100x "
+                             "more than the strongest, which is noise drawn as a shape."),
                   "scale_traces_to_ch")
         self._flatness = _muted("")
         form.addRow(self._flatness)

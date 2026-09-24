@@ -143,6 +143,15 @@ ASPLS_MIN_EXPONENT = 6
 #: about those cells, not about arPLS), 61 of 97 trip it under asPLS 1e4 and 97 of 97 under asPLS 1e3.
 STRONG_SLOPE_MIN = 0.85
 
+#: Below this signal-to-noise ratio a trace's C-H band is not a band, and "Scale Each Trace To Its Own
+#: C-H Height" turns it into a full-amplitude shape made of noise. 3 sigma, measured against the noise in
+#: :data:`SILENT_WINDOW` on the same processed trace. Measured over the 97 ten-point cells of the A5
+#: bundle: the WEAKEST trace of a cell has a median C-H SNR of 12.8, a 5th percentile of 2.2 and a minimum
+#: of 1.3, and 12 of the 97 cells carry a trace under 3 sigma — where the divisor is 1.4-2.5 counts and the
+#: mode multiplies that trace up to 105x more than the strongest one in the same figure. ``assemble``
+#: refused the mode only on a NON-POSITIVE height, which never happens: 0 of the 97 were refused.
+CH_NORM_MIN_SNR = 3.0
+
 #: Savitzky-Golay polynomial orders offered, as PAIRS. ``savgol_coeffs`` for symmetric smoothing is
 #: identical for order 2 and 3 (max difference 4e-16) and for 4 and 5, so a 2-vs-3 control would be a
 #: no-op dressed as a choice.
@@ -928,6 +937,47 @@ def band_cost_warning(flatness):
             "better figure — raise the baseline stiffness, or read the amplitudes off the raw arm.")
 
 
+def silent_noise(wn, Y):
+    """Per trace, the standard deviation over :data:`SILENT_WINDOW` — the noise a band is measured against.
+
+    The same clean null window the flatness diagnostic reads, for the same reason: 1800-2700 reaches into
+    the C-H foot, so a "noise" measured across a band is not noise.
+    """
+    Y = np.atleast_2d(np.asarray(Y, dtype=float))
+    m = (np.asarray(wn, dtype=float) >= SILENT_WINDOW[0]) & (np.asarray(wn, dtype=float) <= SILENT_WINDOW[1])
+    if m.sum() < 3:
+        return np.full(Y.shape[0], np.nan)
+    return np.std(Y[:, m], axis=1)
+
+
+def ch_norm_noise_warning(heights, noise):
+    """The sentence naming the traces whose C-H band is noise, or ``""`` — for the per-trace scaling mode.
+
+    A trace is drawn at the SAME visual amplitude as every other one after being divided by its own band
+    height, so a 1.7-count band at 3 sigma becomes a full-height shape multiplied 105x more than the
+    strongest trace in the figure. That is noise presented as a spectrum, and the figure has to say which
+    trace it is: the mode is legitimate and the operator asked for it, so this names rather than refuses.
+    """
+    h = np.asarray(heights, dtype=float).ravel()
+    n = np.asarray(noise, dtype=float).ravel()
+    if h.size == 0 or h.size != n.size or not np.isfinite(h).all():
+        return ""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        snr = np.where((n > 0) & np.isfinite(n), h / n, np.inf)
+    weak = [k for k in range(h.size) if snr[k] < CH_NORM_MIN_SNR]
+    if not weak:
+        return ""
+    top = float(np.max(h))
+    said = "; ".join(f"trace {k + 1} is {h[k]:.1f} counts at {snr[k]:.1f}σ and was multiplied "
+                     f"{top / h[k]:.0f}x more than the strongest" for k in weak)
+    many = len(weak) > 1
+    return (f"EACH TRACE WAS DIVIDED BY ITS OWN C-H HEIGHT, and {len(weak)} of these bands "
+            f"{'are' if many else 'is'} below {CH_NORM_MIN_SNR:g}σ of the noise in "
+            f"{SILENT_WINDOW[0]:.0f}–{SILENT_WINDOW[1]:.0f} cm⁻¹: {said}. "
+            f"{'Their shapes' if many else 'Its shape'} on this figure "
+            f"{'are' if many else 'is'} noise, drawn at the same amplitude as the rest.")
+
+
 def flatness_of(wn, Y, raw_wn=None, raw=None):
     """:class:`Flatness` for a processed block ``Y`` on axis ``wn``, against the raw block it came from."""
     Y = np.atleast_2d(np.asarray(Y, dtype=float))
@@ -1198,6 +1248,7 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
 
     flat = flatness_of(axis, Y, raw_wn=wn[keep], raw=X[:, keep])
     ch = None
+    ch_noise = None
     if cfg["scale_traces_to_ch"]:
         from raman.analysis.substrate_confound import band_height
         ch = band_height(Y, axis, CH_BAND, CH_FLANKS)
@@ -1206,6 +1257,9 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
                 "cannot divide each trace by its own C-H height: the band is not measurable on every "
                 "trace of this cell")
         ch = np.asarray(ch, dtype=float)
+        # Measured BEFORE the division, on the same processed trace the height came off, so the ratio is a
+        # signal-to-noise and not a ratio of two already-scaled numbers.
+        ch_noise = silent_noise(axis, Y)
         Y = Y / ch[:, None]
 
     scale = scale if scale is not None else no_scale()
@@ -1218,6 +1272,11 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
     pts = pts[idx]
     if ch is not None:
         ch = ch[idx]
+        ch_noise = np.asarray(ch_noise, dtype=float)[idx]
+        # Appended AFTER the reordering, so the trace numbers in the sentence are the numbers on the page.
+        weak = ch_norm_noise_warning(ch, ch_noise)
+        if weak:
+            notes.append(weak)
 
     show = (axis >= float(cfg["display_from"])) & (axis <= float(cfg["display_to"]))
     if not show.any():
