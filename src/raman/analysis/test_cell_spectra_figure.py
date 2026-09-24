@@ -478,3 +478,322 @@ def test_a_cell_with_no_spectra_and_an_empty_display_window_are_refused():
     wn, X = synthetic_cell(4)
     with pytest.raises(ValueError, match="channels against"):
         csf.assemble(wavenumbers=WN[:-1], spectra=X, positions=pts, mask=mask)
+
+
+# --------------------------------------------------------------------------------------------------
+# The renderer — asserted through the Figure's ARTISTS, never through pixels
+# --------------------------------------------------------------------------------------------------
+# A pixel comparison of a matplotlib figure is a golden image: it fails on a font, a version bump or a
+# hinting change, and it cannot say WHICH control stopped working. Every test below reads the artist the
+# control is supposed to have produced — the line's data and width, the axis range, the axvline's colour
+# and alpha, the collection's linewidth, the count of circle patches, the label texts.
+
+def _panel(n_points=10):
+    """A bright-field window around the synthetic cell, with its outline ring in full-res pixels."""
+    mask, _pts = _cell_geometry(n_points)
+    ys, xs = np.nonzero(mask)
+    y0, y1 = int(ys.min()) - 4, int(ys.max()) + 5
+    x0, x1 = int(xs.min()) - 4, int(xs.max()) + 5
+    rng = np.random.default_rng(11)
+    image = 0.35 + 0.1 * rng.random((y1 - y0, x1 - x0)) + 0.4 * mask[y0:y1, x0:x1]
+    t = np.linspace(0.0, 2.0 * np.pi, 33)
+    ring = np.column_stack([45.0 + 28.0 * np.cos(t), 45.0 + 12.0 * np.sin(t)])
+    return csf.CellPanel(image=image, origin=(x0, y0), outline=ring, title="Bright field",
+                         outline_source="the cell's stored outline polygon")
+
+
+def _axes(fig, second=False):
+    """``(cell axes, stack axes)`` in the order :func:`render` adds them."""
+    return fig.axes[0], fig.axes[2 if second else 1]
+
+
+def _lines(ax, prefix):
+    return [ln for ln in ax.lines if str(ln.get_label()).startswith(prefix)]
+
+
+def test_the_figure_draws_one_line_per_trace_at_its_own_offset():
+    """One Line2D per measured point, carrying exactly the assembled trace plus its own offset."""
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    traces = _lines(ax, "trace ")
+    assert len(traces) == got.n_traces == 10
+    for k, line in enumerate(traces):
+        x, y = line.get_data()
+        assert np.array_equal(x, got.wavenumbers)
+        assert np.allclose(y, got.traces[k] + got.offsets[k])
+        assert line.get_linewidth() == pytest.approx(got.settings["trace_linewidth"])
+    # Distinct colours, and the dot on the image is the SAME colour as its trace.
+    assert len({tuple(line.get_color()) for line in traces}) == got.n_traces
+    spots = _lines(_axes(fig)[0], "spot ")
+    assert len(spots) == got.n_traces
+    for line, spot in zip(traces, spots):
+        assert tuple(spot.get_color()) == tuple(line.get_color())
+    thick = csf.render(_assemble({"trace_linewidth": 3.5}), panel=_panel())
+    assert _lines(_axes(thick)[1], "trace ")[0].get_linewidth() == pytest.approx(3.5)
+
+
+def test_the_display_crop_is_the_axis_range_and_nothing_else():
+    """Herb's crop is an x limit. The traces handed to the axes are the cropped ones, and the analysis
+    window recorded in the provenance is untouched."""
+    got = _assemble({"display_from": 900.0, "display_to": 1800.0})
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    assert ax.get_xlim() == (900.0, 1800.0)
+    x, _y = _lines(ax, "trace ")[0].get_data()
+    assert x.min() >= 900.0 and x.max() <= 1800.0
+    assert dict(got.provenance_rows())["analysis_window_cm-1"] == "370-3100"
+
+
+def test_the_annotation_lines_carry_their_colour_width_opacity_and_style():
+    """Every property the operator can set on a mark reaches the artist, and a mark outside the displayed
+    window is not drawn at all."""
+    lines = [dict(csf.default_annotation_lines()[0], wavenumber=1450.0, label="CH₂ bend",
+                  color="#123456", thickness=2.25, opacity=65, style="dashed", font_pt=13),
+             dict(csf.default_annotation_lines()[5], wavenumber=1097.0)]
+    got = _assemble({"annotation_lines": lines, "display_from": 1000.0, "display_to": 1600.0})
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    marks = {str(ln.get_label()): ln for ln in _lines(ax, "mark ")}
+    assert set(marks) == {"mark 1450", "mark 1097"}
+    one = marks["mark 1450"]
+    assert one.get_linewidth() == pytest.approx(2.25)
+    assert one.get_alpha() == pytest.approx(0.65)
+    assert one.get_linestyle() == "--"
+    from matplotlib.colors import to_hex
+    assert to_hex(one.get_color()).lower() == "#123456"
+    assert marks["mark 1097"].get_linestyle() == "--"          # the seeded substrate style
+    texts = [t.get_text().strip() for t in ax.texts]
+    assert "CH₂ bend" in texts
+
+    # Removing every mark leaves the traces alone; dropping the labels keeps the lines.
+    bare = csf.render(_assemble({"annotation_lines": []}), panel=_panel())
+    assert _lines(_axes(bare)[1], "mark ") == []
+    assert len(_lines(_axes(bare)[1], "trace ")) == 10
+    quiet = _assemble({"annotation_lines": [dict(lines[0], show_label=False)],
+                       "display_from": 1000.0, "display_to": 1600.0})
+    qfig = csf.render(quiet, panel=_panel())
+    assert len(_lines(_axes(qfig)[1], "mark ")) == 1
+    assert "CH₂ bend" not in [t.get_text().strip() for t in _axes(qfig)[1].texts]
+
+
+def test_the_outline_is_a_collection_at_the_typed_thickness_and_can_be_turned_off():
+    """"Turn the cell segmentation outline on or off and increase or decrease the line thickness by typed
+    pt number" — both, read off the artist."""
+    from matplotlib.collections import LineCollection
+    fig = csf.render(_assemble({"outline_thickness": 3.25, "outline_color": "#00AAFF"}),
+                     panel=_panel())
+    img, _ax = _axes(fig)
+    rings = [c for c in img.collections if isinstance(c, LineCollection)]
+    assert len(rings) == 1
+    assert rings[0].get_linewidth()[0] == pytest.approx(3.25)
+    from matplotlib.colors import to_hex
+    assert to_hex(rings[0].get_colors()[0]).lower() == "#00aaff"
+    off = csf.render(_assemble({"show_outline": False}), panel=_panel())
+    assert [c for c in _axes(off)[0].collections if isinstance(c, LineCollection)] == []
+
+
+def test_there_is_one_circle_per_measured_point_and_they_can_be_turned_off():
+    """"Turn off the error circle outlines around each point if they wish" — and the radius is the one
+    Targeting already draws, never an invented one."""
+    from matplotlib.patches import Circle
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    wn, X = synthetic_cell(6)
+    mask, pts = _cell_geometry(6)
+    got = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)), positions=pts,
+                       mask=mask, scale=scale, cell_id=790, well="A5")
+    fig = csf.render(got, panel=_panel(6), fit_residual_um=3.499)
+    circles = [p for p in _axes(fig)[0].patches if isinstance(p, Circle)]
+    assert len(circles) == 6
+    assert circles[0].get_radius() == pytest.approx(3.499)     # the panel is drawn in micrometres
+    assert any("worst in-sample landmark residual, 3.50 µm" in c
+               for c in csf.caption_for(got, csf.circle_spec(got.settings, scale,
+                                                             fit_residual_um=3.499)))
+    off = csf.render(csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)),
+                                  positions=pts, mask=mask, scale=scale,
+                                  settings={"show_circles": False}),
+                     panel=_panel(6), fit_residual_um=3.499)
+    assert [p for p in _axes(off)[0].patches if isinstance(p, Circle)] == []
+
+
+def test_the_circle_says_which_position_accuracy_it_claims():
+    """Three different claims, and one of them is "none" — which is what the prototype's white rings
+    actually were. Asking for the fit's accuracy without a recorded residual must not substitute one."""
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    fit = csf.circle_spec({}, scale, fit_residual_um=3.499)
+    assert fit.draw and fit.radius_um == pytest.approx(3.499)
+    assert fit.radius_px == pytest.approx(3.499 / 1.5181909)
+    assert "worst in-sample landmark residual" in fit.words
+
+    spot = csf.circle_spec({"circle_means": csf.CIRCLE_LASER_SPOT}, scale)
+    assert spot.radius_um == pytest.approx(csf.DEFAULT_LASER_SPOT_UM / 2.0)
+    assert "laser spot at true size" in spot.words and "diameter" in spot.words
+
+    plain = csf.circle_spec({"circle_means": csf.CIRCLE_MARKER_ONLY}, scale)
+    assert plain.draw and plain.radius_um is None and "no measurement is claimed" in plain.words
+
+    missing = csf.circle_spec({}, scale, fit_residual_um=None)
+    assert missing.radius_um is None, "a radius was invented for a session with no landmark residual"
+    assert "records no landmark-fit residual" in missing.words
+    assert csf.circle_spec({"show_circles": False}, scale).draw is False
+
+
+def test_the_right_hand_labels_say_the_distance_and_its_unit():
+    """One "N unit" label per trace, in the stack's own order, in the unit the scale can justify."""
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    labels = [t.get_text().strip() for t in ax.texts if t.get_text().strip().endswith("pixels")]
+    assert len(labels) == got.n_traces
+    assert labels[0] == f"{float(got.order.distance[0]):.1f} pixels"
+    assert labels[-1] == f"{float(got.order.distance[-1]):.1f} pixels"
+
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    wn, X = synthetic_cell(4)
+    mask, pts = _cell_geometry(4)
+    micro = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)), positions=pts,
+                         mask=mask, scale=scale)
+    mfig = csf.render(micro, panel=_panel(4))
+    assert [t.get_text().strip() for t in _axes(mfig)[1].texts
+            if t.get_text().strip().endswith("µm")][0].endswith("µm")
+
+
+def test_the_scale_bar_is_drawn_only_when_a_pixel_size_justifies_it():
+    """``figure_board.scale_bar`` REFUSES without a scale, and the refusal is honoured rather than worked
+    around: a bar of confidently wrong length cannot be told from a measured one."""
+    from matplotlib.patches import Rectangle
+
+    def _bars(fig):
+        return [p for p in fig.axes[0].patches
+                if isinstance(p, Rectangle) and str(p.get_label()) == "scale bar"]
+
+    assert _bars(csf.render(_assemble(), panel=_panel())) == [], \
+        "a scale bar was drawn on a figure whose distances are in pixels"
+    scale = csf.figure_scale({"um_per_px": 1.5181909})
+    wn, X = synthetic_cell(4)
+    mask, pts = _cell_geometry(4)
+    got = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)), positions=pts,
+                       mask=mask, scale=scale, settings={"scale_bar_um": 20.0})
+    bars = _bars(csf.render(got, panel=_panel(4)))
+    assert len(bars) == 1 and bars[0].get_width() == pytest.approx(20.0)
+    assert _bars(csf.render(csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)),
+                                         positions=pts, mask=mask, scale=scale,
+                                         settings={"show_scale_bar": False}),
+                            panel=_panel(4))) == []
+
+
+def test_the_second_box_sits_beside_the_bright_field_and_needs_stated_levels():
+    """"A specific fluorescence overlay or the gradient heatmap ... in a separate box" — its own axes,
+    never composited on the bright field, and a scalar field must state the levels its colours mean."""
+    got = _assemble(n_points=6)
+    rgba = np.zeros((20, 20, 4), dtype=np.uint8)
+    rgba[..., 2] = 200
+    rgba[..., 3] = 180
+    fig = csf.render(got, panel=_panel(6),
+                     second=csf.SecondPanel(image=rgba, title="Blue Fluorescence",
+                                            note="Alignment offset [0, 0]."))
+    assert len(fig.axes) == 3
+    assert fig.axes[1].get_title() == "Blue Fluorescence"
+    assert len(fig.axes[1].images) == 1 and len(fig.axes[0].images) == 1
+    field = np.linspace(700.0, 1000.0, 400).reshape(20, 20)
+    ok = csf.render(got, panel=_panel(6),
+                    second=csf.SecondPanel(image=field, title="Within-Cell Gradient",
+                                           levels=(700.0, 1000.0), colorbar_label="counts"))
+    im = ok.axes[1].images[0]
+    assert im.get_clim() == (700.0, 1000.0)
+    with pytest.raises(csf.CellFigureRefusal, match="no stated levels"):
+        csf.render(got, panel=_panel(6),
+                   second=csf.SecondPanel(image=field, title="Within-Cell Gradient"))
+
+
+def test_the_caption_reaches_the_figure():
+    """The sentences that limit what the figure may be read for are ON the figure, not only in the panel."""
+    got = _assemble()
+    fig = csf.render(got, panel=_panel())
+    printed = " ".join(t.get_text() for t in fig.texts)
+    assert "BACKGROUND REMOVED" in printed
+    assert "broad background" in printed
+    assert "not recorded" in printed and "distances in pixels" in printed
+    assert "stored outline polygon" in printed
+    # The heading is set with loc="left", so it is the LEFT title and not the centre one.
+    heading = fig.axes[1].get_title(loc="left")
+    assert got.order.words in heading
+    assert "Cell 790 of well A5" in heading
+
+
+def test_no_pyplot_import():
+    """``pyplot`` keeps a process-global figure manager and mutates the backend process-wide; two modules
+    in this codebase already mutate it, and this renderer runs on a worker thread. An AST walk, so the
+    ban survives a refactor that moves the import inside a function."""
+    import ast
+    import pathlib
+    tree = ast.parse(pathlib.Path(csf.__file__).read_text(encoding="utf-8"))
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            hits += [a.name for a in node.names if "pyplot" in a.name]
+        elif isinstance(node, ast.ImportFrom):
+            if "pyplot" in str(node.module or ""):
+                hits.append(str(node.module))
+            hits += [a.name for a in node.names if "pyplot" in a.name]
+    assert hits == [], f"the renderer imports pyplot: {hits}"
+
+
+def test_render_runs_on_a_worker_thread_without_pyplot():
+    """The whole build-and-rasterise path off the main thread, which is where it will actually run.
+
+    ``QPixmap`` off the GUI thread is forbidden and an un-``end()``ed ``QPainter`` has taken Qt down in
+    this codebase with no traceback, so the worker's job ends at a numpy array and the pixmap is made by
+    the caller on the GUI thread.
+    """
+    import threading
+    got = _assemble()
+    out = {}
+
+    def work():
+        try:
+            fig = csf.render(got, panel=_panel())
+            out["rgba"] = csf.to_rgba(fig)
+            out["canvas"] = type(fig.canvas).__name__
+            out["manager"] = fig.canvas.manager
+        except BaseException as exc:                      # noqa: BLE001 - reported, not swallowed
+            out["error"] = exc
+
+    t = threading.Thread(target=work)
+    t.start()
+    t.join(120)
+    assert not t.is_alive(), "rendering did not finish on the worker thread"
+    assert "error" not in out, f"rendering raised off the main thread: {out.get('error')!r}"
+    assert out["canvas"] == "FigureCanvasAgg"
+    assert out["manager"] is None, "a pyplot figure manager was attached"
+    rgba = out["rgba"]
+    assert rgba.ndim == 3 and rgba.shape[2] == 4 and rgba.dtype == np.uint8
+    assert rgba.size > 0 and int(rgba[..., :3].max()) > 0
+
+
+def test_saving_offers_png_pdf_and_svg_and_refuses_tiff(tmp_path):
+    """Three formats, chosen by suffix, and TIFF refused BY NAME with the reason.
+
+    Measured on the real figure: pdf@600 0.74 s / 123 KB, svg@600 0.35 s / 250 KB, png@600 0.98 s /
+    1.52 MB — and tif@600 223 MB, because matplotlib writes it uncompressed.
+    """
+    fig = csf.render(_assemble(n_points=4), panel=_panel(4))
+    assert csf.SAVE_FORMATS == ("png", "pdf", "svg")
+    for fmt in csf.SAVE_FORMATS:
+        out = tmp_path / f"cell.{fmt}"
+        csf.save(fig, out, dpi=110)
+        assert out.exists() and out.stat().st_size > 0
+    with pytest.raises(csf.CellFigureRefusal, match="TIFF is deliberately absent"):
+        csf.save(fig, tmp_path / "cell.tif")
+    with pytest.raises(csf.CellFigureRefusal):
+        csf.save(fig, tmp_path / "cell.eps", fmt="eps")
+
+
+def test_an_oversized_figure_is_refused_with_the_arithmetic():
+    """ONE refusal predicate with the numbers in it. A disabled button is not a refusal: 1200 dpi over 20
+    inches asks for about 7 GB and a handler that trusted the button once allocated it."""
+    assert csf.export_refusal({}, 10) == ""
+    refused = csf.export_refusal({"figure_width_in": 24.0, "figure_height_in": 24.0, "dpi": 1200}, 10)
+    assert refused
+    assert "28,800 by 28,800" in refused and f"{csf.MAX_FIGURE_PX:,}" in refused
+    assert "24.00 x 24.00 in at 1200 dpi" in refused

@@ -1001,3 +1001,374 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
         normalised=bool(cfg["scale_traces_to_ch"]), blank_subtracted=blank_used,
         position_source=str(position_source), notes=tuple(notes),
         baseline_nonconverged=pre.last_baseline_nonconverged_)
+
+
+# --------------------------------------------------------------------------------------------------
+# What the circle around each spot is allowed to claim
+# --------------------------------------------------------------------------------------------------
+#: The measured laser spot, as a DIAMETER. ``point_positions.position_accuracy_note`` uses the same
+#: number the same way ("the ~1.3 µm laser spot it was measured with"), so the circle drawn at "true
+#: size" has radius 0.65 µm. Halving it matters at this magnification: the two claims the circle can
+#: make differ by a factor of five, which is the whole reason the figure has to name which it draws.
+DEFAULT_LASER_SPOT_UM = 1.3
+
+
+@dataclass(frozen=True)
+class CircleSpec:
+    """The radius of the ring drawn around each measured spot, and what that ring CLAIMS.
+
+    Three different claims, and the figure must say which: the landmark fit's position accuracy, the
+    laser spot at true size, or nothing at all (a cosmetic marker edge, which is what the prototype's
+    white rings were — ``mec="white", mew=1.4`` on an 11-point marker). The default is the same radius
+    Targeting already draws for its error circle, the worst in-sample landmark residual, because two
+    parts of one app must not show two different position accuracies.
+    """
+    draw: bool
+    radius_px: Optional[float]
+    radius_um: Optional[float]
+    words: str
+
+
+def circle_spec(settings, scale, fit_residual_um=None, laser_spot_um=DEFAULT_LASER_SPOT_UM):
+    """:class:`CircleSpec` for these settings — never an invented radius.
+
+    Asking for the fit's accuracy in a session that records no landmark residual falls back to the
+    no-measurement marker edge and SAYS so, rather than substituting the export gate's accepted maximum
+    and letting the figure assert an accuracy nothing measured.
+    """
+    cfg = sanitize(settings)
+    means = str(cfg["circle_means"])
+    if not cfg["show_circles"]:
+        return CircleSpec(False, None, None, "")
+    umpp = scale.um_per_px if (scale is not None and scale.in_micrometres) else None
+
+    def _ring(radius_um, words):
+        px = (float(radius_um) / float(umpp)) if umpp else None
+        return CircleSpec(True, px, float(radius_um), words)
+
+    if means == CIRCLE_FIT_ACCURACY:
+        try:
+            residual = float(fit_residual_um) if fit_residual_um is not None else None
+        except (TypeError, ValueError):
+            residual = None
+        if residual is None or not np.isfinite(residual) or residual <= 0:
+            return CircleSpec(True, None, None,
+                              "Marker edge only: this session records no landmark-fit residual, so no "
+                              "position accuracy is claimed by the ring.")
+        return _ring(residual, f"Circle radius = the worst in-sample landmark residual, "
+                               f"{residual:.2f} µm: where a planned point may actually have landed.")
+    if means == CIRCLE_LASER_SPOT:
+        return _ring(float(laser_spot_um) / 2.0,
+                     f"Circle = the laser spot at true size ({float(laser_spot_um):.1f} µm diameter), "
+                     "not a position accuracy.")
+    return CircleSpec(True, None, None,
+                      "Marker edge only: no measurement is claimed by this ring.")
+
+
+# --------------------------------------------------------------------------------------------------
+# The renderer
+# --------------------------------------------------------------------------------------------------
+#: The formats offered. TIFF is deliberately absent: matplotlib writes it uncompressed and the same
+#: figure came out at 223 MB against 1.52 MB for PNG at the same 600 dpi.
+SAVE_FORMATS = ("png", "pdf", "svg")
+
+#: The pixel ceiling one image may reach. The same number as the Figure Board's, for the same measured
+#: reason: 1200 dpi over 20 inches asks for 48000 by 48000, about 7 GB, and a handler that trusted a
+#: disabled button once allocated it.
+MAX_FIGURE_PX = 60_000_000
+
+
+@dataclass
+class CellPanel:
+    """The bright-field window beside the traces: the pixels, where they sit, and the cell's outline.
+
+    ``origin`` is the full-resolution pixel of ``image[0, 0]``, so the point positions and the outline —
+    which live in full-resolution coordinates — are placed without the caller pre-shifting them.
+    ``levels`` is the display stretch; ``None`` lets matplotlib take the window's own min/max, which is
+    honest for a single-channel bright field.
+    """
+    image: np.ndarray
+    origin: tuple = (0.0, 0.0)
+    outline: Optional[np.ndarray] = None
+    levels: Optional[tuple] = None
+    title: str = "Bright field"
+    outline_source: str = ""
+
+
+@dataclass
+class SecondPanel:
+    """The second box beside the bright field — a fluorescence channel or the within-cell gradient.
+
+    Its own aspect-locked axes, never composited onto the bright field: a LUT-mapped scalar at alpha
+    proportional to intensity, drawn under a pre-mapped RGBA field, is not readable and no colorbar can
+    describe it. ``levels`` is REQUIRED for a scalar field, because a colour a reader cannot place on a
+    stated scale is not data.
+    """
+    image: np.ndarray
+    title: str
+    levels: Optional[tuple] = None
+    colormap: str = "viridis"
+    colorbar_label: str = ""
+    note: str = ""
+
+
+def export_refusal(settings, n_traces):
+    """Why this figure cannot be written, with the arithmetic, or ``""`` when it can.
+
+    ONE predicate, so the panel's note and the export handler cannot disagree. Disabling a button is not
+    a refusal: a keyboard shortcut, a stale enabled state or a second press already queued all reach the
+    handler anyway, and the size ceiling is exactly where that matters.
+    """
+    cfg = sanitize(settings)
+    dpi = int(cfg["dpi"])
+    inches_w = float(cfg["figure_width_in"])
+    inches_h = figure_height_in(cfg, n_traces)
+    w, h = int(round(inches_w * dpi)), int(round(inches_h * dpi))
+    if w * h > MAX_FIGURE_PX:
+        return (f"{w:,} by {h:,} pixels ({inches_w:.2f} x {inches_h:.2f} in at {dpi} dpi) is more than "
+                f"this can hold in one image. Lower the resolution or the figure size. The ceiling is "
+                f"{MAX_FIGURE_PX:,} pixels.")
+    return ""
+
+
+def _new_figure(inputs):
+    """A ``Figure`` with an Agg canvas attached and NO ``pyplot`` anywhere.
+
+    ``pyplot`` keeps a process-global figure manager and mutates the backend process-wide, and this
+    figure is drawn on a ``qt_worker`` thread beside a live Qt event loop. One ``Figure`` per job, its
+    own canvas, and the worker hands back a numpy array — the pixmap is made on the GUI thread.
+    """
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    cfg = inputs.settings
+    fig = Figure(figsize=(float(cfg["figure_width_in"]), figure_height_in(cfg, inputs.n_traces)),
+                 dpi=int(cfg["dpi"]))
+    FigureCanvasAgg(fig)
+    return fig
+
+
+def _trace_colors(name, n):
+    """One colour per trace, so the dot on the image and its trace are the SAME colour."""
+    from matplotlib import colormaps
+    cmap = colormaps[str(name)]
+    return [cmap(v) for v in (np.linspace(0.0, 0.92, n) if n > 1 else [0.0])]
+
+
+def _draw_stack(ax, inputs, colors):
+    """The vertically stacked traces, their right-hand distance labels, and the axis limits."""
+    cfg = inputs.settings
+    wn = inputs.wavenumbers
+    for k in range(inputs.n_traces):
+        ax.plot(wn, inputs.traces[k] + inputs.offsets[k], color=colors[k],
+                lw=float(cfg["trace_linewidth"]), label=f"trace {k}", zorder=3)
+    for k in range(inputs.n_traces):
+        value = float(inputs.order.distance[k])
+        ax.text(float(wn[-1]), inputs.offsets[k] + float(inputs.traces[k][-1]),
+                f"  {value:.1f} {inputs.order.units}", color=colors[k], va="center", ha="left",
+                fontsize=int(cfg["distance_label_pt"]), clip_on=False)
+    ax.set_xlim(float(cfg["display_from"]), float(cfg["display_to"]))
+    ax.set_xlabel("Raman shift (cm⁻¹)")
+    ax.set_ylabel("Intensity, each trace over its own C-H height (offset)" if inputs.normalised
+                  else "Intensity (counts above the removed background, offset)")
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.set_yticks([])
+
+
+def _draw_marks(ax, inputs):
+    """The vertical annotation lines and their labels, inside the displayed window only."""
+    cfg = inputs.settings
+    lo, hi = float(cfg["display_from"]), float(cfg["display_to"])
+    top = ax.get_ylim()[1]
+    for line in cfg["annotation_lines"]:
+        wn = float(line["wavenumber"])
+        if not (lo <= wn <= hi):
+            continue
+        ax.axvline(wn, color=line["color"], lw=float(line["thickness"]),
+                   alpha=float(line["opacity"]) / 100.0,
+                   linestyle=("--" if line["style"] == "dashed" else "-"),
+                   label=f"mark {wn:g}", zorder=1)
+        if line["show_label"] and line["label"]:
+            ax.text(wn, top, f" {line['label']}", rotation=90, va="top", ha="left",
+                    fontsize=int(line["font_pt"]), color=line["color"],
+                    alpha=min(1.0, float(line["opacity"]) / 100.0 + 0.35))
+
+
+def _panel_extent(panel, umpp):
+    """``(extent, units_per_pixel)`` for the cell image — micrometres with a scale, pixels without.
+
+    The panel is sized in the measured unit rather than in pixels because cell 790 is 49 by 29 px while
+    its accuracy circle has a radius of 1.44 px: drawn in pixel space those marks become decoration.
+    """
+    h, w = int(panel.image.shape[0]), int(panel.image.shape[1])
+    per = float(umpp) if umpp else 1.0
+    return [0.0, w * per, h * per, 0.0], per
+
+
+def _draw_cell(ax, inputs, panel, circle):
+    """Bright field + outline + numbered spots + rings + scale bar, in the measured unit."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Circle
+    cfg = inputs.settings
+    umpp = inputs.scale.um_per_px if inputs.scale.in_micrometres else None
+    extent, per = _panel_extent(panel, umpp)
+    kw = ({} if panel.levels is None
+          else {"vmin": float(panel.levels[0]), "vmax": float(panel.levels[1])})
+    ax.imshow(np.asarray(panel.image), cmap="gray", extent=extent, origin="upper",
+              interpolation="nearest", aspect="equal", **kw)
+    x0, y0 = float(panel.origin[0]), float(panel.origin[1])
+
+    def _to_panel(x, y):
+        return ((float(x) - x0) * per, (float(y) - y0) * per)
+
+    if cfg["show_outline"] and panel.outline is not None and len(panel.outline) > 1:
+        ring = np.array([_to_panel(x, y) for x, y in np.asarray(panel.outline, dtype=float)])
+        ax.add_collection(LineCollection([ring], colors=[cfg["outline_color"]],
+                                         linewidths=float(cfg["outline_thickness"]),
+                                         label="cell outline", zorder=4))
+    colors = _trace_colors(cfg["trace_colormap"], inputs.n_traces)
+    for k, (px, py) in enumerate(inputs.positions):
+        cx, cy = _to_panel(px, py)
+        ax.plot([cx], [cy], marker="o", color=colors[k], markersize=float(cfg["spot_marker_pt"]),
+                mec="white", mew=float(cfg["circle_thickness"]), label=f"spot {k}", zorder=5)
+        if circle.draw and circle.radius_px is not None:
+            ax.add_patch(Circle((cx, cy), circle.radius_px * per, fill=False, edgecolor=colors[k],
+                                lw=float(cfg["circle_thickness"]), label=f"circle {k}", zorder=6))
+        if cfg["number_spots"]:
+            ax.text(cx, cy, str(k + 1), color="black", ha="center", va="center",
+                    fontsize=max(4, int(float(cfg["spot_marker_pt"]) * 0.7)), zorder=7)
+    _draw_scale_bar(ax, inputs, extent)
+    ax.set_title(panel.title, fontsize=10)
+    ax.set_xticks([])
+    ax.set_yticks([])
+
+
+def _draw_scale_bar(ax, inputs, extent):
+    """A bar of the asked-for length, or nothing at all.
+
+    Routed through :func:`raman.session.figure_board.scale_bar`, which REFUSES rather than guessing when
+    the pixel size is missing or non-finite — a bar of confidently wrong length on a figure that goes
+    into a paper cannot be told from a measured one.
+    """
+    cfg = inputs.settings
+    if not cfg["show_scale_bar"]:
+        return
+    from matplotlib.patches import Rectangle
+    from raman.session import figure_board
+    umpp = inputs.scale.um_per_px if inputs.scale.in_micrometres else None
+    bar = figure_board.scale_bar(umpp, float(cfg["scale_bar_um"]))
+    if not bar.drawable:
+        return
+    width = float(cfg["scale_bar_um"])            # the panel is already drawn in micrometres
+    span_x, span_y = float(extent[1]), float(extent[2])
+    pad = 0.06 * span_x
+    height = max(span_y * 0.012, 1e-9)
+    x, y = span_x - pad - width, span_y - pad
+    ax.add_patch(Rectangle((x, y - height), width, height, color="white", ec="black", lw=0.5,
+                           zorder=8, label="scale bar"))
+    ax.text(x + width / 2.0, y - height * 2.2, bar.label, color="white", ha="center", va="bottom",
+            fontsize=8, zorder=8)
+
+
+def _draw_second(fig, ax, second):
+    """The second box: an RGBA field as it is, or a scalar field on STATED levels."""
+    arr = np.asarray(second.image)
+    if arr.ndim == 3:
+        ax.imshow(arr, origin="upper", interpolation="nearest", aspect="equal")
+    else:
+        if second.levels is None:
+            raise CellFigureRefusal(
+                f"the second panel {second.title!r} is a scalar field with no stated levels; a colour a "
+                "reader cannot place on a scale is not data")
+        im = ax.imshow(arr, cmap=str(second.colormap), origin="upper", interpolation="nearest",
+                       aspect="equal", vmin=float(second.levels[0]), vmax=float(second.levels[1]))
+        bar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        if second.colorbar_label:
+            bar.set_label(second.colorbar_label, fontsize=8)
+    ax.set_title(second.title, fontsize=10)
+    ax.set_xticks([])
+    ax.set_yticks([])
+
+
+def _wrap(lines, width=190):
+    import textwrap
+    out = []
+    for line in lines:
+        out += textwrap.wrap(str(line), width) or [""]
+    return out
+
+
+def caption_for(inputs, circle, panel=None, second=None):
+    """Every sentence printed under the figure, including the ones that limit what it may be read for."""
+    out = list(inputs.caption_lines())
+    if circle.words:
+        out.append(circle.words)
+    size = ("not recorded" if inputs.scale.um_per_px is None
+            else f"{inputs.scale.um_per_px:.6g} µm/px")
+    out.append(f"Pixel size: {size} ({inputs.scale.words}); distances in {inputs.order.units}.")
+    if panel is not None and panel.outline_source:
+        out.append(f"Cell outline from {panel.outline_source}.")
+    if second is not None and second.note:
+        out.append(second.note)
+    return out
+
+
+def render(inputs, panel=None, second=None, fit_residual_um=None,
+           laser_spot_um=DEFAULT_LASER_SPOT_UM):
+    """A ``matplotlib.figure.Figure`` for one cell — built with ``Figure`` + ``FigureCanvasAgg``.
+
+    Never ``pyplot``: it keeps a process-global figure manager and mutates the backend, and this runs on
+    a worker thread beside a live Qt event loop. ``panel`` is the bright-field window (omitted, the
+    figure is the stack alone); ``second`` is the optional box beside it, in its OWN aspect-locked axes.
+    """
+    cfg = inputs.settings
+    circle = circle_spec(cfg, inputs.scale, fit_residual_um=fit_residual_um,
+                         laser_spot_um=laser_spot_um)
+    fig = _new_figure(inputs)
+    boxes = [b for b in (panel, second) if b is not None]
+    widths = [1.0] * len(boxes) + [2.6]
+    grid = fig.add_gridspec(1, len(widths), width_ratios=widths, wspace=0.18)
+    at = 0
+    if panel is not None:
+        _draw_cell(fig.add_subplot(grid[0, at]), inputs, panel, circle)
+        at += 1
+    if second is not None:
+        _draw_second(fig, fig.add_subplot(grid[0, at]), second)
+        at += 1
+    ax = fig.add_subplot(grid[0, at])
+    _draw_stack(ax, inputs, _trace_colors(cfg["trace_colormap"], inputs.n_traces))
+    _draw_marks(ax, inputs)
+
+    head = f"Cell {inputs.cell_id}" + (f" of well {inputs.well}" if inputs.well else "")
+    ax.set_title(f"{head} — {inputs.n_traces} measured points, ordered by {inputs.order.words}",
+                 fontsize=11, loc="left")
+    caption = caption_for(inputs, circle, panel=panel, second=second)
+    fig.text(0.01, 0.005, "\n".join(_wrap(caption)), fontsize=7, va="bottom", ha="left",
+             color="#333333")
+    fig.subplots_adjust(left=0.05, right=0.94, top=0.90,
+                        bottom=min(0.45, 0.06 + 0.014 * len(caption)))
+    return fig
+
+
+def to_rgba(fig):
+    """The drawn figure as an ``(H, W, 4)`` uint8 array — a COPY, safe to hand across a thread.
+
+    ``buffer_rgba()`` is a view onto the canvas's own memory, which the next draw overwrites. The Qt
+    side turns this into a pixmap on the GUI thread; a ``QPixmap`` built off that thread is forbidden.
+    """
+    canvas = fig.canvas
+    canvas.draw()
+    return np.asarray(canvas.buffer_rgba()).copy()
+
+
+def save(fig, path, fmt=None, dpi=None):
+    """Write the figure in one of :data:`SAVE_FORMATS`, and refuse anything else BY NAME."""
+    import os
+    chosen = str(fmt or os.path.splitext(str(path))[1].lstrip(".")).lower()
+    if chosen not in SAVE_FORMATS:
+        raise CellFigureRefusal(
+            f"{chosen or 'that format'} is not written here; choose one of {', '.join(SAVE_FORMATS)}. "
+            "TIFF is deliberately absent: matplotlib writes it uncompressed and this figure came out at "
+            "223 MB against 1.52 MB for PNG at the same resolution.")
+    fig.savefig(str(path), format=chosen, dpi=(int(dpi) if dpi else fig.dpi), facecolor="white")
+    return str(path)
