@@ -885,12 +885,11 @@ class DisplayMixin(_Base):
             _refresh()
 
     def _fl_lut(self, color_name):
-        import numpy as _np
-        r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
-        lut = _np.zeros((256, 4), dtype=_np.ubyte)
-        lut[:, 0] = r; lut[:, 1] = g; lut[:, 2] = b
-        lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha ∝ intensity
-        return lut
+        """The channel's 256 x 4 LUT — delegated, so this canvas and the exported cell figure cannot
+        draw the same stain through two different mappings. Body at
+        :func:`raman.core.rgba_overlay.fl_lut`."""
+        from raman.core.rgba_overlay import fl_lut
+        return fl_lut(color_name)
 
     def _make_overview(self, arr, max_side=5000, max_px=24_000_000):
         """A strided, display-only downsample of a big mosaic so the viewer

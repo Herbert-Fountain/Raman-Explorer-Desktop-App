@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-447 entries across 4 months, newest first — the same order as the notebook itself.
+448 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 90 entries
+### 2026-09 — 91 entries
 
+- 2026-09-24 — [The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar](#2026-09-24--the-levels-guard-could-not-see-a-constructor-and-one-cell-map-field-was-being-painted-off-its-own-colorbar)
 - 2026-09-24 — [The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it](#2026-09-24--the-incline-in-the-cell-spectra-figure-was-the-baseline-and-flatness-alone-is-the-wrong-test-for-fixing-it)
 - 2026-09-23 — [A day of analysis that lived in `%TEMP%`, and the two places it lives now](#2026-09-23--a-day-of-analysis-that-lived-in-temp-and-the-two-places-it-lives-now)
 - 2026-09-23 — [Three red tests nobody ran, and the 1.81× cell-size defect they were supposed to guard](#2026-09-23--three-red-tests-nobody-ran-and-the-181-cell-size-defect-they-were-supposed-to-guard)
@@ -481,6 +482,92 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar
+
+### Motivation
+
+The Cell Spectra Figure work needs to draw a fluorescence channel and a within-cell gradient outside the
+Targeting layer, which meant reading the shared RGBA levels guard closely enough to trust it. It has one
+hole. `core/test_rgba_overlay.py` walks the AST of every module in the package for `x.setImage(...)` and
+insists that an RGBA overlay passes `levels=RGBA_LEVELS` — but it never looked at `pg.ImageItem(...)`
+**constructors**, and the constructor auto-levels exactly as a bare `setImage` does.
+
+Measured on pyqtgraph 0.14.0: `pg.ImageItem(rgba_with_alpha_190, axisOrder="row-major").levels` comes
+back `[0, 190]`, while the same array through `setImage(rgba, levels=RGBA_LEVELS)` gives `[0, 255]`. So
+the guard's own subject was invisible to it in half the places it can occur.
+
+It was not hypothetical. `field_reconstruction_panel`'s cell-map field was doing precisely that —
+`img = pg.ImageItem(rgba, axisOrder="row-major")` — for the kriged within-cell field, next to a
+`ColorBarItem` set to the field's real `(lo, hi)`. An RGBA field whose brightest byte is below 255 (which
+is what a dim cell on a slide-wide colour scale looks like) was therefore stretched by
+`255 / brightest-byte-present` and painted brighter and more opaque than the colorbar beside it stated.
+That is the same defect, on the same kind of overlay, as the two already recorded in
+`core/rgba_overlay.py`'s docstring: the operator reads a colour off a scale the pixel was never drawn on.
+
+### What was implemented
+
+The guard's walk now covers both forms and returns which one it found, and the rule differs between them
+on purpose. A `setImage` with no levels can legitimately mean "let pyqtgraph choose the stretch, because
+nothing measured one" — that is what the documented `AUTO_LEVEL_IS_THE_INTENT` entries are for. A
+constructor handed an image has **already** auto-levelled before any later `setLevels` can run, and there
+is always an alternative (construct empty, then `setImage`), so the documented allowance is now a
+`setImage` allowance only and a constructor given an image is always flagged.
+
+Extending the guard flagged three live sites, all fixed:
+
+- `field_reconstruction_panel`, the cell-map RGBA field: constructed empty, then
+  `setImage(rgba, levels=RGBA_LEVELS)`. **This is a display correction to a quantitative figure**, not a
+  refactor: the field now shows the colour the code wrote, which is the colour its colorbar describes.
+- `field_reconstruction_panel`, the brightfield reference crop: it was constructed WITH the crop and then
+  given `setLevels(bf_levels)` afterwards, so the auto-level happened first and only the measured branch
+  recovered. It now says which case it is in — measured levels through `setImage(crop, levels=...)`, and
+  an explicit fallback `setImage(crop)` documented as "pyqtgraph's own stretch IS the rule here", the
+  same wording its sibling overview already carried.
+- `capture_split_dialog`, the strided whole-capture preview: same shape, same fix, documented as a
+  fallback with no measured levels anywhere in reach.
+
+Separately, and for the same feature, the fluorescence lookup table moved into `core.rgba_overlay`.
+`fl_lut(color_name)` is the body of `TargetingDisplay._fl_lut` unchanged — 256 x 4 uint8, constant hue,
+alpha proportional to intensity — and `_FL_COLORS` moved with it, because imports point down the layer
+order (app → targeting/analysis → imaging → session → core) and a figure built in `raman.analysis` cannot
+reach into `raman.targeting` for a colour. `targeting_common._FL_COLORS` is now an ALIAS bound to that
+same dict rather than a copy, so the canvas and the exported figure cannot drift apart and no existing
+reader had to change. `DisplayMixin._fl_lut` delegates.
+
+### Methodological decisions
+
+The alpha-proportional-to-intensity LUT is why the RGBA levels matter here at all, and the docstring now
+says so in one place: a dim field's brightest byte is nowhere near 255, so auto-levelling turns a faint
+stain into a bright opaque one. Nothing about how intensity is computed changed — this is only about the
+mapping from a computed value to the pixel the operator reads.
+
+The constructor/`setImage` asymmetry is a judgement, so it is written down where it is enforced: a
+constructor auto-level is never the intent because the empty-constructor form always exists, while a
+`setImage` auto-level can be the honest answer when no measured levels exist.
+
+### Verification
+
+`python -m pytest src/raman/core/test_rgba_overlay.py` — 6 tests. Before relying on the new half, it was
+shown to fire: one test runs the walk over the exact line that was live in the package
+(`pg.ImageItem(rgba, axisOrder="row-major")`) and asserts it is seen as an unlevelled RGBA constructor
+draw, over the shape that replaced it and asserts the empty constructor is NOT a draw, over the
+keyword form so the rule cannot be dodged by naming the argument, and over a single-channel constructor
+to show the documented fallback does not wave it through.
+
+A second test pins the pyqtgraph measurement itself — `[0, 190]` from the constructor, `(0, 255)` from
+`setImage` with the shared levels — so if a future pyqtgraph levels an RGBA constructor correctly on its
+own, the guard's reason is re-read rather than quietly outliving it (verify the diagnostic itself).
+
+Six single-statement mutations, each on a byte copy, each seen RED, each restored byte-identical: the
+three fixed constructors reverted one at a time (all three now caught, where two of them were NOT caught
+before the setImage-only allowance was tightened), the constructor half of the walk switched off, the
+canvas rebuilding its own LUT, and the colour table copied instead of aliased.
+
+The lifted LUT was checked byte-for-byte against the body it replaced for all six slot colours, plus the
+unknown-name fallback to blue. `src/raman/targeting` (1336 tests),
+`src/raman/analysis/test_field_reconstruction_panel.py`, `src/raman/analysis/test_results_window.py` and
+the static guards all pass; the codebase-metric ceilings are unchanged.
 
 ## 2026-09-24 — The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it
 
