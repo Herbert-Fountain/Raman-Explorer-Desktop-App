@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-458 entries across 4 months, newest first — the same order as the notebook itself.
+459 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 101 entries
+### 2026-09 — 102 entries
 
+- 2026-09-24 — [Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on](#2026-09-24--two-entries-this-branch-owed-the-figures-renderer-and-the-pixel-a-bright-field-click-lands-on)
 - 2026-09-24 — [Naming a noise-level trace, and three tooltips that were measured wrong](#2026-09-24--naming-a-noise-level-trace-and-three-tooltips-that-were-measured-wrong)
 - 2026-09-24 — [What the cell figure's worker threads were actually doing](#2026-09-24--what-the-cell-figures-worker-threads-were-actually-doing)
 - 2026-09-24 — [What the gradient box mapped, and which well the figure is of](#2026-09-24--what-the-gradient-box-mapped-and-which-well-the-figure-is-of)
@@ -492,6 +493,73 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on
+
+### Motivation
+
+A review of this branch's own record found that four of its eleven commits added substantive code with no
+notebook entry, and that two of those four are described nowhere later either. `CLAUDE.md` asks for a dated
+entry after any significant change, committed with the code; a change to which pixel — and therefore which
+cell — an operator's click resolves to is not a trivial non-scientific tweak. This entry is the record
+those two commits should have carried. It is written late and says so; the other two (the 1 948-line panel
+and the bright-field/fluorescence/gradient boxes) are described by the entry that landed two commits after
+them, so their record is late rather than missing.
+
+### What was implemented — the renderer (`cell_spectra_figure.render` / `to_rgba` / `save`)
+
+The figure is built on a bare `matplotlib.figure.Figure` with a `FigureCanvasAgg` attached, and `pyplot` is
+banned from this module by an AST test. Three reasons, all of them things this repository has already been
+bitten by: `pyplot` keeps a process-global figure manager, so a figure created on a worker thread is
+registered in state the GUI thread also mutates; it switches the backend process-wide, which two other
+modules in this codebase already do (`sweep_gif`); and this drawing happens on a `qt_worker` thread beside
+a live Qt event loop. One `Figure` per job, its own canvas, no global.
+
+The worker hands back a numpy RGBA array from `to_rgba`, never a `QPixmap`: a pixmap constructed off the
+GUI thread is forbidden by Qt, and `buffer_rgba()` is a VIEW onto the canvas's own memory that the next
+draw overwrites, so the array is copied before it crosses the thread boundary. The Qt side makes the pixmap
+in `on_done`, on the main thread, with the load-bearing `.copy()`.
+
+`save` writes PNG, PDF or SVG and refuses anything else BY NAME. **TIFF is deliberately absent**: matplotlib
+writes it uncompressed and the same figure came out at 223 MB against 1.52 MB for PNG at the same 600 dpi.
+`MAX_FIGURE_PX = 60_000_000` is the same ceiling the Figure Board uses for the same measured reason — 1200
+dpi over 20 inches asks for 48 000 by 48 000, about 7 GB, and a handler that trusted a disabled button once
+allocated it. `export_refusal` is ONE predicate so the panel's note and the export handler cannot disagree;
+disabling a button is not a refusal, because a keyboard shortcut, a stale enabled state or a second press
+already queued all reach the handler anyway.
+
+The renderer's tests assert the Figure's ARTISTS — `ax.lines[k].get_data()`, linewidths, the axis limits,
+the annotation lines' colours and alphas, the outline collection, the number of circle patches, the
+right-hand label texts — and never an image. A test that squints at a bitmap proves nothing about what the
+export writes, and this project has been caught before by a renderer that looked right because pyqtgraph
+had kept the previous `setData`.
+
+### What was implemented — the click fan-out, and `floor` instead of `round`
+
+`ctx.print_diag` is a SINGLE slot, already claimed by the clustering panel's shared spectrum viewer and
+read by `embedding_scatter`, and `ResultsWindow._show_selected_spectrum` swallows exceptions — so a second
+panel that reassigned the hook would have taken the spectrum viewer away from the operator with nothing
+said anywhere. Results now carries a `cell_listeners` LIST, shared by identity on the ctx and re-seeded per
+build exactly as `_scatters` is (a listener from a previous build points at widgets that no longer exist),
+and the click notifies `print_diag` AND every listener, each isolated so a panel mid-teardown cannot
+silence the next.
+
+**The methodological half: `_on_bf_click` now floors the scene coordinate instead of rounding it.** Pixel
+(r, c) covers [c, c+1) x [r, r+1), so the pixel under the cursor is the floor. `round()` picks the
+NEIGHBOUR for the far half of every pixel — click at x = 1400.6 and it resolves to 1401 — and for a
+full-resolution single-cell consumer of this click that means resolving to the cell next to the one the
+operator aimed at, on any click that lands in the outer half of a boundary pixel. Explore already floors
+here, so the two viewers now agree about which pixel was clicked. The fan-out guard uses DISTINCT sentinels
+for the two consumers, so it cannot pass by finding one record twice, and runs the control — `print_diag`
+alone — first.
+
+### Verification
+
+Both were verified when they landed and re-verified in this pass: `test_cell_spectra_figure.py` covers the
+renderer through its artists plus `test_no_pyplot_import` (an AST check) and a run on a worker thread;
+`test_results_window.py` covers the fan-out with distinct sentinels and the floor behaviour, and five
+single-statement mutations of the fan-out were each seen red at the time. What was missing was this record,
+not the tests.
 
 ## 2026-09-24 — Naming a noise-level trace, and three tooltips that were measured wrong
 
