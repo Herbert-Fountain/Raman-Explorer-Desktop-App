@@ -67,8 +67,18 @@ def _sources(n_points=10, *, with_spectra=True, recorded=True, scale=True, resid
     theta = np.linspace(0.0, 2.0 * np.pi, 33)
     ring = np.column_stack([45.0 + 28.0 * np.cos(theta), 45.0 + 12.0 * np.sin(theta)])
     subs = {i: X[i] for i in range(n_points)}
+    # The real Explore art carries TWO per-point layers, and the fixture has to carry both or it cannot
+    # tell them apart. `point_spectra` is the PREPROCESSED one (cropped, baselined, smoothed and — with
+    # the shipped config — L2-NORMALISED); `point_spectra_raw` with `wn_raw` is the raw native-axis block
+    # captured before `transform`. They are given deliberately DISTINCT content here: the preprocessed
+    # stand-in is cropped to the analysis window and scaled to unit norm, so a figure that read it would
+    # be visibly wrong (no pedestal, a 668-channel axis, amplitudes near zero) rather than subtly so.
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    proc = {i: (X[i][keep] / float(np.linalg.norm(X[i][keep]))) for i in range(n_points)}
     bag = {} if not with_spectra else {
-        "point_spectra": {CELL: subs}, "wn": wn, "well_id": "A5",
+        "point_spectra": {CELL: proc}, "wn": wn[keep],
+        "point_spectra_raw": {CELL: subs}, "wn_raw": wn,
+        "well_id": "A5",
         "point_xy": ({CELL: {i: pts[i] for i in range(n_points)}} if recorded else {}),
         "ids": np.array([CELL]),
     }
@@ -938,3 +948,112 @@ def test_the_tuning_survives_a_real_session_save_and_load(_app, tmp_path):
     assert again._w["outline_thickness"].value() == pytest.approx(3.8)
     assert again._w["display_from"].value() == pytest.approx(900.0)
     assert again._w["show_circles"].isChecked() is False
+
+
+# --------------------------------------------------------------------------------------------------
+# WHICH per-point layer the figure reads — found by the gui_flows/gui_capture harness on the real well
+# --------------------------------------------------------------------------------------------------
+def _drawn_traces(panel):
+    from raman.core.qt_wait import wait_for
+    panel._draw()
+    assert wait_for(lambda: panel._last is not None, timeout_s=60.0), \
+        f"the figure never drew: {panel._status.text()!r}"
+    return panel._last[0]
+
+
+def test_the_figure_reads_the_raw_per_point_layer_not_the_preprocessed_one(_app):
+    """The art carries two per-point layers and only one of them can be this figure's input.
+
+    ``point_spectra`` is the PREPROCESSED block: already cropped to 370-3100, already baselined,
+    already Savitzky-Golay smoothed, and — with the shipped ``configs/config.yaml``, which sets
+    ``normalize_enabled: true`` — already L2-NORMALISED. Feeding it into this tab's own preprocessor
+    baselines a baseline and smooths a smoothed spectrum, and it lets in by the front door the very L2
+    normalisation the figure's whole amplitude argument depends on being absent: measured on the real
+    cells L2 cuts the across-trace C-H ratio from 7.22 to 4.68 and a third of the along-axis slope.
+
+    ``point_spectra_raw`` with ``wn_raw`` is the raw native-axis block the ingest captures BEFORE
+    ``transform``, under the same ``{cid: {sub: ...}}`` keys and filtered by the same rules (an excluded
+    cell and a cosmic-excluded point are gone from both), which is why it — and not the MergedResult —
+    is the source: it is raw AND it honours the exclusions.
+
+    Asserted on the drawn figure, not on the getter, and with the two layers carrying distinct content:
+    the axis the traces live on has to be the NATIVE one cropped by this tab's own preprocessor, and the
+    across-trace amplitude ratio has to be the raw ~7x, not the ~1x an L2 block would give.
+    """
+    panel, _ctx, _bridge = _panel(_app)
+    got = _drawn_traces(panel)
+    wn_raw = synthetic_cell(10)[0]
+    assert got.wavenumbers.min() >= 370.0 and got.wavenumbers.max() <= 3100.0
+    # the preprocessed stand-in is ALREADY cropped, so reading it would give the same window — the
+    # amplitude is what separates them
+    ratio = csf.ch_amplitude_ratio(got.wavenumbers, got.traces)
+    assert ratio > 4.0, (
+        f"the across-trace C-H ratio is {ratio:.2f}; the raw block spans ~7x and an L2-normalised "
+        "block spans ~1x, so this figure was drawn from the PREPROCESSED layer")
+    # and the pedestal has to have been there to remove: the raw block sits ~690 counts up
+    assert float(np.max(got.traces)) > 20.0
+
+
+def test_the_cells_offered_come_from_the_raw_layer_too(_app):
+    """Both layers are keyed the same way, so the combo must not be filled from one and drawn from the
+    other — a cell offered but absent from the block that is read is a figure that refuses on click."""
+    explore, bridge = _sources()
+    bag = explore.get_art()
+    bag["point_spectra"] = {}          # the preprocessed layer went missing (a legacy/rehydrated art)
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    panel = csp.build_cell_spectra_figure_widget(ctx, _explore_source=explore,
+                                                 _targeting_bridge=bridge, cfg={})
+    assert panel._cell_combo.count() == 1
+    assert panel._current_cell() == CELL
+    assert _drawn_traces(panel).n_traces == 10
+
+
+def test_a_blank_on_another_axis_is_refused_by_name_not_by_a_worker_traceback(_app):
+    """The defect the harness actually hit on the real well: the blank came off the MergedResult on its
+    native 1024-channel axis while the spectra came off the art's 668-channel one, and the operator was
+    shown ``background length 1024 != spectra n_wn 668`` — a library's ValueError, out of a worker, with
+    no statement of what to do. A background on a different axis is never silently dropped and never
+    interpolated onto another axis: it is REFUSED, naming both axes, because the mean blank is the
+    subtrahend of the co-primary RAW arm and a misaligned one mis-subtracts every band."""
+    wn, X = synthetic_cell(4)
+    mask, pts = _cell_geometry(4)
+    with pytest.raises(csf.CellFigureRefusal) as exc:
+        csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)),
+                     blank=np.zeros(wn.size // 2), mask=mask,
+                     positions={i: pts[i] for i in range(4)})
+    said = str(exc.value)
+    assert str(wn.size) in said and str(wn.size // 2) in said
+    assert "blank" in said.lower()
+
+
+def test_the_blank_is_not_subtracted_twice(_app):
+    """``point_spectra_raw`` is captured AFTER the ingest's own background subtraction when the session
+    has that turned on, so the figure subtracting its own mean blank on top would remove the background
+    twice — which pushes the silent region NEGATIVE by a whole background and is invisible on a figure
+    whose zero is already 'background removed'. The panel reads the session's own flag and says which
+    of the two removed it."""
+    explore, bridge = _sources()
+    merged = SimpleNamespace(point_spectra={("blank", 1): {0: np.full(1024, 5.0)}},
+                             sample_points={})
+    bridge.state["band_results"] = merged
+    bridge.state["subtract_background"] = False
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    panel = csp.build_cell_spectra_figure_widget(ctx, _explore_source=explore,
+                                                 _targeting_bridge=bridge, cfg={})
+    assert panel._blank_mean() is not None, "with the flag off, the figure subtracts the blank itself"
+    bridge.state["subtract_background"] = True
+    assert panel._blank_mean() is None, (
+        "the ingest already subtracted this well's blank into point_spectra_raw; subtracting it again "
+        "removes the background twice")
+    # the note is state-derived and read at build, which is when the app rebuilds this panel: a
+    # session whose background was subtracted upstream must SAY which of the two removed it
+    rebuilt = csp.build_cell_spectra_figure_widget(
+        SimpleNamespace(cell_listeners=[], app_state={}), _explore_source=explore,
+        _targeting_bridge=bridge, cfg={})
+    note = " ".join(_labels(rebuilt))
+    assert "ALREADY subtracted" in note
+    bridge.state["subtract_background"] = False
+    plain = csp.build_cell_spectra_figure_widget(
+        SimpleNamespace(cell_listeners=[], app_state={}), _explore_source=explore,
+        _targeting_bridge=bridge, cfg={})
+    assert "ALREADY subtracted" not in " ".join(_labels(plain)), "the control run must not say it too"

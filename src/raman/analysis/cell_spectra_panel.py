@@ -965,6 +965,8 @@ class CellSpectraFigurePanel(QWidget):
                              "no cell under them — before the baseline is fitted. Provenance rather "
                              "than flatness: it removes a substrate contribution the baseline would "
                              "otherwise absorb silently."), "subtract_blank")
+        self._blank_note = _muted("")
+        form.addRow(self._blank_note)
         self._row(form, "Scale Each Trace To Its Own C-H Height",
                   _check("", "Divide every trace by its OWN C-H band height, so the traces are SHAPES "
                              "and their heights are no longer comparable. Off by default: the heights "
@@ -1383,10 +1385,31 @@ class CellSpectraFigurePanel(QWidget):
         return getattr(self._bridge, "state", None) or {}
 
     def _point_spectra(self):
-        return self._bag().get("point_spectra") or {}
+        """This well's RAW per-point spectra, ``{cell_id: {sub: spectrum}}``.
+
+        The art carries TWO per-point layers and only one of them can be this figure's input.
+
+        * ``point_spectra`` is the PREPROCESSED block: already cropped to the analysis window, already
+          baselined, already Savitzky-Golay smoothed and — with the shipped ``configs/config.yaml``,
+          which sets ``normalize_enabled: true`` — already L2-NORMALISED. Reading it would baseline a
+          baseline, smooth a smoothed spectrum, and let in by the front door the one normalisation this
+          figure's entire amplitude argument depends on being absent (measured on the real cells: L2
+          cuts the across-trace C-H ratio from 7.22 to 4.68 and a third of the along-axis slope).
+        * ``point_spectra_raw`` with ``wn_raw`` is the RAW native-axis block the ingest captures BEFORE
+          ``transform``, under the same keys and filtered by the same rules — an excluded cell and a
+          cosmic-excluded point are absent from both. That is why it, and not the MergedResult on the
+          session state, is the source: it is raw AND it honours the exclusions, and an exclusion in
+          this project removes that cell's Raman from every downstream viewer and statistic.
+
+        The gradient box beside the bright field deliberately reads the OTHER layer
+        (``gradient_second_panel``), because that box has to be the colour Explore shows.
+        """
+        return self._bag().get("point_spectra_raw") or {}
 
     def _wavenumbers(self):
-        axis = self._bag().get("wn")
+        """The NATIVE axis the raw per-point block lives on — this tab's preprocessor does its own
+        cropping, so it must be handed the uncropped axis, not the analysis window twice."""
+        axis = self._bag().get("wn_raw")
         return None if axis is None else np.asarray(axis, dtype=float)
 
     def _scale(self):
@@ -1399,30 +1422,63 @@ class CellSpectraFigurePanel(QWidget):
         The recorded ``point_xy`` layer is used verbatim where it covers a cell; only the rest is
         replayed, and the replay is handed the manifest's RECORDED points-per-cell, never a count
         inferred from the surviving spectra.
+
+        Keyed off the SAME per-point layer the traces are read from (:meth:`_point_spectra`). The art's
+        two layers are built in one loop and so carry identical keys today, but a position map keyed off
+        one block while the traces come from the other is a spot drawn for a trace that is not on the
+        page — one accessor, so the two cannot come apart.
         """
         from raman.analysis import point_positions as _pp
         bag, st = self._bag(), self._state()
         return _pp.resolve_point_positions(
-            point_spectra=bag.get("point_spectra") or {},
+            point_spectra=self._point_spectra(),
             recorded=bag.get("point_xy"),
             mosaic_cells=st.get("mosaic_cells"), band_npts=st.get("band_npts"),
             cell_band=(st.get("band_plan") or {}).get("cell_band"),
             exported_seg_signature=st.get("exported_point_seg"))
 
-    def _blank_mean(self):
-        """This well's mean blank spectrum, or ``None``.
+    def _blank_already_gone(self):
+        """Whether the analysis build ALREADY subtracted this well's mean blank.
 
-        The blanks are the points measured with no cell under them. They live on the merged band
-        result, keyed by kind, and the mean is taken by ``background.mean_blank_spectrum`` — the same
-        helper every other consumer of this well's background uses, so the figure cannot subtract a
-        different background from the one the rest of the app does.
+        ``point_spectra_raw`` — what this tab reads — is captured after the ingest's own background
+        subtraction, so when the session has that on, the blank is already out of every row handed here.
+        Subtracting it again would remove the background twice: the silent region goes negative by a
+        whole background, and on a figure whose zero is already labelled "background removed" there is
+        nothing on the page that would show it.
         """
+        return bool(self._state().get("subtract_background"))
+
+    def _blank_mean(self):
+        """This well's mean blank spectrum, or ``None`` when there is nothing left for this tab to take.
+
+        The blanks are the points measured with no cell under them. They live on the merged band result,
+        keyed by kind, and the mean is taken by ``background.mean_blank_spectrum`` — the same helper
+        every other consumer of this well's background uses, so the figure cannot subtract a different
+        background from the one the rest of the app does. ``None`` when the ingest already did it (see
+        :meth:`_blank_already_gone`) or when the well has no blanks.
+        """
+        if self._blank_already_gone():
+            return None
         from raman.imaging.background import mean_blank_spectrum
         merged = self._state().get("band_results")
         rows = getattr(merged, "point_spectra", None)
         if not rows:
             return None
         return mean_blank_spectrum(rows)
+
+    def _refresh_blank_note(self):
+        """Say which of the two removed this well's background, beside the control that asks for it."""
+        if self._blank_already_gone():
+            self._blank_note.setText(
+                "This well's mean blank spectrum was ALREADY subtracted when the analysis was built, "
+                "so this tab does not subtract it again — removing it twice would push the silent "
+                "region negative by a whole background.")
+        elif self._blank_mean() is None:
+            self._blank_note.setText(
+                "This well has no measured blank spectra, so no blank is subtracted here.")
+        else:
+            self._blank_note.setText(
+                "This well's own mean blank spectrum is subtracted here, before the baseline is fitted.")
 
     # --- the cell -----------------------------------------------------------------------------------
     def _populate_cells(self):
@@ -1494,6 +1550,7 @@ class CellSpectraFigurePanel(QWidget):
         self._store()
 
     def _refresh_status(self):
+        self._refresh_blank_note()
         cid = self._current_cell()
         if cid is None:
             self._status.setText(cell_status_line(None, 0, "", None))

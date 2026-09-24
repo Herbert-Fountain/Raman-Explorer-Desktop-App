@@ -729,6 +729,16 @@ class Flatness:
     C-H amplitude ratio the figure exists to show, after processing and on the raw spectra, measured
     with the baseline-independent local two-flank estimator — so a baseline that bought its flatness by
     eating the band shows up as a ratio that moved.
+
+    ``height_rho`` / ``worst_height_recovery`` are reported WITH the ratio because the ratio is a
+    ``max/min`` and is therefore dominated by the weakest trace. Measured on four real cells of the A5
+    bundle at the shipped default (mean blank subtracted, arPLS 1e6, Savitzky-Golay 9/3): the ratio
+    moves by +3.0 / +14.3 / +16.1 / +48.9 % on cells 790 / 994 / 737 / 211, while the per-trace
+    correlation of processed against raw heights is 0.9997 / 0.9994 / 0.9984 / 0.9988 throughout. Cell
+    211 is the extreme because its two weakest traces keep 66 % and 76 % of their raw height where its
+    strongest keeps 99 %, and a few counts off a 23-count minimum is a large change in a ratio and a
+    small change in the figure. The ratio on its own would read as "this figure distorted the
+    amplitudes by half again", which the per-trace numbers say it did not.
     """
     silent_window: tuple
     silent_span: float
@@ -739,6 +749,12 @@ class Flatness:
     ch_ratio: Optional[float]
     raw_ch_ratio: Optional[float]
     ratio_change_pct: Optional[float]
+    #: Pearson correlation of the per-trace C-H heights, processed against raw — whether the amplitude
+    #: ORDERING and spacing survived. ``None`` when there is no raw block to compare against; never a
+    #: substituted 1.0, which would read as "perfectly recovered" on a figure that measured nothing.
+    height_rho: Optional[float] = None
+    #: The smallest processed/raw height ratio over the traces — which trace paid the most.
+    worst_height_recovery: Optional[float] = None
 
     def note(self) -> str:
         """The live one-liner the panel shows, so the operator can see the fix working."""
@@ -748,6 +764,14 @@ class Flatness:
         if self.ch_ratio is not None and self.raw_ch_ratio is not None:
             out += (f" Across-trace C-H amplitude ratio {self.ch_ratio:.2f} against {self.raw_ch_ratio:.2f} "
                     f"raw ({self.ratio_change_pct:+.1f} %).")
+        if self.height_rho is not None:
+            # Said in the same breath as the ratio, never in a different place: the ratio is a max/min
+            # and a weak trace moves it a long way while every trace is recovered.
+            out += (f" The ratio is a max/min, so the weakest trace moves it: per-trace heights "
+                    f"correlate with the raw heights at rho = {self.height_rho:.4f}")
+            if self.worst_height_recovery is not None:
+                out += f", and the worst-recovered trace keeps {100.0 * self.worst_height_recovery:.0f} %"
+            out += " of its raw height."
         return out
 
 
@@ -785,6 +809,32 @@ def ch_amplitude_ratio(wn, Y):
     return float(h.max() / h.min())
 
 
+def _height_recovery(wn, Y, raw_wn, raw):
+    """``(rho, worst)`` — how well the PER-TRACE C-H heights survived, or ``(None, None)``.
+
+    The companion to the amplitude ratio, and the reason it exists: the ratio is ``max/min``, so the
+    weakest trace sets it and a few counts lost off a small minimum reads as a large change even when
+    every trace is recovered. ``rho`` is the correlation of processed against raw heights (does the
+    amplitude ORDERING survive) and ``worst`` the smallest processed/raw ratio (which trace paid).
+    ``None`` rather than a substituted 1.0 when there is nothing to compare against.
+    """
+    if raw is None or raw_wn is None:
+        return None, None
+    from raman.analysis.substrate_confound import band_height
+    a = band_height(np.atleast_2d(np.asarray(Y, dtype=float)), np.asarray(wn, dtype=float),
+                    CH_BAND, CH_FLANKS)
+    b = band_height(np.atleast_2d(np.asarray(raw, dtype=float)), np.asarray(raw_wn, dtype=float),
+                    CH_BAND, CH_FLANKS)
+    if a is None or b is None:
+        return None, None
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    if a.size != b.size or a.size < 2 or not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        return None, None
+    if b.min() <= 0 or np.std(a) <= 0 or np.std(b) <= 0:
+        return None, None
+    return float(np.corrcoef(a, b)[0, 1]), float(np.min(a / b))
+
+
 def flatness_of(wn, Y, raw_wn=None, raw=None):
     """:class:`Flatness` for a processed block ``Y`` on axis ``wn``, against the raw block it came from."""
     Y = np.atleast_2d(np.asarray(Y, dtype=float))
@@ -801,12 +851,14 @@ def flatness_of(wn, Y, raw_wn=None, raw=None):
                  if raw is not None and raw_wn is not None else None)
     change = (100.0 * (ratio - raw_ratio) / raw_ratio
               if (ratio is not None and raw_ratio) else None)
+    rho, worst_recovery = _height_recovery(wn, Y, raw_wn, raw)
     return Flatness(
         silent_window=SILENT_WINDOW,
         silent_span=float(np.median(spans)), worst_silent_span=float(np.max(spans)),
         climb=float(np.mean(climb)), worst_climb=float(np.max(np.abs(climb))),
         worst_tilt=float(np.max(tilt)),
-        ch_ratio=ratio, raw_ch_ratio=raw_ratio, ratio_change_pct=change)
+        ch_ratio=ratio, raw_ch_ratio=raw_ratio, ratio_change_pct=change,
+        height_rho=rho, worst_height_recovery=worst_recovery)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -884,6 +936,11 @@ class FigureInputs:
              else f"{self.flatness.ch_ratio:.4g}"),
             ("ch_amplitude_ratio_raw", "" if self.flatness.raw_ch_ratio is None
              else f"{self.flatness.raw_ch_ratio:.4g}"),
+            # Recorded WITH the ratio, because the ratio is a max/min and the weakest trace sets it.
+            ("ch_height_rho_processed_vs_raw", "" if self.flatness.height_rho is None
+             else f"{self.flatness.height_rho:.4f}"),
+            ("ch_worst_trace_height_recovery", "" if self.flatness.worst_height_recovery is None
+             else f"{self.flatness.worst_height_recovery:.4g}"),
             ("baseline_nonconverged_rows", "" if self.baseline_nonconverged is None
              else str(int(self.baseline_nonconverged))),
         ]
@@ -981,8 +1038,22 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
     notes = [n for n in extra_notes if n]
     blank_used = bool(cfg["subtract_blank"]) and blank is not None
     if blank_used:
+        # The axis check is HERE, and it refuses rather than dropping the blank or resampling it. The
+        # mean blank is the subtrahend of the co-primary RAW arm, so a background on another axis
+        # mis-subtracts every band by an amount nothing on the figure would show; and interpolating a
+        # background onto an axis it was not measured on invents counts. This was a live defect: the
+        # blank came off the MergedResult on its native 1024-channel axis while the spectra came off the
+        # art's 668-channel preprocessed layer, and the operator saw a library ValueError out of a
+        # worker thread instead of a sentence.
+        b = np.asarray(blank, dtype=float).reshape(-1)
+        if b.size != wn.size:
+            raise CellFigureRefusal(
+                f"the mean blank spectrum has {b.size} channels and this cell's spectra have "
+                f"{wn.size}, so the two were measured on different wavenumber axes. A background is "
+                "never resampled onto another axis and never quietly skipped: subtract the blank at "
+                "the source that produced the spectra, or turn 'Subtract The Mean Blank Spectrum' off.")
         from raman.imaging.background import subtract_background
-        X = subtract_background(X, blank)
+        X = subtract_background(X, b)
     elif cfg["subtract_blank"]:
         notes.append("No blank spectrum was available for this well, so none was subtracted.")
 

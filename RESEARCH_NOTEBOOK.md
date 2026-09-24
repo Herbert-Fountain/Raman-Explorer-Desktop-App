@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-451 entries across 4 months, newest first — the same order as the notebook itself.
+452 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 94 entries
+### 2026-09 — 95 entries
 
+- 2026-09-24 — [The cell figure was reading the preprocessed spectra, and the first real run said so](#2026-09-24--the-cell-figure-was-reading-the-preprocessed-spectra-and-the-first-real-run-said-so)
 - 2026-09-24 — [A figure's method is part of the session, and one comment cost a subscript](#2026-09-24--a-figures-method-is-part-of-the-session-and-one-comment-cost-a-subscript)
 - 2026-09-24 — [The Cell Spectra Figure is a tab in the application](#2026-09-24--the-cell-spectra-figure-is-a-tab-in-the-application)
 - 2026-09-24 — [Every exported cell figure now carries the parameters that made it](#2026-09-24--every-exported-cell-figure-now-carries-the-parameters-that-made-it)
@@ -485,6 +486,124 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — The cell figure was reading the preprocessed spectra, and the first real run said so
+
+### Motivation
+
+The Cell Spectra Figure's unit tests were green over a synthetic cell. The first time the tab was
+driven on the real A5 well, through the headless harness, it refused to draw at all:
+
+    The figure was not drawn: background length 1024 != spectra n_wn 668
+
+That message is a library's `ValueError` escaping a worker thread, and the number in it is the whole
+story. 1024 is this instrument's native wavenumber axis; 668 is what is left after the analysis crop to
+370–3100 cm⁻¹. The mean blank and the cell spectra were being read from two different places, on two
+different axes — and the place the cell spectra were coming from was the wrong one.
+
+### What was implemented
+
+The tab now reads the RAW per-point layer. Three defects fall out of that one correction, plus one
+diagnostic that had to be reported differently once real cells were measured.
+
+**1. The preprocessed layer was the input.** `analysis_ingest` writes two per-point blocks into the
+Explore art under identical `{cell_id: {sub: ...}}` keys. `point_spectra` is the PREPROCESSED block:
+already cropped to the analysis window, already arPLS-baselined, already Savitzky-Golay smoothed and —
+with the shipped `configs/config.yaml`, which sets `normalize_enabled: true` — already **L2-normalised**.
+`point_spectra_raw`, with `wn_raw`, is the raw native-axis block captured immediately before
+`preprocessor.transform`. The tab was reading the first. So it was fitting a baseline under a baseline,
+smoothing a smoothed spectrum, and — worst — taking as its input the one normalisation the whole figure
+argues against. The 2026-09-24 entry below sets out why L2 must never reach this figure: measured on the
+real cells it cuts the across-trace C-H amplitude ratio from 7.22 to 4.68 and costs a third of the
+along-axis slope. It was being let in by the front door, and the axis-length crash is the only reason
+anyone found out.
+
+The raw block is also the right source for a second reason, which is why it is used rather than the
+MergedResult on the session state: it is filtered by the ingest's own rules, so an excluded cell and a
+cosmic-excluded point are absent from it. Reading the MergedResult would be raw and would silently
+re-admit measurements this project's exclusion rule removed from every other viewer and statistic.
+
+The one place that still reads the preprocessed layer is the within-cell gradient box beside the bright
+field, deliberately and in writing: that box has to be the colour Explore shows.
+
+**2. The blank was being subtracted twice.** `point_spectra_raw` is captured AFTER the ingest's own
+background subtraction, so on a session with that switched on the blank is already gone from every row
+the tab is handed. The tab's own "Subtract The Mean Blank Spectrum" would have removed it a second
+time — pushing the silent region negative by a whole background, on a figure whose zero is already
+labelled "background removed", where nothing on the page would show it. The panel now reads the
+session's flag and states, beside the control, which of the two removed the background.
+
+**3. A background on another axis is refused, not resampled and not skipped.** `assemble` now raises
+`CellFigureRefusal` naming both channel counts and what to do about it. The mean blank is the subtrahend
+of the co-primary RAW arm: resampling one onto an axis it was not measured on invents counts, and
+quietly dropping it changes the representation without saying so. Neither is acceptable, so it refuses.
+
+**4. The positions and the traces now come from one accessor.** `_resolved_positions` was keyed off the
+preprocessed block while the traces came from the other one. The two carry identical keys today because
+the ingest builds them in one loop, but a position map keyed off one block and traces from the other is
+a numbered spot drawn for a trace that is not on the page.
+
+### Methodological decisions
+
+**The amplitude-ratio diagnostic is a `max/min`, and on a weak cell it reads alarmingly while nothing is
+wrong.** With the figure finally drawing on real data it printed, in its own caption, "across-trace C-H
+amplitude ratio 6.66 against 4.47 raw (+48.9 %)" — a number that, read alone, says the processing
+distorted the very quantity the figure exists to show by half again. So it was measured properly, at the
+shipped default (mean blank subtracted, arPLS 1e6, Savitzky-Golay 9/3), on the cell the harness picked
+and on the three the baseline work was done on:
+
+| cell | 211 | 790 | 994 | 737 |
+|---|---|---|---|---|
+| raw C-H heights, min / max (counts) | 22.97 / 102.79 | 36.57 / 267.58 | 29.60 / 193.23 | 27.13 / 128.81 |
+| across-trace ratio, raw → processed | 4.47 → 6.66 | 7.32 → 7.54 | 6.53 → 7.46 | 4.75 → 5.51 |
+| ratio change | **+48.9 %** | +3.0 % | +14.3 % | +16.1 % |
+| per-trace correlation of processed to raw heights | **0.9988** | 0.9997 | 0.9994 | 0.9984 |
+| worst-recovered trace keeps | **66 %** | 94.5 % | 87 % | 85.2 % |
+
+The mechanism is in the last two rows. Every trace is recovered at rho ≈ 0.999 — the amplitude ordering
+and spacing the figure is about survive intact — but the loss is not spread evenly: cell 211's two
+weakest traces keep 66 % and 76 % of their raw height where its strongest keeps 99 %. A ratio is
+`max/min`, so a few counts off a 23-count minimum is a large change in the ratio and a small change in
+the figure. Cell 211 is simply a weak cell: its brightest trace is 103 counts where cell 790's is 268.
+
+So the figure and the sidecar now report the per-trace correlation and the worst trace's recovery
+**with** the ratio, in the same sentence, and the caption says outright that the ratio is a `max/min` and
+that the weakest trace moves it. That is the statistic the baseline work's own acceptance argument used
+(rho = 0.999 on all three cells); it was simply not being shown to the reader.
+
+**Two things were deliberately NOT done.** The 5 % ratio-change tolerance the guard test uses was left
+alone: it was measured on the no-blank arm and it holds there, and widening a tolerance because real
+data exceeded it is how a guard becomes decoration. And no fallback well name was invented for the
+sidecar (see below). Both are written up as open items rather than patched over.
+
+### Verification
+
+Found by running the two new headless harnesses against the real bundle
+(`data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip`), which is the entire
+argument for having them: the fast suite was green through all four defects, because a synthetic fixture
+carries one per-point layer and a blank of the right length.
+
+Six new tests, every one seen RED first. The fixture now carries BOTH per-point layers with deliberately
+distinct content — the preprocessed stand-in is cropped and scaled to unit norm — so a figure drawn from
+the wrong one is visibly wrong rather than subtly so, and the guard asserts the drawn traces' amplitude
+ratio, not the getter. The ratio/recovery test reproduces the MECHANISM on a synthetic block that
+attenuates only the weakest trace, rather than re-typing the four measured cells. Afterwards: the tab
+draws cell 211 on the real well in about a second, exports a 0.84 MB figure and its 64-line provenance
+table, and the flatness line reads "Silent region 1900–2200 cm⁻¹ is flat to 0.8 counts; worst trace 2.0"
+— which is the defect this whole feature was asked for.
+
+### Open, and not silently closed
+
+* **The exported sidecar's `well` field comes out empty** when the well is opened as a `wells/*.zip`
+  rather than through Open Well, because `well_id` is set on the acquisition recipe and that route does
+  not carry one. A figure in a paper should name its well. No fallback was invented here: a wrong well
+  name on a figure is worse than no well name, and choosing the right source is Herb's call.
+* **The ratio-change guard's 5 % tolerance does not describe real cells at the shipped default.**
+  Measured above: +3.0 to +48.9 % across four cells, all with rho ≥ 0.9984. Whether the acceptance
+  criterion should become the correlation, or the ratio restricted to traces above some height, is a
+  scientific decision and is left open.
+
+---
 
 ## 2026-09-24 — A figure's method is part of the session, and one comment cost a subscript
 

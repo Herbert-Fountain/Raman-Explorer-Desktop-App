@@ -916,3 +916,62 @@ def test_the_seeded_annotation_marks_are_frozen():
     assert len(cell_colors) == 1 and len(substrate_colors) == 1
     assert not (cell_colors & substrate_colors), "substrate marks must not look like cell marks"
     assert all(ln["show_label"] and ln["label"] for ln in lines)
+
+
+# --------------------------------------------------------------------------------------------------
+# What a moved amplitude ratio actually means — measured on the real bundle, not on this fixture
+# --------------------------------------------------------------------------------------------------
+def test_the_ratio_change_is_reported_with_the_per_trace_recovery_that_explains_it():
+    """The across-trace C-H ratio is a ``max/min``, so it is dominated by the WEAKEST trace.
+
+    Measured on four real cells of the A5 bundle with the shipped default (mean blank subtracted, arPLS
+    1e6, Savitzky-Golay 9/3), processed-against-raw ratio change and per-trace correlation:
+
+    ===========  =====  ======  ======  ======
+    cell           211     790     994     737
+    ratio change  +48.9%  +3.0%  +14.3%  +16.1%
+    rho            0.9988  0.9997  0.9994  0.9984
+    ===========  =====  ======  ======  ======
+
+    Cell 211's ratio moves by half again while every trace is recovered at rho = 0.999, because its two
+    weakest traces keep 66 % and 76 % of their raw height where its strongest keeps 99 % — a few counts
+    lost off a 23-count minimum is a large change in a ratio and a small change in the figure. So the
+    ratio alone cannot be read as "this figure distorted the amplitudes by 49 %", and the figure must
+    not invite that reading: the per-trace correlation and the worst trace's recovery are reported with
+    it. (The blueprint's own acceptance argument used exactly this rho.)
+
+    Reproduced here on a synthetic block that attenuates only the weakest trace, so the test pins the
+    MECHANISM rather than re-typing the four numbers above.
+    """
+    wn, X = synthetic_cell(6)
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    Y = X[:, keep].copy()
+    weakest = int(np.argmin(csf.np.atleast_2d(Y)[:, 0] * 0 + [
+        csf.ch_amplitude_ratio(wn[keep], Y[i:i + 1]) or 0 for i in range(Y.shape[0])]))
+    from raman.analysis.substrate_confound import band_height
+    heights = np.asarray(band_height(Y, wn[keep], csf.CH_BAND, csf.CH_FLANKS), dtype=float)
+    weakest = int(np.argmin(heights))
+    # take a third off ONLY the weakest trace's band, leaving every other trace untouched
+    Y[weakest] = Y[weakest] - 0.33 * (Y[weakest] - np.median(Y[weakest]))
+
+    flat = csf.flatness_of(wn[keep], Y, raw_wn=wn[keep], raw=X[:, keep])
+    assert flat.ratio_change_pct is not None and flat.ratio_change_pct > 10.0, (
+        f"the contrived attenuation did not move the ratio ({flat.ratio_change_pct}), so this test "
+        "cannot be evidence about what a moved ratio means")
+    assert flat.height_rho is not None and flat.height_rho > 0.99, (
+        f"one attenuated trace out of six should leave the per-trace correlation high, got "
+        f"{flat.height_rho}")
+    assert flat.worst_height_recovery is not None and flat.worst_height_recovery < 0.9
+    said = flat.note()
+    assert f"{flat.ratio_change_pct:+.1f} %" in said
+    assert "0.99" in said and "per-trace" in said.lower()
+
+
+def test_the_recovery_is_absent_rather_than_invented_without_a_raw_block():
+    """No raw block to compare against means the figure says nothing about recovery — never a 1.0 that
+    would read as 'perfectly recovered'."""
+    wn, X = synthetic_cell(4)
+    keep = (wn >= 370.0) & (wn <= 3100.0)
+    flat = csf.flatness_of(wn[keep], X[:, keep])
+    assert flat.height_rho is None and flat.worst_height_recovery is None
+    assert "per-trace" not in flat.note().lower()
