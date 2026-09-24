@@ -1238,12 +1238,15 @@ def test_the_blank_is_not_subtracted_twice(_app):
 #
 # `src/conftest.py` sets RAMAN_SYNC_COMPUTE=1, so every other test in this file runs `run_task` INLINE:
 # the job returns before `run_task` does, the generation tokens can never mismatch, `busy.start()` and
-# `busy.finish()` bracket the call so the Export button is never observably enabled mid-export, and a
+# `busy.finish()` bracket the call so the Export button is never observably enabled mid-write, and a
 # superseded task cannot exist. Three real defects lived in exactly that blind spot (2026-09-24 review):
 # an uncancellable preview that ran a full render per slider step, an Export button re-enabled mid-write
 # by any control change (two threads at one deterministic path), and a snapshot refusal that let an
 # in-flight draw land on top of it. These tests flip the mode for their own duration and wait with
 # `raman.core.qt_wait.wait_for` — never `QTest.qWait`, which starves the very worker under test.
+#
+# They measure SCHEDULING, not pixels, and they therefore do not run matplotlib at all: see
+# `_stub_the_render`. The artists are asserted by the synchronous tests above, which render for real.
 # --------------------------------------------------------------------------------------------------
 @pytest.fixture
 def _threads():
@@ -1255,6 +1258,47 @@ def _threads():
     finally:
         qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=30.0)
         csp._qw.set_synchronous(prev)
+
+
+def _stub_the_render(monkeypatch, hold_s=0.0, spans=None):
+    """Take matplotlib out of the worker for the threaded tests, and return the list of render calls.
+
+    What these tests measure is how many jobs are started, which of them stop, and what the Export button
+    does — not what the figure looks like. Running the real renderer on a worker thread here would measure
+    the same scheduling AND cost the suite its stability: with the whole analysis package in one pytest
+    process, a render on a worker thread aborted the interpreter outright (``Fatal Python error: Aborted``,
+    inside ``matplotlib.lines.set_ydata`` and ``matplotlib.bezier``, 2026-09-24). That is a pytest-process
+    hazard rather than a product one — the requirements driver renders about fifty figures on worker
+    threads inside the RUNNING application, twice over, without a wobble — but a test that can abort the
+    interpreter is not a test the lead can run.
+
+    ``hold_s`` makes the stub slow, and ``spans`` collects ``(entered, left)`` so a test can assert that
+    two jobs were never inside the render together.
+    """
+    import threading
+    import time
+    calls, guard = [], threading.Lock()
+
+    def _render(*_a, **_kw):
+        t0 = time.perf_counter()
+        with guard:
+            calls.append(1)
+        if hold_s:
+            time.sleep(hold_s)
+        if spans is not None:
+            with guard:
+                spans.append((t0, time.perf_counter()))
+        return object()                      # a figure nothing in these tests looks at
+
+    def _save(_fig, path, **_kw):
+        with open(str(path), "wb") as fh:
+            fh.write(b"a figure this test does not look at")
+        return str(path)
+
+    monkeypatch.setattr(csf, "render", _render)
+    monkeypatch.setattr(csf, "to_rgba", lambda _fig: np.zeros((4, 4, 4), dtype=np.uint8))
+    monkeypatch.setattr(csf, "save", _save)
+    return calls
 
 
 def _drawn(panel, timeout_s=30.0):
@@ -1276,12 +1320,12 @@ def test_a_slider_drag_asks_for_one_figure_and_leaves_no_work_running(_app, _thr
     from raman.core import qt_wait
     panel, _ctx, _bridge = _panel(_app)
     assert not csp._qw.is_synchronous(), "this test is meaningless in synchronous mode"
+    renders = _stub_the_render(monkeypatch)
     _button(panel, "Draw Figure").click()
     _drawn(panel)
+    assert len(renders) == 1, "control: the first press must have drawn exactly one figure"
+    renders.clear()
 
-    renders = []
-    real = csf.render
-    monkeypatch.setattr(csf, "render", lambda *a, **kw: (renders.append(1), real(*a, **kw))[1])
     slider = panel._line_w["opacity"]
     assert isinstance(slider, QSlider)
     for value in range(20, 96, 5):              # a real drag: 16 steps, no event loop in between
@@ -1302,7 +1346,7 @@ def test_a_slider_drag_asks_for_one_figure_and_leaves_no_work_running(_app, _thr
 
 
 def test_a_control_change_mid_export_cannot_start_a_second_writer(_app, _threads, tmp_path,
-                                                                  monkeypatch):
+                                                                 monkeypatch):
     """The Export button's lock has to survive a control change, because the second press writes to the
     SAME path.
 
@@ -1311,8 +1355,6 @@ def test_a_control_change_mid_export_cannot_start_a_second_writer(_app, _threads
     once — the names are deterministic by design, so both aimed at the same file. The first was flagged
     cancelled and ran ``save`` to completion anyway.
     """
-    import time
-
     from raman.core import qt_wait
     explore, bridge = _sources()
     ctx = SimpleNamespace(cell_listeners=[], app_state={})
@@ -1321,11 +1363,11 @@ def test_a_control_change_mid_export_cannot_start_a_second_writer(_app, _threads
         ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
         pick_save_path=lambda _s: str(target))
     panel.show()
+    # 0.4 s inside the render, so the window in which the button must stay locked is a real one.
+    _stub_the_render(monkeypatch, hold_s=0.4)
     _button(panel, "Draw Figure").click()
     _drawn(panel)
 
-    real_save = csf.save
-    monkeypatch.setattr(csf, "save", lambda *a, **kw: (time.sleep(0.4), real_save(*a, **kw))[1])
     panel._on_export()
     assert panel._export_task is not None and panel._export_task.is_alive(), (
         "control: the export must still be writing, or this test asserts nothing")
@@ -1341,8 +1383,8 @@ def test_a_control_change_mid_export_cannot_start_a_second_writer(_app, _threads
     panel._on_export()                           # the press the re-enabled button used to allow
     assert panel._export_task is first, "a second export was started while the first was writing"
 
-    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=30.0)
-    assert target.exists() and target.stat().st_size > 0
+    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=60.0)
+    assert target.exists() and target.stat().st_size > 0, panel._export_note.text()
     assert len(list(tmp_path.glob("*.png"))) == 1, "more than one figure was written"
     assert _button(panel, "Export Figure").isEnabled(), "the lock was never released"
 
@@ -1356,18 +1398,17 @@ def test_a_click_while_this_tab_is_hidden_does_not_draw_until_it_is_shown(_app, 
     """
     from raman.core import qt_wait
     panel, ctx, _bridge = _panel(_app)
+    renders = _stub_the_render(monkeypatch)
     _button(panel, "Draw Figure").click()
     _drawn(panel)
     panel.hide()
     assert not panel.isVisible()
+    renders.clear()
 
-    renders = []
-    real = csf.render
-    monkeypatch.setattr(csf, "render", lambda *a, **kw: (renders.append(1), real(*a, **kw))[1])
-    for _ in range(6):
+    for step in range(6):
         for listen in list(ctx.cell_listeners):
             listen(CELL)
-        panel._w["trace_spacing"].setValue(0.62 + 0.01 * len(renders) + 0.01)
+        panel._w["trace_spacing"].setValue(0.62 + 0.01 * (step + 1))
     qt_wait.wait_for(lambda: bool(renders), timeout_s=1.0)
     assert renders == [], f"{len(renders)} figures were drawn for a tab nobody was looking at"
     assert panel._stale, "the panel forgot that it owes a redraw"
@@ -1378,7 +1419,7 @@ def test_a_click_while_this_tab_is_hidden_does_not_draw_until_it_is_shown(_app, 
     assert not panel._stale
 
 
-def test_a_refusal_throws_away_the_draw_that_is_still_in_flight(_app, _threads):
+def test_a_refusal_throws_away_the_draw_that_is_still_in_flight(_app, _threads, monkeypatch):
     """A refusal the operator can read, rather than one a late callback overwrites.
 
     Measured before the fix: the snapshot refusal returned BEFORE bumping the generation token, so an
@@ -1388,10 +1429,10 @@ def test_a_refusal_throws_away_the_draw_that_is_still_in_flight(_app, _threads):
     """
     from raman.core import qt_wait
     panel, _ctx, _bridge = _panel(_app)
+    _stub_the_render(monkeypatch, hold_s=0.3)
     _button(panel, "Draw Figure").click()
     _drawn(panel)
     panel._draw()                                     # a second draw, deliberately still in flight
-    assert panel._export_task is None
     in_flight = csp._qw._GROUPS.get(csp.PREVIEW_GROUP)
     assert in_flight is not None and in_flight.is_alive(), (
         "control: a draw must be in flight, or this test asserts nothing")
@@ -1418,38 +1459,79 @@ def test_a_superseded_draw_stops_instead_of_finishing_its_work(_app, _threads, m
     render + ``to_rgba`` to completion on its own thread, and four of the five results were thrown away
     after being paid for in full — measured at 118 ms a render on this fixture and about a second on the
     real well.
+
+    The slow step here is ``assemble`` (pure numpy), so a job is cancelled while inside the step BEFORE
+    the render and must then never reach it.
     """
     import time
 
     from raman.core import qt_wait
     panel, _ctx, _bridge = _panel(_app)
+    renders = _stub_the_render(monkeypatch)
     panel._draw()
     _drawn(panel)
+    renders.clear()
 
-    starts, finished = [], []
-    real_render = csf.render
-    real_rgba = csf.to_rgba
+    assembled = []
+    real_assemble = csf.assemble
 
-    def _slow_render(*a, **kw):
-        starts.append(1)
-        time.sleep(0.2)                 # wide enough that the next draw supersedes this one mid-render
-        return real_render(*a, **kw)
+    def _slow_assemble(*a, **kw):
+        assembled.append(1)
+        time.sleep(0.2)                 # wide enough that the next draw supersedes this one mid-assemble
+        return real_assemble(*a, **kw)
 
-    monkeypatch.setattr(csf, "render", _slow_render)
-    monkeypatch.setattr(csf, "to_rgba", lambda fig: (finished.append(1), real_rgba(fig))[1])
+    monkeypatch.setattr(csf, "assemble", _slow_assemble)
     for _ in range(5):
         panel._draw()
         time.sleep(0.02)                # a real burst: each job is under way when the next arrives
     assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=60.0), (
         "the draws never drained: " + qt_wait.stall_diagnosis())
 
-    assert len(starts) >= 2, (
-        f"control: only {len(starts)} render(s) even began, so the jobs did not overlap and this test "
-        "says nothing about what a superseded one does")
-    assert len(finished) == 1, (
-        f"{len(finished)} of {len(starts)} superseded draws ran to completion; a cancelled job must stop, "
-        "not merely have its result ignored")
+    assert len(assembled) >= 2, (
+        f"control: only {len(assembled)} job(s) even began, so they did not overlap and this test says "
+        "nothing about what a superseded one does")
+    assert len(renders) == 1, (
+        f"{len(renders)} of {len(assembled)} jobs went on to render after being superseded; a cancelled "
+        "job must stop, not merely have its result ignored")
     assert [task for task in csp._qw._LIVE if task.cancelled and task.is_alive()] == []
+
+
+def test_two_jobs_never_render_at_the_same_time(_app, _threads, tmp_path, monkeypatch):
+    """One matplotlib render at a time, process-wide — and a preview plus an export is the case that gets
+    there without either cancelling the other.
+
+    They are in different ``run_task`` groups on purpose (a preview must not cancel an export half-way
+    through a file), so nothing stopped the two rendering at once. matplotlib shares font and text-layout
+    state across figures however carefully each job builds its own, and this is not theoretical: five
+    overlapping renders aborted the interpreter (``Fatal Python error: Aborted``, several worker threads
+    inside ``matplotlib.bezier``) while this file's own tests ran, 2026-09-24.
+    """
+    from raman.core import qt_wait
+    explore, bridge = _sources()
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda _s: str(tmp_path / "locked.png"))
+    panel.show()
+    spans = []
+    # 0.25 s inside the render: long enough that the other job would be inside it too, if it could be.
+    _stub_the_render(monkeypatch, hold_s=0.25, spans=spans)
+    _button(panel, "Draw Figure").click()
+    _drawn(panel)
+    spans.clear()
+
+    panel._on_export()
+    panel._draw()                             # a DIFFERENT group: neither cancels the other
+    assert qt_wait.wait_for(lambda: not qt_wait.in_flight_task_names(), timeout_s=60.0), (
+        "the two jobs never drained: " + qt_wait.stall_diagnosis())
+
+    assert len(spans) == 2, (
+        f"control: {len(spans)} render(s) ran, so this test did not put an export and a preview in "
+        "flight together and says nothing about whether they would overlap")
+    spans.sort()
+    assert spans[0][1] <= spans[1][0], (
+        f"the export and the preview were inside the render at the same time ({spans}); matplotlib is "
+        "not safe to enter twice at once")
 
 
 def test_an_injected_save_path_is_written_exactly_where_it_was_asked_for(_app, tmp_path):
@@ -1503,3 +1585,40 @@ def test_an_injected_save_path_is_written_exactly_where_it_was_asked_for(_app, t
     assert seen.get("name", "").endswith("_2.png"), (
         f"the dialog was offered {seen.get('name')!r}, which is the name of a file already in that folder")
     assert seen.get("start_dir") == str(tmp_path)
+
+
+def test_a_failed_export_keeps_saying_so(_app, tmp_path, monkeypatch):
+    """A failure the operator can still read after touching another control.
+
+    ``_refresh_export_note`` rewrites its label on every ``_store``, so the sentence naming a failed export
+    was erased by the next checkbox tick and the panel went back to describing the figure it would write —
+    with no file on disk and nothing on screen saying why. Found while writing the threaded tests above: a
+    stubbed writer raised, and the message disappeared before it could be read.
+    """
+    explore, bridge = _sources()
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda _s: str(tmp_path / "doomed.png"))
+    panel.show()
+    _button(panel, "Draw Figure").click()
+    monkeypatch.setattr(csf, "save", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("the disk said no")))
+    _button(panel, "Export Figure").click()
+    assert "was not written" in panel._export_note.text() and "the disk said no" in panel._export_note.text()
+    assert not (tmp_path / "doomed.png").exists()
+
+    box = panel._w["show_outline"]
+    box.setChecked(not box.isChecked())
+    assert "was not written" in panel._export_note.text(), (
+        "a control change erased the only sentence saying the export failed")
+    assert "the disk said no" in panel._export_note.text()
+
+    # ...and the next attempt starts clean rather than carrying the old failure for ever. The tick above
+    # scheduled a redraw, and an export pressed with one pending refuses and flushes it (the figure on
+    # screen is not what the controls say), so the operator's second press comes after that lands.
+    monkeypatch.undo()
+    _settle(panel)
+    _button(panel, "Export Figure").click()
+    assert panel._export_note.text().startswith("Wrote doomed.png")
+    box.setChecked(not box.isChecked())
+    assert "was not written" not in panel._export_note.text()

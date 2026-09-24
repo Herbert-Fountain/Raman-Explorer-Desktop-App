@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-459 entries across 4 months, newest first — the same order as the notebook itself.
+460 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 102 entries
+### 2026-09 — 103 entries
 
+- 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
 - 2026-09-24 — [Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on](#2026-09-24--two-entries-this-branch-owed-the-figures-renderer-and-the-pixel-a-bright-field-click-lands-on)
 - 2026-09-24 — [Naming a noise-level trace, and three tooltips that were measured wrong](#2026-09-24--naming-a-noise-level-trace-and-three-tooltips-that-were-measured-wrong)
 - 2026-09-24 — [What the cell figure's worker threads were actually doing](#2026-09-24--what-the-cell-figures-worker-threads-were-actually-doing)
@@ -493,6 +494,70 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-24 — One render at a time, and a failed export that keeps saying so
+
+### Motivation
+
+Writing the threaded tests for the Cell Spectra Figure turned up two things the review had not reached,
+one of them by crashing.
+
+**Two jobs could render at the same time.** The preview and the export deliberately run in different
+`qt_worker` groups, so that a preview redrawn while an export is writing cannot cancel it half-way through
+a file. Nothing then stopped the two entering matplotlib together — and a cancelled preview keeps
+rendering until its next checkpoint, so two previews could overlap too. That is not safe: matplotlib
+shares font and text-layout state across figures however carefully each job builds its own `Figure` and
+`FigureCanvasAgg`. It is also not theoretical. With five overlapping draws in one pytest process (the whole
+`raman/analysis` package, so everything else loaded too) the interpreter ABORTED outright —
+`Fatal Python error: Aborted`, several worker threads inside `matplotlib.bezier` and
+`matplotlib.lines.set_ydata`.
+
+**A failed export lost its own message.** `_refresh_export_note` rewrites its label from the settings on
+every `_store`, so the sentence naming a failed export was erased by the next checkbox tick and the panel
+went back to describing the figure it *would* write — with no file on disk and nothing on screen saying
+why. It surfaced when a stubbed test writer raised inside the worker: the export failed and the panel said
+nothing about it.
+
+### What was implemented
+
+`_RENDER_LOCK`, one module-level lock, held across the render (and across the export's `save`) in both
+jobs, with a supersession check taken again INSIDE it — so a job that queued behind another render has
+usually been cancelled by the time it gets in and then never renders at all. The lock is never held across
+anything that touches Qt.
+
+`self._export_error` holds the failed export's sentence the way `self._image_refusal` already holds the
+cell image's, so `_refresh_export_note` prefixes it instead of erasing it. A new attempt clears it; a
+successful one leaves nothing behind.
+
+### Methodological decisions
+
+**The threaded tests do not run matplotlib at all.** What they measure is scheduling — how many jobs
+start, which of them stop, what the Export button does, whether a refusal survives a late callback — and
+the artists are asserted by the synchronous tests in the same file, which render for real on the main
+thread. So `_stub_the_render` replaces `render`/`to_rgba`/`save` for the threaded tests, with the reason
+written where the next person will read it. This is a deliberate narrowing: a test that can abort the
+interpreter is not a test the lead can run, and the real threaded render is covered elsewhere — by
+`test_render_runs_on_a_worker_thread_without_pyplot`, and by the requirements driver, which renders about
+fifty figures on worker threads inside the RUNNING application, twice over, without a wobble.
+
+**The abort is a pytest-process hazard, not a product one, and the lock is the right response anyway.**
+The running application does not show it; the fully-loaded test process does. But the lock costs one
+uncontended acquire per figure, removes a class of failure nobody can debug from a traceback (an abort has
+no Python exception), and makes the "one Figure per job" rule mean what it says. The alternative —
+relying on the 150 ms debounce to keep renders apart — is a probability, not a guarantee, because an
+export and a preview never cancel each other by design.
+
+**Each of the two fixes is pinned by a test that goes red without it.** For the lock: an export and a
+preview are put in flight together with a render stub that records when it was inside, and the intervals
+must not overlap (removing the lock reddens it). For the held message: a failing writer, then a checkbox
+tick, and the sentence must still be there — and a second, successful export must not inherit it.
+
+### Verification
+
+`test_cell_spectra_panel.py` (61 tests, six of them threaded) and `test_cell_spectra_figure.py` pass, and
+the whole `raman/analysis` package now runs in one process without aborting, which it did not before this
+change. Mutations seen red, each on a byte copy restored byte-identical: the lock replaced by a
+`nullcontext`; the held message dropped from the note; the held message never cleared.
 
 ## 2026-09-24 — Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on
 

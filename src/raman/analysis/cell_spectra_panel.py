@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 
 from dataclasses import dataclass, replace as _replace
 from typing import Optional
@@ -68,6 +69,21 @@ SETTINGS_KEY = _csf.STATE_KEY
 #: redrawn while an export is writing would otherwise cancel the export half-way through a file.
 PREVIEW_GROUP = "cell-figure-preview"
 EXPORT_GROUP = "cell-figure-export"
+
+
+#: ONE matplotlib render at a time, process-wide.
+#:
+#: The debounce below makes overlapping draws rare, not impossible: a draw already in flight keeps
+#: rendering while the next one starts, because the cancellation checks bracket the render rather than
+#: interrupting it. Two concurrent renders are not safe — matplotlib shares font and text-layout state
+#: across figures however carefully each job builds its own ``Figure`` — and it is not a theoretical
+#: risk: five overlapping draws aborted the interpreter outright (``Fatal Python error: Aborted``, several
+#: worker threads inside the render) when the analysis package's tests ran in one process, 2026-09-24.
+#:
+#: Holding this while rendering also means a superseded job usually never renders at all: it waits, and by
+#: the time the lock is free it has been cancelled and returns at the check below. The lock is never held
+#: across anything that touches Qt.
+_RENDER_LOCK = threading.Lock()
 
 
 def superseded(task):
@@ -946,6 +962,11 @@ class CellSpectraFigurePanel(QWidget):
         self._drawn = None       # the cell id the preview currently shows, or None
         self._last = None        # the last (FigureInputs, panel, second) snapshot, for the export
         self._image_refusal = ""  # why the cell image is missing, kept on the status line while it is
+        #: Why the last export did not happen, HELD rather than merely printed. ``_refresh_export_note``
+        #: rewrites its label on every control change, so a failure printed once was erased by the next
+        #: checkbox tick and the operator was left reading "4,950 by 2,820 pixels will be written" with no
+        #: file and no error. Found while a stubbed test writer raised: the message vanished.
+        self._export_error = ""
         self._syncing = False    # guards _store against its own writes while widgets are seeded
         self._export_task = None  # the export in flight, reconciled against Task.is_alive()
         #: A control moved (or a cell was clicked) while this tab was not the visible one, so the figure
@@ -1849,11 +1870,11 @@ class CellSpectraFigurePanel(QWidget):
         dpi = int(cfg["dpi"])
         width = int(round(float(cfg["figure_width_in"]) * dpi))
         height = int(round(_csf.figure_height_in(cfg, n) * dpi))
-        self._export_note.setStyleSheet(_MUTED)
-        self._export_note.setText(
-            f"{width:,} by {height:,} pixels at {dpi} dpi, in PNG, PDF or SVG. A table of the "
-            "preprocessing parameters, the pixel size and its source, what the circles claim and "
-            "every point's position provenance is written beside it.")
+        words = (f"{width:,} by {height:,} pixels at {dpi} dpi, in PNG, PDF or SVG. A table of the "
+                 "preprocessing parameters, the pixel size and its source, what the circles claim and "
+                 "every point's position provenance is written beside it.")
+        self._export_note.setStyleSheet(_WARN if self._export_error else _MUTED)
+        self._export_note.setText(f"{self._export_error} {words}" if self._export_error else words)
         self._export_btn.setEnabled(self._drawn is not None and not self._export_running())
 
     def _export_running(self):
@@ -1967,11 +1988,16 @@ class CellSpectraFigurePanel(QWidget):
             if superseded(task):
                 return None
             shown = _replace(got, settings=preview_settings)
-            fig = _csf.render(shown, panel=boxes[0], second=boxes[1], fit_residual_um=residual,
-                              residual_words=residual_words)
-            if superseded(task):
-                return None
-            return got, _csf.to_rgba(fig)
+            with _RENDER_LOCK:
+                # Re-checked INSIDE the lock: a job that queued behind another render has usually been
+                # superseded by the time it gets in, and then it must not render at all.
+                if superseded(task):
+                    return None
+                fig = _csf.render(shown, panel=boxes[0], second=boxes[1], fit_residual_um=residual,
+                                  residual_words=residual_words)
+                if superseded(task):
+                    return None
+                return got, _csf.to_rgba(fig)
 
         _qw.run_task(_work, on_done=lambda payload: self._on_drawn(token, cid, boxes, payload),
                      on_error=lambda exc: self._on_draw_failed(token, exc),
@@ -2141,15 +2167,19 @@ class CellSpectraFigurePanel(QWidget):
             # deterministic path as the export that replaced it.
             if superseded(task):
                 return None
-            figure = _csf.render(got, panel=cell_box, second=second_box,
-                                 fit_residual_um=circle.radius_um, residual_words=residual_words)
-            if superseded(task):
-                return None
-            written = _csf.save(figure, image_path)
+            with _RENDER_LOCK:
+                if superseded(task):
+                    return None
+                figure = _csf.render(got, panel=cell_box, second=second_box,
+                                     fit_residual_um=circle.radius_um, residual_words=residual_words)
+                if superseded(task):
+                    return None
+                written = _csf.save(figure, image_path)
             table = write_sidecar(sidecar_path(written), got, circle, panel=cell_box,
                                   second=second_box)
             return written, table
 
+        self._export_error = ""          # this attempt starts clean; its own outcome decides
         self._export_note.setText(f"Writing {os.path.basename(image_path)}…")
         self._export_note.setStyleSheet(_MUTED)
         self._export_task = _qw.run_task(
@@ -2170,7 +2200,8 @@ class CellSpectraFigurePanel(QWidget):
             # so the note the replacing export is writing must not be overwritten with a failure.
             return
         if error is not None:
-            self._export_note.setText(f"The figure was not written: {error}")
+            self._export_error = f"The figure was not written: {error}"
+            self._export_note.setText(self._export_error)
             self._export_note.setStyleSheet(_WARN)
             return
         image_path, table_path = payload
