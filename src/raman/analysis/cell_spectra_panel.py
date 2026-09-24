@@ -69,6 +69,7 @@ SETTINGS_KEY = _csf.STATE_KEY
 PREVIEW_GROUP = "cell-figure-preview"
 EXPORT_GROUP = "cell-figure-export"
 
+
 def superseded(task):
     """True when this job has been replaced by a newer one in its group and must stop.
 
@@ -89,7 +90,7 @@ def superseded(task):
 #: fixture at 118 ms a render, and this branch's own native measurement on the real well is about a second
 #: a draw, so a full sweep of one slider asked for ~80 seconds of CPU nobody was going to look at. Group
 #: supersession only suppresses the stale CALLBACK; the stale work runs to completion unless the job
-#: itself checks ``task.cancelled``, which is now does. 150 ms is below the ~200 ms at which an operator
+#: itself checks ``task.cancelled``, which it now does. 150 ms is below the ~200 ms at which an operator
 #: reads a control as laggy, and above the interval a mouse drag emits at.
 REDRAW_DEBOUNCE_MS = 150
 
