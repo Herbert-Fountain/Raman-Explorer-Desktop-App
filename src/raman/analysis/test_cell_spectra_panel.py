@@ -15,6 +15,7 @@ Every guard here is about a way the panel could betray the model it wraps rather
 The spectra are the synthetic cell of ``test_cell_spectra_figure`` — the same three-part background the
 real bundle has, with band amplitudes spanning ~7x, which is the across-trace ratio the figure is for.
 """
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -641,6 +642,186 @@ def test_no_box_is_drawn_on_a_stretch_nobody_stated(_app):
     with pytest.raises(csf.CellFigureRefusal):
         csf.render(panel._last[0], panel=panel._last[1],
                    second=csf.SecondPanel(image=field, title="Within-cell gradient"))
+
+# --------------------------------------------------------------------------------------------------
+# Export: the image, and the table that says how it was made
+# --------------------------------------------------------------------------------------------------
+def _exported(_app, tmp_path, name, **kw):
+    """Draw, then export to ``tmp_path/name`` through the INJECTED picker — no dialog."""
+    explore, bridge = _sources(**kw)
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    target = tmp_path / name
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda _suggested: str(target))
+    _button(panel, "Draw Figure").click()
+    _button(panel, "Export Figure").click()
+    return panel, target
+
+
+def test_the_export_writes_png_pdf_and_svg(_app, tmp_path):
+    """A paper figure wants a vector format, and the measured cost is small: at 600 dpi the same figure
+    is 0.35 s / 250 KB as SVG, 0.74 s / 123 KB as PDF and 0.98 s / 1.52 MB as PNG."""
+    for name in ("cell.png", "cell.pdf", "cell.svg"):
+        panel, target = _exported(_app, tmp_path, name)
+        assert target.exists() and target.stat().st_size > 2000, f"{name} was not written"
+        assert "Wrote " + name in panel._export_note.text()
+    body = (tmp_path / "cell.svg").read_text(encoding="utf-8", errors="ignore")
+    assert "<svg" in body, "the SVG is not a vector file"
+
+
+def test_tiff_is_refused_by_name(_app, tmp_path):
+    """Deliberately absent from the picker: matplotlib writes TIFF uncompressed and the same figure came
+    out at 223 MB against 1.52 MB for PNG at the same resolution. The refusal says so."""
+    panel, target = _exported(_app, tmp_path, "cell.tiff")
+    assert not target.exists()
+    note = panel._export_note.text()
+    assert "not written here" in note and "png, pdf, svg" in note
+    assert "223 MB" in note
+
+
+def test_the_sidecar_records_the_preprocessing_the_scale_and_every_points_provenance(_app, tmp_path):
+    """Nothing in this app wrote any provenance into an exported figure beyond the DPI tag before this.
+    A figure that goes into a paper has to be able to say which pixel size, which baseline, which crop,
+    what the rings claim and where each point's position came from."""
+    panel, target = _exported(_app, tmp_path, "cell.png")
+    table = tmp_path / ("cell" + csp.SIDECAR_SUFFIX)
+    assert table.exists(), "no provenance table was written beside the figure"
+    text = table.read_text(encoding="utf-8")
+    # the preprocessing, in full, and the two crops as SEPARATE entries
+    assert "# preprocess.baseline_method,arpls" in text
+    assert "# preprocess.baseline_lam,1000000" in text
+    assert "# preprocess.normalize_enabled,False" in text
+    assert "# analysis_window_cm-1,370-3100" in text
+    assert "# display_window_cm-1,400-3100" in text
+    # the pixel size AND the word for where it came from
+    assert f"# um_per_px,{UM_PER_PX:.6g}" in text
+    assert "# um_per_px_source,landmark_fit" in text
+    assert "# um_per_px_in_force_words," in text
+    # what the ring claims
+    assert "# circle_means,fit_accuracy" in text
+    assert "# circle_radius_um,3.499" in text
+    assert "worst in-sample landmark residual" in text
+    # which outline was drawn, and what the figure no longer shows
+    assert "# cell_outline_source,the cell's stored outline polygon" in text
+    assert "BACKGROUND REMOVED" in text
+    # one row per measured point, in the stack's order, with its own provenance
+    # A comma inside a value must not push a comment row out of its own comment mark: `crop_range` is
+    # "[370.0, 3100.0]", and a ONE-field comment carrying it comes back quoted, so every reader that
+    # skips comments by the leading # would read it as data.
+    assert any(line.startswith("# preprocess.crop_range") for line in text.splitlines())
+    rows = [line for line in text.splitlines() if line and not line.startswith("#")]
+    assert rows[0].split(",")[:2] == ["Stack Order", "Sub Index"]
+    assert len(rows) == 11, "expected a header plus one row per measured point"
+    first = rows[1].split(",")
+    assert first[0] == "1" and first[5] == "µm" and first[6] == "recorded"
+    assert first[7] == "3.499" and first[9] == "fit_accuracy"
+
+
+def test_the_sidecar_says_pixels_when_the_session_cannot_justify_micrometres(_app, tmp_path):
+    panel, target = _exported(_app, tmp_path, "cell.png", scale=False)
+    text = (tmp_path / ("cell" + csp.SIDECAR_SUFFIX)).read_text(encoding="utf-8")
+    assert "# um_per_px," in text, "an unmeasured pixel size is written as an empty field"
+    assert "# um_per_px_source,not recorded" in text
+    assert "# distance_units,pixels" in text
+
+
+def test_the_second_boxs_own_sentences_reach_the_sidecar(_app, tmp_path):
+    """The gradient's colour rule and the fluorescence's saturation clause qualify the figure, and a
+    caption travels separately from the file it qualifies — so they go in the table too."""
+    explore, bridge = _sources(fl=True)
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    target = tmp_path / "with_fl.png"
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda _s: str(target))
+    panel._w["show_second_image"].setChecked(True)
+    _button(panel, "Draw Figure").click()
+    _button(panel, "Export Figure").click()
+    text = (tmp_path / ("with_fl" + csp.SIDECAR_SUFFIX)).read_text(encoding="utf-8")
+    assert "# second_image,Blue (Fixable Blue) fluorescence" in text
+    assert "LOWER BOUND" in text
+    assert "the channel's own display levels" in text
+
+
+def test_an_oversized_figure_is_refused_with_the_arithmetic_even_when_the_button_is_pressed(_app,
+                                                                                           tmp_path):
+    """Disabling the button is not a refusal. A shortcut, a stale enabled state or a second press
+    already queued all reach the handler, and 1200 dpi over 24 inches asks for about 830 million
+    pixels — a handler that trusted the disabled button once allocated 7 GB."""
+    explore, bridge = _sources()
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    target = tmp_path / "huge.png"
+    asked = []
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda s: (asked.append(s), str(target))[1])
+    _button(panel, "Draw Figure").click()
+    panel._w["figure_width_in"].setValue(24.0)
+    panel._w["figure_height_in"].setValue(24.0)
+    panel._w["dpi"].setValue(1200)
+    note = panel._export_note.text()
+    assert f"{csf.MAX_FIGURE_PX:,}" in note and "28,800 by 28,800" in note
+    assert not _button(panel, "Export Figure").isEnabled()
+    panel._on_export()                       # the handler itself, as a shortcut would reach it
+    assert not target.exists(), "an oversized figure was written anyway"
+    assert asked == [], "the operator was asked where to write a figure that cannot be written"
+    assert f"{csf.MAX_FIGURE_PX:,}" in panel._export_note.text()
+
+
+def test_the_export_refuses_before_a_figure_is_drawn(_app, tmp_path):
+    explore, bridge = _sources()
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    asked = []
+    panel = csp.build_cell_spectra_figure_widget(
+        ctx, _explore_source=explore, _targeting_bridge=bridge, cfg={},
+        pick_save_path=lambda s: (asked.append(s), "")[1])
+    panel._on_export()
+    assert asked == []
+    assert "Draw the figure first" in panel._export_note.text()
+
+
+def test_a_preview_and_an_export_run_on_their_own_groups(_app, tmp_path, monkeypatch):
+    """Two groups, never one. ``run_task`` cancels the prior task IN THE SAME GROUP, so a preview redrawn
+    while an export is writing would cancel the export half-way through a file."""
+    seen = []
+    real = csp._qw.run_task
+    monkeypatch.setattr(csp._qw, "run_task",
+                        lambda fn, **kw: (seen.append(kw.get("group")), real(fn, **kw))[1])
+    panel, target = _exported(_app, tmp_path, "groups.png")
+    assert csp.PREVIEW_GROUP != csp.EXPORT_GROUP
+    assert csp.PREVIEW_GROUP in seen and csp.EXPORT_GROUP in seen
+    assert target.exists()
+
+
+def test_a_stale_export_result_is_not_painted(_app, tmp_path):
+    """Every export carries a generation token, so a result from a superseded run cannot rewrite the note
+    of the one that replaced it."""
+    panel, target = _exported(_app, tmp_path, "token.png")
+    settled = panel._export_note.text()
+    panel._on_exported(panel._export_generation - 1, None, error=RuntimeError("stale"))
+    assert panel._export_note.text() == settled
+
+
+def test_the_suggested_name_is_deterministic_and_never_clobbers(_app, tmp_path):
+    """The name is part of the provenance: the same cell with the same settings proposes the same name,
+    and a different baseline or crop proposes a different one. The default offered to the dialog is then
+    walked past whatever is already there, so a loose export cannot overwrite a figure already in a
+    manuscript."""
+    panel, _ctx, _bridge = _panel(_app)
+    _button(panel, "Draw Figure").click()
+    got = panel._last[0]
+    first = csp.suggested_figure_name(got, "png")
+    assert first == csp.suggested_figure_name(got, "png"), "the name is not deterministic"
+    assert first == "A5_cell790_arpls-1e6_400-3100cm-1_long-axis.png"
+    panel._w["display_from"].setValue(1200.0)
+    assert csp.suggested_figure_name(panel._last[0], "png") != first
+    assert csp.suggested_figure_name(got, "pdf").endswith(".pdf")
+
+    walked = csp.unique_figure_path(str(tmp_path), first)
+    assert os.path.basename(walked) == first
+    (tmp_path / first).write_text("taken", encoding="utf-8")
+    assert os.path.basename(csp.unique_figure_path(str(tmp_path), first)).endswith("_2.png")
 
 # --------------------------------------------------------------------------------------------------
 # Persistence and the empty state

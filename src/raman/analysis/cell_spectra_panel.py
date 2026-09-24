@@ -39,6 +39,9 @@ RGBA array; the ``QPixmap`` is made on the GUI thread, where it is legal.
 """
 from __future__ import annotations
 
+import os
+import re
+
 from dataclasses import dataclass, replace as _replace
 from typing import Optional
 
@@ -656,6 +659,126 @@ def gradient_second_panel(bag, state, cell_id, window, cfg, positions):
     return _csf.SecondPanel(image=field, title="Within-cell gradient", levels=levels,
                             colormap=str(cfg["gradient_colormap"]),
                             colorbar_label="Mean intensity in the band (counts)", note=note), ""
+
+# --------------------------------------------------------------------------------------------------
+# Export: the image, and the table that says how it was made
+# --------------------------------------------------------------------------------------------------
+#: The provenance table written beside every exported figure. ``<stem>`` is the image's own stem, so the
+#: two travel together and a figure in a paper can be traced back to the parameters that produced it.
+SIDECAR_SUFFIX = "_figure.csv"
+
+#: Columns of the per-point half of the sidecar.
+POINT_COLUMNS = ("Stack Order", "Sub Index", "Pixel X", "Pixel Y", "Distance", "Distance Units",
+                 "Position Provenance", "Circle Radius", "Circle Radius Units", "Circle Means")
+
+#: Everything a file name may NOT carry, collapsed to one underscore.
+_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def suggested_figure_name(inputs, fmt="png"):
+    """A deterministic file name for this figure: well, cell, baseline, crop and ordering.
+
+    Deterministic because the name is part of the provenance. Two exports of the same cell with the same
+    settings propose the same name, and two exports that differ in the baseline or the crop propose
+    different ones — so a folder of figures can be read without opening them.
+    """
+    cfg = inputs.settings
+    bits = [str(inputs.well or "well"),
+            f"cell{'' if inputs.cell_id is None else int(inputs.cell_id)}",
+            f"{cfg['baseline_method']}-1e{int(cfg['baseline_lam_exponent'])}"
+            if cfg["baseline_enabled"] else "no-baseline",
+            f"{float(cfg['display_from']):.0f}-{float(cfg['display_to']):.0f}cm-1",
+            str(inputs.order.mode).replace("_", "-")]
+    if inputs.normalised:
+        bits.append("ch-normalised")
+    stem = _UNSAFE.sub("_", "_".join(b for b in bits if b)).strip("_")
+    return f"{stem}.{str(fmt).lower()}"
+
+
+def unique_figure_path(directory, name):
+    """The first free ``<directory>/<stem>.<ext>``, else ``<stem>_2.<ext>``, ``_3`` …
+
+    The same walk ``sweep_gif.unique_gif_path`` does, for the same reason: a loose export must never
+    silently overwrite a figure somebody has already put in a manuscript.
+    """
+    stem, ext = os.path.splitext(str(name))
+    candidate = os.path.join(str(directory), f"{stem}{ext}")
+    n = 2
+    while os.path.exists(candidate):
+        candidate = os.path.join(str(directory), f"{stem}_{n}{ext}")
+        n += 1
+    return candidate
+
+
+def sidecar_path(image_path):
+    """``<stem>_figure.csv`` beside the image."""
+    return os.path.splitext(str(image_path))[0] + SIDECAR_SUFFIX
+
+
+def sidecar_rows(inputs, circle, panel=None, second=None):
+    """``(comment rows, point rows)`` for the provenance table.
+
+    The comment half is the figure's own ``provenance_rows`` — every preprocessing parameter, the
+    analysis window AND the display window as separate entries, the pixel size with the WORD for where
+    it came from, the stacking arithmetic and the flatness diagnostic — plus what the circle claims,
+    which outline source was drawn, the second box's sentences and every caption line.
+
+    The point half is one row per measured spot in the stack's own order, with the pixel it was drawn
+    at, its distance along the ordering coordinate and its position provenance. Provenance is recorded
+    per point although the resolver works per cell, because the column is what a reader checks: a table
+    whose provenance had to be looked up elsewhere is a table that will be read without it.
+    """
+    comments = list(inputs.provenance_rows())
+    comments.append(("circle_means", str(inputs.settings["circle_means"])))
+    comments.append(("circle_radius_um", "" if circle.radius_um is None
+                     else f"{float(circle.radius_um):.6g}"))
+    comments.append(("circle_claim", circle.words or "no circle drawn"))
+    if panel is not None and panel.outline_source:
+        comments.append(("cell_outline_source", panel.outline_source))
+    if second is not None:
+        comments.append(("second_image", str(second.title)))
+        if second.note:
+            comments.append(("second_image_note", second.note))
+        if second.levels is not None:
+            comments.append(("second_image_levels",
+                             f"{float(second.levels[0]):.6g}-{float(second.levels[1]):.6g}"))
+    comments += [("caption", line) for line in inputs.caption_lines()]
+
+    units = inputs.order.units
+    radius = "" if circle.radius_um is None else f"{float(circle.radius_um):.6g}"
+    radius_units = "µm" if circle.radius_um is not None else ""
+    points = []
+    for k, (x, y) in enumerate(inputs.positions):
+        points.append([k + 1, int(inputs.sub_indices[k]), f"{float(x):.4f}", f"{float(y):.4f}",
+                       f"{float(inputs.order.distance[k]):.6g}", units, inputs.position_source,
+                       radius, radius_units, str(inputs.settings["circle_means"])])
+    return comments, points
+
+
+def write_sidecar(path, inputs, circle, panel=None, second=None):
+    """Write :func:`sidecar_rows` to ``path`` and return it.
+
+    ``#`` comment rows first, then the columns — the shape ``figure_board.write_per_cell_csv`` writes,
+    so the app has one provenance-table format rather than two. Nothing in this app wrote any provenance
+    into an exported figure beyond the DPI tag before this; a figure that goes into a paper needs to be
+    able to say which pixel size, which baseline, which crop and which position provenance made it.
+
+    Each comment is written as TWO fields, ``"# label"`` and the value, rather than as one ``"# label:
+    value"`` string. A value of this table's routinely contains a comma — ``crop_range`` is
+    ``[370.0, 3100.0]`` — and a single-field comment carrying one comes out QUOTED, so the line no longer
+    begins with ``#`` and every reader that skips comments by that mark reads it as data. Two fields also
+    make the provenance half a table a spreadsheet can read rather than one a human has to split.
+    """
+    import csv
+    comments, points = sidecar_rows(inputs, circle, panel=panel, second=second)
+    with open(str(path), "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        for label, value in comments:
+            writer.writerow([f"# {label}", value])
+        writer.writerow(list(POINT_COLUMNS))
+        for row in points:
+            writer.writerow(row)
+    return str(path)
 
 # --------------------------------------------------------------------------------------------------
 # The panel
@@ -1660,9 +1783,96 @@ class CellSpectraFigurePanel(QWidget):
         self._preview.setPixmap(pixmap)
 
     # --- export -------------------------------------------------------------------------------------
+    def _circle(self, inputs):
+        """What the ring around each spot claims, for this figure — one call site, so the figure, the
+        caption and the sidecar cannot end up describing three different radii."""
+        return _csf.circle_spec(inputs.settings, inputs.scale,
+                                fit_residual_um=fit_residual_um(self._state()))
+
+    def _start_dir(self):
+        """Where the save dialog opens: beside the bright field this session was loaded from, which is
+        where the operator's other exports for this well already are."""
+        path = self._state().get("bf_path")
+        try:
+            return os.path.dirname(str(path)) if path else ""
+        except (TypeError, ValueError):
+            return ""
+
+    def _ask_save_path(self, inputs):
+        """Where to write. Injected ``pick_save_path`` first, so the headless capture harness can export
+        with no dialog — the precedent is ``FigureBoardPanel._pick_save_path``.
+
+        The SUGGESTED name is walked past any file already there, the way a loose GIF export is, so the
+        default never points at a figure somebody has already put in a manuscript. A path the operator
+        types in the dialog is theirs: Qt has already asked them about overwriting it, and moving their
+        file for them would be worse than honouring it.
+        """
+        suggested = suggested_figure_name(inputs, "png")
+        if self._pick_save_path is not None:
+            return self._pick_save_path(suggested)
+        from raman.app import dialogs
+        start = self._start_dir()
+        default = os.path.basename(unique_figure_path(start, suggested)) if start else suggested
+        return dialogs.get_save_file(self, "Export Cell Spectra Figure", start_dir=start,
+                                     name=default,
+                                     filt="PNG (*.png);;PDF (*.pdf);;SVG (*.svg)")
+
     def _on_export(self):
-        """Nothing yet — the export lands with its own worker group and its provenance sidecar."""
-        self._export_note.setText("The export is not wired yet.")
+        """Write the figure and its provenance table, on the export's OWN worker group.
+
+        The size refusal is re-read here and not trusted to the disabled button: a keyboard shortcut, a
+        stale enabled state or a second press already in the queue all reach this handler anyway, and
+        1200 dpi over 24 inches asks for about 830 million pixels.
+        """
+        if self._last is None:
+            self._export_note.setText("Draw the figure first, then export it.")
+            self._export_note.setStyleSheet(_WARN)
+            return
+        got, cell_box, second_box = self._last
+        refusal = _csf.export_refusal(got.settings, got.n_traces)
+        if refusal:
+            self._export_note.setText(refusal)
+            self._export_note.setStyleSheet(_WARN)
+            return
+        chosen = self._ask_save_path(got)
+        if not chosen:
+            return
+        circle = self._circle(got)
+        self._export_generation += 1
+        token = self._export_generation
+        image_path = str(chosen)
+
+        def _work():
+            figure = _csf.render(got, panel=cell_box, second=second_box,
+                                 fit_residual_um=circle.radius_um)
+            written = _csf.save(figure, image_path)
+            table = write_sidecar(sidecar_path(written), got, circle, panel=cell_box,
+                                  second=second_box)
+            return written, table
+
+        self._export_note.setText(f"Writing {os.path.basename(image_path)}…")
+        self._export_note.setStyleSheet(_MUTED)
+        _qw.run_task(_work, on_done=lambda payload: self._on_exported(token, payload),
+                     on_error=lambda exc: self._on_exported(token, None, error=exc),
+                     group=EXPORT_GROUP, name=EXPORT_GROUP,
+                     busy=(self._export_btn, None, None))
+
+    def _on_exported(self, token, payload, error=None):
+        if token != self._export_generation:
+            return
+        try:
+            self._export_note.text()
+        except RuntimeError:                       # the tab was torn down while the export ran
+            return
+        if error is not None or payload is None:
+            self._export_note.setText(f"The figure was not written: {error}")
+            self._export_note.setStyleSheet(_WARN)
+            return
+        image_path, table_path = payload
+        self._export_note.setText(f"Wrote {os.path.basename(image_path)} and "
+                                  f"{os.path.basename(table_path)} beside it, in "
+                                  f"{os.path.dirname(image_path) or 'the working folder'}.")
+        self._export_note.setStyleSheet(_MUTED)
 
 
 def build_cell_spectra_figure_widget(ctx=None, *, _explore_source, _targeting_bridge, cfg,

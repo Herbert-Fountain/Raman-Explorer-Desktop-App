@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-448 entries across 4 months, newest first — the same order as the notebook itself.
+449 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 91 entries
+### 2026-09 — 92 entries
 
+- 2026-09-24 — [Every exported cell figure now carries the parameters that made it](#2026-09-24--every-exported-cell-figure-now-carries-the-parameters-that-made-it)
 - 2026-09-24 — [The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar](#2026-09-24--the-levels-guard-could-not-see-a-constructor-and-one-cell-map-field-was-being-painted-off-its-own-colorbar)
 - 2026-09-24 — [The incline in the cell-spectra figure was the baseline, and flatness alone is the wrong test for fixing it](#2026-09-24--the-incline-in-the-cell-spectra-figure-was-the-baseline-and-flatness-alone-is-the-wrong-test-for-fixing-it)
 - 2026-09-23 — [A day of analysis that lived in `%TEMP%`, and the two places it lives now](#2026-09-23--a-day-of-analysis-that-lived-in-temp-and-the-two-places-it-lives-now)
@@ -483,6 +484,117 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-24 — Every exported cell figure now carries the parameters that made it
+
+### Motivation
+
+The Cell Spectra Figure has a model (the baseline, the ordering, the stacking arithmetic, the scale) and
+now it has the panel an operator actually turns: one cell's bright field and second image beside its
+stacked spectra, every control the request named, and an export. The reason this entry exists rather than
+being folded into the feature note is the last part. **Until now nothing in this application wrote any
+provenance into an exported figure beyond the DPI tag.** A figure left the app as pixels, and the
+baseline, the smoothing window, the pixel size, the crop and the position provenance behind it lived only
+in the session it was made from — which is exactly the information a methods section needs and the
+information a reviewer asks for.
+
+### What was implemented
+
+`src/raman/analysis/cell_spectra_panel.py`: the Qt shell over `cell_spectra_figure`. Seven groups of
+controls (Cell, Spectrum Processing, Stacked Spectra, Cell Image, Annotation Lines, Overlay Beside The
+Bright Field, Export), the bright-field window around the chosen cell with its outline, its numbered
+spots and their rings, an optional second box carrying either a fluorescence channel or the within-cell
+gradient, a preview drawn on a worker thread, and an export to PNG, PDF or SVG with a provenance table
+written beside it.
+
+The table (`<stem>_figure.csv`) carries, as two-field comment rows and then a per-point table: every
+`RamanPreprocessor` parameter in force; the analysis window and the display window as **separate**
+entries; the µm/px with the word for where it came from; the stacking multiple, the pooled span and the
+resulting step in counts; the flatness diagnostic and the across-trace C-H amplitude ratio before and
+after processing; what the rings claim and at what radius; which outline source was drawn; the second
+box's own qualifying sentences; every caption line, including the ones that limit what the figure may be
+read for; and one row per measured spot with its pixel, its distance along the ordering coordinate and
+its position provenance.
+
+### Methodological decisions
+
+**The operator cannot reach the regime where a flat baseline eats the band.** The stiffness control is
+offered over 1e5 to 1e7 only, and asPLS is floored at 1e6 inside the model's `sanitize`, so a settings
+file restored from a session cannot re-enter it behind the widget's back either. The measurements this
+rests on are in the previous entry and in the module's docstring: asPLS at λ = 1e4 is the flattest option
+measured on the real bundle and removes 42–53 % of the C-H band, inflating the across-trace amplitude
+ratio the figure exists to show from 4.67 to 26.3; arPLS at 1e4 does a milder version of the same thing
+(4.67 → 6.06 on cell 737). Flatness alone is satisfiable by a baseline that removes the signal.
+
+**There is no L2 normalisation control at all.** The only normalising option is an explicit per-trace
+division by that trace's own C-H height, and when it is on the figure says the traces are shapes and
+their heights are no longer comparable. L2 cuts the amplitude ratio from 7.22 to 4.68 and a third of the
+along-axis slope, so it is not something to reach by accident.
+
+**The two crops stay separate, and the sidecar records both.** "Show Wavenumbers From/To" is an axis
+limit applied after processing; the baseline stays fitted over 370–3100 cm⁻¹. Refitting inside a narrow
+window instead changes the baseline by up to 53.96 counts — 61.4 % of the plotted amplitude — and moves
+the 1450 band by −11.42 counts, so the figure and its table name the analysis window and the display
+window as two different things.
+
+**The ring around each spot is the radius Targeting already draws.** `fit_residual_um()` reads the worst
+in-sample landmark residual from the newest calibration record — the same record the export gate reads
+its residuals from — so the two parts of the application cannot show two different position accuracies.
+When the session records no landmark residual, no radius is substituted: the ring falls back to a
+marker edge and both the figure and the table say it claims nothing.
+
+**Point positions replayed with an unrecorded points-per-cell are refused, not caveated.**
+`ResolvedPositions` speaks of "recorded" and "recomputed" and keeps the dangerous case in `guessed_ids`;
+`position_source_for()` maps that onto the figure's own vocabulary, which distinguishes a replay with the
+manifest's recorded count (drawable) from a replay with an inferred one (refused). On this project's own
+bundle the inferred count put 194 of 302 cells more than 1 px from the exported point list, up to 176 px
+— 267 µm, outside the cell the point is labelled with — while the recorded count put all 2116 points
+within 0.0000 px. A dot that might be in the wrong cell cannot go on a figure.
+
+**The fluorescence box is drawn through the application's own lookup table, and says what it is not.**
+`core.rgba_overlay.fl_lut` is the table the Targeting canvas uses, so the stain in the figure is the
+stain on screen; the box states the count range its colours mean and where that range came from, carries
+`fl_slots.alignment_in_use` when an offset is in force, and carries the saturation clause — a cell with
+pixels at or above 98 % of the camera's ceiling has a fluorescence that is a **lower bound**, not a
+level. A plane that is not the bright field's size is refused by name with both sizes rather than
+upsampled, because this project's fluorescence export is a two-thirds-resolution file and an
+interpolated stain edge under a true-resolution outline would look like a measurement.
+
+**The gradient box states which colour rule produced it.** The default is Explore's slide-wide rule —
+zero to the 99th percentile of every per-point value and per-cell mean in the build — so a cell in the
+figure is the colour it is on screen and two figures are comparable; the alternative is this cell's own
+1st–99th percentile, which is more legible and comparable with nothing. It is interpolated by the sparse
+renderer because this bundle records no per-point grid positions, and the note says in as many words
+that a pixel's colour is what the smoothness assumption predicts there rather than what was measured
+there.
+
+### Verification
+
+43 tests in `src/raman/analysis/test_cell_spectra_panel.py`, run as named files; the full suite was not
+run. 55 single-statement mutations were applied one at a time to a byte copy of the panel, each one
+proving a **named** test red and restoring the file byte-identical.
+
+Four defects were found by tests that were red before they were green, and each was real: every
+`QCheckBox` is born unchecked, so the first read of the widgets was collecting away every boolean default
+(the outline, the rings, the baseline itself) and discarding a restored session's tuning; the derived
+figure height was seeded only when the operator switched cells, so every session opened with a ten-trace
+stack in the seven-inch floor; the refusal that explains a missing cell image was overwritten by the
+status line at the moment the figure landed; and a comment row of the provenance table whose value
+contains a comma (`crop_range` is `[370.0, 3100.0]`) came out quoted as a single CSV field, so the line
+no longer began with `#` and every reader that skips comments by that mark read it as data. The table's
+comment rows are now two fields, which also makes the provenance half readable by a spreadsheet.
+
+One mutation came back green and changed a test, which is the same lesson this notebook has recorded
+before: replacing the `fl_lut` lookup with zeros left the fluorescence test passing, because the test
+read the sentence claiming "the same lookup table the Targeting canvas draws this channel with" and never
+the pixels. The test now checks the hottest stain pixel against the shared table's own entry blended at
+the stated opacity.
+
+**Still owed.** Everything above was measured on synthetic spectra built with the same three-part
+background the real bundle has, because the bundle is not in the repository. `assemble` and `render` have
+not been run against the real A5 block from inside this branch, so the reported climb, the C-H ratios and
+the pooled span are still attributed to the mapping pass rather than reproduced here. The tab is also not
+yet wired into the Results tab widget, its settings are not yet in `SAVABLE_KEYS`, and the GUI goldens
+have not been re-blessed.
 ## 2026-09-24 — The levels guard could not see a constructor, and one cell-map field was being painted off its own colorbar
 
 ### Motivation
