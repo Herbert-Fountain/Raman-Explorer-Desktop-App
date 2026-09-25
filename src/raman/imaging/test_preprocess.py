@@ -440,6 +440,24 @@ def test_fitting_the_reference_does_not_clobber_the_cohort_despike_counts():
     assert np.array_equal(corrected.last_despike_counts_, plain.last_despike_counts_)
 
 
+def test_fitting_the_reference_does_not_clobber_the_cohort_nonconvergence_rows(monkeypatch):
+    """Same clobber, on the identities rather than the counts, and it needs its own test.
+
+    The reference is ONE extra spectrum, so an un-restored ``rows_`` reads ``(0,)`` — a tuple that is
+    the right shape, names a row that exists, and is wrong about every cohort but a one-row one. Every
+    fit is forced non-converged (tol 0) so the cohort's tuple is long and the reference's is short;
+    with equal-length tuples the clobber would be invisible.
+    """
+    wn, X, corr = _sub_well()
+    monkeypatch.setattr(RamanPreprocessor, "_baseline_tol", lambda self, fitter: 0.0)
+    plain = RamanPreprocessor()
+    plain.fit_transform(X, wn)
+    corrected = RamanPreprocessor(substrate_correction=corr)
+    corrected.fit_transform(X, wn)
+    assert len(plain.last_baseline_nonconverged_rows_) == len(X) > 1
+    assert corrected.last_baseline_nonconverged_rows_ == plain.last_baseline_nonconverged_rows_
+
+
 def test_get_params_omits_the_substrate_key_when_the_stage_is_off():
     """Conditional by design: this dict is hashed into the art's staleness signature and stamped
     into every saved result, so an unconditional key would move every pre-existing fingerprint."""
@@ -480,3 +498,45 @@ def test_a_corrected_preprocessor_is_still_picklable():
     q = pickle.loads(pickle.dumps(p))
     assert np.array_equal(q.transform(X), out)
     assert q.substrate_policy_token() == corr.token()
+
+
+def test_the_nonconverged_rows_are_named_not_only_counted(monkeypatch):
+    """WHICH rows failed, not just how many.
+
+    A count says "one of these ten traces is not a measurement of the same quality as the others" and
+    leaves the reader to guess which. Every consumer that draws or tabulates per-spectrum results needs
+    the identity to mark the right one, so the row indices are recorded beside the count and in the SAME
+    pass — a second pass could disagree with the count it is printed next to.
+    """
+    fake = _FakeBaseline([[0.5, 1e-4],      # row 0 converged
+                          [0.5, 2e-2],      # row 1 did NOT
+                          [0.5, 9e-4],      # row 2 converged
+                          [0.5, 5e-3]])     # row 3 did NOT
+    _patched_baseline(monkeypatch, fake)
+    pre = RamanPreprocessor(despike_enabled=False, denoise_enabled=False,
+                            normalize_enabled=False, crop_enabled=False)
+    pre.fit_transform(np.ones((4, 30)), _wn(30))
+    assert pre.last_baseline_nonconverged_rows_ == (1, 3)
+    assert len(pre.last_baseline_nonconverged_rows_) == pre.last_baseline_nonconverged_
+
+    _patched_baseline(monkeypatch, _FakeBaseline([[0.5, 1e-6]]))
+    ok = RamanPreprocessor(despike_enabled=False, denoise_enabled=False,
+                           normalize_enabled=False, crop_enabled=False)
+    ok.fit_transform(np.ones((3, 30)), _wn(30))
+    assert ok.last_baseline_nonconverged_rows_ == ()
+
+    off = RamanPreprocessor(baseline_enabled=False, despike_enabled=False,
+                            denoise_enabled=False, normalize_enabled=False)
+    off.fit_transform(np.ones((3, 30)), _wn(30))
+    assert off.last_baseline_nonconverged_rows_ == ()
+
+    # Turning the baseline off must CLEAR the identities, not leave the previous block's behind: a
+    # stale tuple would mark a trace that this run never baselined at all.
+    _patched_baseline(monkeypatch, fake)
+    stale = RamanPreprocessor(despike_enabled=False, denoise_enabled=False,
+                              normalize_enabled=False, crop_enabled=False)
+    stale.fit_transform(np.ones((4, 30)), _wn(30))
+    assert stale.last_baseline_nonconverged_rows_ == (1, 3)
+    stale.baseline_enabled = False
+    stale.transform(np.ones((4, 30)))
+    assert stale.last_baseline_nonconverged_rows_ == ()
