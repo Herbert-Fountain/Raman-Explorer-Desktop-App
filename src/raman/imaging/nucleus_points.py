@@ -9,9 +9,11 @@ test. No Qt.
 is deterministic given (outline, centroid, N), so a point reproduces exactly ONLY
 when the same N is used. N is the operator's points-per-cell for the focal band
 that cell was exported in — recorded per band in ``band_npts``. It is NOT the
-number of spectra that came back: the sampler returns FEWER than N points when a
-cell is too small to space them, and a point can be lost after acquisition, so
-counting the surviving spectra under-estimates N. Because the radial spoke angles
+number of spectra that came back: a point can be lost after acquisition, so counting
+the surviving spectra under-estimates N. (Before 2026-09-25 the sampler ALSO returned
+fewer than N whenever its spacing filter dropped candidates — 55 % of well A5's cells —
+which is why this replay used to compare counts. It now places N or refuses by name, and
+the comparison is on the INDICES; see :func:`_resolve_points`.) Because the radial spoke angles
 are ``2*pi*i/(N-1)``, a wrong N moves every point except point 0 — measured on the
 motivating well: 12.6 px median, 55 px p90, 200 px (~72 um) max. Prefer, in order:
 the per-point XY actually recorded at acquisition
@@ -35,8 +37,13 @@ class PointReconstruction:
     #: {cell_id: (n_used, source)} where source is one of
     #: "recorded" | "band_npts" | "default" | "observed".
     npts_by_cell: dict = field(default_factory=dict)
-    #: cells whose reproduced point count disagreed with the number of spectra —
-    #: the resolved N is provably not the one used at acquisition.
+    #: cells whose resolved N does not even COVER the sub-indices in hand — the
+    #: reproduced placement cannot supply a position for every spectrum, so the
+    #: resolved N is provably not the one used at acquisition. Deliberately NOT "the
+    #: count differed": the sampler returns N and an acquisition can lose points
+    #: afterwards, so N > n_observed is the normal healthy case, and counting that as a
+    #: mismatch would flag nearly every cell of every pre-fix session while the
+    #: positions it reproduced were in fact exact.
     n_count_mismatch: int = 0
 
     def source_counts(self):
@@ -74,6 +81,19 @@ def _resolve_points(cell, cid, n_observed, band_npts, cell_band, default_npts):
     more than N points, so a smaller N provably did not produce the spectra we hold.
     That check is what keeps a stale cell->band assignment (the band index is
     z0-fragile) from silently relocating a cell's points.
+
+    **"Reproduces" is a test on the INDICES, not on the count** (2026-09-25). It used
+    to require ``len(pts) == n_observed`` — which was only ever true because the
+    sampler silently returned fewer than N for 55 % of cells. Now that it keeps its
+    promise, an equality test would fail on exactly those cells and fall through to
+    ``place(n_observed)``, a completely different pattern of the same length: measured
+    on well A5's 392 shortened cells, 2338 of 5862 points relocated by a median of
+    13.7 µm and up to 240.6 µm — further than a whole cell. The resolved N only has to
+    COVER the observed sub-indices; the caller then reads ``pts[si]`` for the indices it
+    actually holds. Because the fill-to-N refill only APPENDS to the pattern's
+    preferred-spacing survivors, ``place(N)[:k]`` is byte-identical to what the old
+    sampler returned, so with this test a pre-fix session reproduces every point it
+    acquired at 0.00 µm (measured over all 5862).
     """
     def place(n):
         return cell_sampling.points_for_outline(
@@ -83,13 +103,13 @@ def _resolve_points(cell, cid, n_observed, band_npts, cell_band, default_npts):
     n_band = (band_npts or {}).get(int(band)) if band is not None else None
     if n_band is not None and int(n_band) >= n_observed:
         pts = place(int(n_band))
-        return pts, int(n_band), "band_npts", len(pts) == n_observed
+        return pts, int(n_band), "band_npts", len(pts) >= n_observed
     if default_npts is not None and int(default_npts) >= n_observed:
         pts = place(int(default_npts))
-        if len(pts) == n_observed:
+        if len(pts) >= n_observed:
             return pts, int(default_npts), "default", True
     pts = place(n_observed)
-    return pts, n_observed, "observed", len(pts) == n_observed
+    return pts, n_observed, "observed", len(pts) >= n_observed
 
 
 def reconstruct_point_positions_detailed(cells_by_id, point_spectra, *,

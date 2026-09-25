@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-461 entries across 4 months, newest first — the same order as the notebook itself.
+462 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 104 entries
+### 2026-09 — 105 entries
 
+- 2026-09-25 — [Ask for N points per cell and get N: the spacing filter was deleting a fifth of every plan](#2026-09-25--ask-for-n-points-per-cell-and-get-n-the-spacing-filter-was-deleting-a-fifth-of-every-plan)
 - 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
 - 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
 - 2026-09-24 — [Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on](#2026-09-24--two-entries-this-branch-owed-the-figures-renderer-and-the-pixel-a-bright-field-click-lands-on)
@@ -495,6 +496,184 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+---
+
+## 2026-09-25 — Ask for N points per cell and get N: the spacing filter was deleting a fifth of every plan
+
+**Motivation.** Herb noticed that cells taken for Raman did not all carry the ten
+points he had asked for, and that the software had placed fewer for some cells than
+for others without ever saying so. He is right, and the number is larger than it
+looks from the microscope: on well A5 of *Doxo Aquisition Test Attempt 2 9_22_26*
+the saved point list holds 5862 cell points over 715 cells against the 7150 the
+manifest's `points_per_cell = 10` asked for — **1288 points, 18.0 %, were never
+planned**, and **392 of the 715 cells (54.8 %) were short before the instrument was
+ever told to start**. The distribution was 10:323, 9:48, 8:61, 7:102, 6:107, 5:60,
+4:14. The sub-indices inside each cell are contiguous `0..k-1` with no gaps, and no
+cell got more than ten, so nothing was lost *after* planning; this is a planning
+defect and is entirely separate from the already-known acquisition truncation (2116
+of 5862 points measured), which plays no part in it.
+
+**Where it came from.** Re-running `cell_sampling.points_for_outline(outline,
+(x, y), 10)` over all 715 stored outlines reproduces the saved distribution
+exactly, with 0/715 per-cell disagreements, so the planner is the whole cause.
+Instrumenting its internals: the pattern generator returned **exactly ten
+candidates for 715 of 715 cells**, and every single lost point was deleted by
+`_enforce_spacing`, which drops any candidate closer than `min_spacing_px` to one
+already kept — with nothing refilling the list. `info["placed"]` recorded the
+shortfall on all 392 cells and **no caller has ever read that field** (`grep` finds
+it written in `cell_sampling.py` and read only in its own unit test);
+`points_for_outline` discarded it into a throwaway `_info`. The silence was as much
+the defect as the dropping.
+
+**Two explanations tested and refuted.** "The cells were too small to fit the
+points" is dead: Pearson *r* between planned count and cell area is **−0.170**
+(Spearman likewise), and the cells that *did* get ten have the *smaller* median area
+(2844 µm²) than the cells that got four (3346 µm²). The second hypothesis — that the
+shortfall hits *rounder* cells hardest, because the spacing floor scales with the
+equivalent radius (an area measure) while the axial pattern's room scales with
+medial-axis length — is also wrong, and wrong in its direction: round cells take
+`_radial_points` and lose least (18 of 108, 16.7 %), while elongated cells take
+`_axial_points` and lose most (374 of 607, **61.6 %**). Within the axial branch,
+*more* skeleton arc length predicts *fewer* points kept, not more.
+
+**What was actually happening.** `_axial_points` treats a **branched** skeleton as a
+single path by sorting its pixels along the principal axis and taking cumulative
+inter-pixel distances as an arc length. Real Cellpose masks branch, and where they
+do, consecutive entries in projection order sit on different branches, so that
+"arc" contains phantom jumps across the cell and is not an arc length at all.
+Arc-uniform targets on an inflated pseudo-arc land spatially clustered. Measured
+over the 607 axial cells, Spearman(points kept, fraction of the "arc" made of
+non-adjacent jumps) = **−0.783**, against −0.669 for branch-pixel count and −0.641
+for endpoint count; **224 of the 233 axial cells that kept all ten have a completely
+unbranched skeleton** (two endpoints, zero branch pixels, zero jump fraction), and
+the median cell's minimum candidate separation was **0.94 × the very floor it was
+about to be judged against**. A clean consistency check: of the 323 cells whose
+candidates already cleared the floor, **323 of 323 kept all ten**. The radial branch
+has an analytic version of the same disease — nine spokes at 40° each at 0.7 of
+their own reach give adjacent chords of `0.479·r` against a floor of `0.28·eq`, i.e.
+a generator and a filter parameterised from the same quantity with coefficients
+20 % apart. Neither branch was a safety net; both were coin flips that any real-cell
+irregularity decided.
+
+**What was implemented.** The count is now the promise and the spacing is a
+preference. `sample_cell_points` keeps steps 1–2 byte for byte — the same radial /
+axial pattern, the same greedy accept at the same *preferred* cell-relative spacing
+— and then, only if it is short of N, **refills by farthest-point (maximin)
+insertion over the eroded interior**, taking at each step the pixel with the largest
+clearance to everything already placed. If even that cannot reach N it walks the
+required separation down a deterministic ×0.8 ladder to a hard floor, and if the
+floor is not enough it **refuses that cell by name**, returning `info["refusal"]`
+with the binding geometry. `info` also now carries `achieved_min_px` /
+`achieved_min_um`, `spacing_used_px` and `relaxed`, and a new
+`plan_points_for_outline` hands all of it back to the caller instead of throwing it
+away; `points_for_outline` is a thin wrapper on it, so every existing call site is
+unchanged.
+
+**Methodological decision 1 — the hard floor is an optical number, 3.0 µm, and it is
+converted with the scale in force.** The module's own docstring says the spacing
+exists "so points are independent, not re-measuring the same optical spot", and those
+are two very different claims at two very different scales, so both were measured.
+The *optical* claim the floor can keep: at 532 nm the diffraction-limited spot is
+`1.22·λ/NA` = 1.180 µm at the 50×/0.55 this well was acquired with and 1.298 µm at
+the 20×/0.50, so 3.0 µm is **2.31× the largest spot in use** — the app's own
+`sensor_placement.spot_ratio` warns below 2×, so two probe volumes provably do not
+overlap. It is also this project's own pitch (`grid_spacing_um` defaults to 3.0, and
+it is 2× the 1.5 µm `grid_edge_margin_um`). The *statistical* claim the floor cannot
+keep, and must stop pretending to: the within-cell semivariogram of CH-stretch
+height over this well's 2116 measured spectra reaches its plateau only at **~25–35 µm**,
+which fits two to four points in a 62 µm pHDF, not ten. An operator asking for ten
+points inside one cell is asking for a spatially-resolved map, not ten replicates,
+and the old floor (median `0.28·eq` = 8.66 µm on A5) bought almost none of that
+independence while deleting a fifth of the plan. The correlation length therefore
+belongs in the analysis — effective sample size, the existing dependence-safe
+permutation machinery — never in a rule that silently removes points, which is
+exactly why reporting the achieved separation per cell matters rather than being
+decoration. The floor is declared once as `MIN_SPACING_FLOOR_UM` and converted with
+the µm/px the caller passes from `image_scale.measurement_scale`, not with a
+hard-coded pixel number: on A5 that gives `3.0 / 1.5182 = 1.9760 px`, identical to
+the `spacing_px` the well's own persisted `sensor_placement` block already carries.
+With no scale available the optical guarantee is **not claimed** — the floor falls
+back to distinct pixels and `info["floor_source"]` says `"pixels"` rather than
+`"optical"`.
+
+**Methodological decision 2 — the floor may only ever RELAX, never tighten.** It is
+clamped to the preferred spacing, so a floor larger than the cell-relative
+preference cannot delete points the old planner kept. This is not cosmetic: it is
+what keeps the new geometry an exact extension of the old, which the next decision
+depends on.
+
+**Methodological decision 3 — the refill only APPENDS, so no already-planned point
+moves.** A denser generator (more spokes, a second ring) would have delivered N too,
+but it would renumber every point, and point positions in this project are *replayed*
+from the sampler for any session exported before per-point XY was persisted.
+Measured index-for-index over all **5862** previously-planned A5 points, displacement
+old→new is **0.00 µm, for 100 % of them**. This is pinned by a static test rather
+than argued.
+
+**Methodological decision 4 — purity is not tradeable for the count.** Refill
+candidates are drawn only from the interior already eroded by the edge margin, so an
+N-point promise cannot put a point on the boundary or outside the mask by
+construction. Checked explicitly: **0 violations in 7150 points** at N = 10 over the
+real 715 cells, and 0 in 50 377 points at N up to 250. The edge margin additionally
+takes one optical spot diameter as a *floor* on top of the existing
+`max(2 px, 0.07·eq)` rule — never instead of it, so it can only push points further
+inside; on A5 the 2 px term still dominates (a spot is 0.78 px there) and today's
+margins are unchanged.
+
+**The one mandatory companion change.** A5 carries no `exported_point_px` and no
+`band_npts`, so its analysis goes down `nucleus_points._resolve_points`'s *replay*
+path, which accepted the session default only when it reproduced the observed point
+count **exactly**. That equality held only because the sampler returned fewer than N;
+with the sampler fixed, `place(10)` returns 10, `10 == 5` fails, and the code falls
+through to `place(5)` — a completely different five-point pattern. Measured on the
+real bundle, leaving this alone would relocate **2338 of 5862 points**, by a median of
+**13.7 µm** and up to **240.6 µm** — further than a whole cell. The test is therefore
+now on the *indices*: an N that COVERS the observed sub-indices is accepted and the
+caller reads the prefix. With it, every point A5 acquired is reproduced at **0.00 µm**.
+`n_count_mismatch` changes meaning to match — an N larger than the survivors is the
+ordinary signature of a point lost after acquisition, and counting it as a mismatch
+would have flagged nearly every cell of every pre-fix session whose positions were in
+fact exact. This is why the two files are one commit.
+
+**What an already-exported session does on reopen: nothing is re-planned and nothing
+stored is rewritten.** This fixes the *planner*, for exports made from now on. A5's
+`point_list.csv`, its manifest and its spectra are untouched. Reopening it replays
+the same positions it acquired, to 0.00 µm, as measured above. Exports made since
+2026-09-23 record per-point XY and resolve as `"recorded"`, so they are never
+replayed at all and are unaffected either way.
+
+**Verification.** All re-derived from the real bundle
+`data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip`,
+never from a fixture and never retyped. Re-planning **all 715 real A5 cells at
+N = 10** after the fix gives **{10: 715}** — every cell full, **0 cells needing the
+spacing relaxed** (the maximin refill alone suffices; the floor is a guarantee, not a
+routine concession), **0 refusals**, achieved minimum separation min 7.27 µm / p1 7.59
+/ median 10.74 / max 32.21 µm, so the worst cell in the well still sits at 5.6× the
+optical spot. Over **all 1059 segmented objects** in A5 only three cannot take ten —
+ids 1126 (2/10, 138 µm², half-width 3.39 µm), 1151 (4/10, 118 µm², 4.29 µm) and 858
+(9/10, 203 µm², 6.44 µm) — and all three are debris-excluded and were never exported.
+The binding quantity in each is **half-width, not area**, which is what the refusal
+reports. Sixteen new unit tests were seen RED against the pre-fix module (with the
+old sampler placing 5 of 10 and 8 of 10 on the two branched fixtures) and thirteen
+distinct one-statement mutations were each proved to turn a *named* test red, with the
+file restored byte-identical after every one. One of those mutations exposed a flaw in
+the mutation harness itself worth recording: `_interior_pool(safe)` → `(mask)` keeps
+the file the same byte length, so CPython's `(mtime, size)` pyc check served the
+unmutated bytecode and the harness reported a false GREEN — the harness now clears
+`__pycache__` before each run, and with that the mutation really does put 13 of 25
+points inside the edge margin. The whole `src/raman/targeting/` suite (1397 tests)
+passes unchanged, as do `test_grid_sampling`, `test_point_positions`,
+`test_point_provenance` and `test_codebase_metrics`.
+
+**Honest cost, for the methods section.** Refilled points sit shallower and further
+out than pattern points, so a refilled cell's point set is centre-anchored-plus-rim
+rather than a clean radial ladder, and on spindly pHDFs the extra points land in the
+thin processes. That is a change to the sampling design and has to be stated: it is
+defensible — this project's own sensor-placement review already flags the eroded
+periphery as the under-sampled, hardest-to-reconstruct region — but it is a change,
+and the per-cell achieved separation is what lets a later reader see it.
+
 
 ## 2026-09-24 — Two worker groups the swap did not know about, and why cancelling them would be worse
 

@@ -54,9 +54,12 @@ def test_reconstruct_takes_N_from_the_recorded_band_npts_not_the_surviving_spect
     naive = reconstruct_point_positions_detailed({1: cell}, psp)
     assert naive.npts_by_cell[1] == (3, "observed")
     assert np.allclose(naive.positions[(1, 2)], at3[2])
-    assert got.n_count_mismatch == 1, (
-        "two points were lost after acquisition — the recorded N is still the right one, and the "
-        "disagreement is reported rather than used to overrule it")
+    assert got.n_count_mismatch == 0, (
+        "two points were lost after acquisition — N=5 still COVERS sub-indices 0..2, so there is "
+        "nothing unreproducible here. n_count_mismatch counts an N that cannot supply a position "
+        "for every spectrum in hand, not an N larger than the survivors: since 2026-09-25 the "
+        "sampler places N rather than silently fewer, so a count difference is the ordinary "
+        "signature of a lost point and flagging it would light up nearly every cell.")
 
 
 def test_recorded_per_point_xy_wins_over_any_reconstruction():
@@ -84,19 +87,31 @@ def test_a_band_count_that_cannot_have_produced_these_spectra_is_rejected():
     assert got.npts_by_cell[1] == (5, "default"), got.npts_by_cell
 
 
-def test_the_session_default_is_used_only_when_it_reproduces_the_spectra_in_hand():
-    """Unlike band_npts, the session-wide points-per-cell is not a fact about THIS cell's band —
-    it is what the spinner happens to read now. It is therefore accepted only when it places
-    exactly the number of points we are holding, and otherwise yields to the observed count."""
+def test_the_session_default_is_used_when_it_covers_the_spectra_in_hand():
+    """The session default used to be accepted only when it placed EXACTLY the number of spectra
+    in hand. That test worked only because the sampler silently returned fewer than N; now that it
+    keeps its promise, ``place(9)`` always returns 9 and the equality could never hold for a cell
+    that lost a point, so every such cell would be re-placed at ``place(n_observed)`` — a
+    different pattern, measured at a median 13.7 µm and up to 240.6 µm away on well A5's 392
+    shortened cells. The count therefore carries no information about N beyond ``N >=
+    n_observed``, and that is what is tested. It stays labelled ``"default"`` — a guess, counted
+    by ``unrecorded_npts_fraction`` — because the only thing that removes the guess is the
+    per-point XY the export has recorded since 2026-09-23."""
     cell = _spread_cell()
     at9 = cell_sampling.points_for_outline(cell["outline"], (cell["x"], cell["y"]), 9)
     assert len(at9) == 9, "fixture must be large enough to place all 9"
     psp3 = {1: {0: np.zeros(3), 1: np.zeros(3), 2: np.zeros(3)}}
-    assert reconstruct_point_positions_detailed(
-        {1: cell}, psp3, default_npts=9).npts_by_cell[1] == (3, "observed")
+    got3 = reconstruct_point_positions_detailed({1: cell}, psp3, default_npts=9)
+    assert got3.npts_by_cell[1] == (9, "default")
+    # ...and the positions it hands back are the FIRST THREE of the nine, index for index.
+    for si in range(3):
+        assert np.allclose(got3.positions[(1, si)], at9[si])
     psp9 = {1: {s: np.zeros(3) for s in range(9)}}
     assert reconstruct_point_positions_detailed(
         {1: cell}, psp9, default_npts=9).npts_by_cell[1] == (9, "default")
+    # A default BELOW the spectra in hand is still provably wrong and still rejected.
+    assert reconstruct_point_positions_detailed(
+        {1: cell}, psp9, default_npts=4).npts_by_cell[1] == (9, "observed")
 
 
 def test_unrecorded_fraction_reports_how_much_of_the_analysis_is_a_guess():
@@ -162,3 +177,45 @@ def test_pooled_region_means():
     assert np.allclose(nm, [2.0, 4.0])
     assert np.allclose(cm, [0.0, 0.0])
     assert ns_.shape == (2,) and cs.shape == (2,)
+
+
+def test_a_session_exported_before_the_fix_still_reproduces_its_own_points():
+    """THE reopen guarantee, and the reason the sampler's refill may only APPEND.
+
+    A session exported before 2026-09-25 has cells whose plan was silently cut short —
+    on well A5, 392 of 715, holding 2632 of 5862 points. Reopening it re-runs the
+    sampler (no per-point XY was persisted then), which now returns the full N. The
+    positions for the sub-indices actually acquired must be the SAME POINTS, not a
+    re-derived pattern: the old result has to be a prefix of the new one, index for
+    index, and ``_resolve_points`` has to accept an N that merely covers the observed
+    indices. Measured on A5: 0.00 µm over all 5862 previously-planned points, against a
+    median 13.7 µm / max 240.6 µm if either half is missing.
+
+    Reproduced here on a shape that really WAS truncated by the old filter: the same
+    forked filament the sampler's own tests use, whose pattern yields 8 of 10 at the
+    preferred spacing.
+    """
+    from raman.imaging import cell_sampling as cs
+    from skimage import measure
+    from raman.imaging.test_cell_sampling import _forked_spindly, _cell_relative, _pattern_survivors
+
+    m = _forked_spindly()
+    edge, pref = _cell_relative(m)
+    truncated, n_cand = _pattern_survivors(m, 10, edge, pref)
+    assert n_cand == 10 and len(truncated) == 8, "fixture must reproduce the old shortfall"
+
+    contour = measure.find_contours(m.astype(float), 0.5)[0]
+    cell = {"id": 1, "x": 100.0, "y": 100.0,
+            "outline": [(float(c), float(r)) for r, c in contour]}
+    # What that cell's export ACTUALLY wrote: the pattern's 8 survivors, in the outline frame.
+    was_planned = cs.points_for_outline(cell["outline"], (cell["x"], cell["y"]), 10)[:8]
+
+    # ...and every one of them came back, so the session holds sub-indices 0..7 while the
+    # session default says 10. This is exactly A5's situation.
+    psp = {1: {s: np.zeros(3) for s in range(8)}}
+    got = reconstruct_point_positions_detailed({1: cell}, psp, default_npts=10)
+    assert got.npts_by_cell[1] == (10, "default")
+    assert got.n_count_mismatch == 0
+    for si in range(8):
+        assert np.allclose(got.positions[(1, si)], was_planned[si]), (
+            f"sub-index {si} moved on reopen: {got.positions[(1, si)]} != {was_planned[si]}")
