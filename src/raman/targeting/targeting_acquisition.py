@@ -280,15 +280,30 @@ class AcquisitionMixin(_Base):
             self._state["_blank_diag"] = f"blank error: {_be}"
             return []
 
+    def _measurement_um_per_px(self):
+        """The µm/px a MEASUREMENT may use, or None — ``image_scale.measurement_scale``'s
+        preference (the landmark fit first), never the registration question. The point
+        sampler needs it to convert its optical separation floor and its laser-spot edge
+        margin into this frame's pixels; with no scale in force those two limits are simply
+        not claimed."""
+        from raman.imaging.image_scale import measurement_scale as _ms
+        return _ms(self._state)[0]
+
     def _cached_sample_points(self, cell, n):
         """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
         points keyed by (N, cell_id). First preview at a given N pays the
         compute; every later toggle (exclude, gate colour, band scope, show/hide)
-        is a pure cache hit + the cheap ÷fac / brush re-apply."""
+        is a pure cache hit + the cheap ÷fac / brush re-apply.
+
+        The µm/px in force rides along as the cache's ``variant`` — not as part of the
+        key — because the sampler's physical limits are converted with it, so a scale
+        change has to drop the cache rather than serve the previous scale's geometry."""
         from raman.core import sample_pts_cache as _spc
+        umpp = self._measurement_um_per_px()
         return _spc.cached_points(
             self._state.setdefault("sample_pts_cache", {}),
-            cell, n, _sample_points_for_cell)
+            cell, n, lambda c, k: _sample_points_for_cell(c, k, um_per_px=umpp),
+            variant=umpp)
 
     def _live_band_blanks(self, bp, sync_ids=True):
         """Return ``{band_idx: [(blank_id, x_um, y_um, in_hull), ...]}`` for the

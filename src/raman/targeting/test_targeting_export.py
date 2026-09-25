@@ -707,3 +707,142 @@ def test_a_fresh_re_registration_still_reopens_the_export():
     st["um_per_px"] = 0.61                                  # _refresh_fit_accuracy on a fresh fit
     assert reopen_export_block_reason(st) is None, (
         "a fresh landmark fit must re-establish the registration and unblock the export")
+
+
+# ---------------------------------------------------------------------------
+# The points-per-cell PROMISE, and the surfaces that state when it is not kept.
+#
+# Until 2026-09-25 the sampler returned fewer than N whenever its spacing filter
+# dropped candidates and nobody read the count: well A5 shipped 5862 of the 7150
+# points its manifest asked for, 392 of 715 cells short, with nothing in the preview,
+# the manifest or the log saying so. After acquisition a point that was never planned
+# is indistinguishable from one lost at the instrument, so the shortfall has to be
+# stated BEFORE the file is written, and durably afterwards.
+# ---------------------------------------------------------------------------
+def _round_cell(cid, x, y, r=40.0):
+    import numpy as _np
+    t = _np.linspace(0.0, 2.0 * _np.pi, 64)
+    return {"id": cid, "x": x, "y": y,
+            "outline": [(x + r * _np.cos(a), y + r * _np.sin(a)) for a in t]}
+
+
+def _sliver_cell(cid, x, y):
+    """A 14 x 7 px object: at 0.5 um/px that is 7 x 3.5 um and genuinely cannot hold
+    ten points 3 um apart. This is the shape of A5's debris-excluded cid 1126."""
+    return {"id": cid, "x": x, "y": y,
+            "outline": [(x - 7.0, y - 3.5), (x + 7.0, y - 3.5),
+                        (x + 7.0, y + 3.5), (x - 7.0, y + 3.5)]}
+
+
+def _unit_transform(scale=1.0):
+    from raman.imaging.registration import Similarity
+    return Similarity(a=complex(scale, 0.0), b=complex(0.0, 0.0))
+
+
+def _preview(summary):
+    from raman.targeting.targeting_export import format_plan_preview
+    return format_plan_preview(summary, calibrated=True, rms_um=0.0, rms_max=5.0,
+                               scope="Scope", gate_desc="Gate", blanks_placed=0)
+
+
+def _plan(cells, npts, scale=1.0):
+    from raman.targeting.targeting_export import plan_gated_targets
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    return plan_gated_targets(
+        cells, None, {}, _unit_transform(scale), npts=npts,
+        sampler=lambda c, n: _sample_points_for_cell(c, n, um_per_px=scale),
+        um_per_px=scale)
+
+
+def test_every_cell_gets_the_requested_points_and_the_summary_says_so():
+    cells = [_round_cell(1, 100.0, 100.0), _round_cell(2, 400.0, 100.0)]
+    s = _plan(cells, 10).summary
+    assert s.points_per_cell == 10
+    assert s.n_cell_points == 20                      # 10 each, not "up to 10"
+    assert s.n_cells_short_of_npts == 0 and s.cells_short == {}
+    assert set(s.min_spacing_um_by_cell) == {1, 2}
+    assert s.min_achieved_spacing_um == min(s.min_spacing_um_by_cell.values())
+
+
+def test_a_cell_that_cannot_take_n_is_counted_named_and_previewed():
+    """The refusal surface: a count, the cell's id, and the binding geometry — in the
+    preview line the operator reads before pressing Export."""
+    from raman.imaging import cell_sampling as cs
+    cells = [_round_cell(1, 100.0, 100.0, r=40.0), _sliver_cell(2, 500.0, 500.0)]
+    plan = _plan(cells, 10, scale=0.5)
+    s = plan.summary
+    assert s.n_cells_short_of_npts == 1, s.cells_short
+    placed, reason = s.cells_short[2]
+    assert 1 <= placed < 10
+    assert "half-width" in reason and "µm" in reason
+    assert f"{cs.MIN_SPACING_FLOOR_UM:.1f} µm optical spacing floor" in reason
+    assert "not enough room for 10 points" in reason
+    lines = _preview(s)
+    warn = [ln for ln in lines if "FEWER" in ln]
+    assert len(warn) == 1, lines
+    assert "2" in warn[0] and "10 points" in warn[0] and "half-width" in warn[0]
+
+
+def test_the_preview_says_nothing_about_shortfalls_when_there_are_none():
+    """A warning that fires when nothing is wrong is the one that gets read past."""
+    s = _plan([_round_cell(1, 100.0, 100.0)], 10).summary
+    lines = _preview(s)
+    assert not [ln for ln in lines if "FEWER" in ln]
+
+
+def test_the_preview_states_the_closest_two_points_in_any_cell():
+    """The spacing is now a preference that yields to the count, so the separation
+    DELIVERED is part of the plan the operator approves — not a detail."""
+    from raman.imaging import cell_sampling as cs
+    s = _plan([_round_cell(1, 100.0, 100.0)], 10).summary
+    lines = _preview(s)
+    got = [ln for ln in lines if "Closest two points" in ln]
+    assert len(got) == 1, lines
+    assert f"{s.min_achieved_spacing_um:.1f} µm" in got[0]
+    assert f"{cs.MIN_SPACING_FLOOR_UM:.1f} µm" in got[0]
+
+
+def test_the_shortfall_is_measured_off_the_planned_targets_not_re_asked():
+    """The invariant this module exists for: preview, manifest and file are one object.
+    A sampler that returns fewer than N must be caught even if it is not the real
+    sampler at all — so the count comes from the TargetPoints, not from a second call."""
+    cells = [_round_cell(1, 100.0, 100.0), _round_cell(2, 400.0, 100.0)]
+    from raman.targeting.targeting_export import plan_gated_targets
+    s = plan_gated_targets(
+        cells, None, {}, _unit_transform(), npts=10,
+        sampler=lambda c, n: [(c["x"], c["y"]), (c["x"] + 9.0, c["y"])]).summary
+    assert s.n_cell_points == 4
+    assert s.n_cells_short_of_npts == 2
+    assert s.cells_short[1][0] == 2 and s.cells_short[2][0] == 2
+    assert s.min_spacing_um_by_cell == {1: 9.0, 2: 9.0}
+    assert s.min_achieved_spacing_um == 9.0
+
+
+def test_the_manifest_records_what_was_delivered_beside_what_was_requested():
+    """points_per_cell alone is the REQUEST. On A5 it said 10 while 392 cells had 4-9,
+    and the manifest was the only durable record that could have contradicted it."""
+    from raman.targeting.targeting_export import build_export_manifest
+    from raman.imaging import cell_sampling as cs
+    plan = _plan([_round_cell(1, 100.0, 100.0), _sliver_cell(2, 500.0, 500.0)], 10, scale=0.5)
+    man = build_export_manifest(plan, scope="test", gates_meta=[], fiducial_labels=[],
+                          output_files=["x.csv"], timestamp="t", git_commit="c")
+    got = man["points_per_cell_delivered"]
+    assert man["points_per_cell"] == 10
+    assert got["cells_short_of_points_per_cell"] == 1
+    assert got["cells_short"]["2"]["placed"] == plan.summary.cells_short[2][0]
+    assert "half-width" in got["cells_short"]["2"]["reason"]
+    assert got["optical_spacing_floor_um"] == cs.MIN_SPACING_FLOOR_UM
+    assert got["min_spacing_um_by_cell"]["1"] > 0
+    import json
+    json.dumps(man)                                   # must stay JSON-native
+
+
+def test_the_manifest_states_zero_short_rather_than_omitting_the_block():
+    """"0 short" is itself the provenance a methods section needs; an absent key would
+    read the same as a manifest written before this was recorded."""
+    from raman.targeting.targeting_export import build_export_manifest
+    plan = _plan([_round_cell(1, 100.0, 100.0)], 10)
+    man = build_export_manifest(plan, scope="test", gates_meta=[], fiducial_labels=[],
+                          output_files=["x.csv"], timestamp="t", git_commit="c")
+    assert man["points_per_cell_delivered"]["cells_short_of_points_per_cell"] == 0
+    assert man["points_per_cell_delivered"]["cells_short"] == {}

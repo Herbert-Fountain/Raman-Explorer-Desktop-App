@@ -151,3 +151,27 @@ class TestExclusionsLogPath:
 
     def test_stable_within_process(self):
         assert tw._exclusions_log_path() == tw._exclusions_log_path()
+
+
+def test_the_sampler_passes_the_scale_through_to_the_optical_floor():
+    """``_sample_points_for_cell`` is where the app's µm/px reaches the geometry. Without
+    it the sampler cannot convert its 3.0 µm optical spacing floor or its spot-sized edge
+    margin out of micrometres, and says so (``floor_source == "pixels"``) rather than
+    claiming a physical limit it did not apply. Probed with two DISTINCT scales so a
+    dropped argument cannot hide behind a matching value."""
+    from raman.imaging import cell_sampling as cs
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    import numpy as _np
+    t = _np.linspace(0.0, 2.0 * _np.pi, 64)
+    cell = {"id": 1, "x": 100.0, "y": 100.0,
+            "outline": [(100.0 + 40.0 * _np.cos(a), 100.0 + 40.0 * _np.sin(a)) for a in t]}
+    # A 14x7 px sliver: at 0.5 µm/px the floor is 6 px and it cannot take 10 points; with
+    # no scale passed the floor is 1 px and it can. The two answers differ ONLY through
+    # the argument under test.
+    sliver = {"id": 2, "x": 50.0, "y": 50.0,
+              "outline": [(43.0, 46.5), (57.0, 46.5), (57.0, 53.5), (43.0, 53.5)]}
+    assert len(_sample_points_for_cell(sliver, 10, um_per_px=0.5)) < 10
+    assert len(_sample_points_for_cell(sliver, 10)) == 10
+    # ...and on a cell with room, the scale changes nothing about the count.
+    assert len(_sample_points_for_cell(cell, 10, um_per_px=1.5182)) == 10
+    assert cs.spacing_floor_px(0.5)[0] == 2.0 * cs.spacing_floor_px(1.0)[0]

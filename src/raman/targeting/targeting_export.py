@@ -29,6 +29,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from raman.core.app_logging import get_logger as _get_logger
 from raman.core import landmarks as _lmk
 from raman.imaging import fl_channels as _flc
 from raman.imaging.registration import apply_similarity as _apply_similarity
@@ -39,6 +40,8 @@ from raman.targeting.targeting import (
 )
 from raman.targeting.pointlist_export import assign_focal_tiles as _assign_focal_tiles
 from raman.targeting.targeting_common import _sample_points_for_cell
+
+_logger = _get_logger("export")
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,21 @@ class PlanSummary:
     wells_without_blank: tuple = ()   # wells whose own file would carry NO blank. The aggregate cannot
     # say this — two wells with blanks and one without still reports "blanks written: 2" — and a well
     # acquired with no measured background cannot be background-subtracted afterwards.
+    n_cells_short_of_npts: int = 0   # cells that got FEWER than points_per_cell. The count is the
+    # operator's PROMISE, so this is never allowed to be silent: on well A5 the old sampler shipped
+    # 5862 of 7150 requested points — 392 of 715 cells short — and nothing anywhere said so, because
+    # the only record was a per-cell `info["placed"]` no caller read. The sampler now places N or
+    # refuses, so this is rare, which is exactly why it must be stated when it is not zero: after
+    # acquisition a point that was never planned looks identical to one lost at the instrument.
+    cells_short: dict = field(default_factory=dict)   # {cell_id: (n_placed, reason)} for those cells,
+    # the reason naming the binding geometry (the interior's half-width, not its area).
+    min_spacing_um_by_cell: dict = field(default_factory=dict)   # {cell_id: the smallest separation
+    # between any two of that cell's planned points, in stage µm}. Measured off the TARGETS, so it is
+    # a fact about the file. Recorded because the spacing is now a PREFERENCE that yields to the
+    # count: this is how an operator sees which cells had it relaxed, and how a later analyst applies
+    # the ~25-35 µm within-cell correlation length to an effective sample size.
+    min_achieved_spacing_um: float = 0.0   # the smallest of those, over every exported cell (0 = not
+    # measured, i.e. no cell got two points).
 
 
 @dataclass(frozen=True)
@@ -250,7 +268,8 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        blanks=None, fac=1.0, combine=True,
                        label_to_name: Optional[Callable[[str], str]] = None,
                        sampler: Optional[Callable] = None, order_seed=None,
-                       max_per_well=0, split_by_well=False, only_well=None):
+                       max_per_well=0, split_by_well=False, only_well=None,
+                       um_per_px=None):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -290,6 +309,10 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         single file's cells, in the same order within each well, because the split happens AFTER the
         per-well sample size and after the gate cap, on the targets those two already chose. Blanks are
         the one thing it cannot inherit unchanged (see :func:`blanks_for_well`).
+    um_per_px : the scale in force (``image_scale.measurement_scale``), used ONLY to state a
+        per-cell shortfall's reason in micrometres. It does not affect placement — the injected
+        ``sampler`` already carries the scale it was built with — so omitting it costs a phrase,
+        never a point.
     only_well : export ONE named well alone, or None for every well. Applied AFTER the per-well draw
         (step 3c), never before it: the draw shuffles each well's cells in the order they ARRIVE, and
         they arrive in the whole population's seeded visit order, so planning only one well's cells
@@ -439,6 +462,12 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         blank_wells = {(_strip_well(b.name)[0] or "") for b in blanks}
         wells_without_blank = tuple(w for w in sorted(cells_by_well) if w not in blank_wells)
 
+    # What the FILE will actually hold, per cell: the count against the promise, and the
+    # separation delivered. Read off the targets just built rather than asked of the sampler
+    # again, so the preview, the manifest and the file cannot state three different things.
+    cells_short, min_spacing_um_by_cell = point_shortfall(
+        all_cell_tgts, int(npts), {int(c.get("id", 0)): c for c in kept}, um_per_px)
+
     summary = PlanSummary(
         n_input=n_input,
         n_excluded_manual=n_excluded_manual,
@@ -466,8 +495,112 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         n_not_in_scope_well=n_not_in_scope_well,
         n_blanks_unfiled=n_blanks_unfiled,
         wells_without_blank=wells_without_blank,
+        n_cells_short_of_npts=len(cells_short),
+        cells_short=cells_short,
+        min_spacing_um_by_cell=min_spacing_um_by_cell,
+        min_achieved_spacing_um=(min(min_spacing_um_by_cell.values())
+                                 if min_spacing_um_by_cell else 0.0),
     )
     return TargetPlan(tuple(files), summary)
+
+
+def point_shortfall(cell_targets, npts, cells_by_id=None, um_per_px=None):
+    """``(cells_short, spacing_um_by_cell)`` measured off the TARGETS THEMSELVES.
+
+    ``cells_short`` is ``{cell_id: (n_placed, reason)}`` for every cell that got fewer
+    than ``npts`` points, and ``spacing_um_by_cell`` is ``{cell_id: the smallest
+    separation between any two of that cell's points, in stage µm}``.
+
+    Both are read off the planned ``TargetPoint`` list rather than asked of the sampler
+    again, so they are facts about the FILE that is about to be written and cannot
+    disagree with it — the invariant this module exists for. The separation comes out of
+    the stage coordinates, so it is already in micrometres and needs no scale.
+
+    Why an operator has to see this BEFORE the export (2026-09-25): the sampler used to
+    return fewer than N whenever its spacing filter dropped candidates, and nobody read
+    the count. On well A5 that shipped 5862 of 7150 requested points with no warning
+    anywhere, and after acquisition a point that was never planned is indistinguishable
+    from one that was lost at the instrument. The sampler now places N or refuses, so a
+    shortfall here is rare — which is exactly why it must be stated when it happens
+    rather than buried in an aggregate total.
+
+    ``cells_by_id`` + ``um_per_px`` are optional and only used to NAME the reason for the
+    few cells that fell short, by re-asking the (pure, deterministic) sampler for its
+    refusal record. Without them the shortfall is still counted, just unexplained.
+    """
+    by_cell = {}
+    for t in cell_targets:
+        by_cell.setdefault(int(t.source_label), []).append((t.x_um, t.y_um))
+    spacing = {}
+    for cid, pts in by_cell.items():
+        if len(pts) < 2:
+            continue
+        best = min(np.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1])
+                   for i in range(len(pts)) for j in range(i + 1, len(pts)))
+        spacing[cid] = float(best)
+    short = {}
+    for cid in sorted(by_cell):
+        k = len(by_cell[cid])
+        if k >= int(npts):
+            continue
+        short[cid] = (k, _shortfall_reason((cells_by_id or {}).get(cid), npts, um_per_px))
+    return short, spacing
+
+
+def _shortfall_reason(cell, npts, um_per_px):
+    """One short phrase naming what stopped this cell taking ``npts`` points, from the
+    sampler's own refusal record. The binding quantity is the interior's HALF-WIDTH, not
+    its area: what defeats the packing is an eroded interior collapsed to a sliver, and
+    on the motivating well the two objects that genuinely cannot hold ten are 138 and
+    118 µm² but 3.4 and 4.3 µm half-width."""
+    if cell is None:
+        return "reason unavailable (cell geometry not passed in)"
+    from raman.imaging import cell_sampling as _cs
+    try:
+        _pts, info = _cs.plan_points_for_outline(
+            cell.get("outline"), (cell["x"], cell["y"]), int(npts), um_per_px=um_per_px)
+    except Exception:
+        # Kept broad and non-fatal on purpose: this is the EXPLANATION of a shortfall, not
+        # the shortfall itself. The count above is already measured off the planned targets,
+        # so a failure to re-derive a reason must never take the warning down with it.
+        _logger.warning("could not re-derive why a cell fell short of its points-per-cell",
+                        exc_info=True)
+        return "reason unavailable (re-deriving the refusal failed)"
+    ref = info.get("refusal") or {}
+    hw = ref.get("half_width_um")
+    if hw:
+        # Reads as a cause, not as a comparison: the half-width is usually LARGER than the
+        # floor, and "half-width 6.4 um, under the 3.0 um floor" invited exactly the wrong
+        # reading. What is short is the room, at that floor, for that many points.
+        return (f"the interior is only {hw:.1f} µm half-width — not enough room for "
+                f"{npts} points at the {_cs.MIN_SPACING_FLOOR_UM:.1f} µm optical spacing floor")
+    return ref.get("reason") or "no usable outline"
+
+
+def _floor_um():
+    """The sampler's hard optical spacing floor in µm, read from the sampler rather than
+    restated here, so the preview and the manifest can never quote a floor the placement
+    did not use."""
+    from raman.imaging import cell_sampling as _cs
+    return float(_cs.MIN_SPACING_FLOOR_UM)
+
+
+def shortfall_preview_line(summary):
+    """The blocking sentence the export preview shows beside ``Points/cell``, or "" when
+    every cell got its full count. The operator sets up the WITec run from that text, so
+    a promise broken for even a handful of cells has to be visible there — afterwards it
+    cannot be told apart from a lost point."""
+    s = summary
+    if not s.n_cells_short_of_npts:
+        return ""
+    ids = sorted(s.cells_short)
+    shown = ids[:6]
+    counts = ", ".join(str(s.cells_short[i][0]) for i in shown)
+    tail = f" (+{len(ids) - len(shown)} more)" if len(ids) > len(shown) else ""
+    first = s.cells_short[ids[0]][1]
+    return (f"⚠ {s.n_cells_short_of_npts} cell(s) will get FEWER than "
+            f"{s.points_per_cell} points — ids {', '.join(str(i) for i in shown)}{tail} "
+            f"got {counts}. First: {first}.")
 
 
 def _count_by_well(cells) -> dict:
@@ -724,6 +857,18 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
     lines.append(f"Points/cell: {s.points_per_cell}    "
                  f"Blanks placed: {blanks_placed}    "
                  f"Blanks written: {s.n_blanks_written}")
+    # The count is the operator's PROMISE, so a cell that will get fewer says so HERE, before the
+    # file is written: after acquisition a point that was never planned is indistinguishable from
+    # one lost at the instrument, which is how 1288 unplanned points on well A5 went unnoticed.
+    _short = shortfall_preview_line(s)
+    if _short:
+        lines.append(_short)
+    # ...and the separation actually delivered, because the spacing is now a preference that yields
+    # to the count. An analyst needs this to apply the within-cell correlation length; an operator
+    # needs it to see when the preference was relaxed.
+    if s.points_per_cell > 1 and s.min_achieved_spacing_um:
+        lines.append(f"Closest two points in any cell: {s.min_achieved_spacing_um:.1f} µm "
+                     f"(the optical floor is {_floor_um():.1f} µm)")
     if blanks_placed and not s.n_blanks_written:
         lines.append("⚠ No blank will be written to this export — the acquisition would have "
                      "no measured background.")
@@ -806,6 +951,22 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
         "gates": [dict(g) for g in gates_meta],
         "fiducials": {"n": len(fiducial_labels), "labels": list(fiducial_labels)},
         "points_per_cell": s.points_per_cell,
+        # ...and whether every cell actually GOT that many, with the per-cell separation delivered.
+        # points_per_cell alone is the operator's request; on well A5 it said 10 while 392 of 715
+        # cells had been planned with 4-9, and the manifest was the only durable record that could
+        # have said so. Written always (not only when non-zero) because "0 short" is itself the
+        # provenance a methods section needs. The per-cell minimum separation is what lets a later
+        # reader apply the ~25-35 um within-cell correlation length rather than assume independence.
+        "points_per_cell_delivered": {
+            "cells_short_of_points_per_cell": s.n_cells_short_of_npts,
+            "cells_short": {str(cid): {"placed": int(k), "reason": why}
+                            for cid, (k, why) in s.cells_short.items()},
+            "min_spacing_um": (round(float(s.min_achieved_spacing_um), 3)
+                               if s.min_achieved_spacing_um else None),
+            "optical_spacing_floor_um": _floor_um(),
+            "min_spacing_um_by_cell": {str(cid): round(float(v), 3)
+                                       for cid, v in sorted(s.min_spacing_um_by_cell.items())},
+        },
         "focal_tiles": s.n_tiles,
         "counts": {
             "input": s.n_input,

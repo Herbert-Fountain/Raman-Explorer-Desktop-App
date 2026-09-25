@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-462 entries across 4 months, newest first — the same order as the notebook itself.
+463 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 105 entries
+### 2026-09 — 106 entries
 
+- 2026-09-25 — [Telling the operator how many points each cell will really get, before the file is written](#2026-09-25--telling-the-operator-how-many-points-each-cell-will-really-get-before-the-file-is-written)
 - 2026-09-25 — [Ask for N points per cell and get N: the spacing filter was deleting a fifth of every plan](#2026-09-25--ask-for-n-points-per-cell-and-get-n-the-spacing-filter-was-deleting-a-fifth-of-every-plan)
 - 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
 - 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
@@ -496,6 +497,112 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+---
+
+## 2026-09-25 — Telling the operator how many points each cell will really get, before the file is written
+
+**Motivation.** The companion to the sampler fix earlier today. Making the sampler keep
+its promise removes the shortfall; it does not make a shortfall *visible* if one ever
+happens again, and it does not carry the scale the sampler now needs. Both matter for a
+specific reason: once the acquisition has run, a point that was never planned looks
+exactly like a point lost at the instrument. That is why 1288 unplanned points on well
+A5 went unnoticed for two days — nothing in the preview, the log or the manifest ever
+mentioned them, and `info["placed"]` was written by the sampler and read by nobody.
+
+**What was implemented.**
+
+*The scale reaches the sampler.* `targeting_common._sample_points_for_cell` takes
+`um_per_px`, and the app's cached sampler passes
+`image_scale.measurement_scale(state)[0]` — the landmark fit where there is one, never
+the registration question. Without it the sampler cannot convert the two physical limits
+it now enforces (the 3.0 µm optical separation floor it may relax down to, and one laser
+spot diameter as a floor under the edge margin) out of micrometres, and it says so
+rather than claiming a limit it did not apply: `info["floor_source"]` is `"pixels"`, not
+`"optical"`.
+
+*The point cache is scale-aware.* `sample_pts_cache` memoizes per `(N, cell_id)` on the
+grounds that placement is a pure function of `(outline, centroid, N)`. That is no longer
+the whole truth, so the µm/px now travels as the cache's `variant`: a change drops every
+layer rather than serving geometry computed at the previous scale, and a persisted blob
+whose variant differs is rejected exactly as a stale segmentation signature is. This is
+not hypothetical — at a full-resolution 0.363 µm/px frame the spot term is 3.6 px and
+does override the 2 px edge-margin rule, and a committed well reopened has its
+registration withdrawn, which is precisely when the scale in force changes. It is
+handled inside the cache module, the one place every path (live preview, export sampler,
+session restore) already goes through, rather than by asking each of them to remember to
+invalidate.
+
+*Three places state what will actually be delivered.* `PlanSummary` gains
+`n_cells_short_of_npts`, `cells_short` (`{cell_id: (placed, reason)}`),
+`min_spacing_um_by_cell` and `min_achieved_spacing_um`. `PlanSummary` is the one object
+the preview renders *and* the manifest records, so preview and file cannot disagree —
+the invariant that module exists for. The export preview gains a blocking line beside
+`Points/cell` naming the short cells and the first one's reason, and a line stating the
+closest two points in any cell against the floor. The manifest gains a
+`points_per_cell_delivered` block with the same content plus the per-cell achieved
+separation.
+
+**Methodological decision 1 — the delivered counts and separations are measured off the
+TARGETS, not re-asked of the sampler.** `point_shortfall` reads the planned
+`TargetPoint` list: the per-cell count comes from the point names' `source_label`, and
+the separation from the stage coordinates, so it is already in stage micrometres and
+needs no scale at all. This is deliberate. A second call to the sampler could in
+principle answer differently from the one that produced the file (a different scale, a
+different injected sampler, a memo served from the wrong variant), and then the warning
+would be about something other than the file. What is reported is a fact about the file
+about to be written. The one thing that *is* re-derived is the short cells' *reason*,
+which is an explanation rather than a verdict, and its failure is logged and
+non-fatal — a reason that cannot be recovered must never take the count down with it.
+
+**Methodological decision 2 — the per-cell minimum separation is method provenance, not
+decoration.** The spacing is now a preference that yields to the count, so an analyst has
+to be able to see what separation each cell actually got. The within-cell semivariogram
+measured this morning puts the CH-stretch correlation length at ~25–35 µm, well above
+every separation this well delivers (median 10.7 µm), so within-cell points are *not*
+independent replicates and an effective-sample-size correction belongs in the analysis.
+Recording the per-cell minimum is what makes that correction possible after the fact
+instead of assumed away.
+
+**Methodological decision 3 — "0 short" is written to the manifest, not omitted.** An
+absent key would read identically to a manifest written before this was recorded, and
+the whole point is that a methods section should be able to state that every exported
+cell got its full count. The floor quoted in both the preview and the manifest is read
+from `cell_sampling.MIN_SPACING_FLOOR_UM` rather than restated, so neither surface can
+name a floor the placement did not use.
+
+**Methodological decision 4 — the shortfall warning does not fire when nothing is
+wrong.** A warning that appears on every export is the one that gets read past on the
+day it matters, the same reasoning already applied to the per-well "no blank" warning.
+
+**Verification.** End-to-end on the REAL A5 bundle, through `plan_gated_targets` itself
+rather than the sampler alone, with the well's own 20-landmark fit (1.5182 µm/px) as both
+the scale and the stage transform's magnitude: the **715 cells A5 exported plan
+{10: 715}**, 7150 cell points for 715 cells at N = 10, `n_cells_short_of_npts = 0`, and
+achieved separations of min 7.27 / p1 7.59 / median 10.74 / max 32.21 µm. Lifting the
+exclusions to plan **all 1059 segmented objects** exercises the refusal path on real
+geometry: exactly three fall short — cid 858 (9/10), 1126 (2/10), 1151 (4/10), all
+debris and never exported — and the preview line reads, in full, "⚠ 3 cell(s) will get
+FEWER than 10 points — ids 858, 1126, 1151 got 9, 2, 4. First: the interior is only
+6.4 µm half-width — not enough room for 10 points at the 3.0 µm optical spacing floor."
+The manifest block for that run records `short = 3`, `min_spacing_um = 3.036` and
+`optical_spacing_floor_um = 3.0`, and stays JSON-native. Seven new export tests and
+three new cache/plumbing tests were seen RED against the pre-change modules, and twelve
+distinct one-statement mutations were each proved to turn a *named* test red with the
+file restored byte-identical. The full `src/raman/targeting/` and `src/raman/core/`
+suites (1657 tests) pass, as do the static guards; `MAX_FN_LINES` is unchanged at 800 of
+803 (the new logic is module-level helpers, not additions to a long function) and
+`MAX_SUBSCRIPTS` at 448 of 448 (the shortfall record travels on the `PlanSummary`
+dataclass and the sampler's `info` dict — no new `_state[` or `art[` anywhere, and the
+cache's scale marker rides inside the cache dict the app already owns).
+
+**One wording change worth recording,** because it was wrong on the first real run: the
+refusal originally read "interior half-width 6.4 µm — under the 3.0 µm optical spacing
+floor", which invites the reading that 6.4 is less than 3.0. The half-width is normally
+*larger* than the floor; what is short is the room, at that floor, for that many points.
+It now reads "the interior is only 6.4 µm half-width — not enough room for 10 points at
+the 3.0 µm optical spacing floor."
+
 
 ---
 

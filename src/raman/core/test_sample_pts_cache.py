@@ -105,7 +105,7 @@ def test_cached_points_keys_on_n():
     spc.cached_points(cache, c, 5, compute)
     spc.cached_points(cache, c, 1, compute)            # hit
     assert calls == [1, 5]                              # each N computed once
-    assert set(cache.keys()) == {1, 5}
+    assert set(spc._n_layers(cache)) == {1, 5}
 
 
 def test_cached_points_bypasses_when_no_id():
@@ -120,7 +120,7 @@ def test_cached_points_bypasses_when_no_id():
     spc.cached_points(cache, c, 2, compute)
     spc.cached_points(cache, c, 2, compute)
     assert calls == [2, 2]                              # never cached
-    assert cache == {}
+    assert spc._n_layers(cache) == []                   # no layer stored
 
 
 def test_cached_points_evicts_oldest_n_layer_beyond_cap():
@@ -131,7 +131,9 @@ def test_cached_points_evicts_oldest_n_layer_beyond_cap():
     c = _cell(1)
     for n in (1, 2, 3):
         spc.cached_points(cache, c, n, compute, max_n=2)
-    assert set(cache.keys()) == {2, 3}                 # N=1 (oldest) evicted
+    assert set(spc._n_layers(cache)) == {2, 3}         # N=1 (oldest) evicted
+    # ...and the reserved variant entry is never the one evicted: it is not a layer.
+    assert spc.VARIANT_KEY in cache
 
 
 def test_cached_points_eviction_is_lru_not_fifo():
@@ -146,7 +148,7 @@ def test_cached_points_eviction_is_lru_not_fifo():
     spc.cached_points(cache, c, 2, compute, max_n=2)
     spc.cached_points(cache, c, 1, compute, max_n=2)   # touch N=1 → most-recent
     spc.cached_points(cache, c, 3, compute, max_n=2)   # evicts LRU = N=2, not N=1
-    assert set(cache.keys()) == {1, 3}
+    assert set(spc._n_layers(cache)) == {1, 3}
 
 
 # ---- serialize / deserialize round-trip + guard --------------------------
@@ -181,7 +183,8 @@ def test_deserialize_round_trip_when_signature_matches():
         spc.cached_points(cache, c, 5, compute)
     blob = spc.serialize(cache, 5, cells)
     restored = spc.deserialize(blob, cells)
-    assert restored == {5: {1: [(5.0, 1.0)], 2: [(5.0, 2.0)]}}
+    assert {k: v for k, v in restored.items() if k != spc.VARIANT_KEY} == {
+        5: {1: [(5.0, 1.0)], 2: [(5.0, 2.0)]}}
 
 
 def test_deserialize_rejects_stale_signature():
@@ -205,3 +208,61 @@ def test_deserialize_logs_and_recomputes_on_corrupt_blob(raman_logs):
                "n_values": {"1": {"1": [["not-a-number", 0.0]]}}}
     assert spc.deserialize(corrupt, cells) == {}          # VALUE unchanged: empty cache → lazy recompute
     assert any("could not deserialize the persisted sample-point cache" in m for m in raman_logs)
+
+
+def test_cached_points_drops_the_cache_when_the_scale_changes():
+    """The sampler converts two PHYSICAL limits into pixels with the µm/px in force — the
+    optical separation floor it may relax to, and one laser-spot diameter under the edge
+    margin — so a change of pixel size can move a point. At a full-resolution 0.363 µm/px
+    frame the spot term is 3.6 px and really does override the 2 px margin rule. The scale
+    therefore travels as the cache's ``variant``, and a change drops EVERY layer: keeping
+    one would serve geometry computed at the previous scale."""
+    seen = []
+
+    def compute(cell, n):
+        seen.append(n)
+        return [(float(n), 0.0)]
+
+    cache = {}
+    c = _cell(1)
+    spc.cached_points(cache, c, 5, compute, variant=1.5182)
+    spc.cached_points(cache, c, 5, compute, variant=1.5182)      # hit
+    assert seen == [5]
+    spc.cached_points(cache, c, 5, compute, variant=0.363)       # scale changed -> recompute
+    assert seen == [5, 5]
+    assert cache[spc.VARIANT_KEY] == 0.363
+    assert spc._n_layers(cache) == [5]                           # the old layer is gone, not kept
+    spc.cached_points(cache, c, 5, compute, variant=0.363)       # hit again at the new scale
+    assert seen == [5, 5]
+
+
+def test_cached_points_with_no_variant_behaves_as_before():
+    """A caller that passes no variant (every pure unit test, and the pre-2026-09-25
+    behaviour) must keep getting a plain memo."""
+    seen = []
+
+    def compute(cell, n):
+        seen.append(n)
+        return [(0.0, 0.0)]
+
+    cache = {}
+    for _ in range(3):
+        spc.cached_points(cache, _cell(1), 4, compute)
+    assert seen == [4]
+
+
+def test_deserialize_rejects_a_blob_written_at_another_scale():
+    """A committed well reopened has its registration withdrawn, so the scale in force can
+    differ from the one the persisted points were placed at. That blob must be recomputed,
+    not reused — the same rule the segmentation signature already enforces."""
+    def compute(cell, n):
+        return [(float(n), float(cell["id"]))]
+
+    cells = [_cell(1)]
+    cache = {}
+    spc.cached_points(cache, cells[0], 5, compute, variant=1.5182)
+    blob = spc.serialize(cache, 5, cells, variant=1.5182)
+    assert blob["variant"] == 1.5182
+    assert spc.deserialize(blob, cells, variant=0.363) == {}
+    restored = spc.deserialize(blob, cells, variant=1.5182)
+    assert restored[5] == {1: [(5.0, 1.0)]}

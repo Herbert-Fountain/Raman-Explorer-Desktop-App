@@ -181,13 +181,21 @@ def _exclusion_log_now():
         return _dtx.datetime.now().isoformat(timespec="seconds")
 
 
-def _sample_points_for_cell(cell, n):
+def _sample_points_for_cell(cell, n, um_per_px=None):
     """Sample points to acquire *inside* one cell, in the cell's own coordinate frame (the SAME
     frame as ``cell['x'], cell['y']`` — its rasterised outline). Returns a list of ``(x, y)`` with
     the centre/body anchor first, so the caller feeds them through the identical pixel→stage
     conversion the centroid uses. ``n<=1`` or a cell without a usable outline falls back to the
     single centroid. Placement geometry is delegated to ``cell_sampling`` (radial for compact
-    cells, medial-axis for spindly ones).
+    cells, medial-axis for spindly ones), which returns ``n`` points or refuses the cell by name.
+
+    ``um_per_px`` is the scale in force, from ``image_scale.measurement_scale`` — the landmark fit
+    where there is one. ``cell_sampling`` needs it to convert the two PHYSICAL limits it enforces
+    (the optical separation floor it may relax down to, and one laser-spot diameter as a floor
+    under the edge margin) out of micrometres and into this frame's pixels. Omitting it does not
+    change the placement a well-behaved cell gets; it only means those two limits are not claimed
+    (``info["floor_source"] == "pixels"``), which is why the app's cached sampler passes it and a
+    pure unit test need not.
 
     MOVED here from ``napari_explorer`` (2026-07-09): the E13 extraction left this ``main()`` helper
     behind while the closures that call it (``_cached_sample_points`` + the preview/band/export
@@ -197,7 +205,7 @@ def _sample_points_for_cell(cell, n):
     try:
         from raman.imaging import cell_sampling as _cs
         return _cs.points_for_outline(cell.get("outline"),
-                                      (cell["x"], cell["y"]), n)
+                                      (cell["x"], cell["y"]), n, um_per_px=um_per_px)
     except Exception:
         return [(float(cell["x"]), float(cell["y"]))]
 

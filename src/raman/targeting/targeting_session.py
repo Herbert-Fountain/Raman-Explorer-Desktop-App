@@ -280,9 +280,10 @@ class SessionMixin(_Base):
             self._log(f"⚠ {_flw}", color="orange")
 
         from raman.core import sample_pts_cache as _spc_s
-        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig
+        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig + scale variant
             self._state.get("sample_pts_cache") or {},
-            int(self._pts_per_cell_spin.value()), self._state.get("mosaic_cells"))
+            int(self._pts_per_cell_spin.value()), self._state.get("mosaic_cells"),
+            variant=self._measurement_um_per_px())
         from raman.core import app_state as _app_state
         # The display orientation + bg-subtract flags round-trip through the typed
         # DisplayState (one place for the view_rot % 360 + bool normalization).
@@ -949,8 +950,14 @@ class SessionMixin(_Base):
         # never wrong points). mosaic_cells was set + the cache cleared in step 10.
         try:
             from raman.core import sample_pts_cache as _spc_r
+            # ...and the SCALE it was computed at, alongside the segmentation signature: the
+            # sampler converts its optical floor and its spot-sized edge margin with the µm/px in
+            # force, so a session reopened at a different pixel size must recompute rather than
+            # reuse. A committed well reopened has its registration withdrawn, which is exactly
+            # when this differs.
             self._state["sample_pts_cache"] = _spc_r.deserialize(
-                _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"))
+                _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"),
+                variant=self._measurement_um_per_px())
         except Exception as _spce:
             _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
