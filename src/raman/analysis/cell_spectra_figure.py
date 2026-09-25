@@ -332,6 +332,13 @@ FIELDS = {
     "trace_linewidth": ("float", 1.1, (0.1, 10.0)),
     "distance_label_pt": ("int", 9, (4, 96)),
     "trace_colormap": ("choice", "viridis", TRACE_COLORMAPS),
+    # The y axis carries a name and no ticks and the traces are offset, so without this bar a reader
+    # cannot say how big any band is — on a figure whose whole subject is amplitude.
+    "show_intensity_scale": ("bool", True, None),
+    # Off by default: the full caption wraps to seventeen lines, and seventeen lines of small grey type
+    # under a figure is where a reader stops reading. The short form says how many sentences it is
+    # withholding, so an incomplete caption cannot pass for a complete one.
+    "detailed_notes": ("bool", False, None),
     # --- the cell image ---------------------------------------------------------------------------
     "show_outline": ("bool", True, None),
     "outline_thickness": ("float", 1.4, (0.1, 12.0)),
@@ -1773,8 +1780,10 @@ def _draw_stack(ax, inputs, colors):
     ax.set_xlabel("Raman shift (cm⁻¹)")
     ax.set_ylabel("Intensity, each trace over its own C-H height (offset)" if inputs.normalised
                   else "Intensity (counts above the removed background, offset)")
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
+    # BOXED, like the bright-field axes beside it. Dropping the top and right spines is the convention
+    # for an axis a reader reads values off; this one has no y ticks at all, and with one panel boxed
+    # and the other open the two halves of one figure read as two figures pasted together. The scale
+    # bar, not the frame, is what makes the amplitude readable.
     ax.set_yticks([])
 
 
@@ -1804,17 +1813,26 @@ def _draw_ties(ax, inputs):
         # INSIDE the axes, sitting in the gap the stack step leaves between the two traces, rather than
         # out in the right margin: this note is the longest string on the page and putting it beside the
         # distance labels would set the margin for the whole figure.
+        # On an OPAQUE patch. The note sits in the gap the stack step leaves, and on cell 860 of A5 at a
+        # single-column width that gap is narrower than the note is tall, so the sentence printed
+        # straight over the two traces it is about and could not be read. Widening the gap would break
+        # `offsets == arange * step`; a white ground under the words costs nothing and cannot.
         ax.text(lo, y, f" both traces read {float(inputs.order.distance[k]):.1f} "
                 f"{inputs.order.units} — the two points are {apart:.1f} {inputs.order.units} apart "
-                "in the cell", color=TIE_RULE_COLOR, va="bottom", ha="left",
+                "in the cell", color=TIE_RULE_COLOR, va="bottom", ha="left", zorder=4,
+                bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
                 fontsize=max(5, int(inputs.settings["distance_label_pt"]) - 2), label=f"tie {k}")
 
 
 def _draw_marks(ax, inputs):
-    """The vertical annotation lines and their labels, inside the displayed window only."""
+    """The vertical annotation lines and their labels, inside the displayed window only.
+
+    The labels hang from the top of the AXES rather than from the top of the data: ``get_xaxis_transform``
+    is x in data and y in axes fraction, so the marks stay put when the intensity scale reserves room
+    below the stack. Anchored to ``ylim`` they slid down by the reserved strip.
+    """
     cfg = inputs.settings
     lo, hi = float(cfg["display_from"]), float(cfg["display_to"])
-    top = ax.get_ylim()[1]
     for line in cfg["annotation_lines"]:
         wn = float(line["wavenumber"])
         if not (lo <= wn <= hi):
@@ -1824,9 +1842,102 @@ def _draw_marks(ax, inputs):
                    linestyle=("--" if line["style"] == "dashed" else "-"),
                    label=f"mark {wn:g}", zorder=1)
         if line["show_label"] and line["label"]:
-            ax.text(wn, top, f" {line['label']}", rotation=90, va="top", ha="left",
+            ax.text(wn, 1.0, f" {line['label']}", rotation=90, va="top", ha="left",
+                    transform=ax.get_xaxis_transform(), label=f"mark label {wn:g}",
                     fontsize=int(line["font_pt"]), color=line["color"],
                     alpha=min(1.0, float(line["opacity"]) / 100.0 + 0.35))
+
+
+#: Clear air left between two band labels that had to be separated, in points.
+MARK_LABEL_GAP_PT = 3.0
+
+
+def _spread_mark_labels(fig, ax, gap_pt=MARK_LABEL_GAP_PT):
+    """Drop the lower-wavenumber label of any band-label pair that MEASURES as overprinting the other.
+
+    2850 and 2934 cm⁻¹ are 84 cm⁻¹ apart on a 2700 cm⁻¹ axis: at the shipped 16.5-inch width their
+    rotated labels clear each other by 53 px, and at a 7-inch single-column width they overlap by 2–3 px
+    and the two names read as one. Nothing else on the default set collides.
+
+    Measured rather than seeded, so it is the figure's WIDTH that decides — a rule keyed on the two
+    wavenumbers would move them apart on a page where they were already fine, and would do nothing for
+    the next pair of marks an operator adds at the same spacing. Labels that do not collide are not
+    touched, so the five cell marks still hang from one line unless the page forces otherwise.
+    """
+    labels = [t for t in ax.texts if str(t.get_label()).startswith("mark label ")]
+    if len(labels) < 2:
+        return
+    labels.sort(key=lambda t: float(str(t.get_label()).rsplit(" ", 1)[1]))
+    step = gap_pt * fig.dpi / 72.0
+    for _attempt in range(4):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        boxes = [t.get_window_extent(renderer) for t in labels]
+        moved = False
+        for i in range(len(labels) - 1):
+            a, b = boxes[i], boxes[i + 1]
+            if a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1:
+                drop = (a.y1 - b.y0 + step) / float(fig.bbox.height)
+                x, y = labels[i].get_position()
+                labels[i].set_position((x, y - drop / max(1e-9, ax.get_position().height)))
+                moved = True
+        if not moved:
+            return
+
+
+#: Where the intensity bar stands, as a fraction of the displayed wavenumber window from its left edge.
+INTENSITY_BAR_X = 0.012
+#: How much clear air is reserved under the lowest trace for the bar, as a multiple of the bar itself.
+INTENSITY_BAR_ROOM = 2.1
+
+
+def nice_counts(span):
+    """The largest 1/2/5 x 10ⁿ value at or below ``span`` — the bar's length, read off the data.
+
+    A scale bar is only useful if its number is one a reader can hold in their head and carry to
+    another band on the page, so it is rounded to one of three mantissas rather than printed as
+    "328.7 counts". Sized from the POOLED 1st-99th-percentile span of the plotted traces, which is the
+    same quantity the stack step is a multiple of: the bar is then about as tall as one trace's own
+    range, whatever the cell's amplitude turns out to be.
+    """
+    value = float(span)
+    if not np.isfinite(value) or value <= 0:
+        return 0.0
+    power = 10.0 ** np.floor(np.log10(value))
+    for mantissa in (5.0, 2.0, 1.0):
+        if mantissa * power <= value:
+            return float(mantissa * power)
+    return float(power)
+
+
+def _draw_intensity_scale(ax, inputs):
+    """A vertical bar of a stated number of counts, in reserved air below the lowest trace.
+
+    The figure offsets every trace and shows no y ticks, so before this bar there was no way to say how
+    tall any band was — on a figure whose whole subject is amplitude. The bar is drawn in a strip
+    reserved by lowering ``ylim``, not squeezed in beside the data, so it cannot land on a trace however
+    the stack is spaced; and its drawn length is the number it prints, so the two cannot drift apart.
+    """
+    if not inputs.settings["show_intensity_scale"]:
+        return
+    counts = nice_counts(inputs.span)
+    if counts <= 0:
+        return
+    low, high = ax.get_ylim()
+    foot = float(low) - INTENSITY_BAR_ROOM * counts
+    ax.set_ylim(foot, float(high))
+    lo, hi = float(inputs.settings["display_from"]), float(inputs.settings["display_to"])
+    x = lo + INTENSITY_BAR_X * (hi - lo)
+    y0 = foot + 0.5 * (INTENSITY_BAR_ROOM - 1.0) * counts
+    ax.plot([x, x], [y0, y0 + counts], color="#222222", lw=1.6, solid_capstyle="butt",
+            label="intensity bar", zorder=6)
+    for end in (y0, y0 + counts):
+        ax.plot([x - 0.006 * (hi - lo), x + 0.006 * (hi - lo)], [end, end], color="#222222",
+                lw=1.2, label="intensity cap", zorder=6)
+    unit = "× C-H height" if inputs.normalised else "counts"
+    ax.text(x + 0.010 * (hi - lo), y0 + 0.5 * counts, f"{counts:g} {unit}", color="#222222",
+            va="center", ha="left", fontsize=max(6, int(inputs.settings["distance_label_pt"]) - 1),
+            label="intensity label", zorder=6)
 
 
 def _panel_extent(panel, umpp):
@@ -1991,11 +2102,134 @@ def _fit_right_labels(fig, ax, right, pad_pt=LABEL_MARGIN_PAD_PT):
     return float(max(want, left + MIN_STACK_AXES_FRACTION * (right - left)))
 
 
-#: Room left between the shape block and the axes title, in points.
+def _fit_title(fig, ax, heading):
+    """Wrap the axes heading onto as many lines as the axes width takes, MEASURED.
+
+    At a 7-inch single-column width the heading — cell, well, point count and the coordinate the stack
+    is ordered by — is about twice the width of the axes, and it ran straight off the right edge of the
+    canvas: "… ordered by" and then nothing. Shrinking it to fit instead would have taken it to about
+    6 pt, smaller than anything else on the page. Re-set from ``heading`` on every pass rather than
+    re-wrapped from its own wrapped text, so a second pass at a different width cannot wrap the wrapping.
+
+    Returns the heading's own artist. ``loc="left"`` writes a DIFFERENT ``Text`` from ``ax.title`` —
+    ``ax.title`` is the centre one and stays empty here — so the block above it has to be given this
+    object to measure rather than looking the title up on the axes.
+    """
+    title = ax.set_title(heading, fontsize=11, loc="left")
+    _wrap_to_width(fig, title, ax.get_position().width * float(fig.bbox.width))
+    return title
+
+
+#: Room left between the shape block and the TOP OF THE TITLE, in points. The title's own height is
+#: MEASURED and added to it, because the title wraps to two lines on a single-column page and a block
+#: sized by a constant is what put the caption through the axis at the other end of the figure.
 SHAPE_TITLE_GAP_PT = 16.0
 
 
-def _draw_shape_note(fig, ax, shape, key="", bottom=0.06):
+#: The largest share of the figure's inner width the bright-field column may take. The image is allowed
+#: to grow until it fills the height it is given; past this it would be growing at the spectra's
+#: expense, and a stack narrower than this stops being a spectrum.
+MAX_CELL_PANEL_FRACTION = 0.45
+#: Clear air between the bright-field column and the stack, in points.
+PANEL_GAP_PT = 26.0
+
+
+def _fit_cell_panel(fig, cell_ax, ax):
+    """Widen the bright-field column until the aspect-locked image fills the height of its row.
+
+    The column used to be a constant ``width_ratios`` entry. An image drawn with ``aspect="equal"``
+    cannot fill an axes of a different shape, so it shrank to whatever its own aspect allowed and
+    floated in the middle of the column: on the two shipped A5 exports the bright field occupied 970 of
+    2820 canvas rows and 73–74 % of everything left of the stack was blank paper, most of it the whole
+    lower-left quadrant.
+
+    So the ratio is MEASURED from the image and from the row height the caption and the shape block
+    ended up leaving, and it is set last — after ``bottom``, ``top`` and ``right`` are settled, because
+    every one of those changes the height the image has to fill. Capped at
+    :data:`MAX_CELL_PANEL_FRACTION`, and the width the image does not need goes back to the stack.
+    """
+    if cell_ax is None or not cell_ax.images:
+        return
+    row = ax.get_position()
+    left = cell_ax.get_position(original=True).x0
+    width_px, height_px = float(fig.bbox.width), float(fig.bbox.height)
+    # The DATA aspect, not the array's shape: the outline polygon and the spots share these axes and
+    # can reach past the image window, and it is the data limits — not the pixels — that ``aspect="equal"``
+    # holds. Sizing the column off the array instead leaves the panel short by whatever the outline
+    # overhangs, which is the same dead space this function exists to remove.
+    x_span = abs(float(np.diff(cell_ax.get_xlim())[0]))
+    y_span = abs(float(np.diff(cell_ax.get_ylim())[0]))
+    aspect = y_span / max(1e-9, x_span)
+    gap = PANEL_GAP_PT * fig.dpi / 72.0
+    inner = (row.x1 - left) * width_px - gap
+    if inner <= 0:
+        return
+    want = min(row.height * height_px / max(1e-9, aspect), MAX_CELL_PANEL_FRACTION * inner)
+    if not (want > 0):
+        return
+    # Set BOTH positions outright rather than re-rating the gridspec: ``wspace`` is a fraction of the
+    # mean axes width, so it changes with the ratio it is supposed to sit beside, and the two columns
+    # then no longer add up to the width they were measured against. This is the last structural step in
+    # `render` for the same reason — any later `subplots_adjust` would re-derive these from the gridspec.
+    cell_ax.set_position([left, row.y0, want / width_px, row.height])
+    cell_ax.set_anchor("N")
+    ax.set_position([left + (want + gap) / width_px, row.y0,
+                     (inner - want) / width_px, row.height])
+
+
+#: Clear air between the top of the caption block and the lowest thing hanging off the stack axes —
+#: the x tick labels and the axis title — in points.
+CAPTION_AXIS_GAP_PT = 10.0
+#: The most of the figure's height the caption may push the axes up by. Past this the stack has stopped
+#: being the subject of the page, so the caption is SHRUNK instead of the plot.
+MAX_CAPTION_BOTTOM = 0.45
+#: The smallest the caption may be shrunk to, in points. Below this it is not a caption any more.
+MIN_CAPTION_PT = 5.0
+
+
+def _fit_caption(fig, ax, note, bottom, gap_pt=CAPTION_AXIS_GAP_PT):
+    """Push the axes up until nothing hanging off its bottom edge reaches the caption, and return the
+    margin that did it.
+
+    The margin used to be ``0.06 + 0.014 * len(caption)``, counting caption SENTENCES while the block
+    that gets printed is the WRAPPED lines — six sentences wrap to sixteen lines at the shipped width.
+    So the reserved strip was under half the height of the thing it was reserving for, and on both
+    shipped exports the caption printed straight through the "500" and "1000" tick labels and through
+    "Raman shift (cm⁻¹)".
+
+    Measured instead, from the rendered caption and the rendered tick labels in display coordinates,
+    and iterated because moving the axes moves the tick labels with it. That makes the reservation
+    independent of how the caption is worded, how many notes a cell carries and how wide the page is —
+    which is what "no caption can ever land on the axis again" has to mean.
+    """
+    if note is None or not note.get_text():
+        return bottom
+    gap = gap_pt * fig.dpi / 72.0
+    height_px = float(fig.bbox.height)
+    for _attempt in range(8):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        hanging = [ax.xaxis.label] + list(ax.get_xticklabels())
+        floor = min([t.get_window_extent(renderer).y0 for t in hanging if t.get_text()]
+                    + [ax.get_window_extent(renderer).y0])
+        short_by = note.get_window_extent(renderer).y1 + gap - floor
+        if short_by <= 0.5:
+            return bottom
+        if bottom + short_by / height_px > MAX_CAPTION_BOTTOM:
+            # A caption too tall for the page it is on. Shrink the CAPTION rather than the plot, and
+            # rather than letting it print over the axis: the promise this function makes is that the
+            # tick labels stay readable, and a caption that has run out of room is the caption's problem.
+            size = note.get_fontsize()
+            if size <= MIN_CAPTION_PT:
+                return MAX_CAPTION_BOTTOM
+            note.set_fontsize(max(MIN_CAPTION_PT, size - 1.0))
+            continue
+        bottom = bottom + short_by / height_px
+        fig.subplots_adjust(bottom=bottom)
+    return bottom
+
+
+def _draw_shape_note(fig, ax, shape, key="", bottom=0.06, title=None):
     """The shape sentence above the title, wrapped to the axes and given room of its own.
 
     Placed on the FIGURE rather than on the axes, and the axes are then pushed down by exactly the
@@ -2004,26 +2238,40 @@ def _draw_shape_note(fig, ax, shape, key="", bottom=0.06):
     the space is the same rule the caption needs at the other end of the figure — a block whose height
     depends on its content cannot sit in a margin sized by a constant.
     """
+    for stale in [t for t in fig.texts if str(t.get_label()) == "shape"]:
+        stale.remove()                           # this runs once per layout pass; one block, not three
     if shape is None or not shape.words():
         return
+    # Anchored to the FIGURE's own margins, not to the stack axes. The bright-field column is sized
+    # last, from the row height this function settles, so a block that wrapped to the axes width would
+    # have to be re-wrapped after the column moved — and re-wrapping changes its height, which changes
+    # the row height, which changes the column. Spanning the page breaks that loop, and the sentence is
+    # about the cell in the image as much as about the stack beside it.
+    box = fig.subplotpars
+    left, room = float(box.left), (float(box.right) - float(box.left)) * float(fig.bbox.width)
     text = shape.words() + (("\n" + key) if key else "")
-    note = fig.text(ax.get_position().x0, 0.99, text, va="top", ha="left", label="shape",
+    note = fig.text(left, 0.99, text, va="top", ha="left", label="shape",
                     fontsize=8, color=("#A03000" if shape.weak else "#333333"))
-    _wrap_to_axes(fig, ax, note)
+    _wrap_to_width(fig, note, room)
     fig.canvas.draw()
-    height = note.get_window_extent(fig.canvas.get_renderer()).height / float(fig.bbox.height)
-    gap = SHAPE_TITLE_GAP_PT * fig.dpi / 72.0 / float(fig.bbox.height)
+    renderer = fig.canvas.get_renderer()
+    height = note.get_window_extent(renderer).height / float(fig.bbox.height)
+    tall = (title.get_window_extent(renderer).height
+            if (title is not None and title.get_text()) else 0.0)
+    gap = (SHAPE_TITLE_GAP_PT * fig.dpi / 72.0 + tall) / float(fig.bbox.height)
     fig.subplots_adjust(top=max(bottom + 0.2, min(0.90, 0.99 - height - gap)), bottom=bottom)
-    note.set_position((ax.get_position().x0, 0.99))
+    note.set_position((left, 0.99))
 
 
-def _wrap_to_axes(fig, ax, artist):
-    """Wrap ``artist``'s text onto as many lines as it takes to fit the axes width, MEASURED.
+def _wrap_to_width(fig, artist, room):
+    """Wrap ``artist``'s text onto as many lines as it takes to fit ``room`` display pixels, MEASURED.
 
-    The shape sentence is long by design — it carries four numbers and, when the ordering is a weak
-    summary, the sentence that says so — and a sentence that runs off the right edge of the canvas
-    states nothing. The characters-per-line is derived from the rendered width of the text itself, so it
-    follows the font size, the figure width and the width the axes ended up with.
+    Both blocks this wraps are long by design — the shape sentence carries four numbers and, when the
+    ordering is a weak summary, the sentence that says so; the caption carries the figure's own limits —
+    and a sentence that runs off the right edge of the canvas states nothing. The characters-per-line is
+    derived from the rendered width of the text itself, so it follows the font size and the page width
+    rather than a character count that was right at one size and wrong at the other: a fixed 190
+    characters fits a 16.5-inch page and is a third wider than a 7-inch one.
     """
     import textwrap
     if artist is None or not artist.get_text():
@@ -2033,27 +2281,69 @@ def _wrap_to_axes(fig, ax, artist):
     artist.set_text(probe)                       # measure ONE line, so the width is a line's width
     fig.canvas.draw()
     width = artist.get_window_extent(fig.canvas.get_renderer()).width
-    room = ax.get_position().width * float(fig.bbox.width)
     if width <= 0:
         artist.set_text("\n".join(paragraphs))
         return
-    columns = max(20, int(len(probe) * room / width))
+    columns = max(20, int(len(probe) * float(room) / width))
     out = []
     for line in paragraphs:
         out += textwrap.wrap(line, columns) or [""]
     artist.set_text("\n".join(out))
 
 
-def _wrap(lines, width=190):
-    import textwrap
-    out = []
-    for line in lines:
-        out += textwrap.wrap(str(line), width) or [""]
-    return out
+#: How many sentences the on-figure caption may carry when Detailed Notes is off. Three: what was done,
+#: what the zero means, and the one that says how much is being withheld and where to find it.
+SHORT_CAPTION_MAX = 3
 
 
 def caption_for(inputs, circle, panel=None, second=None):
-    """Every sentence printed under the figure, including the ones that limit what it may be read for."""
+    """The sentences printed under the figure — the short form, or the whole thing.
+
+    The long form is not deleted, it is moved: ``detailed_notes`` puts every sentence back on the page.
+    What the short form may NOT do is withhold silently, so its third sentence counts what is missing
+    and names the control that prints it. A caption a reader cannot tell is abridged is worse than a
+    long one, because the missing sentences here are the figure's own limits.
+    """
+    full = full_caption_for(inputs, circle, panel=panel, second=second)
+    if inputs.settings["detailed_notes"]:
+        return full
+    return _short_caption(inputs, full)
+
+
+def _short_caption(inputs, full):
+    """Three sentences: the method, what zero means, and what is being withheld."""
+    cfg = inputs.settings
+    size = ("no recorded pixel size" if inputs.scale.um_per_px is None
+            else f"{inputs.scale.um_per_px:.6g} µm/px")
+    bits = [f"{cfg['baseline_method']} baseline at λ = 1e{int(cfg['baseline_lam_exponent'])} per trace"
+            if cfg["baseline_enabled"] else "no baseline subtracted"]
+    if cfg["denoise_enabled"]:
+        bits.append(f"Savitzky-Golay {int(cfg['sg_window'])}/{int(cfg['sg_polyorder'])}")
+    bits.append("this well's mean blank subtracted" if inputs.blank_subtracted
+                else "no blank subtracted")
+    bits.append("each trace over its OWN C-H height, so the heights are no longer comparable"
+                if inputs.normalised else "no normalisation, so the heights are comparable")
+    head = (f"{inputs.n_traces} measured points, every one processed with the SAME parameters: crop "
+            f"{ANALYSIS_WINDOW[0]:g}–{ANALYSIS_WINDOW[1]:g} cm⁻¹, " + ", ".join(bits)
+            + f". Pixel size {size} ({inputs.scale.words}); distances in {inputs.order.units}.")
+    zero = ("Zero on the intensity axis is BACKGROUND REMOVED, not detector dark, so no absolute count "
+            "level can be read off this page; the bar at the left of the stack is the scale."
+            if cfg["baseline_enabled"] else
+            "No baseline was subtracted: these traces still carry the detector pedestal and the "
+            "coverslip's broad background.")
+    withheld = max(0, len(full) - (SHORT_CAPTION_MAX - 1))
+    warnings = [n for n in (band_cost_warning(inputs.flatness),) if n] + [n for n in inputs.notes if n]
+    tail = ("" if not warnings else
+            " One of them is a warning about this figure." if len(warnings) == 1 else
+            f" {len(warnings)} of them are warnings about this figure.")
+    return [head, zero,
+            f"{withheld} further sentences — the method's limits, the flatness and band-cost "
+            f"measurements, and what this figure no longer shows — are NOT printed here; tick "
+            f"Detailed Notes to put them on the page.{tail}"]
+
+
+def full_caption_for(inputs, circle, panel=None, second=None):
+    """Every sentence, including the ones that limit what the figure may be read for."""
     out = list(inputs.caption_lines())
     # Only describe a ring that reached the page. `_draw_cell` adds a patch when `radius_px` is not None,
     # so a radius in micrometres on a figure drawn in pixels draws NOTHING — and until the 2026-09-24
@@ -2093,8 +2383,10 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
     widths = [1.0] * len(boxes) + [2.6]
     grid = fig.add_gridspec(1, len(widths), width_ratios=widths, wspace=0.18)
     at = 0
+    cell_ax = None
     if panel is not None:
-        _draw_cell(fig.add_subplot(grid[0, at]), inputs, panel, circle)
+        cell_ax = fig.add_subplot(grid[0, at])
+        _draw_cell(cell_ax, inputs, panel, circle)
         at += 1
     if second is not None:
         _draw_second(fig, fig.add_subplot(grid[0, at]), second)
@@ -2102,25 +2394,45 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
     ax = fig.add_subplot(grid[0, at])
     _draw_stack(ax, inputs, _trace_colors(cfg["trace_colormap"], inputs.n_traces))
     _draw_marks(ax, inputs)
+    _draw_intensity_scale(ax, inputs)
 
     head = f"Cell {inputs.cell_id}" + (f" of well {inputs.well}" if inputs.well else "")
-    ax.set_title(f"{head} — {inputs.n_traces} measured points, ordered by {inputs.order.words}",
-                 fontsize=11, loc="left")
+    heading = f"{head} — {inputs.n_traces} measured points, ordered by {inputs.order.words}"
     # The shape sentence sits WITH the claim it qualifies — under the line that says what ordered the
     # stack — and not in the caption, which is where a reader stops reading. It is the only thing on the
     # page that tells a spindle from a blob when the bright field is not beside it.
     shape = inputs.order.cell_shape
     caption = caption_for(inputs, circle, panel=panel, second=second)
-    fig.text(0.01, 0.005, "\n".join(_wrap(caption)), fontsize=7, va="bottom", ha="left",
-             color="#333333")
-    bottom = min(0.45, 0.06 + 0.014 * len(caption))
-    fig.subplots_adjust(left=0.05, right=0.94, top=0.90, bottom=bottom)
+    note = fig.text(0.01, 0.005, "\n".join(caption), fontsize=7, va="bottom", ha="left",
+                    color="#333333", label="caption")
+    fig.subplots_adjust(left=0.05, right=0.94, top=0.90, bottom=0.10)
+    _wrap_to_width(fig, note, 0.97 * float(fig.bbox.width))
+    # EVERY margin below is measured off the drawn page, and each one has to be settled before the next
+    # can be: the caption sets how far up the axes starts, the shape block sets where it stops, and only
+    # then is the row height known that decides how wide the bright-field column has to be to fill it.
+    bottom = _fit_caption(fig, ax, note, 0.10)
     # The right-hand labels grew when they took on the coordinate the ordering discards, and a constant
     # margin sized for "154.6 µm" cut "82.4 µm   across +28.2" off at the canvas edge. Measure, then
     # reserve.
+    # ``right`` depends on the labels alone, not on the column widths, so it is settled once.
     fig.subplots_adjust(right=_fit_right_labels(fig, ax, 0.94), bottom=bottom)
-    _draw_shape_note(fig, ax, shape, key=(NONCONVERGED_KEY if inputs.nonconverged_rows else ""),
-                     bottom=bottom)
+    # The last three measurements are mutually dependent — the bright-field column is sized from the row
+    # HEIGHT, the title wraps to the width that column leaves, and the shape block's own height (which
+    # sets the row height) is measured above the wrapped title. Two passes, in the order that ends with
+    # the title wrapped to the width it actually got: the loop converges because the only thing that can
+    # still change is the title's line count, and that changes in whole lines.
+    for _pass in range(2):
+        title = _fit_title(fig, ax, heading)
+        _draw_shape_note(fig, ax, shape, key=(NONCONVERGED_KEY if inputs.nonconverged_rows else ""),
+                         bottom=bottom, title=title)
+        # LAST in the pass: it writes axes positions outright, and the `subplots_adjust` the shape block
+        # uses to set `top` re-derives every position from the gridspec and would undo it. Re-running it
+        # from the original column edge and the new row height is exact, not cumulative. Skipped when a
+        # second box shares the column — three aspect-locked panels against one row height is a
+        # different problem, and this one is measured for two.
+        if cell_ax is not None and second is None:
+            _fit_cell_panel(fig, cell_ax, ax)
+    _spread_mark_labels(fig, ax)
     return fig
 
 

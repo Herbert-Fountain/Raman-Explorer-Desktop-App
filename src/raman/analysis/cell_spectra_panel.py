@@ -1198,6 +1198,13 @@ class CellSpectraFigurePanel(QWidget):
                          "The colours the traces run through. The numbered spot on the bright field "
                          "carries the SAME colour as its trace, which is what lets a reader match one "
                          "to the other.", "cell_figure_cmap_combo"), "trace_colormap")
+        self._row(form, "Show An Intensity Scale Bar",
+                  _check("", "Draw a bar of a stated number of counts beside the stack. The traces are "
+                             "offset and the intensity axis carries no ticks, so without it there is "
+                             "no way to say how tall any band is — on a figure whose whole subject is "
+                             "amplitude. Its length is read off this cell's own pooled 1st–99th "
+                             "percentile span and rounded to 1, 2 or 5 times a power of ten."),
+                  "show_intensity_scale")
         return _group("Stacked Spectra", form)
 
     def _build_image_group(self):
@@ -1359,6 +1366,15 @@ class CellSpectraFigurePanel(QWidget):
 
     def _build_export_group(self):
         form = _form()
+        self._row(form, "Detailed Notes",
+                  _check("", "Print EVERY caption sentence on the figure — the method's limits, the "
+                             "flatness and band-cost measurements, the blank and normalisation "
+                             "statements, and what the figure no longer shows. Off by default: the "
+                             "full set wraps to seventeen lines of small grey type, which is where a "
+                             "reader stops reading. The short caption always says how many sentences "
+                             "it is holding back, so an abridged caption cannot pass for a complete "
+                             "one, and the table beside the exported figure carries all of them "
+                             "either way."), "detailed_notes")
         self._row(form, "Figure Width",
                   _dspin(4.0, 24.0, 16.50, "Width of the exported figure, in inches.", decimals=2,
                          suffix=" in", step=0.25, name="cell_figure_width_spin"), "figure_width_in")

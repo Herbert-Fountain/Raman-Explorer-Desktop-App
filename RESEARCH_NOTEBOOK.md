@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-462 entries across 4 months, newest first — the same order as the notebook itself.
+463 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 105 entries
+### 2026-09 — 106 entries
 
+- 2026-09-25 — [The Cell Spectra Figure's page: a caption printed through the axis, an empty half-page, no intensity scale, and the blank no longer subtracted by default](#2026-09-25--the-cell-spectra-figures-page-a-caption-printed-through-the-axis-an-empty-half-page-no-intensity-scale-and-the-blank-no-longer-subtracted-by-default)
 - 2026-09-25 — [What the Cell Spectra Figure's ordering coordinate throws away, and the trace whose baseline never converged](#2026-09-25--what-the-cell-spectra-figures-ordering-coordinate-throws-away-and-the-trace-whose-baseline-never-converged)
 - 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
 - 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
@@ -496,6 +497,166 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-25 — The Cell Spectra Figure's page: a caption printed through the axis, an empty half-page, no intensity scale, and the blank no longer subtracted by default
+
+### Motivation
+
+The same two exported figures from well A5 of the Doxo bundle that drove the ordering work above — cell 550,
+a spindle, and cell 860, a compact stellate blob — were also unreadable in ways that no test in this
+repository could see. Every guard on the renderer was written against matplotlib **artists**: it asserted
+that a line existed, that a text carried the right string, that there was one circle per measured point. An
+artist-level assertion cannot see a caption printed straight through the x-axis tick labels, because both
+artists exist and both carry exactly the text they should. That is how the shipped figure came to print its
+method statement over "500", "1000" and "Raman shift (cm⁻¹)" on every export.
+
+Measured on the rendered canvas in **display coordinates**, before any change, on both cells at the shipped
+default size (16.50 × 9.40 in, 300 dpi) and at a 7-inch single-column width:
+
+| | cell 550 @ 16.5 in | cell 860 @ 16.5 in | cell 550 @ 7 in | cell 860 @ 7 in |
+|---|---|---|---|---|
+| caption block, wrapped lines | 16 | 17 | 16 | 17 |
+| axis labels the caption was printed over | 4 | 5 | 9 | 9 |
+| blank paper left of the stack axes | 73.0 % | 74.0 % | 87.1 % | 87.4 % |
+| blank paper in the lower-left quadrant | 75.5 % | 77.1 % | 88.9 % | 85.5 % |
+| bright-field panel, canvas px | 1072 × 1020 | 1061 × 970 | 382 × 364 | 371 × 340 |
+| clear air between the "CH₂ stretch" and "C-H stretch" labels | 53.7 px | 52.9 px | **−2.1 px** | **−3.0 px** |
+| intensity scale anywhere on the page | none | none | none | none |
+| visible spines: spectra panel vs bright field | 2 vs 4 | 2 vs 4 | 2 vs 4 | 2 vs 4 |
+
+The caption overprint has a specific and instructive cause. The bottom margin was reserved as
+`0.06 + 0.014 × len(caption)` — counting caption **sentences**, six or seven of them, while the block that
+actually gets printed is the **wrapped lines**, sixteen or seventeen. The strip was under half the height of
+the thing it was reserving for. A constant cannot reserve space for a block whose height depends on its
+content, and that is the general lesson: every margin on this figure is now measured off the drawn page.
+
+Two claims in the original review were checked and **retracted**, because the measurement did not support
+them. The spot numerals are legible: they render at **6.72 pt on paper at both widths** (a font size in
+points does not change with the figure width), and looking at the PNGs confirms the white numerals read
+clearly on the coloured dots. And the stack does fill its axes: the traces spanned **90.9 %** of the axes
+height at every size. The dead space was not inside the plot — it was 73–87 % of the canvas to the **left**
+of it, and another 95–98 % of the narrow strip reserved for the right-hand labels.
+
+Separately, Herb asked plainly: *"I dont want you performing spectra subtraction by default for these
+figures."* The module shipped `subtract_blank` defaulting to `True`.
+
+### What was implemented
+
+All of it in `src/raman/analysis/cell_spectra_figure.py` and its panel, and all of it measured rather than
+tuned.
+
+**The caption is short by default and the long form is one checkbox away.** A new `detailed_notes` field
+(off) selects between `caption_for` — three sentences: what was done and at what pixel size, what the zero
+means, and how many sentences are being withheld — and `full_caption_for`, which is the whole previous set
+and is what the sidecar table has always carried. The short form is not allowed to withhold silently: its
+third sentence counts the missing sentences and names the control that prints them, and says how many of
+them are warnings. An abridged caption that cannot be told from a complete one is worse than a long one,
+because on this figure the missing sentences are the figure's own limits.
+
+**No caption can land on the axis again.** `_fit_caption` renders the caption, measures its top edge and the
+bottom edge of everything hanging off the axes — the x tick labels, the axis title, the axes box itself — in
+display coordinates, and pushes the axes up until they clear, iterating because moving the axes moves its
+tick labels with it. When a caption is too tall for the page to give it (past 45 % of the height) the
+**caption** is shrunk rather than the plot, down to a 5 pt floor. The caption is also wrapped to a measured
+width rather than a constant 190 characters, which was right at 16.5 inches and a third too wide at 7.
+
+**The bright-field column is sized from the image, not from a constant.** `_fit_cell_panel` measures the
+axes' **data** aspect — not the array's shape, because the outline polygon and the spots share those axes
+and reach past the image window, and it is the data limits that `aspect="equal"` holds — and widens the
+column until the image fills the row height it was given, capped at 45 % of the inner width so the stack
+stays a spectrum. This runs **last**, because it writes axes positions outright and the `subplots_adjust`
+that sets the top margin re-derives every position from the gridspec.
+
+**An intensity scale bar, in counts, sized from the data.** The y axis carries a name and no ticks and the
+traces are offset, so before this there was no way to say how tall any band was — on a figure whose whole
+subject is amplitude. `nice_counts` rounds the cell's own pooled 1st–99th-percentile span down to 1, 2 or
+5 × 10ⁿ; the bar is drawn in a strip reserved by lowering `ylim`, so it cannot land on a trace however the
+stack is spaced, and its drawn length **is** the number it prints.
+
+**Both panels are framed the same way**, the two crowded band labels are separated by a **measured** nudge
+(only a pair that actually overlaps is moved, so the other five marks stay on one line, and it is the page
+width that decides), and the heading is wrapped to the axes width — at 7 inches it was about twice the axes
+width and ran off the canvas mid-word. The shape block above it now reserves the heading's **measured**
+height instead of a constant gap, which is the same lesson as the caption at the other end of the page.
+
+One thing outside the listed defects was fixed because the render showed it: the note that explains a tie
+sits in the gap the stack step leaves between the two tied traces, and on cell 860 that gap is narrower than
+the note is tall, so the sentence was printed over the two traces it is about. It now has an opaque white
+ground. Measured on the rendered pixels inside the note's box: **529 trace-coloured pixels at 16.5 in and
+454 at 7 in, both now 0**.
+
+### Methodological decisions
+
+**The blank is no longer subtracted by default, and the control states its own cost.** This changes the
+numbers on the page, so it is stated here rather than in a commit message. Measured through the shipped path
+at the shipped defaults, as the median across each cell's ten traces of the plotted height at the two marks
+the figure labels **Glass** (mean over ± 10 cm⁻¹ of the baseline-corrected traces), in counts above the
+removed background:
+
+| | 1097 cm⁻¹ without the blank | with it | 569 cm⁻¹ without | with |
+|---|---|---|---|---|
+| cell 550 | 144.5 | **−5.4** (9 of 10 traces below zero) | 132.4 | **−2.8** (8 of 10 below zero) |
+| cell 860 | 162.5 | **+6.3** | 150.1 | **+2.8** (1 of 10 below zero) |
+
+Neither setting is free, and that is exactly why the default matters. Subtracting the well's mean blank does
+not trim the coverslip's bands, it **removes** them — from ~145 and ~163 counts to roughly zero — and on
+cell 550 it over-corrects past zero on nine traces out of ten, so the figure's own "this cannot change
+chemically" control marks point at troughs. Leaving it in means every trace still carries the substrate, and
+the two Glass marks are the coverslip measured through the cell rather than anything about the cell. The
+figure now says which of the two it drew in its short caption, the panel quotes both columns of this table in
+the control's tooltip and in the note beside it, and the sidecar's `blank_subtracted` row is unchanged.
+Nothing else in this path subtracts a spectrum: `substrate_correction` is `None`, `normalize_enabled` is
+`False`, and the arPLS baseline is a fitted-background removal, which is the thing that was asked for.
+
+The intensity bar's length is deliberately read off the **pooled span** rather than the stack step or a fixed
+number of counts: the step is a multiple of the span already, so a bar of about one trace's own range comes
+out at a round number whatever the cell's amplitude turns out to be, and a reader can carry that number to
+any other band on the page.
+
+The band-label separation is keyed on a **measured overlap**, not on the two wavenumbers. A rule that said
+"always drop the 2850 label" would move it apart on a page where it was already fine, and would do nothing
+for the next pair of marks an operator adds at the same spacing. At 16.5 inches nothing is moved; at 7 inches
+the 2850 label drops below the 2934 one.
+
+### Verification
+
+Both cells rendered through the shipped path — `assemble` → `render` → `save` — on the real A5 bundle at the
+shipped default (16.50 × 9.40 in, 300 dpi) **and** at 7 inches wide, every PNG opened and looked at, and
+every claim backed by a number measured on the rendered canvas. After the change, on all four renders: the
+caption overprints **nothing** (was 4, 5, 9 and 9 axis labels), the caption is **3 lines** at the default
+width, the bright-field panel is **1844 × 1754** and **1826 × 1669** canvas px (was 1072 × 1020 and
+1061 × 970) and the image **fills its axes exactly** (ratio 1.0000), blank paper left of the stack is
+**46.3 %** and **48.5 %** (was 73.0 % and 74.0 %), the two C-H labels clear each other at both widths, the
+heading stays on the canvas, both axes carry the same four spines, and nothing added falls off the canvas at
+either width, smallest added label 7.0 pt.
+
+Nine new tests, each seen **RED** before its implementation. A mutation sweep of **24** single-statement
+mutations, one at a time on a byte copy with the file restored after each: **23 killed**. The one survivor —
+dropping the x tick labels from the set `_fit_caption` measures the floor over — was checked rather than
+waved away and is **equivalent**: the axis title always hangs lower than the lowest tick label on these
+figures (y 152.2 px against 210.8 px at both widths, on both cells), so the floor is the same number either
+way. The tick labels stay in the set, because a figure without an axis title would change that. Two of my own
+tests were strengthened after the first sweep found them asserting a binding rather than a value: the panel
+test now also covers an outline that overhangs the image window (which is what makes the **data**-aspect rule
+load-bearing), and the intensity-bar test now asserts in **data** coordinates that the whole bar sits below
+the lowest point any trace reaches — the display-coordinate check compares the bar against each trace's whole
+path bounding box, which is the full width of the axes, and passed for a bar drawn straight through the data.
+
+Targeted modules, all green (**not** the full suite — the lead runs that): `test_cell_spectra_figure.py`,
+`test_cell_spectra_panel.py`, `test_preprocess.py`, `test_analysis_panel.py`, `test_session_io.py`,
+`test_no_bare_prints.py`, `test_gui_capture_scenarios.py`, `test_gui_flows.py`, `test_no_silent_duplicates.py`,
+`test_no_conditional_state_restore.py`, `test_codebase_metrics.py`, `test_research_notebook_toc.py`.
+Repository metrics after the commits are unchanged: longest function **800** lines
+(`napari_explorer.py:_make_experiment_controller`) against a ceiling of 803, and `_state[`/`art[` subscripts
+**448** against a ceiling of 448 — no headroom consumed.
+
+Known and not fixed. At a 7-inch width the lower-left quadrant is still mostly blank (96 %), and the arithmetic
+says why rather than the code being wrong: the row is about 7 inches tall, the image column is capped at 45 %
+of a 5.5-inch inner width, and an image of this aspect would need 7.7 inches of width to fill that height.
+Raising the cap far enough would leave the stack too narrow to be a spectrum. The real fix is either a stacked
+layout for single-column output or a `figure_height_in` that follows the width instead of only the trace
+count, and both are larger questions than this change. At the shipped export size — which is what actually
+gets exported — the left column went from 73–74 % blank to 46–49 %.
 
 ## 2026-09-25 — What the Cell Spectra Figure's ordering coordinate throws away, and the trace whose baseline never converged
 

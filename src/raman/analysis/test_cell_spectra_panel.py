@@ -400,7 +400,7 @@ def test_a_reopened_well_still_knows_its_own_position_accuracy(_app):
     circles = [p for ax in fig.axes for p in ax.patches if isinstance(p, Circle)]
     assert len(circles) == panel._last[0].n_traces, (
         f"{len(circles)} rings for {panel._last[0].n_traces} points on a well that knows its accuracy")
-    said = " ".join(csf.caption_for(panel._last[0], panel._circle(panel._last[0])))
+    said = " ".join(csf.full_caption_for(panel._last[0], panel._circle(panel._last[0])))
     assert f"{LANDMARK_WORST_RESIDUAL_UM:.2f}" in said and "refit" in said
     assert "records no landmark-fit residual" not in said
 
@@ -1714,3 +1714,13 @@ def test_the_blank_control_states_its_own_measured_cost(_app):
     box.setChecked(True)
     panel._refresh_blank_note()
     assert "is subtracted here" in panel._blank_note.text()
+
+
+def test_detailed_notes_is_a_control_and_is_off(_app):
+    """The long caption is moved, not deleted: one checkbox puts all of it back on the page."""
+    panel, _ctx, _bridge = _panel(_app)
+    box = panel._w["detailed_notes"]
+    assert box.isChecked() is False
+    assert panel._collect()["detailed_notes"] is False
+    box.setChecked(True)
+    assert panel._collect()["detailed_notes"] is True
