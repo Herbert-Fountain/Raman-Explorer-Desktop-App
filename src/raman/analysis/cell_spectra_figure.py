@@ -319,7 +319,11 @@ FIELDS = {
     "sg_polyorder": ("choice", 3, SG_POLYORDERS),
     "despike_enabled": ("bool", True, None),
     "despike_threshold": ("float", 7.0, (4.0, 10.0)),
-    "subtract_blank": ("bool", True, None),
+    # OFF, on the operator's instruction: "I dont want you performing spectra subtraction by default
+    # for these figures." The control stays, because a figure of the cell over its own coverslip is a
+    # legitimate thing to ask for, and the cost of each choice is quoted beside it — MEASURED on cells
+    # 550 and 860 of A5 and printed in the panel's tooltip, not asserted.
+    "subtract_blank": ("bool", False, None),
     "scale_traces_to_ch": ("bool", False, None),
     # --- the stacked spectra ----------------------------------------------------------------------
     "display_from": ("float", 400.0, ANALYSIS_WINDOW),
@@ -1394,6 +1398,15 @@ class FigureInputs:
                 "coverslip's own glass bands, so at 1097 and 569 cm⁻¹ a trace can sit BELOW ZERO where "
                 "the cell displaces the coverslip, and the marks labelled Glass may point at troughs "
                 "rather than at peaks. That is the subtraction, not the chemistry.")
+        else:
+            # The DEFAULT case since the operator asked for no subtraction by default, so it is the
+            # sentence most readers of this figure will meet. Not subtracting is also a choice with a
+            # consequence, and it is the opposite one: what stands at 1097 and 569 cm⁻¹ is the
+            # coverslip, measured through the cell, and no reading of those two marks is about the cell.
+            lines.append(
+                "No blank spectrum was subtracted: every trace still carries this well's own substrate "
+                "contribution, so the two marks labelled Glass stand on the COVERSLIP'S bands and are "
+                "not a measurement of the cell. They are the figure's control, not its subject.")
         if self.well and self.well_source:
             lines.append(f"Well {self.well} is identified {self.well_source} — this acquisition recorded "
                          "no well id of its own.")

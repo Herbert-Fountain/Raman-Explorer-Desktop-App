@@ -802,6 +802,23 @@ def gradient_second_panel(bag, state, cell_id, window, cfg, positions):
 SIDECAR_SUFFIX = "_figure.csv"
 
 #: Columns of the per-point half of the sidecar.
+#: What subtracting the mean blank does to the two marks the figure labels Glass, MEASURED on the two
+#: cells this control was reviewed on and quoted beside the control so the choice states its own cost.
+#: Both numbers are the median across the cell's ten traces of the plotted height at the mark (mean over
+#: ±10 cm⁻¹, on the baseline-corrected traces the figure draws), through the shipped path at the shipped
+#: defaults. The point is that the blank does not trim the glass bands, it REMOVES them and on one of
+#: the two cells overshoots into negative — which is the whole of what a reader sees at those marks.
+BLANK_COST_WORDS = (
+    "Measured on well A5 of the Doxo bundle, at the two marks labelled Glass (median over each cell's "
+    "ten traces, in counts above the removed background):\n"
+    "  • Cell 550 — 1097 cm⁻¹: 145 counts with the blank left in, −5 with it subtracted (9 of 10 traces "
+    "below zero); 569 cm⁻¹: 132 → −3 (8 of 10 below zero).\n"
+    "  • Cell 860 — 1097 cm⁻¹: 163 → +6; 569 cm⁻¹: 150 → +3.\n"
+    "So OFF (the default) leaves the coverslip's own bands standing in every trace, and they are the "
+    "substrate, not the cell. ON removes essentially all of them and can over-correct past zero where "
+    "the cell displaces the coverslip, which turns the figure's own control marks into troughs. "
+    "Neither is free; the figure states which one it drew.")
+
 #: "Off Axis" is the coordinate the ordering DISCARDED — across the long axis, or the bearing from the
 #: centroid — and it sits beside the distance because without it two points at the same distance are
 #: indistinguishable in this table exactly as they were on the figure. "Baseline Converged" is per
@@ -1135,7 +1152,7 @@ class CellSpectraFigurePanel(QWidget):
                   _check("", "Subtract this well's own mean blank spectrum — the points measured with "
                              "no cell under them — before the baseline is fitted. Provenance rather "
                              "than flatness: it removes a substrate contribution the baseline would "
-                             "otherwise absorb silently."), "subtract_blank")
+                             "otherwise absorb silently.\n\n" + BLANK_COST_WORDS), "subtract_blank")
         self._blank_note = _muted("")
         form.addRow(self._blank_note)
         self._row(form, "Scale Each Trace To Its Own C-H Height",
@@ -1675,9 +1692,16 @@ class CellSpectraFigurePanel(QWidget):
         elif self._blank_mean() is None:
             self._blank_note.setText(
                 "This well has no measured blank spectra, so no blank is subtracted here.")
+        elif self._collect()["subtract_blank"]:
+            self._blank_note.setText(
+                "This well's own mean blank spectrum is subtracted here, before the baseline is "
+                "fitted. On the two A5 cells this was measured on it takes the 1097 cm⁻¹ glass band "
+                "from 145 and 163 counts down to −5 and +6.")
         else:
             self._blank_note.setText(
-                "This well's own mean blank spectrum is subtracted here, before the baseline is fitted.")
+                "No blank is subtracted (the default). Every trace still carries this well's substrate "
+                "contribution, so the two marks labelled Glass stand on the coverslip's own bands — "
+                "about 145 and 163 counts at 1097 cm⁻¹ on the two A5 cells this was measured on.")
 
     # --- the cell -----------------------------------------------------------------------------------
     def _populate_cells(self):

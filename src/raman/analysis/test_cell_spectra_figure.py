@@ -610,7 +610,8 @@ def test_the_caption_says_the_blank_was_subtracted_and_what_that_does_to_the_gla
     mask, pts = _cell_geometry()
     blank = np.full(wn.size, 4.0)
     subtracted = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(10)), blank=blank,
-                              positions=pts, mask=mask, cell_id=790, well="A5")
+                              settings={"subtract_blank": True}, positions=pts, mask=mask,
+                              cell_id=790, well="A5")
     assert subtracted.blank_subtracted is True
     said = " ".join(subtracted.caption_lines())
     assert "MEAN BLANK" in said, f"the caption does not mention the blank at all: {said}"
@@ -1115,7 +1116,7 @@ FROZEN_DEFAULTS = {
     "baseline_poly_order": 5, "baseline_asls_p": 0.01,
     "denoise_enabled": True, "sg_window": 9, "sg_polyorder": 3,
     "despike_enabled": True, "despike_threshold": 7.0,
-    "subtract_blank": True, "scale_traces_to_ch": False,
+    "subtract_blank": False, "scale_traces_to_ch": False,
     "display_from": 400.0, "display_to": 3100.0,
     "trace_spacing": 0.62, "trace_linewidth": 1.1, "distance_label_pt": 9,
     "trace_colormap": "viridis",
@@ -1578,3 +1579,35 @@ def test_the_shape_and_the_tie_reach_the_provenance_table():
     assert rows["ordering_spread_kept_fraction"] == f"{shape.kept_fraction:.4g}"
     assert rows["ordering_unsupported_adjacent_pairs"] == f"{len(shape.unsupported)}/{shape.n_pairs}"
     assert rows["ordering_is_a_weak_summary"] == str(bool(shape.weak))
+
+
+def test_the_blank_is_not_subtracted_by_default_and_the_default_says_what_it_costs():
+    """Herb: "I dont want you performing spectra subtraction by default for these figures."
+
+    The control stays — a cell-only figure is legitimate — but the DEFAULT is off, and the figure only
+    claims the subtraction when it actually happened.
+    """
+    assert csf.default_settings()["subtract_blank"] is False
+    wn, X = synthetic_cell()
+    blank = X.mean(axis=0)
+    mask, pts = _cell_geometry(10)
+
+    def _with(settings):
+        return csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(10)),
+                            settings=settings, blank=blank, positions=pts, mask=mask, cell_id=790)
+
+    off = _with(None)
+    assert off.blank_subtracted is False, (
+        "a blank was supplied and the default subtracted it anyway")
+    assert "MEAN BLANK" not in " ".join(off.caption_lines())
+    on = _with({"subtract_blank": True})
+    assert on.blank_subtracted is True
+    assert "MEAN BLANK" in " ".join(on.caption_lines())
+    # The measured cost of the choice, so the control can state it: the blank carries the coverslip's
+    # own glass bands, and subtracting it takes them with it.
+    def _at(got, centre):
+        sel = np.abs(np.asarray(got.wavenumbers) - centre) <= 10.0
+        return float(np.median(np.asarray(got.traces)[:, sel].mean(axis=1)))
+    assert _at(off, 1097.0) > _at(on, 1097.0), (
+        "subtracting the blank did not lower the 1097 glass band on this fixture, so the cost the "
+        "control quotes is not the cost this code produces")

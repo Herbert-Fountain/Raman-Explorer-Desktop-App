@@ -1194,7 +1194,7 @@ def test_a_blank_on_another_axis_is_refused_by_name_not_by_a_worker_traceback(_a
     mask, pts = _cell_geometry(4)
     with pytest.raises(csf.CellFigureRefusal) as exc:
         csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)),
-                     blank=np.zeros(wn.size // 2), mask=mask,
+                     settings={"subtract_blank": True}, blank=np.zeros(wn.size // 2), mask=mask,
                      positions={i: pts[i] for i in range(4)})
     said = str(exc.value)
     assert str(wn.size) in said and str(wn.size // 2) in said
@@ -1681,3 +1681,36 @@ def test_the_sidecar_names_the_discarded_coordinate_and_the_failed_baselines_per
     assert "# ordering_is_a_weak_summary," in text
     assert "# cell_elongation," in text
     assert "# long_axis_direction_ci_deg," in text
+
+
+def test_the_blank_control_states_its_own_measured_cost(_app):
+    """Herb asked for no spectrum subtraction by default. The control stays, because a figure of the
+    cell over its own coverslip is a legitimate thing to ask for — but a control whose two settings
+    change the figure's own Glass marks from 145 counts to −5 has to say so where it is switched, not
+    in a notebook entry.
+
+    Both directions, because neither is free: OFF leaves the coverslip standing in every trace, ON
+    removes it and can over-correct past zero. The numbers quoted are measured through the shipped path
+    on the two A5 cells this was reviewed on.
+    """
+    explore, bridge = _sources()
+    bridge.state["band_results"] = SimpleNamespace(
+        point_spectra={("blank", 1): {0: np.full(1024, 5.0)}}, sample_points={})
+    bridge.state["subtract_background"] = False
+    panel = csp.build_cell_spectra_figure_widget(
+        SimpleNamespace(cell_listeners=[], app_state={}), _explore_source=explore,
+        _targeting_bridge=bridge, cfg={})
+    box = panel._w["subtract_blank"]
+    assert box.isChecked() is False, "the blank is subtracted by default"
+    tip = box.toolTip()
+    for number in ("145", "163", "−5", "1097", "569"):
+        assert number in tip, f"the blank control's tooltip does not quote {number}: {tip}"
+    assert "9 of 10" in tip, "the tooltip does not say how many traces the subtraction pushes negative"
+    assert "Cell 550" in tip and "Cell 860" in tip, "the tooltip does not say what was measured"
+    # And the note beside it follows the control rather than asserting one of the two states.
+    panel._refresh_blank_note()
+    off = panel._blank_note.text()
+    assert "No blank is subtracted" in off and "145" in off
+    box.setChecked(True)
+    panel._refresh_blank_note()
+    assert "is subtracted here" in panel._blank_note.text()
