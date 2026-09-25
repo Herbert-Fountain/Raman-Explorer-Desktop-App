@@ -596,6 +596,19 @@ suites (1657 tests) pass, as do the static guards; `MAX_FN_LINES` is unchanged a
 dataclass and the sampler's `info` dict — no new `_state[` or `art[` anywhere, and the
 cache's scale marker rides inside the cache dict the app already owns).
 
+*Driven as an operator, on the real bundle.* `gui_flows --flow cell_spectra_figure
+--session .../wells/A5.zip` boots the app, opens the real well and passes 17 of 17 steps,
+reporting "Cell 211 — 10 measured points, positions replayed with the recorded points per
+cell, 1.5182 µm/px from the landmark fit"; `--flow slide_regions` passes 16 of 16. And
+the reopen guarantee was measured through the REAL reconstruction function rather than a
+stand-in: feeding `reconstruct_point_positions_detailed` the well's own measured
+`(cell, sub)` indices from `band_results.npz` recovers **all 2116 positions at 0.0000 µm**
+against the point list the export actually wrote, `n_count_mismatch = 0`, including the
+**1070 points on the 186 measured cells the old sampler had shortened**. Both
+`plan_gated_targets` call sites in the app (the whole-population plan and the per-band
+plan) pass the same `measurement_scale` value the injected sampler was built from, so the
+shortfall reported can never be described at a scale the placement did not use.
+
 **One wording change worth recording,** because it was wrong on the first real run: the
 refusal originally read "interior half-width 6.4 µm — under the 3.0 µm optical spacing
 floor", which invites the reading that 6.4 is less than 3.0. The half-width is normally

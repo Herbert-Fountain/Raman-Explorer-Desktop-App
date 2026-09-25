@@ -864,7 +864,11 @@ class AcquisitionMixin(_Base):
                     label_to_name=self._fl_label_to_name,
                     sampler=self._cached_sample_points, order_seed=_seed,
                     max_per_well=self._max_cells_per_well(),
-                    split_by_well=_split, only_well=_only)
+                    split_by_well=_split, only_well=_only,
+                    # The SAME scale the injected sampler was built with, so the shortfall the
+                    # preview and the manifest report names its binding geometry in micrometres
+                    # rather than in pixels of an unstated size.
+                    um_per_px=self._measurement_um_per_px())
 
     def _on_max_per_well_changed(self, *_a):
         """Cells to collect per well was edited. The whole-population plan follows on its own (the preview
@@ -1194,7 +1198,9 @@ class AcquisitionMixin(_Base):
             n_blanks = len(self._live_band_blanks(bp).get(int(band_idx), []))
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         return _pgt(band_cells, None, {}, bp["transform"], npts=int(npts), tile_um=0.0,
-                    blanks=_dummy_blank_targets(n_blanks), fac=fac, sampler=self._cached_sample_points)
+                    blanks=_dummy_blank_targets(n_blanks), fac=fac,
+                    sampler=self._cached_sample_points,
+                    um_per_px=self._measurement_um_per_px())
 
     def _planned_run(self, prev=None):
         """What the export would write for the WHOLE run: ``(scope, n_cells, n_blanks, n_spectra, bands)``.
