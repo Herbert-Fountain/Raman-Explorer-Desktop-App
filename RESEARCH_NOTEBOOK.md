@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-461 entries across 4 months, newest first — the same order as the notebook itself.
+462 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 104 entries
+### 2026-09 — 105 entries
 
+- 2026-09-25 — [What the Cell Spectra Figure's ordering coordinate throws away, and the trace whose baseline never converged](#2026-09-25--what-the-cell-spectra-figures-ordering-coordinate-throws-away-and-the-trace-whose-baseline-never-converged)
 - 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
 - 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
 - 2026-09-24 — [Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on](#2026-09-24--two-entries-this-branch-owed-the-figures-renderer-and-the-pixel-a-bright-field-click-lands-on)
@@ -495,6 +496,138 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-25 — What the Cell Spectra Figure's ordering coordinate throws away, and the trace whose baseline never converged
+
+### Motivation
+
+Two exported figures from well A5 of the Doxo bundle put the same defect in front of us twice. Cell 550 is a
+spindle and its figure reads cleanly. Cell 860 is a compact, stellate blob, and its figure labels **two
+different traces "32.7 µm"** — stacked touching, reading as neighbours, and in fact two points **42.3 µm
+apart inside the cell**. Nothing on the page said so.
+
+The cause is not a bug in the ordering. It is that the figure orders points along the cell's long axis, which
+projects a two-dimensional scatter onto one line, and it never said how much of the scatter the line
+reproduces. Re-derived here through the shipped code on the real bundle (`order_points` on the A5 labels and
+the bundle's own replayed point positions, which reproduce the manifest's saved sample-point cache to
+**0.0000 px**):
+
+| | cell 550 | cell 860 |
+|---|---|---|
+| mask pixel spread along × across the long axis | 53.03 × 10.70 µm | 36.18 × 23.44 µm |
+| elongation (their ratio) | 4.96 | 1.54 |
+| long-axis direction, 95 % half-width under a bootstrap of the mask pixels | ± 0.63° | ± 1.98° |
+| area | 3888 µm² | 8556 µm² |
+| spread of the ten measured points the ordering KEEPS | 49.81 µm | 25.22 µm |
+| spread it DISCARDS | 7.58 µm | 20.63 µm |
+| fraction of the points' spread kept | 97.7 % | 59.9 % |
+
+So cell 860's long axis is **not degenerate** — two degrees is a well determined direction — it is a **weak
+summary**. Both failures produce the same-looking stack, which is why the figure now has to state both
+numbers rather than one.
+
+A second thing was buried. Cell 860's caption carried the sentence *"1 of 10 baseline fits did not
+converge, those traces carry whatever the solver reached"* as line eleven of a fourteen-line wall, naming no
+trace. Every trace on that page therefore carried the suspicion and none carried the mark.
+
+### What was implemented
+
+**The discarded coordinate now travels with the one that is shown.** `PointOrder` carries `offaxis` — the
+signed distance across the long axis, or the bearing from the centroid in the radial mode — one value per
+point, in the stack's own order. Every right-hand label prints it (`32.7 µm   across +18.0`), on every trace
+rather than only on tied ones, so an omission can never be read as a zero. It is a column in the sidecar
+(`Off Axis`, `Off Axis Units`) as well.
+
+**The figure measures its own cell and says what the ordering costs.** A new `OrderingShape` record carries
+the mask's elongation and its two axis spreads, the bootstrap half-width of the axis direction
+(`axis_direction_ci_deg`, 400 seeded resamples of the mask's own pixels), and — measured on the points
+actually projected — the spread kept, the spread discarded, and the fraction of the total kept. It is printed
+above the title as one sentence and recorded row-by-row in the provenance table. A reader can now tell a
+spindle from a blob from the numbers alone, with the bright field covered: *4.96:1, 53.0 × 10.7 µm, keeps
+98 %* against *1.54:1, 36.2 × 23.4 µm, keeps 60 %*.
+
+**"Weak summary" is decided per adjacency, not by a tuned threshold.** The stack claims that trace *k*+1 is
+the next point along the cell. That claim is safe when the separation the coordinate SHOWS is at least the
+separation it HIDES. For each adjacent pair the true 2-D distance `t` and the shown gap `g` give a hidden
+component `√(t² − g²)`; the adjacency is unsupported when that exceeds `g` — i.e. when the coordinate
+resolves less than half of the real distance. There is no fitted constant in that: 1.0 is the half-way point.
+
+**Ties are broken on the page.** Two adjacent traces whose *formatted* labels are identical get a dotted rule
+between them carrying the sentence *"both traces read 32.7 µm — the two points are 42.3 µm apart in the
+cell"*. The tie is detected off the formatted string, not off the float, because the defect is what the
+reader compares; a float tolerance could disagree with the rounding actually printed.
+
+**A trace whose baseline never converged is marked on the trace.** `RamanPreprocessor` now records
+`last_baseline_nonconverged_rows_` beside its existing count, in the same pass. `assemble` re-expresses those
+row indices in the STACK's order (the traces are reordered after preprocessing, so a preprocessor row index
+names a different trace than the one drawn at that height) and the renderer draws that trace **dashed**, tags
+its label with `†`, prints the key for `†` once under the shape line, names the trace by its distance in the
+notes, and records the failing sub-index in the sidecar (`baseline_nonconverged_sub_indices`) and per point
+(`Baseline Converged`).
+
+### Methodological decisions
+
+**The unsupported-adjacency test is a shape discriminator, and it was measured before it was wired in.** Over
+all 78 ten-point cells of the A5 bundle, under the shipped long-axis default, **50 cells have no unsupported
+adjacency and 28 have at least one**, and the split follows shape: every one of the 26 cells with elongation
+below 2 is flagged (mean 8.1 of 9 pairs), against 2 % of the 49 cells above elongation 3 (mean 0.18). Cell
+550 scores 0 of 9; cell 860 scores 7 of 9. The predicate therefore separates spindles from blobs rather than
+flagging everything or nothing.
+
+**The radial ordering is NOT made the default for compact cells, and the measurement is why.** It is the
+obvious repair — radius from the centroid is the coordinate the cohort's −2.5 to −2.8 %/µm within-cell
+gradient is defined in — and on the same 78 cells it is **worse on exactly the defect being fixed**: radius
+discards the whole angle, so **all 78 cells** carry at least one unsupported adjacency under it and 42 carry
+all nine. On cell 860 it keeps 14.1 % of the points' spread against the long axis's 59.9 %; on cell 550,
+26.4 % against 97.7 %. Switching the default by shape would also mean two cells in one cohort figure being
+ordered in different coordinates without the reader being told, and the along-axis and radial slopes do not
+even share a sign on the same cell. So the figure NAMES the weakness and leaves the coordinate to the
+operator, and both modes now report the same measured cell shape so the choice can be made on numbers.
+
+**A failed baseline is marked, not refused — with one exception.** Refusing a figure because one of ten
+baselines did not converge would delete nine good traces to suppress one bad one, and the module's standing
+practice for a cost it can measure is to state it on the page (the band-cost and flatness warnings already
+work that way). The trace is therefore drawn, dashed, named and tabulated. The **one** case that is refused
+is *every* fit failing: there is then no converged trace left to read the others against, and every band
+height on the page came out of a solver that stopped at `max_iter` rather than at a baseline. That refusal is
+in `assemble`, before anything is drawn, and says what to do instead.
+
+**The bootstrap is seeded (`AXIS_BOOTSTRAP_SEED = 20260925`, 400 draws).** For the same reason
+`canonical_axis` fixes the eigenvector's sign: a number printed on a paper figure must be a property of the
+cell and not of when it was drawn. Re-running the figure gives the same ± degrees. The deviations are taken
+modulo 180°, because an axis has no head and no tail. The cost is 110–150 ms per redraw on the real cells
+(1687 and 3712 mask pixels), against a full assemble-and-render already in the seconds.
+
+**`discarded` is derived from the total spread, not from a second projection**, so it means the same thing in
+both modes: the radial coordinate discards an angle, which is not a straight line one could project onto, and
+`√(total − kept²)` is the left-over spread either way. Nothing in the spectra, the baseline, the blank
+subtraction or the stacking arithmetic changed — this entry adds statements about the geometry and marks on
+the traces; the traces themselves are bit-identical to the previous build.
+
+### Verification
+
+Rendered both real cells through the shipped path (`assemble` → `render` → `save`) at the shipped default
+(16.50 × 9.40 in, 300 dpi) and at 7 in wide, **opened every PNG and looked at it**, because the previous
+build verified this renderer through matplotlib artists only — it asserted a line existed, never that the
+picture was readable, which is how a caption came to be printed over the axis tick labels. The renders are in
+`C:/Code/Raman Analysis Archive/2026-09-23 A5 Doxo Acquisition Test 2/cell_figure_review/`
+(`before_cell{550,860}.png`, `after_cell{550,860}.png`, `after_7in_cell{550,860}.png`). The `before_` pair
+reproduces Herb's exports exactly, including the 32.7/32.7 tie and the one non-converged fit.
+
+Legibility was then checked the way the caption defect should have been: **rendered bounding boxes in DISPLAY
+coordinates**. At both widths and on both cells, nothing this change adds falls off the canvas and nothing
+overlaps an axis tick label, the axis title or another added label; the smallest added label measures 6.7 pt.
+Two sizing defects were found and fixed that way and not by eye — the shape sentence ran off the right edge
+and, once wrapped, off the top, and the longer right-hand labels ran off the right edge (the constant 0.94
+right margin had been sized for `154.6 µm`). The right margin is now measured from the widest rendered label
+and the shape block reserves its own height; the nine-word "baseline did not converge" clause became `†` with
+a key, because at 7 in it had driven every distance label down to 4.8 pt.
+
+New tests, each seen RED before its implementation existed and then mutation-proved by reverting one
+statement at a time on a byte copy and checking the test went red (fifteen mutations in
+`cell_spectra_figure.py`, four in `preprocess.py`; every file restored afterwards and the suite re-run
+green). Two pre-existing tests were deliberately updated: the right-hand-label test now pins the first half
+of the label, and the sidecar test reads its columns by name rather than by index.
 
 ## 2026-09-24 — Two worker groups the swap did not know about, and why cancelling them would be worse
 

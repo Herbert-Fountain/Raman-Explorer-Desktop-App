@@ -896,9 +896,10 @@ def test_the_sidecar_records_the_preprocessing_the_scale_and_every_points_proven
     rows = [line for line in text.splitlines() if line and not line.startswith("#")]
     assert rows[0].split(",")[:2] == ["Stack Order", "Sub Index"]
     assert len(rows) == 11, "expected a header plus one row per measured point"
-    first = rows[1].split(",")
-    assert first[0] == "1" and first[5] == "µm" and first[6] == "recorded"
-    assert first[7] == "3.499" and first[9] == "fit_accuracy"
+    first = dict(zip(csp.POINT_COLUMNS, rows[1].split(",")))
+    assert first["Stack Order"] == "1" and first["Distance Units"] == "µm"
+    assert first["Position Provenance"] == "recorded"
+    assert first["Circle Radius"] == "3.499" and first["Circle Means"] == "fit_accuracy"
 
 
 def test_the_sidecar_says_pixels_when_the_session_cannot_justify_micrometres(_app, tmp_path):
@@ -1657,3 +1658,26 @@ def test_a_render_that_lands_after_a_well_swap_is_dropped_not_drawn(_app):
     panel._on_drawn(token, cid, (box0, box1), payload, other)
     assert panel._drawn is None, (
         "a figure rendered for another well was drawn under this well's name")
+
+
+def test_the_sidecar_names_the_discarded_coordinate_and_the_failed_baselines_per_point(_app, tmp_path):
+    """Per POINT, not only per figure: the two things a reader of the table has to be able to line up
+    with the page are where in the cell the point sits ACROSS the ordering coordinate, and whether that
+    trace's baseline converged. Both are on the figure; a table that carries the distance but not the
+    off-axis value cannot reproduce which of two traces reading the same number is which."""
+    panel, target = _exported(_app, tmp_path, "cell.png")
+    text = (tmp_path / ("cell" + csp.SIDECAR_SUFFIX)).read_text(encoding="utf-8")
+    rows = [line for line in text.splitlines() if line and not line.startswith("#")]
+    header = rows[0].split(",")
+    assert header[6:8] == ["Off Axis", "Off Axis Units"]
+    assert header[8] == "Baseline Converged"
+    got = panel._last[0]
+    for k, row in enumerate(rows[1:]):
+        fields = row.split(",")
+        assert fields[6] == f"{float(got.order.offaxis[k]):.6g}"
+        assert fields[7] == got.order.offaxis_units
+        assert fields[8] == str(k not in set(got.nonconverged_rows))
+    # and the figure-level shape record travels with them
+    assert "# ordering_is_a_weak_summary," in text
+    assert "# cell_elongation," in text
+    assert "# long_axis_direction_ci_deg," in text

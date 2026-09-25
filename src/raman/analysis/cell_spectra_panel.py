@@ -802,7 +802,12 @@ def gradient_second_panel(bag, state, cell_id, window, cfg, positions):
 SIDECAR_SUFFIX = "_figure.csv"
 
 #: Columns of the per-point half of the sidecar.
+#: "Off Axis" is the coordinate the ordering DISCARDED — across the long axis, or the bearing from the
+#: centroid — and it sits beside the distance because without it two points at the same distance are
+#: indistinguishable in this table exactly as they were on the figure. "Baseline Converged" is per
+#: point for the same reason: the figure marks the trace, so the table has to name the point.
 POINT_COLUMNS = ("Stack Order", "Sub Index", "Pixel X", "Pixel Y", "Distance", "Distance Units",
+                 "Off Axis", "Off Axis Units", "Baseline Converged",
                  "Position Provenance", "Circle Radius", "Circle Radius Units", "Circle Means")
 
 #: Everything a file name may NOT carry, collapsed to one underscore.
@@ -885,10 +890,15 @@ def sidecar_rows(inputs, circle, panel=None, second=None):
     units = inputs.order.units
     radius = "" if circle.radius_um is None else f"{float(circle.radius_um):.6g}"
     radius_units = "µm" if circle.radius_um is not None else ""
+    offaxis = inputs.order.offaxis
+    failed = set(int(k) for k in inputs.nonconverged_rows)
     points = []
     for k, (x, y) in enumerate(inputs.positions):
         points.append([k + 1, int(inputs.sub_indices[k]), f"{float(x):.4f}", f"{float(y):.4f}",
-                       f"{float(inputs.order.distance[k]):.6g}", units, inputs.position_source,
+                       f"{float(inputs.order.distance[k]):.6g}", units,
+                       "" if offaxis is None else f"{float(offaxis[k]):.6g}",
+                       inputs.order.offaxis_units, str(k not in failed),
+                       inputs.position_source,
                        radius, radius_units, str(inputs.settings["circle_means"])])
     return comments, points
 

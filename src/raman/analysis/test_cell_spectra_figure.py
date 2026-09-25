@@ -872,14 +872,20 @@ def test_the_circle_says_which_position_accuracy_it_claims():
 
 
 def test_the_right_hand_labels_say_the_distance_and_its_unit():
-    """One "N unit" label per trace, in the stack's own order, in the unit the scale can justify."""
+    """One label per trace, in the stack's own order, in the unit the scale can justify.
+
+    Since the 2026-09-25 review the label leads with the ordering coordinate and then states the one the
+    ordering discarded; what this test pins is the FIRST half — the distance and its unit — because a
+    distance in fabricated micrometres is the failure it was written for.
+    """
     got = _assemble()
     fig = csf.render(got, panel=_panel())
     _img, ax = _axes(fig)
-    labels = [t.get_text().strip() for t in ax.texts if t.get_text().strip().endswith("pixels")]
+    labels = [t.get_text().strip() for t in ax.texts
+              if str(t.get_label()).startswith("distance ")]
     assert len(labels) == got.n_traces
-    assert labels[0] == f"{float(got.order.distance[0]):.1f} pixels"
-    assert labels[-1] == f"{float(got.order.distance[-1]):.1f} pixels"
+    assert labels[0].startswith(f"{float(got.order.distance[0]):.1f} pixels")
+    assert labels[-1].startswith(f"{float(got.order.distance[-1]):.1f} pixels")
 
     scale = csf.figure_scale({"um_per_px": 1.5181909})
     wn, X = synthetic_cell(4)
@@ -888,7 +894,7 @@ def test_the_right_hand_labels_say_the_distance_and_its_unit():
                          mask=mask, scale=scale)
     mfig = csf.render(micro, panel=_panel(4))
     assert [t.get_text().strip() for t in _axes(mfig)[1].texts
-            if t.get_text().strip().endswith("µm")][0].endswith("µm")
+            if str(t.get_label()).startswith("distance ")][0].split()[1] == "µm"
 
 
 def test_the_scale_bar_is_drawn_only_when_a_pixel_size_justifies_it():
@@ -1262,3 +1268,313 @@ def test_scaling_each_trace_to_its_own_band_names_the_traces_that_are_noise():
     # ...and the mode off says nothing either, however weak the trace.
     off = csf.assemble(wavenumbers=wn, spectra=weak, sub_indices=list(range(6)), positions=pts, mask=mask)
     assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(off.caption_lines())
+
+
+# --------------------------------------------------------------------------------------------------
+# What the ordering coordinate keeps, and what it throws away
+# --------------------------------------------------------------------------------------------------
+def _blob_geometry(n_points=10):
+    """A COMPACT cell with its points spread in two dimensions — the shape the long axis summarises
+    badly. Deliberately not a circle: the axis is well defined (elongation ~1.5, the A5 blob's), which
+    is the case the figure has to get right. A degenerate axis would be a different, easier defect.
+    """
+    H, W = 90, 90
+    yy, xx = np.mgrid[0:H, 0:W]
+    cy, cx = 45.0, 45.0
+    t = np.deg2rad(-25.0)
+    u = (xx - cx) * np.cos(t) + (yy - cy) * np.sin(t)
+    v = -(xx - cx) * np.sin(t) + (yy - cy) * np.cos(t)
+    mask = (u / 30.0) ** 2 + (v / 20.0) ** 2 <= 1.0
+    rng = np.random.default_rng(7)
+    a = rng.uniform(-24.0, 24.0, n_points)
+    b = rng.uniform(-15.0, 15.0, n_points)
+    pts = {i: (cx + a[i] * np.cos(t) - b[i] * np.sin(t), cy + a[i] * np.sin(t) + b[i] * np.cos(t))
+           for i in range(n_points)}
+    return mask, pts
+
+
+def _ordered(mask, pts, **kw):
+    return csf.order_points(mask, np.array([pts[i] for i in range(len(pts))]), **kw)
+
+
+def test_the_ordering_says_how_much_of_the_points_spread_it_keeps_and_hides():
+    """The projection onto one line is a SUMMARY, and the figure has to say how lossy it is.
+
+    A spindle and a blob are ordered by the same code and produce stacks that look alike; only the
+    numbers can tell them apart. So the shape record carries the mask's own elongation and its two axis
+    spreads, plus — measured on the POINTS that were actually projected — the spread the coordinate
+    keeps, the spread it discards, and the fraction of the total it reproduces.
+    """
+    spindle = _ordered(*_cell_geometry())
+    blob = _ordered(*_blob_geometry())
+
+    assert spindle.cell_shape.elongation > 2.5 > blob.cell_shape.elongation > 1.2
+    # The mask's two spreads, and the elongation IS their ratio — one number, not two conventions.
+    for got in (spindle, blob):
+        assert got.cell_shape.long_spread / got.cell_shape.short_spread == pytest.approx(
+            got.cell_shape.elongation, rel=1e-6)
+    # kept**2 + discarded**2 is the points' total spread: the projection loses exactly the rest.
+    for got in (spindle, blob):
+        assert got.cell_shape.kept_fraction == pytest.approx(
+            got.cell_shape.kept ** 2
+            / (got.cell_shape.kept ** 2 + got.cell_shape.discarded ** 2), rel=1e-9)
+    assert spindle.cell_shape.kept_fraction > 0.95, "ordering along a spindle keeps nearly everything"
+    assert blob.cell_shape.kept_fraction < 0.85, "ordering along a blob's axis throws a lot away"
+    assert blob.cell_shape.discarded > 2.0 * spindle.cell_shape.discarded
+
+    # Every LENGTH is in the unit the distances are in. The mask's spreads are measured in image pixels
+    # and the points' in whatever the scale justifies, so a figure drawn in micrometres would otherwise
+    # print a cell "53.0 x 10.7" beside distances that ran to 154.6 of the same named unit.
+    scaled = _ordered(*_blob_geometry(), um_per_px=2.0)
+    assert scaled.units == "µm" and scaled.cell_shape.units == "µm"
+    for field in ("long_spread", "short_spread", "kept", "discarded"):
+        assert getattr(scaled.cell_shape, field) == pytest.approx(
+            2.0 * getattr(blob.cell_shape, field), rel=1e-9), field
+    # ...and the two RATIOS are unitless, so they do not move with the scale.
+    assert scaled.cell_shape.elongation == pytest.approx(blob.cell_shape.elongation)
+    assert scaled.cell_shape.kept_fraction == pytest.approx(blob.cell_shape.kept_fraction)
+
+
+def test_a_weak_summary_is_named_by_the_adjacencies_it_cannot_support():
+    """The defect is not the axis being undefined — it is the STACK implying proximity.
+
+    Two traces next to each other in the stack read as neighbours in the cell. That reading is safe
+    only when the separation the coordinate SHOWS is at least the separation it HIDES, which is a
+    property of each adjacent pair and not of the cell as a whole. So the record names the pairs, and
+    the spindle — whose axis summarises it well — has none.
+    """
+    spindle = _ordered(*_cell_geometry())
+    blob_mask, blob_pts = _blob_geometry()
+    blob = _ordered(blob_mask, blob_pts)
+    assert spindle.cell_shape.n_pairs == blob.cell_shape.n_pairs == 9
+    assert spindle.cell_shape.unsupported == ()
+    assert len(blob.cell_shape.unsupported) >= 3
+    assert not spindle.cell_shape.weak and blob.cell_shape.weak
+    # Every named pair is adjacent in the stack, and the geometry it was named for is real — and every
+    # pair NOT named passes the same test, so the predicate is not "whatever this cell happens to be".
+    pts = np.array([blob_pts[i] for i in range(10)])[list(blob.order)]
+    for k in range(blob.cell_shape.n_pairs):
+        shown = float(blob.distance[k + 1] - blob.distance[k])
+        true = float(np.linalg.norm(pts[k + 1] - pts[k]))
+        hidden = np.sqrt(max(0.0, true ** 2 - shown ** 2))
+        assert (hidden > shown) == (k in blob.cell_shape.unsupported)
+
+
+def test_the_radial_ordering_hides_more_adjacency_than_the_long_axis_one():
+    """Why a compact cell is NOT quietly re-ordered by radius instead.
+
+    Radius from the centroid discards the whole angle, so two points on opposite sides of the cell get
+    the same coordinate. Switching the default for compact cells would therefore trade a coordinate
+    that hides one direction for one that hides every direction — measured here on the same blob.
+    """
+    mask, pts = _blob_geometry()
+    along = _ordered(mask, pts, mode=csf.ORDER_LONG_AXIS)
+    radial = _ordered(mask, pts, mode=csf.ORDER_RADIAL)
+    assert len(radial.cell_shape.unsupported) > len(along.cell_shape.unsupported)
+    assert radial.cell_shape.discarded > along.cell_shape.discarded
+    assert radial.cell_shape.elongation == pytest.approx(along.cell_shape.elongation)
+
+
+def test_the_axis_direction_carries_a_measured_stability_not_an_assumption():
+    """A weak summary is not a wobbly axis, and the figure must not let the two be confused.
+
+    The blob's long axis is stable to a couple of degrees — resampling its own mask pixels barely moves
+    it — while the coordinate it defines still throws most of the cell away. Both numbers are measured
+    and both are reported, so "weak summary" cannot be read as "the axis could not be found".
+    """
+    spindle = _ordered(*_cell_geometry())
+    blob_mask, blob_pts = _blob_geometry()
+    blob = _ordered(blob_mask, blob_pts)
+    for got in (spindle, blob):
+        assert 0.0 < got.cell_shape.axis_ci_deg < 5.0
+    assert blob.cell_shape.weak, "the blob's axis is well determined; it is the SUMMARY that is weak"
+    assert blob.cell_shape.axis_ci_deg > spindle.cell_shape.axis_ci_deg
+    # Seeded, so the same cell measures the same on every redraw and the figure never renumbers.
+    assert _ordered(blob_mask, blob_pts).cell_shape.axis_ci_deg == blob.cell_shape.axis_ci_deg
+    # The radial mode does not project onto the axis, but it reports the same measured cell shape:
+    # a reader must be able to tell a spindle from a blob whichever coordinate was picked.
+    radial = _ordered(blob_mask, blob_pts, mode=csf.ORDER_RADIAL)
+    assert radial.cell_shape.axis_ci_deg == blob.cell_shape.axis_ci_deg
+
+
+def test_the_off_axis_coordinate_travels_with_the_distance():
+    """The discarded coordinate, per point, in the stack's own order — so a tie can be broken."""
+    mask, pts = _blob_geometry()
+    got = _ordered(mask, pts, um_per_px=2.0)
+    assert got.offaxis.shape == got.distance.shape
+    assert got.offaxis_units == "µm" and "across" in got.offaxis_words
+    # kept and discarded are the two coordinates of the SAME rotation of the same points.
+    assert float(np.std(got.distance)) == pytest.approx(got.cell_shape.kept, rel=1e-9)
+    assert float(np.std(got.offaxis)) == pytest.approx(got.cell_shape.discarded, rel=1e-9)
+    ordered = np.array([pts[i] for i in range(10)])[list(got.order)] * 2.0
+    assert np.allclose(np.hypot(got.distance - got.distance.mean(),
+                                got.offaxis - got.offaxis.mean()),
+                       np.linalg.norm(ordered - ordered.mean(axis=0), axis=1))
+    radial = _ordered(mask, pts, um_per_px=2.0, mode=csf.ORDER_RADIAL)
+    assert radial.offaxis_units == "°" and "bearing" in radial.offaxis_words
+
+
+def _blob_assemble(settings=None, n_points=10):
+    wn, X = synthetic_cell(n_points)
+    mask, pts = _blob_geometry(n_points)
+    return csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(n_points)),
+                        settings=settings, positions=pts, mask=mask, cell_id=860, well="A5")
+
+
+def _blob_panel(n_points=10):
+    mask, _pts = _blob_geometry(n_points)
+    ys, xs = np.nonzero(mask)
+    y0, y1 = int(ys.min()) - 4, int(ys.max()) + 5
+    x0, x1 = int(xs.min()) - 4, int(xs.max()) + 5
+    rng = np.random.default_rng(12)
+    image = 0.35 + 0.1 * rng.random((y1 - y0, x1 - x0)) + 0.4 * mask[y0:y1, x0:x1]
+    return csf.CellPanel(image=image, origin=(x0, y0), outline=None, title="Bright field")
+
+
+def test_every_distance_label_carries_the_coordinate_the_ordering_discarded():
+    """The number beside a trace says where the point is along the cell. On its own it says nothing
+    about where the point is ACROSS the cell, which is the dimension the projection threw away — so the
+    label carries both, in the stack's own order, in the modes' own units."""
+    got = _blob_assemble()
+    fig = csf.render(got, panel=_blob_panel())
+    _img, ax = _axes(fig)
+    labels = [t.get_text().strip() for t in ax.texts
+              if str(t.get_label()).startswith("distance ")]
+    assert len(labels) == got.n_traces
+    for k, text in enumerate(labels):
+        assert text.startswith(f"{float(got.order.distance[k]):.1f} pixels")
+        assert f"across {float(got.order.offaxis[k]):+.1f}" in text
+
+    radial = _blob_assemble({"ordering": csf.ORDER_RADIAL})
+    rfig = csf.render(radial, panel=_blob_panel())
+    rlabels = [t.get_text().strip() for t in _axes(rfig)[1].texts
+               if str(t.get_label()).startswith("distance ")]
+    assert all("bearing" in t and "°" in t for t in rlabels)
+
+
+def test_two_traces_reading_the_same_number_are_broken_apart_and_told_how_far_apart_they_are():
+    """A tie must never be silent.
+
+    Cell 860 of A5 printed "32.7 µm" beside two traces 42.3 µm apart in the cell, stacked touching, and
+    nothing on the page said so. The tie is detected off the FORMATTED label — the thing the reader
+    actually compares — so the mark can never disagree with what is printed, and the rule that separates
+    the pair states the real distance between the two points.
+    """
+    mask, pts = _blob_geometry(4)
+    axis = np.asarray(csf.long_axis_of_mask(mask)[1], dtype=float)
+    perp = np.array([-axis[1], axis[0]])
+    centre = np.array([45.0, 45.0])
+    # Two points at the SAME long-axis coordinate, far apart across it — the A5 tie, by construction.
+    tied = {0: tuple(centre - 20.0 * axis), 1: tuple(centre + 16.0 * perp),
+            2: tuple(centre - 16.0 * perp), 3: tuple(centre + 20.0 * axis)}
+    wn, X = synthetic_cell(4)
+    got = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=[0, 1, 2, 3], positions=tied,
+                       mask=mask, cell_id=860)
+    assert csf.tied_pairs(got.order) == (1,), "the middle two traces read the same number"
+    fig = csf.render(got, panel=_blob_panel(4))
+    _img, ax = _axes(fig)
+    rules = [ln for ln in ax.lines if str(ln.get_label()).startswith("tie ")]
+    assert len(rules) == 1
+    _x, y = rules[0].get_data()
+    assert np.allclose(y, 0.5 * (got.offsets[1] + got.offsets[2]))
+    apart = float(np.linalg.norm(np.asarray(tied[1]) - np.asarray(tied[2])))
+    notes = [t.get_text() for t in ax.texts if str(t.get_label()).startswith("tie ")]
+    assert len(notes) == 1 and f"{apart:.1f}" in notes[0] and "apart" in notes[0]
+    # A stack with no tie draws no rule, so the mark means something when it is there.
+    assert not [ln for ln in _axes(csf.render(_assemble(), panel=_panel()))[1].lines
+                if str(ln.get_label()).startswith("tie ")]
+
+
+def test_the_figure_states_the_cell_shape_and_says_when_the_ordering_is_a_weak_summary():
+    """The numbers that tell a spindle from a blob are ON the figure, and the warning is in the same
+    place as the claim it qualifies — not buried in the caption."""
+    spindle = csf.render(_assemble(), panel=_panel())
+    blob = csf.render(_blob_assemble(), panel=_blob_panel())
+    texts = {"spindle": [t.get_text() for t in spindle.texts if str(t.get_label()) == "shape"],
+             "blob": [t.get_text() for t in blob.texts if str(t.get_label()) == "shape"]}
+    assert len(texts["spindle"]) == len(texts["blob"]) == 1
+    for which, body in texts.items():
+        assert "Cell shape" in body[0] and ":1" in body[0] and "±" in body[0]
+        assert "keeps" in body[0] and "hides" in body[0]
+    assert "WEAK SUMMARY" in texts["blob"][0]
+    assert "WEAK SUMMARY" not in texts["spindle"][0]
+
+
+def test_a_trace_whose_baseline_did_not_converge_is_marked_on_the_trace(monkeypatch):
+    """A failed fit is a property of ONE trace and has to be visible on that trace.
+
+    The count alone ("1 of 10 baseline fits did not converge") sat in a wall of caption text and named
+    nobody, so every trace on the page carried the suspicion and none carried the mark. The line itself
+    is dashed, its own label says so, and the sidecar names the sub-index — three places, one source.
+    """
+    import raman.imaging.preprocess as pp
+    real = pp.RamanPreprocessor._stages
+
+    def _fake(self, X):
+        out = real(self, X)
+        self.last_baseline_nonconverged_rows_ = (0, 2)
+        self.last_baseline_nonconverged_ = 2
+        return out
+
+    monkeypatch.setattr(pp.RamanPreprocessor, "_stages", _fake)
+    # The BLOB, whose points do not arrive in stacking order — on a cell whose order is the identity a
+    # preprocessor row index and a stack row index agree by accident and the mapping below is untested.
+    got = _blob_assemble()
+    assert got.order.order != tuple(range(got.n_traces)), "this fixture must reorder its traces"
+    # The rows are reported in the STACK's order, not the order the spectra were supplied in.
+    supplied = [got.order.order.index(i) for i in (0, 2)]
+    assert got.nonconverged_rows == tuple(sorted(supplied)) != (0, 2)
+    assert got.baseline_nonconverged == 2
+    fig = csf.render(got, panel=_blob_panel())
+    _img, ax = _axes(fig)
+    traces = _lines(ax, "trace ")
+    dashed = [k for k, ln in enumerate(traces) if ln.get_linestyle() not in ("-", "solid")]
+    assert tuple(dashed) == got.nonconverged_rows
+    marked = [k for k, text in enumerate(t.get_text() for t in ax.texts
+                                         if str(t.get_label()).startswith("distance "))
+              if csf.NONCONVERGED_MARK in text]
+    assert tuple(marked) == got.nonconverged_rows, "the mark is on the traces that failed"
+    # The symbol is not self-explanatory, so its key is printed once, on the figure.
+    key = [x.get_text() for x in fig.texts if str(x.get_label()) == "shape"]
+    assert len(key) == 1 and "did not converge" in key[0]
+    rows = dict(got.provenance_rows())
+    assert rows["baseline_nonconverged_rows"] == "2"
+    assert rows["baseline_nonconverged_sub_indices"] == ",".join(
+        str(got.sub_indices[k]) for k in got.nonconverged_rows)
+
+
+def test_a_figure_whose_every_baseline_failed_is_refused(monkeypatch):
+    """The one refusal: with no converged trace left there is nothing to read the others against.
+
+    A figure with SOME failures keeps them — refusing would delete nine good traces for one bad one, and
+    the mark plus the sidecar is what the operator needs. A figure with NO good trace is not a
+    measurement of anything, and its bands came entirely from a solver that stopped at max_iter.
+    """
+    import raman.imaging.preprocess as pp
+    real = pp.RamanPreprocessor._stages
+
+    def _all_fail(self, X):
+        out = real(self, X)
+        self.last_baseline_nonconverged_rows_ = tuple(range(out.shape[0]))
+        self.last_baseline_nonconverged_ = out.shape[0]
+        return out
+
+    monkeypatch.setattr(pp.RamanPreprocessor, "_stages", _all_fail)
+    with pytest.raises(csf.CellFigureRefusal) as excinfo:
+        _assemble()
+    assert "did not converge" in str(excinfo.value) and "10" in str(excinfo.value)
+
+
+def test_the_shape_and_the_tie_reach_the_provenance_table():
+    """Every number the figure prints is in the table beside it, so a reader can check the page."""
+    rows = dict(_blob_assemble().provenance_rows())
+    shape = _blob_assemble().order.cell_shape
+    assert rows["cell_elongation"] == f"{shape.elongation:.4g}"
+    assert rows["mask_spread_long"] == f"{shape.long_spread:.4g}"
+    assert rows["mask_spread_short"] == f"{shape.short_spread:.4g}"
+    assert rows["long_axis_direction_ci_deg"] == f"{shape.axis_ci_deg:.4g}"
+    assert rows["ordering_spread_kept"] == f"{shape.kept:.4g}"
+    assert rows["ordering_spread_discarded"] == f"{shape.discarded:.4g}"
+    assert rows["ordering_spread_kept_fraction"] == f"{shape.kept_fraction:.4g}"
+    assert rows["ordering_unsupported_adjacent_pairs"] == f"{len(shape.unsupported)}/{shape.n_pairs}"
+    assert rows["ordering_is_a_weak_summary"] == str(bool(shape.weak))

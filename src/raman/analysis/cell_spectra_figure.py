@@ -551,6 +551,14 @@ class PointOrder:
     ``order`` indexes the points as they were supplied; ``distance`` is the coordinate value of each
     point IN THAT ORDER, already in ``units``. ``axis`` is the unit ``(dx, dy)`` the long-axis mode
     projected onto, in image pixel coordinates, and ``None`` for the radial mode.
+
+    ``offaxis`` is the coordinate the ordering THREW AWAY, one value per point in the same order:
+    signed distance across the long axis (in ``offaxis_units`` = ``units``) for the long-axis mode, and
+    the bearing from the centroid in degrees for the radial mode. It travels with the distance because
+    it is the only thing that can tell two points at the same ordering coordinate apart, and because
+    projecting a 2-D scatter onto a line without ever showing what was projected away is the defect
+    this record exists to close (2026-09-25 review: cell 860 of A5 printed "32.7 µm" twice for two
+    points 42.3 µm apart in the cell).
     """
     mode: str
     order: tuple
@@ -559,6 +567,10 @@ class PointOrder:
     words: str
     axis: Optional[tuple] = None
     elongation: Optional[float] = None
+    offaxis: Optional[np.ndarray] = None
+    offaxis_units: str = ""
+    offaxis_words: str = ""
+    cell_shape: Optional["OrderingShape"] = None
 
 
 def canonical_axis(axis):
@@ -594,6 +606,193 @@ def long_axis_of_mask(mask):
     elong, axis_rc = _elongation_and_axis(coords)
     axis_xy = canonical_axis((float(axis_rc[1]), float(axis_rc[0])))
     return float(elong), (float(axis_xy[0]), float(axis_xy[1]))
+
+
+#: Bootstrap resamples used to measure how well determined the long axis is. 400 draws put the 95 %
+#: half-width's own Monte-Carlo error near 5 % of itself, which is far finer than the figure quotes
+#: (one decimal of a degree), and 400 covariances of a few thousand mask pixels costs a few
+#: milliseconds — this runs on every redraw, including every step of a slider drag.
+AXIS_BOOTSTRAP_DRAWS = 400
+#: The seed those draws use. FIXED, for the same reason :func:`canonical_axis` fixes the eigenvector's
+#: sign: a number printed on a paper figure must be a property of the cell, not of when it was drawn.
+AXIS_BOOTSTRAP_SEED = 20260925
+
+#: When the separation an adjacency HIDES exceeds the separation it SHOWS, that adjacency in the stack
+#: is not supported by the coordinate that produced it. 1.0 is not a tuned tolerance: it is the point
+#: at which the ordering coordinate resolves less than half of the real distance between two traces the
+#: figure has drawn next to each other.
+#:
+#: Measured over the 78 ten-point cells of the A5 bundle, this separates shapes rather than flagging
+#: everything: under the long-axis default 50 cells have NO unsupported adjacency and 28 have at least
+#: one, and the split is by shape — every one of the 26 cells with elongation below 2 is flagged
+#: (mean 8.1 of 9 pairs) against 2 % of the 49 cells above elongation 3 (mean 0.18). Cell 550 (the
+#: spindle, elongation 4.96) has 0 of 9; cell 860 (the blob, 1.54) has 7 of 9.
+#:
+#: The same measurement is why the radial mode is NOT made the default for compact cells: radius from
+#: the centroid discards the whole angle, and under it ALL 78 cells carry at least one unsupported
+#: adjacency (42 of them all nine). Neither coordinate is safe unread; the figure's job is to say which
+#: spread the one in force is hiding.
+HIDDEN_OVER_SHOWN_MAX = 1.0
+
+
+@dataclass(frozen=True)
+class OrderingShape:
+    """What the ordering coordinate keeps, what it discards, and how well determined the axis is.
+
+    The stack orders a 2-D scatter of measured points by projecting it onto ONE coordinate. For a
+    spindle that is nearly lossless; for a compact cell it is not, and the figure then implies a
+    proximity between adjacent traces that the data do not support. Every field here is measured on the
+    cell being drawn so the figure can state the loss instead of leaving a reader to assume there is
+    none — and so a reader can tell a spindle from a blob from the numbers alone, without the image.
+
+    ``elongation``, ``long_spread`` and ``short_spread`` describe the MASK (the spreads are the
+    standard deviations of the mask pixels along and across the axis, and the elongation is exactly
+    their ratio — the same ``sqrt(l1/l2)`` every shape measurement in this project uses).
+    ``axis_ci_deg`` is the 95 % half-width of the axis DIRECTION under a bootstrap of those same mask
+    pixels, which is what separates "the axis is undetermined" from "the axis is fine and the summary
+    is still weak".
+
+    ``kept`` and ``discarded`` describe the MEASURED POINTS: the standard deviation the ordering
+    coordinate reproduces and the standard deviation it does not, in ``units``. ``kept_fraction`` is
+    the share of the points' total spread the coordinate keeps. ``unsupported`` names the adjacent
+    pairs by the index of the lower trace.
+    """
+    units: str
+    elongation: Optional[float] = None
+    long_spread: Optional[float] = None
+    short_spread: Optional[float] = None
+    axis_ci_deg: Optional[float] = None
+    kept: float = 0.0
+    discarded: float = 0.0
+    kept_fraction: float = 1.0
+    unsupported: tuple = ()
+    n_pairs: int = 0
+
+    @property
+    def weak(self) -> bool:
+        """Whether this ordering is a WEAK SUMMARY of this cell — i.e. whether the stack, as drawn,
+        puts at least one pair of traces next to each other that the coordinate cannot place."""
+        return bool(self.unsupported)
+
+    def words(self) -> str:
+        """The shape sentence the figure prints, in the units the distances are in.
+
+        Everything a reader needs to tell a spindle from a blob is here as a number, because the point
+        of the sentence is that the image is not always beside the stack — and because the two failure
+        modes (an undetermined axis, a lossy projection) read identically on the page unless both are
+        stated.
+        """
+        if self.elongation is None:
+            return ""
+        shape = (f"Cell shape {self.elongation:.2f}:1 "
+                 f"({self.long_spread:.1f} x {self.short_spread:.1f} {self.units} spread, long axis "
+                 f"determined to ±{self.axis_ci_deg:.1f}°)." if self.axis_ci_deg is not None else
+                 f"Cell shape {self.elongation:.2f}:1.")
+        keep = (f" This ordering keeps {self.kept_fraction * 100:.0f} % of the measured points' spread "
+                f"and hides {self.discarded:.1f} {self.units} of it.")
+        if not self.weak:
+            return shape + keep + " Every adjacency in the stack is supported by the coordinate."
+        return (shape + keep + f" WEAK SUMMARY: {len(self.unsupported)} of {self.n_pairs} adjacent "
+                "pairs in this stack are further apart in the cell than the coordinate can show, so "
+                "neighbouring traces are NOT necessarily neighbouring points.")
+
+
+def axis_direction_ci_deg(mask, draws=AXIS_BOOTSTRAP_DRAWS, seed=AXIS_BOOTSTRAP_SEED):
+    """The 95 % half-width, in degrees, of the mask's long-axis DIRECTION under a bootstrap of its own
+    pixels — or ``None`` when the mask is too small to resample.
+
+    Resampling the mask pixels with replacement is the cheapest honest statement about how much of the
+    axis is the cell and how much is the particular pixels the segmenter drew. The deviations are taken
+    modulo 180°, because an axis has no head and no tail (:func:`canonical_axis` fixes the SIGN, not the
+    direction), so a draw that comes back at 179° is 1° away and not 179° away.
+    """
+    from raman.imaging.cell_sampling import _elongation_and_axis
+    coords = np.argwhere(np.asarray(mask).astype(bool))
+    n = int(coords.shape[0])
+    if n < 8:
+        return None
+    base = np.asarray(long_axis_of_mask(mask)[1], dtype=float)
+    base_deg = np.degrees(np.arctan2(base[1], base[0]))
+    rng = np.random.default_rng(int(seed))
+    devs = []
+    for _ in range(int(draws)):
+        pick = coords[rng.integers(0, n, n)]
+        try:
+            _elong, axis_rc = _elongation_and_axis(pick)
+        except (ValueError, np.linalg.LinAlgError):
+            continue
+        v = canonical_axis((float(axis_rc[1]), float(axis_rc[0])))
+        ang = np.degrees(np.arctan2(v[1], v[0]))
+        devs.append((ang - base_deg + 90.0) % 180.0 - 90.0)
+    if len(devs) < 8:
+        return None
+    lo, hi = np.percentile(np.asarray(devs, dtype=float), [2.5, 97.5])
+    return float(0.5 * (hi - lo))
+
+
+def ordering_shape(mask, ordered_points, distance, units, per_pixel=1.0):
+    """:class:`OrderingShape` for one drawn cell.
+
+    ``ordered_points`` are the measured points ALREADY in stacking order and already in ``units``;
+    ``distance`` is the ordering coordinate of each, in the same order and the same units. Both are
+    taken as given rather than recomputed, so what is described here cannot drift from what is drawn.
+    ``per_pixel`` converts the MASK's pixel coordinates into those same units.
+
+    ``discarded`` is derived from the TOTAL spread rather than from a second projection, so it means
+    the same thing for both modes: the radial coordinate discards the angle, which is not a straight
+    line to project onto, and ``sqrt(total - kept²)`` is the spread left over either way.
+    """
+    pts = np.asarray(ordered_points, dtype=float).reshape(-1, 2)
+    d = np.asarray(distance, dtype=float).reshape(-1)
+    elong = long = short = ci = None
+    if mask is not None and np.asarray(mask).any():
+        elong, axis = long_axis_of_mask(mask)
+        coords = np.argwhere(np.asarray(mask).astype(bool))
+        xy = np.column_stack([coords[:, 1], coords[:, 0]]).astype(float) * float(per_pixel)
+        ax = np.asarray(axis, dtype=float)
+        long = float(np.std((xy - xy.mean(axis=0)) @ ax))
+        short = float(np.std((xy - xy.mean(axis=0)) @ np.array([-ax[1], ax[0]])))
+        ci = axis_direction_ci_deg(mask)
+    total = float(np.sum(np.var(pts, axis=0))) if pts.shape[0] else 0.0
+    kept = float(np.std(d)) if d.size else 0.0
+    discarded = float(np.sqrt(max(0.0, total - kept ** 2)))
+    frac = 1.0 if total <= 0 else min(1.0, kept ** 2 / total)
+    shown = np.diff(d)
+    true = np.linalg.norm(np.diff(pts, axis=0), axis=1) if pts.shape[0] > 1 else np.zeros(0)
+    hidden = np.sqrt(np.maximum(0.0, true ** 2 - shown ** 2))
+    bad = tuple(int(k) for k in np.flatnonzero(hidden > HIDDEN_OVER_SHOWN_MAX * shown))
+    return OrderingShape(units=units, elongation=elong, long_spread=long, short_spread=short,
+                         axis_ci_deg=ci, kept=kept, discarded=discarded, kept_fraction=frac,
+                         unsupported=bad, n_pairs=int(max(0, d.size - 1)))
+
+
+def distance_label(order, k):
+    """The right-hand label of trace ``k``: the ordering coordinate AND the one it discarded.
+
+    Both halves, always. The distance alone is what let cell 860 of A5 print "32.7 µm" twice for two
+    points 42.3 µm apart in the cell; the off-axis value is what tells the two apart, and it is on every
+    trace rather than only on the tied ones so a reader never has to assume the omission means zero.
+    """
+    value = float(np.asarray(order.distance).reshape(-1)[int(k)])
+    head = f"{value:.1f} {order.units}"
+    if order.offaxis is None:
+        return head
+    off = float(np.asarray(order.offaxis).reshape(-1)[int(k)])
+    tail = f"bearing {off:+.0f}°" if order.offaxis_units == "°" else f"across {off:+.1f}"
+    return f"{head}   {tail}"
+
+
+def tied_pairs(order):
+    """The adjacent trace pairs whose PRINTED distance is the same, by the lower trace's index.
+
+    Detected off the formatted string rather than off the float, because the defect is what the READER
+    compares: two labels that read alike. Deciding it on the number instead would need a tolerance that
+    could disagree with the rounding actually used, and then a tie would be marked where none is visible
+    or — worse — left unmarked where one is.
+    """
+    d = np.asarray(order.distance, dtype=float).reshape(-1)
+    text = [f"{float(v):.1f} {order.units}" for v in d]
+    return tuple(k for k in range(len(text) - 1) if text[k] == text[k + 1])
 
 
 def order_points(mask, points, um_per_px=None, mode=ORDER_LONG_AXIS, centroid=None):
@@ -635,14 +834,25 @@ def order_points(mask, points, um_per_px=None, mode=ORDER_LONG_AXIS, centroid=No
             raise CellFigureRefusal(
                 "the long-axis ordering needs the cell's mask; none was supplied")
         elong, axis = long_axis_of_mask(mask)
-        raw = (pts - cen) @ np.asarray(axis, dtype=float)
+        ax = np.asarray(axis, dtype=float)
+        raw = (pts - cen) @ ax
         raw = raw - raw.min()
+        # The coordinate the projection DISCARDS, kept in step with the one it keeps.
+        off = (pts - cen) @ np.array([-ax[1], ax[0]])
+        off_units, off_words = units, "across the long axis"
     else:
         raw = np.linalg.norm(pts - cen, axis=1)
+        off = np.degrees(np.arctan2(pts[:, 1] - cen[1], pts[:, 0] - cen[0]))
+        off_units, off_words = "°", "bearing from the centroid"
     order = tuple(int(i) for i in np.argsort(raw, kind="stable"))
-    dist = raw[list(order)] * (scale if scale else 1.0)
+    per = float(scale) if scale else 1.0
+    dist = raw[list(order)] * per
+    off = off[list(order)] * (per if mode == ORDER_LONG_AXIS else 1.0)
+    shape = ordering_shape(mask, pts[list(order)] * per, dist, units, per_pixel=per)
     return PointOrder(mode=mode, order=order, distance=np.asarray(dist, dtype=float), units=units,
-                      words=ORDERING_WORDS[mode], axis=axis, elongation=elong)
+                      words=ORDERING_WORDS[mode], axis=axis, elongation=elong,
+                      offaxis=np.asarray(off, dtype=float), offaxis_units=off_units,
+                      offaxis_words=off_words, cell_shape=shape)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1045,6 +1255,9 @@ class FigureInputs:
     position_source: str = "recorded"
     notes: tuple = ()
     baseline_nonconverged: Optional[int] = None
+    #: WHICH traces carry a baseline the solver never converged, as indices into the STACK (row 0 is the
+    #: bottom trace). A count alone puts the suspicion on all ten traces and the mark on none.
+    nonconverged_rows: tuple = ()
 
     @property
     def n_traces(self) -> int:
@@ -1062,6 +1275,8 @@ class FigureInputs:
         crop and which position provenance produced it.
         """
         cfg = self.settings
+        shape = self.order.cell_shape or OrderingShape(units=self.order.units)
+        tied = tied_pairs(self.order)
         rows = [
             ("well", str(self.well or "")),
             ("well_source", self.well_source or ("recorded by the acquisition" if self.well else "")),
@@ -1070,6 +1285,21 @@ class FigureInputs:
             ("ordering", self.order.mode),
             ("ordering_coordinate", self.order.words),
             ("distance_units", self.order.units),
+            # The shape of the cell being drawn, and how lossy the projection onto one coordinate was.
+            # Recorded here so a reader can check the sentence printed on the figure, and so a cohort of
+            # exported figures can be sorted by how much each one's ordering actually summarises.
+            ("cell_elongation", "" if shape.elongation is None else f"{shape.elongation:.4g}"),
+            ("mask_spread_long", "" if shape.long_spread is None else f"{shape.long_spread:.4g}"),
+            ("mask_spread_short", "" if shape.short_spread is None else f"{shape.short_spread:.4g}"),
+            ("long_axis_direction_ci_deg", "" if shape.axis_ci_deg is None
+             else f"{shape.axis_ci_deg:.4g}"),
+            ("ordering_spread_kept", f"{shape.kept:.4g}"),
+            ("ordering_spread_discarded", f"{shape.discarded:.4g}"),
+            ("ordering_spread_kept_fraction", f"{shape.kept_fraction:.4g}"),
+            ("ordering_unsupported_adjacent_pairs", f"{len(shape.unsupported)}/{shape.n_pairs}"),
+            ("ordering_is_a_weak_summary", str(bool(shape.weak))),
+            ("tied_distance_labels", ",".join(
+                f"{self.sub_indices[k]}+{self.sub_indices[k + 1]}" for k in tied)),
             ("um_per_px", "" if self.scale.um_per_px is None else f"{self.scale.um_per_px:.6g}"),
             ("um_per_px_source", str(self.scale.source or "not recorded")),
             ("um_per_px_in_force_words", self.scale.words),
@@ -1102,6 +1332,10 @@ class FigureInputs:
             ("ch_strong_trace_height_slope_floor", f"{STRONG_SLOPE_MIN:g}"),
             ("baseline_nonconverged_rows", "" if self.baseline_nonconverged is None
              else str(int(self.baseline_nonconverged))),
+            # The count says how many; this says WHICH, by the sub-index the acquisition gave the point,
+            # so a reader of the table can find the marked trace on the page and the point on the image.
+            ("baseline_nonconverged_sub_indices",
+             ",".join(str(self.sub_indices[k]) for k in self.nonconverged_rows)),
         ]
         rows += [("preprocess." + k, str(v)) for k, v in sorted(self.preprocess_params.items())]
         rows += [("note", n) for n in self.notes]
@@ -1248,6 +1482,17 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
     Y = np.asarray(pre.fit_transform(X, wn), dtype=float)
     axis = np.asarray(pre.wavenumbers_, dtype=float)
     keep = (wn >= ANALYSIS_WINDOW[0]) & (wn <= ANALYSIS_WINDOW[1])
+    slow = tuple(int(i) for i in (pre.last_baseline_nonconverged_rows_ or ()))
+    if slow and len(slow) == Y.shape[0]:
+        # The ONE refusal this failure earns. A figure with SOME unconverged traces keeps them: they are
+        # marked on the page and named in the table, and refusing would delete every good trace for the
+        # sake of one bad one. A figure with NO converged trace is different in kind — there is nothing
+        # left to read the others against, and every band height on the page came out of a solver that
+        # stopped at max_iter rather than at a baseline.
+        raise CellFigureRefusal(
+            f"all {Y.shape[0]} of this cell's baseline fits did not converge, so there is no trace on "
+            "this figure that could be compared against a converged one. Raise the baseline stiffness, "
+            "or turn the baseline off and say so, rather than publishing a stack of solver states.")
 
     flat = flatness_of(axis, Y, raw_wn=wn[keep], raw=X[:, keep])
     ch = None
@@ -1293,9 +1538,18 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
 
     if scale.warning:
         notes.append(scale.warning)
-    if pre.last_baseline_nonconverged_:
-        notes.append(f"{int(pre.last_baseline_nonconverged_)} of {traces.shape[0]} baseline fits did "
-                     "not converge; those traces carry whatever the solver reached.")
+    # Re-expressed in the STACK's order — the traces were reordered above, so a row index from the
+    # preprocessor names a different trace than the one the figure draws at that height.
+    where = {int(src): row for row, src in enumerate(idx)}
+    slow_rows = tuple(sorted(where[i] for i in slow if i in where))
+    if slow_rows:
+        notes.append(
+            f"{len(slow_rows)} of {traces.shape[0]} baseline fits did not converge; "
+            f"trace{'s' if len(slow_rows) > 1 else ''} "
+            + ", ".join(f"{r + 1} ({distance_label(order, r)})" for r in slow_rows)
+            + " carr" + ("y" if len(slow_rows) > 1 else "ies")
+            + " whatever the solver reached and "
+            + ("are" if len(slow_rows) > 1 else "is") + " drawn dashed.")
     return FigureInputs(
         wavenumbers=axis[show], traces=traces, offsets=offsets, step=step, span=span,
         order=order, sub_indices=subs, positions=tuple((float(x), float(y)) for x, y in pts),
@@ -1304,7 +1558,7 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
         well_source=str(well_source or ""),
         normalised=bool(cfg["scale_traces_to_ch"]), blank_subtracted=blank_used,
         position_source=str(position_source), notes=tuple(notes),
-        baseline_nonconverged=pre.last_baseline_nonconverged_)
+        baseline_nonconverged=pre.last_baseline_nonconverged_, nonconverged_rows=slow_rows)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1467,18 +1721,41 @@ def _trace_colors(name, n):
     return [cmap(v) for v in (np.linspace(0.0, 0.92, n) if n > 1 else [0.0])]
 
 
+#: The dash pattern a trace whose baseline never converged is drawn with. A LINE STYLE rather than a
+#: colour, because the colour is already spoken for: it is the one link between a trace and its numbered
+#: dot on the bright field, and recolouring the bad trace would break that link to say something else.
+NONCONVERGED_DASHES = (0, (5, 2))
+#: The mark that mark appears in the trace's own label, and the key printed once beneath the shape line.
+#: A symbol rather than the sentence: the sentence is nine words long, it would set the right margin for
+#: the whole figure, and at a 7-inch single-column width it drove the labels down to 4.8 pt — smaller
+#: than anything else on the page and smaller than the thing it was trying to warn about.
+NONCONVERGED_MARK = "†"
+NONCONVERGED_KEY = ("† this trace's baseline fit did not converge: the trace is drawn dashed and "
+                    "carries whatever the solver reached, not a converged baseline.")
+
+
 def _draw_stack(ax, inputs, colors):
-    """The vertically stacked traces, their right-hand distance labels, and the axis limits."""
+    """The vertically stacked traces, their right-hand distance labels, and the axis limits.
+
+    Two things are marked ON the traces rather than left to the caption: a baseline that never converged
+    (that trace is dashed and its label says so), and a pair of traces whose printed distances are the
+    same (a rule between them, saying how far apart in the cell those two points really are).
+    """
     cfg = inputs.settings
     wn = inputs.wavenumbers
+    bad = set(int(k) for k in inputs.nonconverged_rows)
     for k in range(inputs.n_traces):
         ax.plot(wn, inputs.traces[k] + inputs.offsets[k], color=colors[k],
-                lw=float(cfg["trace_linewidth"]), label=f"trace {k}", zorder=3)
+                lw=float(cfg["trace_linewidth"]), label=f"trace {k}", zorder=3,
+                linestyle=(NONCONVERGED_DASHES if k in bad else "-"))
     for k in range(inputs.n_traces):
-        value = float(inputs.order.distance[k])
+        text = distance_label(inputs.order, k)
+        if k in bad:
+            text += "  " + NONCONVERGED_MARK
         ax.text(float(wn[-1]), inputs.offsets[k] + float(inputs.traces[k][-1]),
-                f"  {value:.1f} {inputs.order.units}", color=colors[k], va="center", ha="left",
+                "  " + text, color=colors[k], va="center", ha="left", label=f"distance {k}",
                 fontsize=int(cfg["distance_label_pt"]), clip_on=False)
+    _draw_ties(ax, inputs)
     ax.set_xlim(float(cfg["display_from"]), float(cfg["display_to"]))
     ax.set_xlabel("Raman shift (cm⁻¹)")
     ax.set_ylabel("Intensity, each trace over its own C-H height (offset)" if inputs.normalised
@@ -1486,6 +1763,38 @@ def _draw_stack(ax, inputs, colors):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     ax.set_yticks([])
+
+
+#: The colour of the rule that separates two traces reading the same number. Grey, thin and dotted, so
+#: it cannot be mistaken for a spectrum; the annotation marks are vertical and coloured, so the two
+#: kinds of line on this axes stay distinguishable.
+TIE_RULE_COLOR = "#6E6E6E"
+
+
+def _draw_ties(ax, inputs):
+    """A rule between any two traces whose printed distance is identical, saying how far apart in the
+    cell those two points actually are.
+
+    This is the tie made VISIBLE. Two touching traces labelled "32.7 µm" read as one measurement taken
+    twice; on cell 860 of A5 they were two points 42.3 µm apart, which is more than half the cell. The
+    separation quoted is the true 2-D distance between the points, not the difference of the printed
+    numbers (which is zero, and is the problem).
+    """
+    lo, hi = float(inputs.settings["display_from"]), float(inputs.settings["display_to"])
+    pts = np.asarray(inputs.positions, dtype=float).reshape(-1, 2)
+    per = inputs.scale.um_per_px if inputs.scale.in_micrometres else 1.0
+    for k in tied_pairs(inputs.order):
+        y = 0.5 * (float(inputs.offsets[k]) + float(inputs.offsets[k + 1]))
+        ax.plot([lo, hi], [y, y], color=TIE_RULE_COLOR, lw=0.8, linestyle=(0, (1, 3)),
+                label=f"tie {k}", zorder=2)
+        apart = float(np.linalg.norm(pts[k + 1] - pts[k]) * float(per))
+        # INSIDE the axes, sitting in the gap the stack step leaves between the two traces, rather than
+        # out in the right margin: this note is the longest string on the page and putting it beside the
+        # distance labels would set the margin for the whole figure.
+        ax.text(lo, y, f" both traces read {float(inputs.order.distance[k]):.1f} "
+                f"{inputs.order.units} — the two points are {apart:.1f} {inputs.order.units} apart "
+                "in the cell", color=TIE_RULE_COLOR, va="bottom", ha="left",
+                fontsize=max(5, int(inputs.settings["distance_label_pt"]) - 2), label=f"tie {k}")
 
 
 def _draw_marks(ax, inputs):
@@ -1626,6 +1935,102 @@ def _draw_second(fig, ax, second):
     ax.set_yticks([])
 
 
+#: The narrowest the stack axes may be squeezed to in order to fit the right-hand labels, as a fraction
+#: of the figure width. A label the figure cannot hold is worse than a narrow plot — it runs off the
+#: page, which is how "82.4 µm across +28.2" came out as "82.4 µm acros" — but a plot squeezed past this
+#: is no longer a spectrum. Below it the labels are shrunk instead.
+MIN_STACK_AXES_FRACTION = 0.55
+#: Space left between the longest right-hand label and the edge of the canvas, in points.
+LABEL_MARGIN_PAD_PT = 8.0
+
+
+def _fit_right_labels(fig, ax, right, pad_pt=LABEL_MARGIN_PAD_PT):
+    """Reserve exactly as much right margin as the widest right-hand label MEASURES, and return it.
+
+    Measured from the rendered artists in DISPLAY coordinates rather than estimated from the string
+    length: the label carries two numbers, a unit, a sign and — on a failed baseline — a whole clause,
+    and a character-count estimate of that at an arbitrary font size is how a label ends up half off the
+    page. One extra ``draw`` pays for it; text widths do not depend on the axes width, so the measure
+    taken before the adjustment is still right after it.
+
+    When the labels cannot be given their room without squeezing the plot past
+    :data:`MIN_STACK_AXES_FRACTION` — a 7-inch single-column print, chiefly — the labels are shrunk to
+    the size that does fit rather than the plot being shrunk further or the text left overflowing.
+    """
+    texts = [t for t in ax.texts if str(t.get_label()).startswith("distance ")]
+    if not texts:
+        return right
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    left = ax.get_position().x0
+    for _attempt in range(6):
+        widest = max(t.get_window_extent(renderer).width for t in texts)
+        want = 1.0 - (widest + pad_pt * fig.dpi / 72.0) / float(fig.bbox.width)
+        if want >= right:
+            return right
+        if want - left >= MIN_STACK_AXES_FRACTION * (right - left):
+            return float(want)
+        for t in texts:
+            size = t.get_fontsize()
+            if size <= 4.0:
+                return float(max(want, left + MIN_STACK_AXES_FRACTION * (right - left)))
+            t.set_fontsize(size - 1.0)
+    return float(max(want, left + MIN_STACK_AXES_FRACTION * (right - left)))
+
+
+#: Room left between the shape block and the axes title, in points.
+SHAPE_TITLE_GAP_PT = 16.0
+
+
+def _draw_shape_note(fig, ax, shape, key="", bottom=0.06):
+    """The shape sentence above the title, wrapped to the axes and given room of its own.
+
+    Placed on the FIGURE rather than on the axes, and the axes are then pushed down by exactly the
+    height the wrapped block measures: anchored to the axes it grew upward off the top of the canvas as
+    soon as it wrapped past two lines, which at a 7-inch single-column width it always does. Reserving
+    the space is the same rule the caption needs at the other end of the figure — a block whose height
+    depends on its content cannot sit in a margin sized by a constant.
+    """
+    if shape is None or not shape.words():
+        return
+    text = shape.words() + (("\n" + key) if key else "")
+    note = fig.text(ax.get_position().x0, 0.99, text, va="top", ha="left", label="shape",
+                    fontsize=8, color=("#A03000" if shape.weak else "#333333"))
+    _wrap_to_axes(fig, ax, note)
+    fig.canvas.draw()
+    height = note.get_window_extent(fig.canvas.get_renderer()).height / float(fig.bbox.height)
+    gap = SHAPE_TITLE_GAP_PT * fig.dpi / 72.0 / float(fig.bbox.height)
+    fig.subplots_adjust(top=max(bottom + 0.2, min(0.90, 0.99 - height - gap)), bottom=bottom)
+    note.set_position((ax.get_position().x0, 0.99))
+
+
+def _wrap_to_axes(fig, ax, artist):
+    """Wrap ``artist``'s text onto as many lines as it takes to fit the axes width, MEASURED.
+
+    The shape sentence is long by design — it carries four numbers and, when the ordering is a weak
+    summary, the sentence that says so — and a sentence that runs off the right edge of the canvas
+    states nothing. The characters-per-line is derived from the rendered width of the text itself, so it
+    follows the font size, the figure width and the width the axes ended up with.
+    """
+    import textwrap
+    if artist is None or not artist.get_text():
+        return
+    paragraphs = artist.get_text().split("\n")
+    probe = max(paragraphs, key=len)
+    artist.set_text(probe)                       # measure ONE line, so the width is a line's width
+    fig.canvas.draw()
+    width = artist.get_window_extent(fig.canvas.get_renderer()).width
+    room = ax.get_position().width * float(fig.bbox.width)
+    if width <= 0:
+        artist.set_text("\n".join(paragraphs))
+        return
+    columns = max(20, int(len(probe) * room / width))
+    out = []
+    for line in paragraphs:
+        out += textwrap.wrap(line, columns) or [""]
+    artist.set_text("\n".join(out))
+
+
 def _wrap(lines, width=190):
     import textwrap
     out = []
@@ -1688,11 +2093,21 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
     head = f"Cell {inputs.cell_id}" + (f" of well {inputs.well}" if inputs.well else "")
     ax.set_title(f"{head} — {inputs.n_traces} measured points, ordered by {inputs.order.words}",
                  fontsize=11, loc="left")
+    # The shape sentence sits WITH the claim it qualifies — under the line that says what ordered the
+    # stack — and not in the caption, which is where a reader stops reading. It is the only thing on the
+    # page that tells a spindle from a blob when the bright field is not beside it.
+    shape = inputs.order.cell_shape
     caption = caption_for(inputs, circle, panel=panel, second=second)
     fig.text(0.01, 0.005, "\n".join(_wrap(caption)), fontsize=7, va="bottom", ha="left",
              color="#333333")
-    fig.subplots_adjust(left=0.05, right=0.94, top=0.90,
-                        bottom=min(0.45, 0.06 + 0.014 * len(caption)))
+    bottom = min(0.45, 0.06 + 0.014 * len(caption))
+    fig.subplots_adjust(left=0.05, right=0.94, top=0.90, bottom=bottom)
+    # The right-hand labels grew when they took on the coordinate the ordering discards, and a constant
+    # margin sized for "154.6 µm" cut "82.4 µm   across +28.2" off at the canvas edge. Measure, then
+    # reserve.
+    fig.subplots_adjust(right=_fit_right_labels(fig, ax, 0.94), bottom=bottom)
+    _draw_shape_note(fig, ax, shape, key=(NONCONVERGED_KEY if inputs.nonconverged_rows else ""),
+                     bottom=bottom)
     return fig
 
 
