@@ -602,4 +602,83 @@ def test_export_block_reason_loo_defaults_keep_existing_callers_working():
     from raman.targeting.targeting_export import export_block_reason
     _summary = types.SimpleNamespace(n_cells_exported=5, n_total_spectra=5)
     assert export_block_reason(_summary, calibrated=True, rms_ok=True) is None
+# --- the shortfall reads like a warning, in its own label (2026-09-27 review) --------------- #
 
+@pytest.fixture(scope="module")
+def _qapp():
+    from qtpy.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def _preview_stand_in(summary):
+    """A TargetingWindow stand-in with the two REAL labels the export panel builds, and the REAL
+    `_refresh_export_preview` / `_set_export_shortfall`. Everything the refresh merely calls is
+    mocked; everything it WRITES is a real widget, so what the operator would see is what is
+    asserted (a MagicMock label would record a call whether or not the label was shown)."""
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QLabel
+    from raman.core.app_state import AppState
+    ns = MagicMock()
+    ns._state = AppState()
+    ns._export_preview_lbl = QLabel("")
+    ns._export_shortfall_lbl = QLabel("")
+    ns._export_shortfall_lbl.setVisible(False)
+    ns._set_export_shortfall = lambda t: AcquisitionMixin._set_export_shortfall(ns, t)
+    ns._landmark_frame_block = lambda: None
+    ns._seconds_per_spectrum = lambda: None
+    ns._band_scope_note = lambda prev: ""
+    ns._export_block = lambda prev: None
+    ns._preview_plan = lambda: dict(calibrated=True, summary=summary, rms_um=1.99, max_rms=5.0,
+                                    scope="all gated cells", gate_desc="no gate", blanks_placed=0,
+                                    needs_band=False, band_idx=None)
+    AcquisitionMixin._refresh_export_preview(ns)
+    return ns
+
+
+def _short_summary():
+    """A plan where one named cell cannot take the 10 points the operator asked for."""
+    from raman.targeting.test_targeting_export import _plan, _round_cell, _sliver_cell
+    s = _plan([_round_cell(1, 100.0, 100.0, r=40.0), _sliver_cell(2, 500.0, 500.0)],
+              10, scale=0.5).summary
+    assert s.n_cells_short_of_npts == 1, s.cells_short
+    return s
+
+
+def test_the_shortfall_goes_in_its_own_bold_label_not_the_grey_preview_text(_qapp):
+    """It was appended to `_export_preview_lbl` -- 11 px, #333 -- among ~10 other preview lines,
+    so the sentence naming the cells that will NOT get the operator's N points read exactly like
+    the sentence counting the files, while the warning immediately below it had its own
+    bold-orange label. A broken promise is a warning."""
+    from raman.targeting.targeting_export import shortfall_preview_line
+    ns = _preview_stand_in(_short_summary())
+    said = shortfall_preview_line(ns._preview_plan()["summary"])
+    assert "FEWER" in said                                   # the sentence under test
+    assert ns._export_shortfall_lbl.text() == said
+    assert not ns._export_shortfall_lbl.isHidden()            # and it is SHOWN
+    # ...and it appears exactly once on the panel: not also in the grey preview text.
+    assert "FEWER" not in ns._export_preview_lbl.text()
+    assert "Points/cell: 10" in ns._export_preview_lbl.text()   # the rest of the preview is intact
+
+
+def test_the_shortfall_label_is_hidden_when_every_cell_gets_its_points(_qapp):
+    """The control: a warning that fires when nothing is wrong is the one that gets read past."""
+    from raman.targeting.test_targeting_export import _plan, _round_cell
+    whole = _plan([_round_cell(1, 100.0, 100.0)], 10).summary
+    assert whole.n_cells_short_of_npts == 0
+    ns = _preview_stand_in(whole)
+    assert ns._export_shortfall_lbl.text() == ""
+    assert ns._export_shortfall_lbl.isHidden()
+
+
+def test_a_stale_shortfall_cannot_outlive_the_plan_it_came_from(_qapp):
+    """Every early return in the refresh (a reopened committed well, a landmark frame mismatch,
+    an empty band) leaves no plan to count from, so the label is blanked before them. A warning
+    naming cells from a plan that is no longer on screen is worse than none."""
+    ns = _preview_stand_in(_short_summary())
+    assert not ns._export_shortfall_lbl.isHidden()             # the warning is up...
+    ns._state["acquisition_sessions"] = [{"session_id": "r1", "acq_date": "2026-07-15",
+                                          "measured_cell_ids": [1]}]
+    ns._state["um_per_px"] = None                              # ...the well is reopened, uncalibrated
+    AcquisitionMixin._refresh_export_preview(ns)
+    assert "re-register" in ns._export_preview_lbl.text().lower()
+    assert ns._export_shortfall_lbl.text() == "" and ns._export_shortfall_lbl.isHidden()

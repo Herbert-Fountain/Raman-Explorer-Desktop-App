@@ -12,6 +12,17 @@ Cache shape (in memory AND the natural JSON shape): nested by N then cell id::
 Points are keyed by ``(N, cell_id)`` because ``_sample_points_for_cell`` is a
 deterministic pure function of ``(outline, centroid, N)`` — so a cell's points are
 valid until its outline/centroid changes (a whole-segmentation swap) or N changes.
+
+**...and of the µm/px in force, since 2026-09-25.** The sampler now converts two
+PHYSICAL limits into pixels — the optical separation floor it may relax to, and one
+laser-spot diameter as a floor under the edge margin — so a change of pixel size can
+move a point. At a full-resolution 0.363 µm/px frame the spot term is 3.6 px and does
+override the 2 px margin rule, so this is not hypothetical. That number therefore
+travels as the cache's ``variant``: a mismatch drops the whole cache rather than
+serving points computed at the previous scale, and a persisted blob whose variant
+differs is rejected exactly as a stale segmentation signature is. It is handled HERE,
+in the one place every path (preview, export sampler, session restore) goes through,
+rather than by asking each of them to remember to invalidate.
 Storing FULL-RES points makes the display's ÷overview factor irrelevant to the
 cache. Only two events invalidate: re-segmentation and session load (both replace
 the whole cell list, reusing ids for new geometry) — the app clears the cache
@@ -58,13 +69,36 @@ def seg_signature(cells) -> str:
     return hashlib.sha1(json.dumps(rows).encode()).hexdigest()
 
 
-def cached_points(cache, cell, n, compute_fn, max_n: int = 3):
+#: Reserved cache key recording the ``variant`` the cached layers were computed under.
+#: A string, so it can never collide with the int N layer keys, and skipped by both the
+#: LRU eviction and :func:`serialize`.
+VARIANT_KEY = "__variant__"
+
+
+def _n_layers(cache):
+    """The int-N layer keys, in insertion (LRU) order — i.e. the cache without its
+    reserved variant entry."""
+    return [k for k in cache if k != VARIANT_KEY]
+
+
+def cached_points(cache, cell, n, compute_fn, max_n: int = 3, variant=None):
     """Full-res sample points for one cell, memoized in ``cache`` (nested dict,
     mutated in place) by ``(N, cell_id)``. A miss calls ``compute_fn(cell, n)``
     (the app's ``_sample_points_for_cell``) and stores the result. Cells with no
     usable id bypass the cache (always recompute). At most ``max_n`` N-layers are
     kept, evicting the LEAST-recently-used, so scrubbing the points-per-cell spinner
-    can't grow the cache without bound and never evicts the layer being viewed."""
+    can't grow the cache without bound and never evicts the layer being viewed.
+
+    ``variant`` is anything the points also depend on but that is not part of the key —
+    today the µm/px in force (see the module docstring). When it differs from the one
+    the cache was built under, the WHOLE cache is dropped: a cell's points are a
+    function of the variant too, so keeping any layer would serve geometry computed
+    under the previous one."""
+    if cache and cache.get(VARIANT_KEY, variant) != variant:
+        _logger.debug("sample-point cache dropped: variant changed (%r -> %r)",
+                      cache.get(VARIANT_KEY), variant)
+        cache.clear()
+    cache[VARIANT_KEY] = variant
     cid = cell.get("id")
     if cid is None:
         return compute_fn(cell, n)
@@ -74,8 +108,8 @@ def cached_points(cache, cell, n, compute_fn, max_n: int = 3):
     if layer is None:
         layer = {}
         cache[n] = layer
-        while len(cache) > int(max_n):
-            del cache[next(iter(cache))]        # evict LEAST-recently-used N-layer
+        while len(_n_layers(cache)) > int(max_n):
+            del cache[_n_layers(cache)[0]]      # evict LEAST-recently-used N-layer
     else:
         cache[n] = cache.pop(n)                 # LRU: mark this N most-recently-used
     pts = layer.get(cid)
@@ -85,11 +119,14 @@ def cached_points(cache, cell, n, compute_fn, max_n: int = 3):
     return pts
 
 
-def serialize(cache, current_n, cells):
+def serialize(cache, current_n, cells, variant=None):
     """JSON-friendly blob of ONLY the ``current_n`` layer (the one the user will see
     on reopen), tagged with the segmentation signature. Returns ``None`` if there is
     nothing worth persisting. Persisting only the current layer keeps the session
-    bundle from bloating with every N ever scrubbed."""
+    bundle from bloating with every N ever scrubbed.
+
+    ``variant`` is recorded beside the signature so a restore under a different pixel
+    size is rejected rather than reused (see the module docstring)."""
     cache = cache or {}
     try:
         cn = int(current_n)
@@ -100,6 +137,7 @@ def serialize(cache, current_n, cells):
         return None
     return {
         "sig": seg_signature(cells),
+        "variant": variant,
         "n_values": {
             str(cn): {str(cid): [[float(x), float(y)] for x, y in pts]
                       for cid, pts in layer.items()},
@@ -107,17 +145,23 @@ def serialize(cache, current_n, cells):
     }
 
 
-def deserialize(blob, cells):
+def deserialize(blob, cells, variant=None):
     """Rebuild the nested cache from a persisted ``blob`` (``serialize`` output),
-    but ONLY if its signature still matches ``cells``. Returns an empty cache on a
-    missing blob, a signature mismatch (stale/edited segmentation), or malformed
-    data — so a mismatch silently falls back to lazy recompute, never wrong points."""
+    but ONLY if its signature AND its variant still match. Returns an empty cache on a
+    missing blob, a signature mismatch (stale/edited segmentation), a variant mismatch
+    (the pixel size changed, so the stored geometry is not what this scale would
+    place), or malformed data — so a mismatch silently falls back to lazy recompute,
+    never wrong points. A blob written before the variant was recorded carries None and
+    is reused only when no variant is in force, which is the pre-2026-09-25 behaviour
+    for exactly the sessions that have one."""
     if not blob or not isinstance(blob, dict):
         return {}
     try:
         if blob.get("sig") != seg_signature(cells):
             return {}
-        out = {}
+        if blob.get("variant") != variant:
+            return {}
+        out = {VARIANT_KEY: variant}
         for ns, cells_d in (blob.get("n_values") or {}).items():
             out[int(ns)] = {
                 int(cs): [(float(p[0]), float(p[1])) for p in pairs]

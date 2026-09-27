@@ -629,7 +629,7 @@ class RegionComparison:
 def prepare_region_comparison(*, cells_by_id, point_spectra, nucleus_mask, wn,
                               sample_points=None, band_npts=None, cell_band=None,
                               default_npts=None, cell_labels=None,
-                              point_spectra_raw=None, wn_raw=None):
+                              point_spectra_raw=None, wn_raw=None, um_per_px=None):
     """The whole guarded data path in one pure call: recover point positions, label
     them against the mask, build the paired per-cell differences, and measure the
     confound on exactly those points.
@@ -638,12 +638,16 @@ def prepare_region_comparison(*, cells_by_id, point_spectra, nucleus_mask, wn,
     on a worker thread (it takes ~10 s on a 2000-cell well) and so the decision it
     produces is testable without a GUI. It does NOT run the statistical test — the
     caller does that only if the verdict permits.
+
+    ``um_per_px`` is the scale in force, handed to the position replay because the export placed
+    with it (see ``nucleus_points._replay_points``).
     """
     from raman.imaging import nucleus_points as _ncp
 
     rec = _ncp.reconstruct_point_positions_detailed(
         cells_by_id, point_spectra, sample_points=sample_points,
-        band_npts=band_npts, cell_band=cell_band, default_npts=default_npts)
+        band_npts=band_npts, cell_band=cell_band, default_npts=default_npts,
+        um_per_px=um_per_px)
     labels = _ncp.label_points(rec.positions, nucleus_mask)
     deltas, cell_ids, counts = _ncp.paired_cell_deltas(point_spectra, labels)
     report = assess(region_confound_metrics(

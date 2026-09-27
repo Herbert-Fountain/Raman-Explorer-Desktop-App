@@ -280,15 +280,30 @@ class AcquisitionMixin(_Base):
             self._state["_blank_diag"] = f"blank error: {_be}"
             return []
 
+    def _measurement_um_per_px(self):
+        """The µm/px a MEASUREMENT may use, or None — ``image_scale.measurement_scale``'s
+        preference (the landmark fit first), never the registration question. The point
+        sampler needs it to convert its optical separation floor and its laser-spot edge
+        margin into this frame's pixels; with no scale in force those two limits are simply
+        not claimed."""
+        from raman.imaging.image_scale import measurement_scale as _ms
+        return _ms(self._state)[0]
+
     def _cached_sample_points(self, cell, n):
         """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
         points keyed by (N, cell_id). First preview at a given N pays the
         compute; every later toggle (exclude, gate colour, band scope, show/hide)
-        is a pure cache hit + the cheap ÷fac / brush re-apply."""
+        is a pure cache hit + the cheap ÷fac / brush re-apply.
+
+        The µm/px in force rides along as the cache's ``variant`` — not as part of the
+        key — because the sampler's physical limits are converted with it, so a scale
+        change has to drop the cache rather than serve the previous scale's geometry."""
         from raman.core import sample_pts_cache as _spc
+        umpp = self._measurement_um_per_px()
         return _spc.cached_points(
             self._state.setdefault("sample_pts_cache", {}),
-            cell, n, _sample_points_for_cell)
+            cell, n, lambda c, k: _sample_points_for_cell(c, k, um_per_px=umpp),
+            variant=umpp)
 
     def _live_band_blanks(self, bp, sync_ids=True):
         """Return ``{band_idx: [(blank_id, x_um, y_um, in_hull), ...]}`` for the
@@ -774,7 +789,7 @@ class AcquisitionMixin(_Base):
         return True, (f"{plan.n_bands} bands · {note} · "
                       f"{len(plan.extrapolated_indices)} cells outside hull")
 
-    def _plan_targets(self, transform, blanks=()):
+    def _plan_targets(self, transform, blanks=(), *, design_detail=False):
         """Plan the WITec targets for the current gated cells through the ONE
         pure planner (targeting_export.plan_gated_targets), so EVERY export
         entry point measures the SAME cells with the SAME naming, hull clip,
@@ -849,7 +864,17 @@ class AcquisitionMixin(_Base):
                     label_to_name=self._fl_label_to_name,
                     sampler=self._cached_sample_points, order_seed=_seed,
                     max_per_well=self._max_cells_per_well(),
-                    split_by_well=_split, only_well=_only)
+                    split_by_well=_split, only_well=_only,
+                    # The SAME scale the injected sampler was built with, so the shortfall the
+                    # preview and the manifest report names its binding geometry in micrometres
+                    # rather than in pixels of an unstated size.
+                    um_per_px=self._measurement_um_per_px(),
+                    # ...and the per-cell SAMPLING-DESIGN record only for the plan that is actually
+                    # written. It costs 0.96 ms/cell (1.0 s on well A5's 1059 objects, ~3 s on a slide)
+                    # and this method is what the live preview re-plans through on every spin-box
+                    # click, so the preview asks for the O(1) half alone — enough to quote the floor
+                    # that was really used — and the manifest, written once, carries the provenance.
+                    design_detail=bool(design_detail))
 
     def _on_max_per_well_changed(self, *_a):
         """Cells to collect per well was edited. The whole-population plan follows on its own (the preview
@@ -1179,7 +1204,10 @@ class AcquisitionMixin(_Base):
             n_blanks = len(self._live_band_blanks(bp).get(int(band_idx), []))
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         return _pgt(band_cells, None, {}, bp["transform"], npts=int(npts), tile_um=0.0,
-                    blanks=_dummy_blank_targets(n_blanks), fac=fac, sampler=self._cached_sample_points)
+                    blanks=_dummy_blank_targets(n_blanks), fac=fac,
+                    sampler=self._cached_sample_points,
+                    um_per_px=self._measurement_um_per_px(),
+                    design_detail=False)          # a preview; see _plan_targets
 
     def _planned_run(self, prev=None):
         """What the export would write for the WHOLE run: ``(scope, n_cells, n_blanks, n_spectra, bands)``.
@@ -1851,6 +1879,19 @@ class AcquisitionMixin(_Base):
             _gwarn.setText(_gtxt)
             _gwarn.setVisible(bool(_gtxt))
 
+    def _set_export_shortfall(self, text):
+        """Write the points-per-cell shortfall into its own bold-orange label — the ONE writer of it,
+        shown only when there is something to say, exactly as the gate warning above behaves.
+
+        Separate from the grey preview text because the two say different KINDS of thing: the preview
+        counts what the export will contain, this names cells that will not get the points the operator
+        asked for. Blanked by :meth:`_refresh_export_preview` before every early return, so a stale
+        warning can never outlive the plan it was computed from. No-op before the panel is built."""
+        _lbl = getattr(self, "_export_shortfall_lbl", None)
+        if _lbl is not None:
+            _lbl.setText(text or "")
+            _lbl.setVisible(bool(text))
+
     def _refresh_export_preview(self):
         """Re-render the export preview + enable/disable the export button, from
         the SAME plan the export would write — and the Acquisition & Time Estimate group
@@ -1863,6 +1904,7 @@ class AcquisitionMixin(_Base):
         self._refresh_gate_channel_combo()
         self._sync_export_scope_combo()
         self._refresh_export_gate_warning()
+        self._set_export_shortfall("")     # every early return below leaves no plan to read it from
         # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
         # the preview label + disable export, short-circuiting the (now meaningless) plan preview.
         _reopen = _tex.reopen_export_block_reason(self._state)
@@ -1895,13 +1937,23 @@ class AcquisitionMixin(_Base):
             lbl.setText("Focal bands computed — click a band in the list to "
                         "select it for export.")
         else:
-            lbl.setText("\n".join(_tex.format_plan_preview(
+            _lines = _tex.format_plan_preview(
                 prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
                 rms_max=prev["max_rms"], scope=prev["scope"],
                 gate_desc=prev["gate_desc"], blanks_placed=prev["blanks_placed"],
                 pre_clipped=(prev.get("band_idx") is not None),
                 seconds_per_spectrum=self._seconds_per_spectrum(),
-                scope_note=self._band_scope_note(prev))))
+                scope_note=self._band_scope_note(prev))
+            # The shortfall sentence moves OUT of the grey preview text and into its own bold-orange
+            # label (2026-09-27), so a cell that will not get the operator's N points reads like the
+            # warning it is. Filtered by identity against the same function that wrote it — one source
+            # of truth, and the sentence can never end up on the panel twice or differ between the two.
+            # `summary` is None before the landmark fit exists (format_plan_preview renders "Not
+            # calibrated" for it), and there is then no plan to count a shortfall from.
+            _short = ("" if prev["summary"] is None
+                      else _tex.shortfall_preview_line(prev["summary"]))
+            self._set_export_shortfall(_short)
+            lbl.setText("\n".join(ln for ln in _lines if ln != _short))
         reason = self._export_block(prev)
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
@@ -2128,7 +2180,7 @@ class AcquisitionMixin(_Base):
                         "hull — add landmarks that enclose the cells.")
             return "ERROR: all cells are excluded — nothing to export."
         blanks = self._build_blank_targets(cal2.transform)
-        plan = self._plan_targets(cal2.transform, blanks)
+        plan = self._plan_targets(cal2.transform, blanks, design_detail=True)
         _paths = self._write_plan(plan, out_path, scope=self._export_scope_text())
         # P2-1: the laser now HAS these coordinates. Record the round as interrupted-until-committed,
         # so a crash before Commit does not lose its id + operator date. Written beside the session
@@ -2240,7 +2292,18 @@ class AcquisitionMixin(_Base):
                 self._state.setdefault("cell_collect_z", {})[int(cid)] = _set_z
             grp = cell_group.get(cid)
             prefix = (grp + "_") if grp else ""
-            for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
+            # The SAME injected sampler the band preview, the export preview and the on-screen
+            # dots use — self._cached_sample_points, which carries measurement_scale(state) — not a
+            # bare _sample_points_for_cell() with no scale (fixed 2026-09-27). Without the scale
+            # the sampler cannot convert either of its two physical limits, so it fell back to a
+            # 1.0 px separation floor and dropped the laser-spot term from the edge margin: the
+            # file the operator got was placed under a different, undisclosed floor from the plan
+            # they had just read. Measured on A5's real geometry at N=10, the band preview would
+            # warn that cells 858, 1126 and 1151 get 9, 2 and 4 points and state a 3.0 um floor,
+            # while this writer handed those same cells 10, 6 and 10 points at 2.2 and 1.5 um.
+            # exported_point_px below records these positions, so the unscaled placement was also
+            # what the session stored as where the laser went.
+            for _k, (_px, _py) in enumerate(self._cached_sample_points(c, npts)):
                 rows.append((_wtn(_well_of.get(cid), f"{prefix}c{cid}_p{_k}"), _px, _py, cid))
                 # RECORD where in the image this point is going, keyed by the CANONICAL (gate- and
                 # well-untagged) export name -- the key `merge_band_results` joins its sidecar on. The
@@ -2252,6 +2315,7 @@ class AcquisitionMixin(_Base):
                 _planned_px[f"c{cid}_p{_k}"] = (float(_px), float(_py))
         if not rows:
             return f"band {band_idx}: no cells."
+        _short_txt = self._band_shortfall_text(rows, npts, _band_live)
         pix = _np_b.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
         stg = _apsim(bp["transform"], pix)
         tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
@@ -2317,7 +2381,42 @@ class AcquisitionMixin(_Base):
         return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
                 f"pts / {len(cids)} cells + {_nbk} blanks "
                 f"(of {len(self._state.get('blank_px') or [])} placed)"
-                + f" → {_os_b.path.basename(path)}")
+                + f" → {_os_b.path.basename(path)}" + _short_txt)
+
+    def _band_shortfall_text(self, rows, npts, band_cells):
+        """Say — in the log AND in the status line this band's export returns — how many of this
+        band's cells will get fewer than ``npts`` points, and name them.
+
+        The whole-population export has run its targets through
+        :func:`targeting_export.point_shortfall` since 2026-09-25 and shows the result as a
+        blocking preview line; the BAND writer never did, so the one export path that writes its
+        own point list was also the one with no per-file shortfall count. Each band file is one
+        WITec run, so "how many points does this cell get" has to be answerable per file, not only
+        for the aggregate plan.
+
+        Counted off the rows about to be written, exactly as ``point_shortfall`` counts off the
+        planned targets, so the number describes the FILE. Never raises: a shortfall report must
+        not be able to stop an export."""
+        try:
+            from raman.targeting.targeting_export import point_shortfall as _psf
+            from raman.targeting.targeting import TargetPoint as _TPs
+            _tg = [_TPs(name=str(r[0]), x_um=float(r[1]), y_um=float(r[2]), kind="cell",
+                        source_label=r[3]) for r in rows]
+            _short, _ = _psf(_tg, int(npts), {int(c.get("id")): c for c in band_cells},
+                             self._measurement_um_per_px())
+        except Exception:
+            # Broad and non-fatal on purpose (same reason as _shortfall_reason's): this is the
+            # REPORT of a shortfall, not the placement. The file is already correct.
+            _logger.warning("could not count this band's points-per-cell shortfall", exc_info=True)
+            return ""
+        if not _short:
+            return ""
+        _ids = sorted(_short)
+        _shown = ", ".join(str(i) for i in _ids[:6])
+        _more = f" (+{len(_ids) - 6} more)" if len(_ids) > 6 else ""
+        self._log(f"[bands] ⚠ {len(_ids)} cell(s) in this band get FEWER than {npts} points — "
+                  f"ids {_shown}{_more}. First: {_short[_ids[0]][1]}.", color="orange")
+        return f"  ⚠ {len(_ids)} cell(s) short of {npts} points (ids {_shown}{_more})"
 
     def _update_band_sel_edge(self):
         """Draw the selected band's boundary as a smooth thick outline (vector, antialiased). The

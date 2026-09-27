@@ -33,9 +33,24 @@ class TestSamplePointsForCell:
     def test_no_outline_falls_back_to_centroid(self):
         assert tw._sample_points_for_cell({"x": 7.0, "y": 9.0, "outline": None}, 3) == [(7.0, 9.0)]
 
-    def test_n_one_is_single_centroid(self):
+    def test_n_one_is_a_single_point_INSIDE_the_cell_not_the_raw_centroid(self):
+        """Changed deliberately 2026-09-27 (was ``test_n_one_is_single_centroid``, asserting the raw
+        centroid). ``n == 1`` used to short-circuit the whole rasterisation, so the one mode where a
+        single misplaced point IS the measurement was the one mode with no inside-the-mask test and no
+        edge margin. On the 715 real exported outlines of well A5, three centroids (cells 754, 1144,
+        1204) fall OUTSIDE their own cell mask, 20-84 µm from the interior anchor, and four more sit
+        one pixel from the boundary. It now falls through to the same interior anchor ``n >= 2``
+        already puts its first point on.
+
+        The outline here is a square whose stored centroid (1, 2) is deliberately off-centre — the
+        shape of a real mis-centroided cell — so the anchor and the centroid cannot coincide."""
         cell = {"x": 1.0, "y": 2.0, "outline": [(0, 0), (4, 0), (4, 4), (0, 4)]}
-        assert tw._sample_points_for_cell(cell, 1) == [(1.0, 2.0)]
+        pts = tw._sample_points_for_cell(cell, 1)
+        assert len(pts) == 1
+        assert pts != [(1.0, 2.0)]                        # NOT the stored centroid
+        assert pts == tw._sample_points_for_cell(cell, 2)[:1]   # the same anchor n >= 2 uses
+        x, y = pts[0]
+        assert 0.0 <= x <= 4.0 and 0.0 <= y <= 4.0        # and inside the outline
 
 
 class TestLmNum:
@@ -151,3 +166,27 @@ class TestExclusionsLogPath:
 
     def test_stable_within_process(self):
         assert tw._exclusions_log_path() == tw._exclusions_log_path()
+
+
+def test_the_sampler_passes_the_scale_through_to_the_optical_floor():
+    """``_sample_points_for_cell`` is where the app's µm/px reaches the geometry. Without
+    it the sampler cannot convert its 3.0 µm optical spacing floor or its spot-sized edge
+    margin out of micrometres, and says so (``floor_source == "pixels"``) rather than
+    claiming a physical limit it did not apply. Probed with two DISTINCT scales so a
+    dropped argument cannot hide behind a matching value."""
+    from raman.imaging import cell_sampling as cs
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    import numpy as _np
+    t = _np.linspace(0.0, 2.0 * _np.pi, 64)
+    cell = {"id": 1, "x": 100.0, "y": 100.0,
+            "outline": [(100.0 + 40.0 * _np.cos(a), 100.0 + 40.0 * _np.sin(a)) for a in t]}
+    # A 14x7 px sliver: at 0.5 µm/px the floor is 6 px and it cannot take 10 points; with
+    # no scale passed the floor is 1 px and it can. The two answers differ ONLY through
+    # the argument under test.
+    sliver = {"id": 2, "x": 50.0, "y": 50.0,
+              "outline": [(43.0, 46.5), (57.0, 46.5), (57.0, 53.5), (43.0, 53.5)]}
+    assert len(_sample_points_for_cell(sliver, 10, um_per_px=0.5)) < 10
+    assert len(_sample_points_for_cell(sliver, 10)) == 10
+    # ...and on a cell with room, the scale changes nothing about the count.
+    assert len(_sample_points_for_cell(cell, 10, um_per_px=1.5182)) == 10
+    assert cs.spacing_floor_px(0.5)[0] == 2.0 * cs.spacing_floor_px(1.0)[0]
