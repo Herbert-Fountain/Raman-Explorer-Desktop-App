@@ -132,7 +132,7 @@ class ResolvedPositions:
 
 
 def resolve_point_positions(*, point_spectra, recorded=None, mosaic_cells=None, band_npts=None,
-                            cell_band=None, exported_seg_signature=None):
+                            cell_band=None, exported_seg_signature=None, um_per_px=None):
     """:class:`ResolvedPositions` for every acquired point of ``point_spectra`` (``{cid: {sub: spec}}``).
 
     ``recorded`` is the art's ``point_xy`` layer, used VERBATIM wherever it covers a cell completely.
@@ -141,6 +141,13 @@ def resolve_point_positions(*, point_spectra, recorded=None, mosaic_cells=None, 
     ``exported_seg_signature`` (what the export stamped) must still match the current
     ``mosaic_cells``. A signature that DISAGREES refuses the replay outright; a session that has none
     (every round collected before the export recorded one) is allowed to replay but says so.
+
+    ``um_per_px`` is the scale in force (``image_scale.measurement_scale(state)[0]``). The export
+    placed with it and so must the replay — see ``nucleus_points._replay_points``. The segmentation
+    stamp guards the outlines a replay reads; nothing stamps the SCALE, so a landmark re-fit
+    between the export and the reopen is the one change this cannot detect. It only reaches the
+    placement below ~0.65 µm/px, where the laser-spot term overtakes the 2 px edge-margin rule;
+    every export in this project's data is at 1.5182 µm/px, where it is a no-op.
     """
     from raman.core.sample_pts_cache import seg_signature
     from raman.imaging.nucleus_points import reconstruct_point_positions_detailed
@@ -197,7 +204,7 @@ def resolve_point_positions(*, point_spectra, recorded=None, mosaic_cells=None, 
                         "since export (%d cell(s) affected)", len(todo))
         return out
     rec = reconstruct_point_positions_detailed(
-        cells_by_id, todo, band_npts=band_npts, cell_band=cell_band)
+        cells_by_id, todo, band_npts=band_npts, cell_band=cell_band, um_per_px=um_per_px)
     for cid, (_n, src) in (getattr(rec, "npts_by_cell", None) or {}).items():
         if str(src) in ("observed", "default"):
             out.guessed_ids.append(int(cid))

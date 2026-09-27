@@ -137,7 +137,8 @@ def build_point_provenance(point_spectra, sample_points, labels,
 
 
 def provenance_from_cells(point_spectra, mosaic_cells, labels,
-                          nucleus_mask=None, fl_images=None, sample_points=None):
+                          nucleus_mask=None, fl_images=None, sample_points=None,
+                          um_per_px=None):
     """Convenience wiring for the ingest choke-point: recompute each point's pixel position
     from the stored cell OUTLINE (via the same ``cell_sampling.points_for_outline`` placement
     acquisition used — so positions match what was measured; calibration guarantees planned ==
@@ -153,11 +154,16 @@ def provenance_from_cells(point_spectra, mosaic_cells, labels,
     including the live ``pointfl_colocalization_experiment``), positions are recomputed
     from the outline exactly as before — behaviour unchanged.
 
+    ``um_per_px`` is the scale in force (``image_scale.measurement_scale(state)[0]``), passed
+    straight to the replay: the export placed WITH it, so a recompute that omits it erodes the
+    cell's interior differently on any frame finer than ~0.65 µm/px and lands refilled points
+    somewhere the laser never went.
+
     Pure: numpy + cell_sampling only."""
     if sample_points:      # truthy, not `is not None`: an EMPTY map must fall through to recompute
         return build_point_provenance(point_spectra, sample_points, labels,
                                       nucleus_mask, fl_images)
-    from raman.imaging import cell_sampling as _cs
+    from raman.imaging import nucleus_points as _nc
     by_id = {}
     for c in (mosaic_cells or []):
         try:
@@ -175,7 +181,11 @@ def provenance_from_cells(point_spectra, mosaic_cells, labels,
         if c is None:
             continue
         try:
-            pts = _cs.points_for_outline(c.get("outline"), (c.get("x"), c.get("y")), len(subs))
+            # The same replay rule the nuc-vs-cyt path uses (nucleus_points._replay_points): the
+            # scale the EXPORT placed with, and the raw centroid for a single point, because that
+            # is what an export written before 2026-09-25 put there.
+            pts = _nc._replay_points({"outline": c.get("outline"), "x": c.get("x"), "y": c.get("y")},
+                                     len(subs), um_per_px)
         except Exception:
             # Kept broad: points_for_outline already handles its own internal failures (it returns the
             # centroid), so an exception escaping it here is UNEXPECTED and its type surface is not knowable

@@ -1336,6 +1336,7 @@ class ExploreWindow:
         and resolving ~2,100 positions walks the whole segmentation. Sharing one memo with the band
         scalar made a single arrow-key step on the Band A centre cost 525 ms in the real app."""
         from raman.analysis import point_positions as _pp
+        from raman.imaging.image_scale import measurement_scale as _ms
 
         def _compute():
             st = self._targeting_bridge.state or {}
@@ -1344,7 +1345,9 @@ class ExploreWindow:
                 recorded=self._art.get("point_xy"),
                 mosaic_cells=st.get("mosaic_cells"), band_npts=st.get("band_npts"),
                 cell_band=(st.get("band_plan") or {}).get("cell_band"),
-                exported_seg_signature=st.get("exported_point_seg"))
+                exported_seg_signature=st.get("exported_point_seg"),
+                # The scale the EXPORT placed with (see point_positions.resolve_point_positions).
+                um_per_px=_ms(st)[0])
 
         return self._memo("heat_positions", (str(self._art.get("built_from")),), _compute)
 

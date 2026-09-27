@@ -2240,6 +2240,19 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         export_preview_lbl.setWordWrap(True)
         export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
         _exp_v.addWidget(export_preview_lbl)
+        # The points-per-cell shortfall gets its OWN label, styled like the gate warning beside it
+        # (added 2026-09-25). It used to be one more line inside export_preview_lbl above — 11 px, #333,
+        # among ~10 other preview lines — so the sentence naming the cells that will NOT get the
+        # operator's N points read exactly like the sentence counting the files. A broken promise is a
+        # warning, and the panel already has a house style for one. _refresh_export_preview writes this
+        # and drops the same sentence from the preview text, so it appears once.
+        export_shortfall_lbl = QLabel("")
+        export_shortfall_lbl.setObjectName("lbl_export_shortfall")
+        export_shortfall_lbl.setWordWrap(True)
+        export_shortfall_lbl.setStyleSheet("font-size: 11px; color: #c65d00; font-weight: bold;")
+        export_shortfall_lbl.setVisible(False)
+        self._export_shortfall_lbl = export_shortfall_lbl
+        _exp_v.addWidget(export_shortfall_lbl)
         export_gate_warning_lbl = QLabel("")
         export_gate_warning_lbl.setObjectName("lbl_export_gate_warning")
         export_gate_warning_lbl.setWordWrap(True)

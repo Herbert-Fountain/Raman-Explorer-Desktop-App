@@ -63,7 +63,34 @@ class PointReconstruction:
         return 1.0 - known / len(self.npts_by_cell)
 
 
-def _resolve_points(cell, cid, n_observed, band_npts, cell_band, default_npts):
+def _replay_points(cell, n, um_per_px):
+    """The points an EXPORT placed in this cell for ``n`` points/cell — the replay's only way
+    to reach a position nobody recorded.
+
+    Two things it must match that a bare ``points_for_outline(outline, centroid, n)`` does not:
+
+    * ``um_per_px`` (threaded 2026-09-25): the export places WITH the scale in force, and the
+      scale sets one of the sampler's two physical limits — one laser-spot diameter as a FLOOR
+      under the edge margin. Below ~0.65 µm/px that term overtakes the 2 px rule, so a replay
+      without the scale erodes the interior less than the export did and lands refilled points
+      somewhere else. Measured on all 1059 real A5 outlines re-expressed at 0.363 µm/px: 20 cells
+      and 144 points moved, median 0.76 µm and up to 66 µm. At A5's own 1.5182 µm/px the spot is
+      0.95 px, the 2 px rule dominates, and nothing moves — which is why one well could not see it.
+    * ``n <= 1`` returns the CENTROID, not the interior anchor the planner now returns. Every
+      export written before 2026-09-25 put its single point at the raw centroid, so that is what
+      a replay has to reproduce; the planner was changed because 3 of A5's 715 centroids fall
+      outside their own mask, and a replay reproducing a badly-placed point is still reproducing
+      where the laser actually went. A session exported AFTER the change carries its own recorded
+      per-point XY, which both callers of this prefer over any replay.
+    """
+    if int(n) <= 1:
+        return [(float(cell["x"]), float(cell["y"]))]
+    return cell_sampling.points_for_outline(
+        cell.get("outline"), (cell["x"], cell["y"]), int(n), um_per_px=um_per_px)
+
+
+def _resolve_points(cell, cid, n_observed, band_npts, cell_band, default_npts,
+                    um_per_px=None):
     """(points, n, source, reproduces_count) for one cell.
 
     Trust order, and why each step is the way it is:
@@ -96,8 +123,7 @@ def _resolve_points(cell, cid, n_observed, band_npts, cell_band, default_npts):
     acquired at 0.00 µm (measured over all 5862).
     """
     def place(n):
-        return cell_sampling.points_for_outline(
-            cell.get("outline"), (cell["x"], cell["y"]), n)
+        return _replay_points(cell, n, um_per_px)
 
     band = (cell_band or {}).get(int(cid))
     n_band = (band_npts or {}).get(int(band)) if band is not None else None
@@ -114,7 +140,8 @@ def _resolve_points(cell, cid, n_observed, band_npts, cell_band, default_npts):
 
 def reconstruct_point_positions_detailed(cells_by_id, point_spectra, *,
                                          sample_points=None, band_npts=None,
-                                         cell_band=None, default_npts=None):
+                                         cell_band=None, default_npts=None,
+                                         um_per_px=None):
     """:class:`PointReconstruction` for every acquired point.
 
     cells_by_id : {int cell_id: {'outline', 'x', 'y', ...}} (from mosaic_cells).
@@ -127,6 +154,10 @@ def reconstruct_point_positions_detailed(cells_by_id, point_spectra, *,
     cell_band : {cell_id: band_index} (``state['band_plan']['cell_band']``).
     default_npts : the session's points-per-cell, used when the cell's band has no
         recorded count.
+    um_per_px : the scale in force (``image_scale.measurement_scale(state)[0]``). The EXPORT
+        placed with it, so a replay must too — see :func:`_replay_points`. Omitting it only
+        matters on a frame finer than ~0.65 µm/px, where the laser-spot term overtakes the 2 px
+        edge-margin rule and the replay's interior stops matching the export's.
 
     Cells absent from cells_by_id are skipped.
     """
@@ -146,7 +177,7 @@ def reconstruct_point_positions_detailed(cells_by_id, point_spectra, *,
             continue
         n_obs = want[-1] + 1
         pts, n, src, reproduces = _resolve_points(
-            cell, cid, n_obs, band_npts, cell_band, default_npts)
+            cell, cid, n_obs, band_npts, cell_band, default_npts, um_per_px)
         if not reproduces:
             rec.n_count_mismatch += 1
         rec.npts_by_cell[int(cid)] = (n, src)

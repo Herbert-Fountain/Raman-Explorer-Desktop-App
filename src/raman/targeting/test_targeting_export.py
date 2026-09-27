@@ -544,15 +544,25 @@ def test_preview_warns_when_the_export_would_carry_no_blank_at_all():
 
 # --- the per-band export is the ONLY blank path: it must never be silent ----- #
 
-def _band_export_self(tmp_path, blank_px, band_blanks):
-    """A minimal TargetingWindow stand-in over a REAL AppState for `_export_one_band`."""
+def _band_export_self(tmp_path, blank_px, band_blanks, npts=1, cells=None):
+    """A minimal TargetingWindow stand-in over a REAL AppState for `_export_one_band`.
+
+    The point-placement methods are the REAL ones, bound to this stand-in rather than stubbed
+    (`_cached_sample_points`, `_measurement_um_per_px`, `_band_shortfall_text`): the band writer
+    calls the same injected sampler the band preview does, so a MagicMock standing in for it
+    silently returned no points at all and the band wrote an empty file. A stub here would make
+    the harness — not the writer — decide where the band's points go, which is the thing the
+    writer was just fixed to stop doing."""
     from unittest.mock import MagicMock
     from raman.core.app_state import AppState
+    from raman.targeting import targeting_window as _tw
     from types import SimpleNamespace
     st = AppState()
+    _cells = cells if cells is not None else [{"id": 1, "x": 10.0, "y": 10.0},
+                                              {"id": 2, "x": 20.0, "y": 12.0}]
     st["band_plan"] = {
-        "band_cells": {0: [1, 2]},
-        "cells": [{"id": 1, "x": 10.0, "y": 10.0}, {"id": 2, "x": 20.0, "y": 12.0}],
+        "band_cells": {0: [int(c["id"]) for c in _cells]},
+        "cells": [dict(c) for c in _cells],
         "cell_group": {},
         "plan": SimpleNamespace(bands=[SimpleNamespace(index=0, set_z_um=1.5)]),
         "transform": _T(),
@@ -561,10 +571,18 @@ def _band_export_self(tmp_path, blank_px, band_blanks):
     ns = MagicMock()
     ns._state = st
     ns._log = MagicMock()
-    ns._pts_per_cell_spin.value = lambda: 1
+    ns._pts_per_cell_spin.value = lambda: int(npts)
     ns._out_csv_edit.text = lambda: str(tmp_path / "out.csv")
     ns._live_band_blanks = lambda bp: dict(band_blanks)
+    for _name in ("_measurement_um_per_px", "_cached_sample_points", "_band_shortfall_text"):
+        setattr(ns, _name, _bind(_tw.TargetingWindow, _name, ns))
     return ns
+
+
+def _bind(cls, name, ns):
+    """``cls.name`` bound to the stand-in, so the harness runs the real method."""
+    import functools
+    return functools.partial(getattr(cls, name), ns)
 
 
 def _run_band_export(ns, band_idx=0):
