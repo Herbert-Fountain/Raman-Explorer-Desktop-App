@@ -69,7 +69,7 @@ def _replay_points(cell, n, um_per_px):
 
     Two things it must match that a bare ``points_for_outline(outline, centroid, n)`` does not:
 
-    * ``um_per_px`` (threaded 2026-09-25): the export places WITH the scale in force, and the
+    * ``um_per_px`` (threaded 2026-09-27): the export places WITH the scale in force, and the
       scale sets one of the sampler's two physical limits — one laser-spot diameter as a FLOOR
       under the edge margin. Below ~0.65 µm/px that term overtakes the 2 px rule, so a replay
       without the scale erodes the interior less than the export did and lands refilled points
@@ -77,7 +77,7 @@ def _replay_points(cell, n, um_per_px):
       and 144 points moved, median 0.76 µm and up to 66 µm. At A5's own 1.5182 µm/px the spot is
       0.95 px, the 2 px rule dominates, and nothing moves — which is why one well could not see it.
     * ``n <= 1`` returns the CENTROID, not the interior anchor the planner now returns. Every
-      export written before 2026-09-25 put its single point at the raw centroid, so that is what
+      export written before 2026-09-27 put its single point at the raw centroid, so that is what
       a replay has to reproduce; the planner was changed because 3 of A5's 715 centroids fall
       outside their own mask, and a replay reproducing a badly-placed point is still reproducing
       where the laser actually went. A session exported AFTER the change carries its own recorded

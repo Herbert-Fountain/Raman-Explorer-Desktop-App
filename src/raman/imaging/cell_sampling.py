@@ -72,7 +72,7 @@ LASER_UM = 0.532
 #: The LOWEST objective NA the app is used with. Read off the app's OWN objective list —
 #: ``targeting_window``'s imaging-objective combo offers "20× (0.45)", "10× (0.3)", "4× (0.13)"
 #: and three higher-NA lenses, and 0.45 is the lowest of the ones a cell image is actually taken
-#: with. It was 0.50 here until 2026-09-25, which asserted a HIGHER NA (a smaller spot, a safer
+#: with. It was 0.50 here until 2026-09-27, which asserted a HIGHER NA (a smaller spot, a safer
 #: floor) than the app's own table for the same magnification; the review that caught it is why
 #: the number now cites a source instead of a memory. The Raman ACQUISITION objective combo
 #: offers only "20×"/"50×" with no NA at all, so nothing in a session records which lens was on
@@ -106,7 +106,7 @@ SPOT_DIAM_UM = 1.22 * LASER_UM / MIN_OBJECTIVE_NA
 #:   A manifest quoting 3.0 is quoting the rule, and ``min_spacing_um`` beside it is quoting
 #:   the file.
 #: * It is NOT an independence guarantee, and must not be sold as one. Measured on this
-#:   well's 7479 within-cell CH-stretch point pairs (2026-09-25), the semivariance reaches
+#:   well's 7479 within-cell CH-stretch point pairs (2026-09-27), the semivariance reaches
 #:   53 % of the within-cell sill (0.2647) at 27–33 µm, 77 % at 40–50 µm and 83 % at
 #:   50–70 µm — so the correlation length is ~40–70 µm, about twice the ~25–35 µm this
 #:   docstring claimed before the review re-measured it. A 40–70 µm range fits ONE to TWO
@@ -130,7 +130,7 @@ MIN_SPACING_FLOOR_PX_NO_SCALE = 1.0
 #: somewhere else, so a well exported before the change and one exported after are distinguishable
 #: on reopen from the manifest alone, without re-deriving any geometry. 1 = the drop-only planner
 #: that shipped 5862 of 7150 requested points on well A5; 2 = count-is-the-promise with a
-#: depth-constrained maximin refill (2026-09-25). A pooled analysis of two wells at different
+#: depth-constrained maximin refill (2026-09-27). A pooled analysis of two wells at different
 #: designs has a per-cell offset between them — measured at a median −17 % of the CH-stretch mean
 #: on A5's 392 short cells — so the version is the flag that makes the pooling refusable.
 SAMPLING_DESIGN = 2
@@ -318,7 +318,7 @@ def _separation_ladder(preferred, floor):
     It starts at ``max(preferred, floor)`` and stops at ``floor``. Geometric (×0.8) so it
     terminates in a handful of rungs.
 
-    **The floor is not clamped to the preferred spacing** (fixed 2026-09-25 after review).
+    **The floor is not clamped to the preferred spacing** (fixed 2026-09-27 after review).
     It used to be — ``stop = min(floor, preferred)`` — on the argument that a floor ABOVE the
     preferred spacing would tighten placement and so break the reproduction of already-exported
     sessions. That argument was wrong about WHERE the reproduction lives: an exported session
@@ -361,7 +361,7 @@ def _refill_pools(safe, dt, pattern_pts):
     """``(pools, names)`` — the candidate pools the refill draws from, IN ORDER, the
     comparable-depth band first and the whole eroded interior as the fallback.
 
-    **Why the depth band exists** (added 2026-09-25 after review): the maximin refill
+    **Why the depth band exists** (added 2026-09-27 after review): the maximin refill
     maximises CLEARANCE to the points already placed, and in a cell that is wide in the
     middle and thin at the ends the farthest-from-everything pixel is on the RIM. Measured
     on well A5 with the first version of this fix, essentially every one of the 1288
@@ -475,7 +475,7 @@ def plan_points_for_outline(outline, centroid, n, edge_margin_frac=0.07,
     cx, cy = float(centroid[0]), float(centroid[1])
     if outline is None:
         return [(cx, cy)], _outline_fallback_info(n, "the cell has no stored outline")
-    # n == 1 is NOT short-circuited to the raw centroid (fixed 2026-09-25 after review). It used to
+    # n == 1 is NOT short-circuited to the raw centroid (fixed 2026-09-27 after review). It used to
     # be — `if int(n) <= 1 or outline is None` — which skipped the rasterisation, the mask test and
     # the edge margin for the one mode where a single misplaced point IS the whole measurement. On
     # the 715 real exported A5 outlines, 3 centroids (cells 754, 1144, 1204) fall OUTSIDE their own

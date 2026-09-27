@@ -219,3 +219,50 @@ def test_a_session_exported_before_the_fix_still_reproduces_its_own_points():
     for si in range(8):
         assert np.allclose(got.positions[(1, si)], was_planned[si]), (
             f"sub-index {si} moved on reopen: {got.positions[(1, si)]} != {was_planned[si]}")
+def _round_cell(cid=1, cx=50.0, cy=50.0, r=12.0):
+    """A small round cell -- the regime where the EXPORT's scale reaches the placement: at
+    0.363 um/px the edge margin takes one laser-spot diameter (4.0 px) as its floor, which
+    overtakes the 2 px rule, and the 3.0 um separation floor is 8.3 px."""
+    t = np.linspace(0.0, 2.0 * np.pi, 64)
+    return {"id": cid, "x": cx, "y": cy,
+            "outline": [(cx + r * np.cos(a), cy + r * np.sin(a)) for a in t]}
+
+
+def test_the_replay_places_with_the_SCALE_the_export_used():
+    """The reopen guarantee is scale-conditional, and one well could not show it.
+
+    ``_resolve_points`` called ``points_for_outline`` with no um/px while the export placed
+    WITH it, so the replay eroded the cell's interior differently and the positions it handed
+    the analysis were not the positions the laser went to. It is a no-op at well A5's own
+    1.5182 um/px (the spot is 0.95 px, the 2 px rule dominates, and 0 of 1059 cells move) and
+    bites below ~0.65 um/px: re-expressed at 0.363 um/px, 20 of those same cells moved 144
+    points, median 0.76 um and up to 66 um."""
+    cell = _round_cell()
+    psp = {1: {s: np.zeros(3) for s in range(5)}}
+    fine = reconstruct_point_positions_detailed({1: cell}, psp, default_npts=10,
+                                                um_per_px=0.363)
+    planned = cell_sampling.points_for_outline(cell["outline"], (cell["x"], cell["y"]), 10,
+                                              um_per_px=0.363)
+    for si in range(5):
+        assert np.allclose(fine.positions[(1, si)], planned[si]), (
+            "sub-index %d does not match what the export placed" % si)
+    # The premise: without the scale this cell really is placed somewhere else, so the
+    # assertion above is not vacuous.
+    blind = reconstruct_point_positions_detailed({1: cell}, psp, default_npts=10)
+    assert any(not np.allclose(blind.positions[(1, si)], fine.positions[(1, si)])
+               for si in range(5))
+
+
+def test_a_single_point_replays_as_the_CENTROID_the_old_export_wrote():
+    """The planner stopped returning the raw centroid for ``n == 1`` on 2026-09-27 (3 of A5's
+    715 centroids fall outside their own mask). A replay must NOT follow it: every session
+    exported before that put its single point at the centroid, and reproducing a badly-placed
+    point is still reproducing where the laser actually went. A session exported after carries
+    its own recorded per-point XY, which both callers prefer over any replay."""
+    C = ([(40.0 + 30 * np.cos(t), 60.0 + 30 * np.sin(t)) for t in np.linspace(0.6, 5.7, 40)]
+         + [(40.0 + 18 * np.cos(t), 60.0 + 18 * np.sin(t)) for t in np.linspace(5.7, 0.6, 40)])
+    cell = {"id": 1, "x": 33.0, "y": 61.0, "outline": C}      # a centroid in the C's gap
+    got = reconstruct_point_positions_detailed({1: cell}, {1: {0: np.zeros(3)}}, default_npts=1)
+    assert np.allclose(got.positions[(1, 0)], (33.0, 61.0))
+    # ...and that is deliberately NOT what the planner would place today.
+    assert not np.allclose(cell_sampling.points_for_outline(C, (33.0, 61.0), 1)[0], (33.0, 61.0))

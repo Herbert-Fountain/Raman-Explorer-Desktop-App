@@ -33,9 +33,24 @@ class TestSamplePointsForCell:
     def test_no_outline_falls_back_to_centroid(self):
         assert tw._sample_points_for_cell({"x": 7.0, "y": 9.0, "outline": None}, 3) == [(7.0, 9.0)]
 
-    def test_n_one_is_single_centroid(self):
+    def test_n_one_is_a_single_point_INSIDE_the_cell_not_the_raw_centroid(self):
+        """Changed deliberately 2026-09-27 (was ``test_n_one_is_single_centroid``, asserting the raw
+        centroid). ``n == 1`` used to short-circuit the whole rasterisation, so the one mode where a
+        single misplaced point IS the measurement was the one mode with no inside-the-mask test and no
+        edge margin. On the 715 real exported outlines of well A5, three centroids (cells 754, 1144,
+        1204) fall OUTSIDE their own cell mask, 20-84 µm from the interior anchor, and four more sit
+        one pixel from the boundary. It now falls through to the same interior anchor ``n >= 2``
+        already puts its first point on.
+
+        The outline here is a square whose stored centroid (1, 2) is deliberately off-centre — the
+        shape of a real mis-centroided cell — so the anchor and the centroid cannot coincide."""
         cell = {"x": 1.0, "y": 2.0, "outline": [(0, 0), (4, 0), (4, 4), (0, 4)]}
-        assert tw._sample_points_for_cell(cell, 1) == [(1.0, 2.0)]
+        pts = tw._sample_points_for_cell(cell, 1)
+        assert len(pts) == 1
+        assert pts != [(1.0, 2.0)]                        # NOT the stored centroid
+        assert pts == tw._sample_points_for_cell(cell, 2)[:1]   # the same anchor n >= 2 uses
+        x, y = pts[0]
+        assert 0.0 <= x <= 4.0 and 0.0 <= y <= 4.0        # and inside the outline
 
 
 class TestLmNum:

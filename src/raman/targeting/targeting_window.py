@@ -2241,7 +2241,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
         _exp_v.addWidget(export_preview_lbl)
         # The points-per-cell shortfall gets its OWN label, styled like the gate warning beside it
-        # (added 2026-09-25). It used to be one more line inside export_preview_lbl above — 11 px, #333,
+        # (added 2026-09-27). It used to be one more line inside export_preview_lbl above — 11 px, #333,
         # among ~10 other preview lines — so the sentence naming the cells that will NOT get the
         # operator's N points read exactly like the sentence counting the files. A broken promise is a
         # warning, and the panel already has a house style for one. _refresh_export_preview writes this

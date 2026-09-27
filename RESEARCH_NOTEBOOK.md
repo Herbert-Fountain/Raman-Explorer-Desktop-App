@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-463 entries across 4 months, newest first — the same order as the notebook itself.
+464 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 106 entries
+### 2026-09 — 107 entries
 
+- 2026-09-27 — [The floor that was not a floor, and the rim the refill was putting every extra point on](#2026-09-27--the-floor-that-was-not-a-floor-and-the-rim-the-refill-was-putting-every-extra-point-on)
 - 2026-09-25 — [Telling the operator how many points each cell will really get, before the file is written](#2026-09-25--telling-the-operator-how-many-points-each-cell-will-really-get-before-the-file-is-written)
 - 2026-09-25 — [Ask for N points per cell and get N: the spacing filter was deleting a fifth of every plan](#2026-09-25--ask-for-n-points-per-cell-and-get-n-the-spacing-filter-was-deleting-a-fifth-of-every-plan)
 - 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
@@ -500,6 +501,216 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-09-27 — The floor that was not a floor, and the rim the refill was putting every extra point on
+
+**Motivation.** Two adversarial reviews of the 2026-09-25 "ask for N, get N" fix — one on the
+promise itself, one on the science — found two blockers, five majors and several smaller
+defects in it. Both blockers are in the same class: the fix was *verified entirely on well A5*,
+at one scale (1.5182 µm/px), one objective and one cell line, and A5 is the one regime in which
+neither defect is visible. The first is a clamp that discarded the optical spacing floor exactly
+where the floor exists to bite. The second is that the maximin refill, asked only to maximise
+clearance, put essentially every extra point on the cell's rim — where A5's own measured spectra
+read 42 % of the cell mean — so "the mean of ten points in a cell" stopped measuring the same
+thing it measured before. Neither is a defect of the *idea* (the count is the promise, the
+spacing is a preference); both are defects of the implementation and of the verification.
+
+**The floor was clamped away (blocker).** `_separation_ladder` computed
+`stop = min(floor, preferred)`, on the argument that a floor *above* the cell-relative preferred
+spacing would tighten placement and break the reproduction of already-exported sessions. That
+argument was wrong about *where* the reproduction lives. An exported session replays the
+**pattern's** preferred-spacing survivors — step 1 of `sample_cell_points` — and the ladder never
+touches those, because the refill only ever appends. The clamp therefore bought nothing and
+silently threw the optical floor away whenever `MIN_SPACING_FLOOR_UM` in pixels was *larger* than
+`max(4 px, 0.28·eq px)`: a fine frame with small cells. Re-expressed at 0.363 µm/px — the
+full-resolution re-export this project has already documented as its next step, and squarely
+within the objective table's own 20×/40× pixel sizes — the same three real A5 objects this module
+refuses at A5's own scale each took a full ten points at 1.5–2.3 µm, i.e. 1.02–1.8× the laser
+spot, with `refusal` None and `relaxed` False, while the preview and the manifest both quoted a
+3.0 µm floor that had never been applied. A5 could not show it: A5 is coarse and its cells are
+large, so `0.28·eq` is ~8.4 µm there and the clamp never bit.
+
+The ladder now starts at `max(preferred, floor)` and stops at `floor`, so the refill is bound by
+the floor and a cell that cannot reach N at it is refused by name — which is the behaviour the
+requirement asked for and which the coarse-scale case already got. Two consequences had to be
+made honest rather than fixed, because fixing either would move points an exported session
+already measured: the *pattern's* own candidates are still filtered at the preferred spacing, so
+on a fine frame two pattern points can legitimately sit below the floor with no refill involved
+(a radial spoke chord is 0.479 r), and `relaxed` is now measured against the loosest separation
+the cell was offered rather than against the preferred one alone. `info["below_floor"]` reports
+the first, and both operator surfaces now name the separation the placement actually required
+instead of restating the constant.
+
+**The refill was a rim sampler, and that is a quantitative change (blocker).** Maximin maximises
+distance from the points already placed; in a cell wide in the middle and thin at the ends the
+farthest-from-everything interior pixel is at the edge margin. Measured on A5 with the first
+version of the fix: of 7150 planned points, 1288 (18.0 %) were refilled, and their
+depth-to-boundary was median 3.04 µm and p95 3.40 µm against 9.60 µm for the pattern's own
+points. What that costs is measurable *on this well's own spectra*, not assumed: the 89 measured
+points that sit in the 3.0–3.5 µm depth band read a median **0.419** of their own cell's
+CH-stretch mean against **0.911** for every other measured point (Wilcoxon p = 4.7e-16), on a
+monotone depth profile running 0.419 at 3–4 µm to 1.580 at 24–40 µm — a ~3.8× range inside one
+cell. Propagated per cell, the rim refill moved the per-cell CH mean by a median **−17.4 %** over
+the 392 affected cells (down to −34.9 % for the fourteen cells that had only four pattern
+points) and exactly **0 %** for the 323 cells that were never short. It correlated with
+elongation (rho +0.18) and with area (rho −0.17), so it was a *group* offset, not noise: axial
+cells −12.1 % against radial −1.6 %, a 5.5 % spurious CH difference between two cohorts that
+differ only in shape. Doxorubicin-induced senescence changes fibroblast shape, which is the
+contrast this session exists for.
+
+The refill is therefore no longer free to choose depth. It draws first from the interior eroded
+to **the median depth the pattern's own points occupy in that same cell**, so a refilled point is
+comparable to a pattern point, and falls back to the whole eroded interior only when that band
+cannot supply N. The fallback trades depth and never purity — both pools are inside the mask and
+off the edge margin by construction — and which pool was used is recorded per cell
+(`info["refill_pool"]`).
+
+Re-measured on the same 715 real A5 cells with the same measured depth→signal profile, the
+per-cell offset is now median **+1.37 %** over the refilled cells (mean +0.83 % over all 715,
+p5 −3.05 %, p95 +6.49 %, worst −12.1 %), exactly 0 % for the 323 never-short cells, and the
+shape-only cohort difference falls from 5.5 % to **0.89 %**. The refill's depth is now marginally
+*deeper* than the pattern's (median 0.354 against 0.318 equivalent radii), which is why the
+residual sign flipped positive. This is the number that belongs in a methods section: it is not
+zero, and a cohort comparison across two sampling designs still needs the design recorded.
+
+**The affected cells are now identifiable (blocker).** Making the count a promise destroyed the
+one marker that used to identify an affected cell: before the fix, 4–9 points meant the spacing
+filter had truncated that cell and 10 meant it had not, and that is how the whole defect was
+found. Afterwards every cell reads 10. The per-cell minimum separation cannot stand in for it —
+measured over A5's 715 cells it separates refilled from un-refilled cells at AUC 0.348 with 93 %
+of cells in the overlapping range — so the export now writes a `sampling_design` block beside
+the counts: a **design version** (`cell_sampling.SAMPLING_DESIGN`, bumped whenever a change here
+would place a cell's points somewhere else), the floor and *its source*, and per cell the number
+of refilled points, the pool they came from, whether the spacing was relaxed, and the mean and
+minimum depth-to-boundary. Two wells planned either side of a change are now distinguishable
+from the manifest alone, without re-deriving any geometry, and the design correction this entry
+defers is possible rather than nominally possible.
+
+**Four further defects, all fixed.** (1) The **band** export wrote its own point list through the
+bare module-level sampler with no µm/px, so the file the operator got was placed under a
+different, undisclosed floor from the band preview they had just read — on A5's geometry at
+N = 10 the preview warned that cells 858, 1126 and 1151 would get 9, 2 and 4 points while the
+writer handed them 10, 6 and 10, at 2.2 and 1.5 µm. It now calls the same injected, scale-carrying
+sampler the preview and the on-screen dots use, and runs its own rows through `point_shortfall`,
+so each band file reports its own per-cell shortfall. (2) **N = 1** short-circuited the whole
+rasterisation and returned the stored centroid unchecked, in the one mode where a single
+misplaced point *is* the measurement: three of A5's 715 exported centroids fall outside their own
+cell mask, 20–84 µm from the interior anchor. It now falls through to the same distance-transform
+anchor N ≥ 2 uses. (3) The **replay** paths (`nucleus_points`, `point_provenance`,
+`point_positions`, and the Ask panel and Explore heat-map callers) placed without the scale while
+the export placed with it; at 0.363 µm/px that moved 144 points across 20 of A5's 1059 outlines,
+up to 66 µm. They are threaded now — and, deliberately, `n <= 1` in the *replay* still returns
+the centroid, because that is where a pre-fix export actually put its point. (4) The shortfall
+sentence now has **its own bold-orange label** beside the gate warning instead of being one grey
+11 px line among ten, and `export_needs_confirm` now includes it, so an export that will break
+the N promise on named cells raises the same confirmation a hull drop does. Focal tiling, which
+splits one cell's points across several files and so across several WITec runs, is counted and
+previewed too (on A5 at `tile_um` = 200 µm: 444 of 715 cells split across 299 files, smallest
+slice one point, while the aggregate shortfall count was 0).
+
+**One cost the provenance would have introduced, and where it was paid instead.** Recording the
+per-cell design means re-asking the sampler once per cell, and the sampler is not free: **0.96 ms
+per cell** measured on A5's real outlines, so 1.0 s for that well's 1059 objects and ~3 s for an
+eighteen-well slide. The export can afford that once. The live export *preview* cannot — it
+re-renders on every spin-box click, and with the sampler's own points cached that 1 s was
+**the whole cost** of a warm re-plan (973 ms measured, of which 42 ms was everything else). So the
+record is split: the preview asks for the O(1) half — the design version, the floor and its source,
+which is exactly the half it needs, because the floor it quotes has to be the floor the placement
+used — and the per-cell half is computed once, for the plan that is actually written, and lands in
+the manifest where the analyst reads it. A warm preview re-plan of A5 is 42 ms.
+
+**Three numbers the 2026-09-25 entries got wrong, corrected here rather than quietly.** They are
+destined for a methods section, so they are stated as corrections: (a) the within-cell CH-stretch
+semivariogram does **not** plateau at ~25–35 µm. Measured on this well's 7479 within-cell point
+pairs, the semivariance is 53 % of the within-cell sill (0.2647) at 27–33 µm, 77 % at 40–50 µm
+and 83 % at 50–70 µm, so the correlation length is **~40–70 µm** — about twice what was claimed,
+which fits one to two independent points in a 62 µm pHDF, not the two to four stated. The
+conclusion is unchanged and in fact stronger: a longer range makes the statistical case for a
+spacing-based floor weaker still, which is why the floor is justified from optics. At the
+10.74 µm median separation actually delivered the semivariance is only **12 % of the sill**, i.e.
+two neighbouring points share ~88 % of their variance — that is the number that tells a reader
+the ten points are a map, not ten replicates. (b) `MIN_OBJECTIVE_NA` was 0.50, described as the
+app's own lowest imaging NA; the app's own objective combo lists the 20× at **0.45**. At NA 0.45
+the worst-case spot is 1.442 µm and the 3.0 µm floor is **2.08×** it, not 2.31×. Still above the
+2× the project's own `sensor_placement.spot_ratio` warns below, so the floor stands, but the
+margin was overstated. (c) The 25th's mutation-harness post-mortem — "equal file length, so the
+`(mtime, size)` pyc check served the unmutated bytecode" — does not reproduce: a plain write
+updates the mtime and invalidates the pyc on its own, so equal length alone cannot cause a false
+green. Reproducing it additionally requires the mutated bytes to be installed *with the original
+mtime preserved* (a `copy2`-style install). The harness used for today's mutations asserts its
+anchor matches exactly once, asserts the control run is green before mutating, writes the
+mutation with a fresh mtime, and clears every `__pycache__` under `src/` before each run — so
+neither half of that pair can happen.
+
+**Methodological decisions.** The edge margin is **not** widened to cover the landmark
+registration error, although the case for it is real: A5's 20-landmark fit has an rms residual of
+1.990 µm and a worst residual of 4.279 µm against a smallest boundary clearance of 3.036 µm, so
+the worst residual exceeds the whole margin. Widening it would re-erode every cell's interior and
+so move points in sessions already exported, which this fix is not allowed to do. It is *stated*
+instead: the preview now shows the closest any planned point comes to a cell edge next to the fit
+RMS, so an operator with a loose fit can see that the two numbers are the same size. The
+depth-constrained refill removed the part of this that the fix itself had introduced — the share
+of planned points sitting closer to the boundary than the worst residual is back to **2.7 %**
+(193 points), against 3.3 % (193 points) for the pre-fix plan, where the rim-pinned first version
+had taken it to 19.9 % (1423 points), a 7.4× increase. The floor's guarantee is **lateral only**
+and now says so: at the 50×/0.55 used for acquisition the depth of field is ~2λ/NA² = 3.52 µm,
+larger than the 3.0 µm floor, so two points at the floor in a cell thinner than ~3.5 µm still
+share axial volume. It is not raised to cover that because nothing in a session records which
+acquisition lens was on the instrument (the combo is provenance-only, magnification without NA),
+so 3.52 µm would be as much a guess as 3.0 µm is a measurement. And the floor actually achievable
+is the mask pixel grid's 2 px quantum — 3.036 µm on A5, not 3.000 — which the manifest now
+distinguishes by reporting `min_spacing_um` (the file) beside the floor (the rule).
+
+**Verification.** The whole chain was re-run on the real well, not on fixtures. Re-planning all
+715 exported cells of A5 at N = 10 gives **{10: 715}** — 7150 points, 0 cells short, 0 refusals,
+`floor_source` optical for 715/715, the floor 1.9760 px, identical to the `spacing_px` that
+well's own persisted `sensor_placement` block carries. 102 cells had the spacing relaxed and say
+so. Purity, checked against an independently recomputed distance transform: 0 of 7150 points
+outside the mask and 0 inside the edge margin, smallest boundary clearance 3.036 µm; delivered
+minimum separation 4.294 µm (median 10.18), with 0 pairs closer than one spot diameter and 0
+below the floor. The reopen guarantee still holds exactly: against a verbatim copy of the
+pre-fix sampler at f4e6975, all **5862** points the old planner placed on those cells are still
+placed, at the same index, at the same pixel — 0 moved, worst displacement 0.000000 µm. At
+0.363 µm/px the two objects that genuinely cannot hold ten are now refused by name, and the two
+whose *pattern* sits below the floor are flagged `below_floor` rather than passed off as clean.
+Twenty-one new unit tests, and **20 one-statement mutations** each proved to turn a *named* test
+red with the file restored byte-identical afterwards. `test_cell_sampling` (40),
+`test_targeting_export` (66), `test_export_unification` (38), `test_nucleus_points` (13),
+`test_band_roundtrip`, `test_targeting_window_helpers`, `test_sample_pts_cache` and
+`test_codebase_metrics` all pass; the metric ceilings are unchanged at 448/448 subscripts and a
+worst function of 800 against 803. The app was booted headless after the new label
+(`gui_flows --flow slide_regions`, 16/16 steps) so the construction change is exercised, not just
+asserted.
+
+Widened to **every** object in that well's segmentation, not only the exported ones — 1059 outlines at N = 10 — the distribution is **{10: 1056, 9: 1, 4: 1, 2: 1}**, so 1056 of 1059 get exactly ten and the named, counted list of the ones that cannot is three cells: **858** (9/10, 202.8 µm²), **1126** (2/10, 138.3 µm²) and **1151** (4/10, 117.6 µm²), each refused for the same reason — *the cell interior cannot hold this many points at the optical spacing floor* — and each one debris-excluded and never exported, so no measurement depends on them. At 0.363 µm/px the same sweep refuses **1126** and **1151** (5/10 and 8/10) and flags four objects whose *pattern* pair sits below the floor (858 at 2.26 µm, 1108 at 2.43, 1126 at 1.78, 1151 at 1.67) rather than passing them off as clean. 173 of the 1059 had the spacing relaxed; the refill drew from the comparable-depth band for 561 cells and fell back to the whole interior for 7.
+
+Three test harnesses had to be repaired rather than appeased, and the repairs are the point: the
+band-export stand-ins mocked the sampler, so once the writer started using the injected one they
+silently wrote empty files — they now bind the *real* methods, because a stub there puts the
+harness rather than the writer in charge of where the points go. And
+`test_n_one_is_single_centroid` was rewritten (not deleted) to assert the new, deliberate
+behaviour with the reason in its docstring.
+
+**What is still open.** The group-confound question cannot be closed on this session's data: A5
+is the only one of its fifteen wells with usable outlines, so refill rate per well — the decisive
+test of whether the residual +1.4 % offset is balanced or condition-dependent — is unavailable.
+Everything above is one well, one scale, one objective and one cell line (607 of 715 cells take
+the axial branch). The refill rate is 61.6 % on axial cells against 16.7 % on radial ones, so a
+rounder line — the Huh7s this project plans to run — will sit at a different rate and therefore a
+different offset. Before this planner is used for a cross-condition comparison, segment a second
+well of the other condition and compare refill rate and mean depth; the new `sampling_design`
+block makes that a query on the manifest rather than a re-derivation.
+
+**What this does to existing data: nothing.** No stored file is touched and nothing is re-planned.
+A session already exported reopens exactly as before: its recorded per-point XY is preferred over
+any replay, and where there is none (every round collected before the export began recording it)
+the replay reproduces the pre-fix points byte-for-byte, as the 5862-point prefix check above
+shows. The fix applies to **future exports**. For the N = 10 that prompted this, well A5's
+existing acquisition remains a 5862-point, design-1 plan; a re-export of it would be a
+design-2 plan of 7150 points, and the two must not be pooled without the offset above. Re-export
+is worth it for any well not yet acquired, and for A5 only if it is being re-acquired anyway.
+
+---
+
 ## 2026-09-25 — Telling the operator how many points each cell will really get, before the file is written
 
 **Motivation.** The companion to the sampler fix earlier today. Making the sampler keep
@@ -560,7 +771,9 @@ decoration.** The spacing is now a preference that yields to the count, so an an
 to be able to see what separation each cell actually got. The within-cell semivariogram
 measured this morning puts the CH-stretch correlation length at ~25–35 µm, well above
 every separation this well delivers (median 10.7 µm), so within-cell points are *not*
-independent replicates and an effective-sample-size correction belongs in the analysis.
+independent replicates — **superseded: re-measured on this well's 7479 within-cell pairs the
+range is ~40–70 µm, and the semivariance at the delivered 10.74 µm spacing is 12 % of the
+sill; see the entry "The floor that was not a floor" above** — and an effective-sample-size correction belongs in the analysis.
 Recording the per-cell minimum is what makes that correction possible after the fact
 instead of assumed away.
 
@@ -696,13 +909,18 @@ exists "so points are independent, not re-measuring the same optical spot", and 
 are two very different claims at two very different scales, so both were measured.
 The *optical* claim the floor can keep: at 532 nm the diffraction-limited spot is
 `1.22·λ/NA` = 1.180 µm at the 50×/0.55 this well was acquired with and 1.298 µm at
-the 20×/0.50, so 3.0 µm is **2.31× the largest spot in use** — the app's own
+the 20×/0.45 the app's own objective list actually carries, so 3.0 µm is
+**2.08× the largest spot in use** (this entry said 2.31× off an asserted NA of 0.50; see
+"The floor that was not a floor" above) — the app's own
 `sensor_placement.spot_ratio` warns below 2×, so two probe volumes provably do not
 overlap. It is also this project's own pitch (`grid_spacing_um` defaults to 3.0, and
 it is 2× the 1.5 µm `grid_edge_margin_um`). The *statistical* claim the floor cannot
 keep, and must stop pretending to: the within-cell semivariogram of CH-stretch
 height over this well's 2116 measured spectra reaches its plateau only at **~25–35 µm**,
-which fits two to four points in a 62 µm pHDF, not ten. An operator asking for ten
+which fits two to four points in a 62 µm pHDF, not ten. (**Superseded.** Re-measured on the
+7479 within-cell pairs: 53 % of the sill at 27–33 µm, 83 % at 50–70 µm, so the range is
+~40–70 µm and it fits one to two independent points, not two to four. The conclusion is
+unchanged and stronger. See "The floor that was not a floor" above.) An operator asking for ten
 points inside one cell is asking for a spatially-resolved map, not ten replicates,
 and the old floor (median `0.28·eq` = 8.66 µm on A5) bought almost none of that
 independence while deleting a fifth of the plan. The correlation length therefore
@@ -780,7 +998,9 @@ distinct one-statement mutations were each proved to turn a *named* test red, wi
 file restored byte-identical after every one. One of those mutations exposed a flaw in
 the mutation harness itself worth recording: `_interior_pool(safe)` → `(mask)` keeps
 the file the same byte length, so CPython's `(mtime, size)` pyc check served the
-unmutated bytecode and the harness reported a false GREEN — the harness now clears
+unmutated bytecode and the harness reported a false GREEN (**this mechanism does not
+reproduce**: a plain write updates the mtime and invalidates the pyc on its own, so equal
+length alone cannot cause it — see "The floor that was not a floor" above) — the harness now clears
 `__pycache__` before each run, and with that the mutation really does put 13 of 25
 points inside the edge margin. The whole `src/raman/targeting/` suite (1397 tests)
 passes unchanged, as do `test_grid_sampling`, `test_point_positions`,

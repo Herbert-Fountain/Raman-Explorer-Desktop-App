@@ -183,7 +183,7 @@ def provenance_from_cells(point_spectra, mosaic_cells, labels,
         try:
             # The same replay rule the nuc-vs-cyt path uses (nucleus_points._replay_points): the
             # scale the EXPORT placed with, and the raw centroid for a single point, because that
-            # is what an export written before 2026-09-25 put there.
+            # is what an export written before 2026-09-27 put there.
             pts = _nc._replay_points({"outline": c.get("outline"), "x": c.get("x"), "y": c.get("y")},
                                      len(subs), um_per_px)
         except Exception:

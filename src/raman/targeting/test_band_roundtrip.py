@@ -110,6 +110,14 @@ def _export_self(tmp_path, cell_ids, blank_ids, *, npts):
     # The REAL band_results setter, so what the loader reports and what the analysis holds are the
     # same object rather than two independent claims.
     ns._set_band_results = lambda res: targeting_window.TargetingWindow._set_band_results(ns, res)
+    # ...and the REAL point placement, for the same reason (2026-09-27). The band writer now calls
+    # `self._cached_sample_points` — the same injected sampler the band preview and the on-screen dots
+    # use, carrying the µm/px in force — so a MagicMock standing in for it silently yielded no points
+    # and the band wrote an empty file. Stubbing it here would put the harness, not the writer, in
+    # charge of where the band's points go, which is the thing the writer was just fixed to stop doing.
+    import functools
+    for _name in ("_measurement_um_per_px", "_cached_sample_points", "_band_shortfall_text"):
+        setattr(ns, _name, functools.partial(getattr(targeting_window.TargetingWindow, _name), ns))
     return ns
 
 

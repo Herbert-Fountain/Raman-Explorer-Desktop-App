@@ -346,10 +346,15 @@ def test_spacing_relaxes_only_as_far_as_the_floor():
     assert info["achieved_min_px"] >= 6.0 - 1e-9
 
 
-def test_a_floor_above_the_preferred_spacing_never_tightens_placement():
-    """A floor is a lower bound on how far the spacing may be RELAXED, never a second
-    filter. If it were applied as a minimum it would delete points the old planner
-    kept, and every session exported before this fix would stop reproducing."""
+def test_a_floor_above_the_preferred_spacing_never_tightens_the_PATTERN():
+    """The floor binds the REFILL, never the pattern's own survivors (docstring corrected
+    2026-09-27: it used to say "never a second filter" without qualification, which is what
+    the clamp in ``_separation_ladder`` was wrongly justified by).
+
+    Step 1 of the sampler is where an already-exported session's points live, so applying the
+    floor there would delete points the old planner kept and every session exported before
+    this fix would stop reproducing. That is the only place the floor must not reach; the
+    refill, which only ever appends, is bound by it (see the test below)."""
     m = _disk(45)
     loose, info_l = cs.sample_cell_points(m, n=5, edge_margin_px=2.0, min_spacing_px=10.0,
                                           min_spacing_floor_px=999.0)
@@ -470,3 +475,176 @@ def test_placement_is_deterministic():
     b, _ = cs.sample_cell_points(m, n=14, edge_margin_px=edge, min_spacing_px=pref,
                                  min_spacing_floor_px=3.0)
     assert [tuple(p) for p in a] == [tuple(p) for p in b]
+# ---------------------------------------------------------------------------
+# The floor has to BE a floor (2026-09-27, from the review of the fix above).
+#
+# `_separation_ladder` used to clamp the optical floor DOWN to the cell-relative
+# preferred spacing, so whenever the floor was the LOOSER of the two -- a fine frame,
+# where 3.0 um is more pixels than max(4 px, 0.28*eq) -- it was discarded entirely and
+# the refill ran at the preferred spacing. The sampler then delivered a full N at
+# separations below the spot-independence limit with `refusal` None, while both operator
+# surfaces quoted a floor that had never been applied. Well A5 could not show it: A5 is
+# coarse (1.5182 um/px) and its cells are large, so 0.28*eq is ~8.4 um there and the
+# clamp never bit. Re-expressed at 0.363 um/px -- the project's documented full-resolution
+# re-export -- three real A5 objects went from refused to silently taking 10 points at
+# 1.5-2.3 um, i.e. 1.02-1.8x the laser spot.
+# ---------------------------------------------------------------------------
+def test_the_refill_is_bound_by_a_floor_LOOSER_than_the_preferred_spacing():
+    """Every point the refill appends clears the floor, even when the floor is the looser
+    of the two limits. This is the fine-frame regime: at 0.2 um/px the 3.0 um floor is 15 px
+    while a 28 um cell's preferred spacing is 7.7 px."""
+    m = _forked_compact()
+    edge, pref = _cell_relative(m)
+    floor = 15.0
+    assert floor > pref                        # the regime under test, stated rather than assumed
+    pts, info = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                      min_spacing_floor_px=floor)
+    assert info["placed"] == 10 and info["n_refilled"] > 0
+    P = [np.asarray(p, float) for p in pts]
+    for i in range(info["n_pattern"], len(P)):          # each refilled point against every other
+        for j in range(len(P)):
+            if i == j:
+                continue
+            d = float(np.hypot(P[i][0] - P[j][0], P[i][1] - P[j][1]))
+            assert d >= floor - 1e-9, "refilled point %d is %.2f px from point %d" % (i, d, j)
+
+
+def test_a_cell_that_cannot_reach_n_at_a_LOOSER_floor_is_refused_not_filled():
+    """The consequence of the guard above, and the behaviour the count-is-the-promise fix
+    asks for: when the floor cannot be met, the cell is refused BY NAME rather than handed
+    N points below it. Under the clamp this returned a silent, full 10."""
+    m = _forked_compact()
+    edge, pref = _cell_relative(m)
+    pts, info = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                      min_spacing_floor_px=25.0)
+    assert info["placed"] < 10
+    assert info["refusal"] is not None and info["refusal"]["floor_px"] == 25.0
+    # ...and it is the FLOOR that refused it, not the cell: the same cell at a floor it can
+    # meet takes all ten.
+    assert cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                 min_spacing_floor_px=pref * 0.5)[1]["placed"] == 10
+
+
+def test_the_floor_is_reported_as_the_separation_the_cell_had_to_keep():
+    """``spacing_used_px`` is the separation actually REQUIRED, so a surface can quote it
+    instead of a constant. With the floor above the preferred spacing and the pattern already
+    complete, that number is the floor -- it used to be reported as the preferred spacing,
+    which is the looser figure the placement did not use."""
+    m = _disk(30)
+    edge, pref = _cell_relative(m)
+    _pts, info = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                       min_spacing_floor_px=15.0)
+    assert info["n_refilled"] == 0 and info["placed"] == 10      # no refill ran
+    assert info["spacing_used_px"] == 15.0
+    assert info["spacing_preferred_px"] == pref < 15.0
+
+
+def test_a_pattern_pair_closer_than_the_floor_is_flagged_not_hidden():
+    """The pattern's own candidates are filtered at the PREFERRED spacing, so on a fine frame
+    two pattern points can sit below the optical floor with no refill involved (a radial
+    spoke chord is 0.479*r). The count promise does not allow tightening them, so the honest
+    surface is to say so: ``below_floor`` is what stops a manifest asserting a guarantee the
+    file does not keep."""
+    m = _disk(30)
+    edge, pref = _cell_relative(m)
+    tight = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                  min_spacing_floor_px=15.0)[1]
+    assert tight["below_floor"] is True and tight["achieved_min_px"] < 15.0
+    loose = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                  min_spacing_floor_px=pref * 0.5)[1]
+    assert loose["below_floor"] is False                      # the control
+
+
+def _inside_polygon(pt, poly):
+    """Ray-crossing test, independent of the sampler's own rasterisation."""
+    x, y = float(pt[0]), float(pt[1])
+    n, inside = len(poly), False
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def test_a_single_point_is_the_interior_anchor_not_the_raw_centroid():
+    """``n == 1`` used to short-circuit the rasterisation and return the stored centroid
+    unchecked -- no inside-the-mask test, no edge margin -- in the one mode where a single
+    misplaced point IS the whole measurement. On the 715 real exported outlines of well A5,
+    three centroids fall OUTSIDE their own cell mask (cells 754, 1144, 1204), 20-84 um from
+    the interior anchor, and four more sit one pixel from the boundary.
+
+    The outline here is a C, the shape that produces that: its centroid lies in the gap."""
+    C = ([(40.0 + 30 * np.cos(t), 60.0 + 30 * np.sin(t)) for t in np.linspace(0.6, 5.7, 40)]
+         + [(40.0 + 18 * np.cos(t), 60.0 + 18 * np.sin(t)) for t in np.linspace(5.7, 0.6, 40)])
+    cx = float(np.mean([p[0] for p in C]))
+    cy = float(np.mean([p[1] for p in C]))
+    assert not _inside_polygon((cx, cy), C)          # the premise: this centroid is outside
+    one, info = cs.plan_points_for_outline(C, (cx, cy), 1, um_per_px=1.5181909217691885)
+    assert len(one) == 1 and info["placed"] == 1
+    assert info["mode"] == "center"                  # rasterised, not the centroid short-circuit
+    # It is the same anchor n >= 2 puts its first point on, and it is NOT the centroid...
+    two, _i2 = cs.plan_points_for_outline(C, (cx, cy), 2, um_per_px=1.5181909217691885)
+    assert np.allclose(one[0], two[0])
+    assert not np.allclose(one[0], (cx, cy))
+    # ...and it is inside the ring, which the centroid is not.
+    assert _inside_polygon(one[0], C)
+
+
+def test_the_refill_draws_from_the_patterns_own_depth_band():
+    """A free-depth maximin refill maximises clearance to the points already placed, and in a
+    cell wide in the middle and thin at the ends the farthest-from-everything pixel is on the
+    RIM: on well A5 essentially all 1288 refilled points landed at the edge-margin floor,
+    depth 3.04 um median against 9.60 um for the pattern's points. A5's own measured spectra
+    say those read a median 0.419 of their cell's CH-stretch mean against 0.911 elsewhere, so
+    a rim refill CHANGES WHAT the per-cell mean measures -- a median -17 % on the 392 cells
+    that gained points, and 0 % on the 323 that did not. The refill is therefore asked for a
+    point comparable to a pattern point first."""
+    from scipy import ndimage as ndi
+    m = _forked_compact()
+    edge, pref = _cell_relative(m)
+    pts, info = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                      min_spacing_floor_px=12.0)
+    assert info["placed"] == 10 and info["n_refilled"] > 0
+    assert info["refill_pool"] == "pattern_depth"
+    dt = ndi.distance_transform_edt(np.pad(m, 8, constant_values=False))
+    depth = [float(dt[int(round(p[0])) + 8, int(round(p[1])) + 8]) for p in pts]
+    k = info["n_pattern"]
+    band = float(np.median(depth[:k]))
+    for d in depth[k:]:
+        assert d >= band - 1e-9, "a refilled point sits at depth %.2f px, shallower than %.2f" % (
+            d, band)
+
+
+def test_the_fallback_to_the_whole_interior_is_recorded_not_silent():
+    """When the comparable-depth band cannot supply N the refill falls back to the whole
+    eroded interior -- still inside the mask and still off the edge margin, so the fallback
+    trades DEPTH and never purity. Which pool was used has to be readable, because a point
+    from the fallback is not comparable to a pattern point and an analyst correcting for it
+    needs to know which cells have one."""
+    m = _forked_compact()
+    edge, pref = _cell_relative(m)
+    pts, info = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                      min_spacing_floor_px=15.0)
+    assert info["placed"] == 10 and info["refill_pool"] == "interior"
+    _all_inside(pts, m)
+
+
+def test_the_info_says_how_many_points_came_from_the_refill_and_at_what_depth():
+    """The count stopped being the marker of an affected cell the moment it became a promise:
+    before the fix 4-9 points meant the spacing filter had truncated that cell and 10 meant it
+    had not, and afterwards every cell reads 10. The per-cell minimum separation cannot stand
+    in -- over A5's 715 cells it separates refilled from un-refilled cells at AUC 0.480 -- so
+    the sampler reports the split itself, and the depth that makes the two comparable or not."""
+    m = _forked_compact()
+    edge, pref = _cell_relative(m)
+    pts, info = cs.sample_cell_points(m, n=10, edge_margin_px=edge, min_spacing_px=pref,
+                                      min_spacing_floor_px=3.0)
+    assert info["n_pattern"] + info["n_refilled"] == info["placed"] == len(pts) == 10
+    assert info["n_refilled"] > 0
+    assert info["design"] == cs.SAMPLING_DESIGN >= 2
+    assert 0.0 < info["depth_min_px"] <= info["depth_mean_px"]
+    # A cell whose pattern already fits reports the other side of the same fact.
+    whole = cs.sample_cell_points(_disk(45), n=5, edge_margin_px=2.0, min_spacing_px=10.0,
+                                  min_spacing_floor_px=3.0)[1]
+    assert whole["n_refilled"] == 0 and whole["refill_pool"] is None

@@ -789,7 +789,7 @@ class AcquisitionMixin(_Base):
         return True, (f"{plan.n_bands} bands · {note} · "
                       f"{len(plan.extrapolated_indices)} cells outside hull")
 
-    def _plan_targets(self, transform, blanks=()):
+    def _plan_targets(self, transform, blanks=(), *, design_detail=False):
         """Plan the WITec targets for the current gated cells through the ONE
         pure planner (targeting_export.plan_gated_targets), so EVERY export
         entry point measures the SAME cells with the SAME naming, hull clip,
@@ -868,7 +868,13 @@ class AcquisitionMixin(_Base):
                     # The SAME scale the injected sampler was built with, so the shortfall the
                     # preview and the manifest report names its binding geometry in micrometres
                     # rather than in pixels of an unstated size.
-                    um_per_px=self._measurement_um_per_px())
+                    um_per_px=self._measurement_um_per_px(),
+                    # ...and the per-cell SAMPLING-DESIGN record only for the plan that is actually
+                    # written. It costs 0.96 ms/cell (1.0 s on well A5's 1059 objects, ~3 s on a slide)
+                    # and this method is what the live preview re-plans through on every spin-box
+                    # click, so the preview asks for the O(1) half alone — enough to quote the floor
+                    # that was really used — and the manifest, written once, carries the provenance.
+                    design_detail=bool(design_detail))
 
     def _on_max_per_well_changed(self, *_a):
         """Cells to collect per well was edited. The whole-population plan follows on its own (the preview
@@ -1200,7 +1206,8 @@ class AcquisitionMixin(_Base):
         return _pgt(band_cells, None, {}, bp["transform"], npts=int(npts), tile_um=0.0,
                     blanks=_dummy_blank_targets(n_blanks), fac=fac,
                     sampler=self._cached_sample_points,
-                    um_per_px=self._measurement_um_per_px())
+                    um_per_px=self._measurement_um_per_px(),
+                    design_detail=False)          # a preview; see _plan_targets
 
     def _planned_run(self, prev=None):
         """What the export would write for the WHOLE run: ``(scope, n_cells, n_blanks, n_spectra, bands)``.
@@ -1938,7 +1945,7 @@ class AcquisitionMixin(_Base):
                 seconds_per_spectrum=self._seconds_per_spectrum(),
                 scope_note=self._band_scope_note(prev))
             # The shortfall sentence moves OUT of the grey preview text and into its own bold-orange
-            # label (2026-09-25), so a cell that will not get the operator's N points reads like the
+            # label (2026-09-27), so a cell that will not get the operator's N points reads like the
             # warning it is. Filtered by identity against the same function that wrote it — one source
             # of truth, and the sentence can never end up on the panel twice or differ between the two.
             # `summary` is None before the landmark fit exists (format_plan_preview renders "Not
@@ -2173,7 +2180,7 @@ class AcquisitionMixin(_Base):
                         "hull — add landmarks that enclose the cells.")
             return "ERROR: all cells are excluded — nothing to export."
         blanks = self._build_blank_targets(cal2.transform)
-        plan = self._plan_targets(cal2.transform, blanks)
+        plan = self._plan_targets(cal2.transform, blanks, design_detail=True)
         _paths = self._write_plan(plan, out_path, scope=self._export_scope_text())
         # P2-1: the laser now HAS these coordinates. Record the round as interrupted-until-committed,
         # so a crash before Commit does not lose its id + operator date. Written beside the session
@@ -2287,7 +2294,7 @@ class AcquisitionMixin(_Base):
             prefix = (grp + "_") if grp else ""
             # The SAME injected sampler the band preview, the export preview and the on-screen
             # dots use — self._cached_sample_points, which carries measurement_scale(state) — not a
-            # bare _sample_points_for_cell() with no scale (fixed 2026-09-25). Without the scale
+            # bare _sample_points_for_cell() with no scale (fixed 2026-09-27). Without the scale
             # the sampler cannot convert either of its two physical limits, so it fell back to a
             # 1.0 px separation floor and dropped the laser-spot term from the edge margin: the
             # file the operator got was placed under a different, undisclosed floor from the plan

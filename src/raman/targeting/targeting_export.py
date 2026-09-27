@@ -115,7 +115,7 @@ class PlanSummary:
     # a fact about the file. Recorded because the spacing is now a PREFERENCE that yields to the
     # count: this is how an operator sees which cells had it relaxed, and how a later analyst applies
     # the within-cell correlation length to an effective sample size. That length is ~40-70 µm, not the
-    # ~25-35 µm stated here until 2026-09-25 — measured on A5's 7479 within-cell CH-stretch point pairs,
+    # ~25-35 µm stated here until 2026-09-27 — measured on A5's 7479 within-cell CH-stretch point pairs,
     # the semivariance is 53 % of the within-cell sill at 27-33 µm and only reaches 83 % at 50-70 µm.
     # At the 10.74 µm median separation actually delivered it is 12 % of the sill, so two neighbouring
     # points share ~88 % of their variance: ten points in one cell are a MAP, not ten replicates.
@@ -133,7 +133,7 @@ class PlanSummary:
     # tile_um = 200 µm on well A5's real geometry, 444 of 715 cells split across 299 files and the
     # smallest slice was a single point. Counted rather than prevented — the tiling exists so each run
     # holds one focus plane — because an operator who runs a subset of the tiles needs to know which
-    # cells come back partial, and nothing said so before 2026-09-25.
+    # cells come back partial, and nothing said so before 2026-09-27.
     smallest_split_slice: int = 0   # the fewest points any one file holds for a split cell (0 = none
     # split). 1 means some file carries a single point of a cell.
 
@@ -288,7 +288,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        label_to_name: Optional[Callable[[str], str]] = None,
                        sampler: Optional[Callable] = None, order_seed=None,
                        max_per_well=0, split_by_well=False, only_well=None,
-                       um_per_px=None):
+                       um_per_px=None, design_detail=True):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -492,9 +492,13 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     # rather than read off the targets, because whether a point came from the shape pattern or
     # from the refill is not visible in the point's coordinates — and that distinction is the one
     # a later analyst needs, since the two sit at different depths in the cell.
+    # ``design_detail=False`` keeps only the O(1) half (the version, the floor, its source) — what
+    # the live preview needs to quote the floor honestly. The per-cell half costs 0.96 ms/cell and
+    # would be paid again on every spin-box click; see :func:`sampling_design`.
     design = sampling_design([_kept_by_id[i] for i in sorted({int(t.source_label)
                                                               for t in all_cell_tgts})
-                              if i in _kept_by_id], int(npts), um_per_px)
+                              if i in _kept_by_id], int(npts), um_per_px,
+                             detail=bool(design_detail))
 
     summary = PlanSummary(
         n_input=n_input,
@@ -601,7 +605,7 @@ def _split_across_files(files):
     return len(sliced), min(min(counts.values()) for counts in sliced)
 
 
-def sampling_design(cells, npts, um_per_px=None):
+def sampling_design(cells, npts, um_per_px=None, detail=True):
     """The per-cell record of HOW this plan's points were placed, not just how many landed.
 
     Returns ``{}`` when there is nothing to ask, otherwise a dict with the sampler's design
@@ -610,7 +614,7 @@ def sampling_design(cells, npts, um_per_px=None):
     preferred spacing was relaxed, the depth-to-boundary the points ended up at, and any cell
     whose closest pair is nevertheless below the optical floor.
 
-    **Why this has to be recorded** (2026-09-25, from the review of the count-is-the-promise fix):
+    **Why this has to be recorded** (2026-09-27, from the review of the count-is-the-promise fix):
     the fix made the count a promise, which removed the one marker that used to identify an
     affected cell. Before it, the count itself said so — 4–9 points meant the spacing filter had
     truncated that cell, 10 meant it had not — and that is how the split was reproduced in the
@@ -623,14 +627,27 @@ def sampling_design(cells, npts, um_per_px=None):
     could not tell them apart or correct for it. ``design`` is the version that makes the pooling
     refusable without re-deriving any geometry.
 
-    It re-asks the (pure, deterministic) sampler once per cell: 1.4 ms/cell measured on A5's real
-    outlines, so ~1 s for a 715-cell well and ~3 s for a full slide, paid once per export.
+    ``detail=False`` returns ONLY the version, the floor and its source — the O(1) part — and is
+    what the live export PREVIEW asks for. The per-cell half re-asks the (pure, deterministic)
+    sampler once per cell, measured at **0.96 ms/cell on A5's real outlines**: 1.0 s for that
+    well's 1059 objects, and ~3 s for an eighteen-well slide. That is fine once per export and
+    not fine on the preview, which re-renders on every spin-box click — with the sampler's own
+    points cached, the 973 ms a warm re-plan of A5 costs was ALL this block. So the preview pays
+    for the floor honesty it needs (which is the O(1) part: ``_floor_um`` must never quote a floor
+    the placement did not use) and the manifest, written once, carries the provenance.
     """
     from raman.imaging import cell_sampling as _cs
     rows = [c for c in (cells or []) if c is not None]
     if not rows:
         return {}
     floor_px, floor_source = _cs.spacing_floor_px(um_per_px)
+    cheap = {"design": int(_cs.SAMPLING_DESIGN),
+             "floor_um": round(float(floor_px) * float(um_per_px), 3) if um_per_px else
+                         round(float(floor_px), 3),
+             "floor_source": floor_source,
+             "n_cells": len(rows)}
+    if not detail:
+        return cheap
     refilled, relaxed, below, depth_mean, depth_min, pools = {}, [], {}, {}, {}, {}
     for c in rows:
         try:
@@ -654,11 +671,7 @@ def sampling_design(cells, npts, um_per_px=None):
             v = info.get(key)
             if v is not None:
                 dst[cid] = round(float(v), 3)
-    return {"design": int(_cs.SAMPLING_DESIGN),
-            "floor_um": round(float(floor_px) * float(um_per_px), 3) if um_per_px else
-                        round(float(floor_px), 3),
-            "floor_source": floor_source,
-            "n_cells": len(rows),
+    return {**cheap,
             "n_cells_refilled": len(refilled),
             "n_refilled_points": sum(refilled.values()),
             "refilled_by_cell": refilled,
@@ -704,7 +717,7 @@ def _floor_um(summary=None):
     """``(floor_um, in_force)`` — the spacing floor the PLACEMENT actually used, and whether the
     optical guarantee is in force at all.
 
-    Reading the constant was not enough (fixed 2026-09-25 after review). ``cell_sampling`` falls
+    Reading the constant was not enough (fixed 2026-09-27 after review). ``cell_sampling`` falls
     back to a bare distinct-pixel floor when no µm/px is in force (``floor_source == "pixels"``),
     and the preview is drawn before the landmark fit exists — so the pre-calibration preview
     stated "the optical floor is 3.0 µm" beside a delivered separation of 2.2 µm that the 1.0 px
@@ -836,7 +849,7 @@ def export_needs_confirm(summary) -> bool:
     * cells placed inside the scan but outside the fiducial hull, dropped entirely;
     * cells that will get FEWER points than the operator asked for.
 
-    The second was missing until 2026-09-25: an export that broke the N-per-cell promise on
+    The second was missing until 2026-09-27: an export that broke the N-per-cell promise on
     named cells wrote its file on one click, while a hull drop raised a confirm — the inverse
     of the priority this module's own shortfall accounting sets. Both are a measurement the
     operator intended and will not get, and after acquisition neither is distinguishable from
