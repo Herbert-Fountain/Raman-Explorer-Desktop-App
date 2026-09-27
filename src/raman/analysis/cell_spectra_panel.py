@@ -1376,8 +1376,15 @@ class CellSpectraFigurePanel(QWidget):
                              "one, and the table beside the exported figure carries all of them "
                              "either way."), "detailed_notes")
         self._row(form, "Figure Width",
-                  _dspin(4.0, 24.0, 16.50, "Width of the exported figure, in inches.", decimals=2,
-                         suffix=" in", step=0.25, name="cell_figure_width_spin"), "figure_width_in")
+                  _dspin(4.0, 24.0, 16.50,
+                         "Width of the exported figure, in inches.\n\nEXPORT AT THE WIDTH THE PAGE "
+                         "WILL PRINT AT. Every added label is set in points, so they do not scale "
+                         "with the page: the shipped 16.50 in default sets its body text at 7.0 pt, "
+                         "which is 2.97 pt once the file is reduced into a 7-inch single column and "
+                         "is a grey smear at print size. Set this to 7 in for a single-column "
+                         "manuscript figure and the layout re-measures itself around that width.",
+                         decimals=2, suffix=" in", step=0.25,
+                         name="cell_figure_width_spin"), "figure_width_in")
         self._row(form, "Figure Height",
                   _dspin(3.0, 24.0, 7.0,
                          "Height of the exported figure, in inches. Seeded from the number of traces "

@@ -20,9 +20,12 @@ real A5 bundle, which is not in the repository, so these tests build a backgroun
 parts (pedestal, broad coverslip hump, slow curve) and assert the RELATIONSHIPS that were measured.
 """
 import csv
+import dataclasses
 import io
 import json
 import os
+
+import copy
 
 import numpy as np
 import pytest
@@ -300,7 +303,10 @@ def test_the_default_does_not_normalise():
     scaled = _assemble({"scale_traces_to_ch": True})
     assert scaled.preprocess_params["normalize_enabled"] is False
     assert scaled.normalised is True
-    assert any("SHAPES" in line for line in scaled.caption_lines())
+    # In `figure_warnings`, not `caption_lines`: since the 2026-09-25 review the sentences that
+    # LIMIT what the figure may be read for are kept out of the descriptive block so the short caption
+    # can print them whatever Detailed Notes says.
+    assert any("SHAPES" in line for line in csf.figure_warnings(scaled))
 
 
 def test_every_trace_gets_the_same_parameters(monkeypatch):
@@ -590,7 +596,7 @@ def test_the_provenance_and_the_caption_say_what_the_figure_no_longer_shows():
     caption = " ".join(got.caption_lines())
     assert "BACKGROUND REMOVED" in caption and "no absolute count level" in caption
     assert "broad background" in caption
-    assert "No trace was normalised" in caption
+    assert "No trace was normalised" in " ".join(csf.figure_warnings(got))
     assert "SAME parameters" in caption
     assert csf.SILENT_WINDOW[0] == 1900.0 and "1900–2200" in caption
 
@@ -613,7 +619,7 @@ def test_the_caption_says_the_blank_was_subtracted_and_what_that_does_to_the_gla
                               settings={"subtract_blank": True}, positions=pts, mask=mask,
                               cell_id=790, well="A5")
     assert subtracted.blank_subtracted is True
-    said = " ".join(subtracted.caption_lines())
+    said = " ".join(csf.figure_warnings(subtracted))
     assert "MEAN BLANK" in said, f"the caption does not mention the blank at all: {said}"
     assert "1097" in said and "569" in said and "BELOW ZERO" in said, (
         "the caption states the subtraction but not its visible consequence on the two Glass marks")
@@ -622,7 +628,7 @@ def test_the_caption_says_the_blank_was_subtracted_and_what_that_does_to_the_gla
     # troughs it cannot have.
     without = _assemble()
     assert without.blank_subtracted is False
-    other = " ".join(without.caption_lines())
+    other = " ".join(csf.figure_warnings(without))
     assert "MEAN BLANK" not in other and "no blank" in other.lower()
 
 
@@ -875,8 +881,8 @@ def test_the_circle_says_which_position_accuracy_it_claims():
 def test_the_right_hand_labels_say_the_distance_and_its_unit():
     """One label per trace, in the stack's own order, in the unit the scale can justify.
 
-    Since the 2026-09-25 review the label leads with the ordering coordinate and then states the one the
-    ordering discarded; what this test pins is the FIRST half — the distance and its unit — because a
+    Since the 2026-09-25 review the label leads with the SPOT NUMBER, then the ordering coordinate,
+    then the one the ordering discarded; what this test pins is the distance and its unit, because a
     distance in fabricated micrometres is the failure it was written for.
     """
     got = _assemble()
@@ -885,8 +891,9 @@ def test_the_right_hand_labels_say_the_distance_and_its_unit():
     labels = [t.get_text().strip() for t in ax.texts
               if str(t.get_label()).startswith("distance ")]
     assert len(labels) == got.n_traces
-    assert labels[0].startswith(f"{float(got.order.distance[0]):.1f} pixels")
-    assert labels[-1].startswith(f"{float(got.order.distance[-1]):.1f} pixels")
+    assert labels[0].startswith(f"1   {float(got.order.distance[0]):.1f} pixels")
+    assert labels[-1].startswith(
+        f"{got.n_traces}   {float(got.order.distance[-1]):.1f} pixels")
 
     scale = csf.figure_scale({"um_per_px": 1.5181909})
     wn, X = synthetic_cell(4)
@@ -895,7 +902,7 @@ def test_the_right_hand_labels_say_the_distance_and_its_unit():
                          mask=mask, scale=scale)
     mfig = csf.render(micro, panel=_panel(4))
     assert [t.get_text().strip() for t in _axes(mfig)[1].texts
-            if str(t.get_label()).startswith("distance ")][0].split()[1] == "µm"
+            if str(t.get_label()).startswith("distance ")][0].split()[2] == "µm"
 
 
 def test_the_scale_bar_is_drawn_only_when_a_pixel_size_justifies_it():
@@ -1252,7 +1259,7 @@ def test_scaling_each_trace_to_its_own_band_names_the_traces_that_are_noise():
                        settings={"scale_traces_to_ch": True}, positions=pts, mask=mask,
                        cell_id=790, well="A5")
     assert got.normalised is True
-    said = " ".join(got.caption_lines())
+    said = " ".join(csf.figure_warnings(got))
     assert "DIVIDED BY ITS OWN C-H HEIGHT" in said, (
         f"the figure does not name the noise-level trace at all: {said}")
     assert "of the noise in 1900\u20132200" in said and "is noise, drawn at the same amplitude" in said
@@ -1270,10 +1277,10 @@ def test_scaling_each_trace_to_its_own_band_names_the_traces_that_are_noise():
     fine = csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(6)),
                         settings={"scale_traces_to_ch": True}, positions=pts, mask=mask)
     assert fine.normalised is True
-    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(fine.caption_lines())
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(csf.figure_warnings(fine))
     # ...and the mode off says nothing either, however weak the trace.
     off = csf.assemble(wavenumbers=wn, spectra=weak, sub_indices=list(range(6)), positions=pts, mask=mask)
-    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(off.caption_lines())
+    assert "DIVIDED BY ITS OWN C-H HEIGHT" not in " ".join(csf.figure_warnings(off))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1317,7 +1324,7 @@ def test_the_ordering_says_how_much_of_the_points_spread_it_keeps_and_hides():
     assert spindle.cell_shape.elongation > 2.5 > blob.cell_shape.elongation > 1.2
     # The mask's two spreads, and the elongation IS their ratio — one number, not two conventions.
     for got in (spindle, blob):
-        assert got.cell_shape.long_spread / got.cell_shape.short_spread == pytest.approx(
+        assert got.cell_shape.long_sd / got.cell_shape.short_sd == pytest.approx(
             got.cell_shape.elongation, rel=1e-6)
     # kept**2 + discarded**2 is the points' total spread: the projection loses exactly the rest.
     for got in (spindle, blob):
@@ -1333,7 +1340,7 @@ def test_the_ordering_says_how_much_of_the_points_spread_it_keeps_and_hides():
     # print a cell "53.0 x 10.7" beside distances that ran to 154.6 of the same named unit.
     scaled = _ordered(*_blob_geometry(), um_per_px=2.0)
     assert scaled.units == "µm" and scaled.cell_shape.units == "µm"
-    for field in ("long_spread", "short_spread", "kept", "discarded"):
+    for field in ("long_sd", "short_sd", "long_extent", "short_extent", "kept", "discarded"):
         assert getattr(scaled.cell_shape, field) == pytest.approx(
             2.0 * getattr(blob.cell_shape, field), rel=1e-9), field
     # ...and the two RATIOS are unitless, so they do not move with the scale.
@@ -1448,7 +1455,11 @@ def test_every_distance_label_carries_the_coordinate_the_ordering_discarded():
               if str(t.get_label()).startswith("distance ")]
     assert len(labels) == got.n_traces
     for k, text in enumerate(labels):
-        assert text.startswith(f"{float(got.order.distance[k]):.1f} pixels")
+        # The SPOT NUMBER first. It is the only thing joining a numbered dot on the bright field to a
+        # trace in the stack, and before the 2026-09-25 review nothing on the page carried it: the link
+        # was colour alone, 13 CIE76 units between adjacent traces across three thousand pixels of
+        # canvas, and the caption named "trace 6" by a number that appeared nowhere on the stack.
+        assert text.startswith(f"{k + 1}   {float(got.order.distance[k]):.1f} pixels")
         assert f"across {float(got.order.offaxis[k]):+.1f}" in text
 
     radial = _blob_assemble({"ordering": csf.ORDER_RADIAL})
@@ -1501,7 +1512,11 @@ def test_the_figure_states_the_cell_shape_and_says_when_the_ordering_is_a_weak_s
     assert len(texts["spindle"]) == len(texts["blob"]) == 1
     for which, body in texts.items():
         assert "Cell shape" in body[0] and ":1" in body[0] and "±" in body[0]
-        assert "keeps" in body[0] and "hides" in body[0]
+        assert "reproduces" in body[0] and "hides" in body[0]
+        # Every quantity says what KIND it is. Three different things were printed under one word
+        # "spread" and their numbers did not reconcile under any linear reading.
+        assert "standard deviation" in body[0] and "full extent" in body[0]
+        assert "variance" in body[0]
     assert "WEAK SUMMARY" in texts["blob"][0]
     assert "WEAK SUMMARY" not in texts["spindle"][0]
 
@@ -1540,9 +1555,15 @@ def test_a_trace_whose_baseline_did_not_converge_is_marked_on_the_trace(monkeypa
                                          if str(t.get_label()).startswith("distance "))
               if csf.NONCONVERGED_MARK in text]
     assert tuple(marked) == got.nonconverged_rows, "the mark is on the traces that failed"
-    # The symbol is not self-explanatory, so its key is printed once, on the figure.
-    key = [x.get_text() for x in fig.texts if str(x.get_label()) == "shape"]
-    assert len(key) == 1 and "did not converge" in key[0]
+    # The symbol is not self-explanatory, so its key is printed once, on the figure — in the
+    # caption directly under the stack, not in the block above the title at the far corner of the page
+    # (8.89 in away on the shipped export, which is what the 2026-09-25 review measured).
+    said = [n for n in csf.figure_warnings(got) if "did not converge" in n]
+    assert len(said) == 1 and said[0].startswith(csf.NONCONVERGED_MARK), said
+    caption = [x.get_text() for x in fig.texts if str(x.get_label()) == "caption"]
+    assert len(caption) == 1 and "did not converge" in caption[0]
+    assert "did not converge" not in " ".join(
+        x.get_text() for x in fig.texts if str(x.get_label()) == "shape")
     rows = dict(got.provenance_rows())
     assert rows["baseline_nonconverged_rows"] == "2"
     assert rows["baseline_nonconverged_sub_indices"] == ",".join(
@@ -1576,8 +1597,13 @@ def test_the_shape_and_the_tie_reach_the_provenance_table():
     rows = dict(_blob_assemble().provenance_rows())
     shape = _blob_assemble().order.cell_shape
     assert rows["cell_elongation"] == f"{shape.elongation:.4g}"
-    assert rows["mask_spread_long"] == f"{shape.long_spread:.4g}"
-    assert rows["mask_spread_short"] == f"{shape.short_spread:.4g}"
+    assert rows["mask_sd_long"] == f"{shape.long_sd:.4g}"
+    assert rows["mask_sd_short"] == f"{shape.short_sd:.4g}"
+    assert rows["mask_extent_long"] == f"{shape.long_extent:.4g}"
+    assert rows["mask_extent_short"] == f"{shape.short_extent:.4g}"
+    # The names say WHICH quantity, because "spread" read as a length beside a distance column that is
+    # a full range, and the two differ by a factor of 2.3-2.9 on the two A5 cells.
+    assert "mask_spread_long" not in rows and "mask_spread_short" not in rows
     assert rows["long_axis_direction_ci_deg"] == f"{shape.axis_ci_deg:.4g}"
     assert rows["ordering_spread_kept"] == f"{shape.kept:.4g}"
     assert rows["ordering_spread_discarded"] == f"{shape.discarded:.4g}"
@@ -1609,23 +1635,35 @@ def _labelled(fig, ax, prefix):
 
 
 def test_the_caption_is_short_by_default_and_the_long_form_is_behind_a_checkbox():
-    """Two or three sentences on the page, the rest behind Detailed Notes, and the short form must SAY
+    """A short DESCRIPTION on the page, the rest behind Detailed Notes, and the short form must SAY
     that it is withholding them and how many — a caption that silently drops its own limits is worse
-    than a long one, because the reader cannot tell it is incomplete."""
+    than a long one, because the reader cannot tell it is incomplete.
+
+    What Detailed Notes may NOT hold back is a warning. The 2026-09-25 review found the amplitude
+    caveat, the coverslip statement and the band-cost measurement all behind the off-by-default
+    checkbox with the reassuring halves of the same sentences still printed, so the ceiling is now on
+    description only and the withheld count excludes the warnings the short form prints.
+    """
     assert csf.default_settings()["detailed_notes"] is False
     got = _assemble()
     circle = csf.circle_spec(got.settings, got.scale)
     short = csf.caption_for(got, circle, panel=_panel())
-    assert len(short) <= csf.SHORT_CAPTION_MAX, (
-        f"the default caption is {len(short)} sentences long: " + " | ".join(short))
+    warnings = list(csf.figure_warnings(got))
+    assert len(short) - len(warnings) <= csf.SHORT_CAPTION_MAX, (
+        f"the default caption carries {len(short) - len(warnings)} descriptive sentences: "
+        + " | ".join(short))
     long = csf.caption_for(_assemble({"detailed_notes": True}), circle, panel=_panel())
     assert len(long) > len(short), "Detailed Notes prints no more than the short form"
-    withheld = len(long) - len(short) + 1
+    withheld = len(long) - len(warnings) - (csf.SHORT_CAPTION_MAX - 1)
     assert any(str(withheld) in line and "Detailed Notes" in line for line in short), (
         "the short caption does not say how many sentences it is withholding: " + " | ".join(short))
     # The two sentences a background-removed figure cannot be read without stay in the SHORT form.
     assert "BACKGROUND REMOVED" in " ".join(short)
     assert "Pixel size" in " ".join(short), "the short caption drops the pixel size"
+    # ...and so does EVERY warning, verbatim.
+    assert warnings, "this fixture carries no warning, so the guard below measures nothing"
+    for said in warnings:
+        assert said in short, "Detailed Notes is holding back a warning: " + said
 
 
 def test_no_caption_can_land_on_the_axis():
@@ -1795,10 +1833,10 @@ def test_the_blank_is_not_subtracted_by_default_and_the_default_says_what_it_cos
     off = _with(None)
     assert off.blank_subtracted is False, (
         "a blank was supplied and the default subtracted it anyway")
-    assert "MEAN BLANK" not in " ".join(off.caption_lines())
+    assert "MEAN BLANK" not in " ".join(csf.figure_warnings(off))
     on = _with({"subtract_blank": True, "detailed_notes": True})
     assert on.blank_subtracted is True
-    assert "MEAN BLANK" in " ".join(on.caption_lines())
+    assert "MEAN BLANK" in " ".join(csf.figure_warnings(on))
     # The measured cost of the choice, so the control can state it: the blank carries the coverslip's
     # own glass bands, and subtracting it takes them with it.
     def _at(got, centre):
@@ -1829,11 +1867,21 @@ def test_the_heading_stays_on_the_page_at_a_single_column_width():
             "the heading and the shape block are printed over each other")
 
 
-def test_the_tie_note_is_readable_over_the_traces_it_separates():
-    """The note sits in the gap the stack step leaves between the two tied traces, and on cell 860 at a
-    single-column width that gap is narrower than the note is tall — so the sentence printed straight
-    over the two traces it is about. Measured on the RENDERED PIXELS, because an artist-level check sees
-    a Text with the right string either way."""
+def test_the_tie_note_does_not_erase_the_traces_it_separates():
+    """The tie is marked, and NOTHING the marking draws destroys trace ink.
+
+    This guard replaces one that measured the wrong thing. The note used to sit in the gap the stack
+    step leaves between the two tied traces, on an opaque white patch, and the old assertion counted
+    trace-coloured pixels VISIBLE inside the note's box and required zero. Zero was the defect: the
+    patch had painted them out. Measured on the real cell 860 of A5, it destroyed 908 trace-coloured
+    pixels at the shipped 16.5-inch width and 751 at a 7-inch column — a band 23 % of the plot wide,
+    cut through both glass peaks of the upper tied trace and both ascending flanks of the lower one.
+
+    So this asks the opposite question, by INK-OVER-INK: render the page, hide every artist the tie
+    drew, render again, and ask what colour the pixels that changed used to be. Any trace-coloured
+    pixel among them is ink the tie marking destroyed. A colour count inside a box cannot tell "no data
+    here" from "data painted over"; this can.
+    """
     from matplotlib.colors import to_rgb
     mask, pts = _blob_geometry(4)
     axis = np.asarray(csf.long_axis_of_mask(mask)[1], dtype=float)
@@ -1846,24 +1894,374 @@ def test_the_tie_note_is_readable_over_the_traces_it_separates():
                        mask=mask, cell_id=860, settings={"trace_spacing": 0.02})
     assert csf.tied_pairs(got.order) == (1,), "the fixture no longer has the tie it is built on"
     fig = csf.render(got, panel=_blob_panel(4))
-    rend, _cell, ax = _rendered(fig)
-    note = [t for t in ax.texts if str(t.get_label()).startswith("tie ") and t.get_text().strip()][0]
+    _rend, _cell, ax = _rendered(fig)
 
-    def _trace_pixels_inside(artist):
+    def _trace_ink(frame, tol):
+        """Pixels of the PLOT that are trace-coloured, to ``tol``.
+
+        Inside the axes only. The right-hand distance labels are drawn in their own trace's colour out
+        in the margin, and at the near-zero stack spacing this fixture uses they pile up on each other
+        there — counting them as "trace ink" would make any margin annotation look like damage to
+        the data. The traces themselves are clipped to the axes, so the axes box is exactly where the
+        question is asked.
+        """
+        got = np.zeros(frame.shape[:2], bool)
+        for line in ax.lines:
+            if str(line.get_label()).startswith("trace "):
+                rgb = np.array([round(255 * v) for v in to_rgb(line.get_color())])
+                got |= np.abs(frame - rgb).sum(axis=2) < tol
+        box = ax.get_window_extent(fig.canvas.get_renderer())
+        plot = np.zeros(frame.shape[:2], bool)
+        top = int(frame.shape[0] - box.y1)
+        plot[max(0, top):int(frame.shape[0] - box.y0), int(box.x0):int(box.x1)] = True
+        return got & plot
+
+    def _ink_destroyed(artists):
+        """Trace pixels that ``artists`` painted OUT — hide them, redraw, and compare.
+
+        Asymmetric tolerances on purpose. Drawing anything BEHIND a trace (the tie rule sits at
+        ``zorder`` 2 against the traces' 3, as do the annotation marks) re-tints the trace's
+        anti-aliased fringe, and a symmetric "any pixel changed" count reads those thousand-odd fringe
+        pixels as damage. So a pixel counts only if it was in the SOLID core of a trace without the
+        artist (tol 20) and is not recognisably trace-coloured at all with it (tol 60) — which is
+        what painting a white ground over a line does, and what tinting a fringe does not.
+        """
         fig.canvas.draw()
-        arr = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].astype(int)
-        box = artist.get_window_extent(fig.canvas.get_renderer())
-        top = int(arr.shape[0] - box.y1)
-        patch = arr[max(0, top):int(arr.shape[0] - box.y0), int(box.x0):int(box.x1)]
-        wanted = [tuple(round(255 * v) for v in to_rgb(ln.get_color())) for ln in ax.lines
-                  if str(ln.get_label()).startswith("trace ")]
-        return sum(int((np.abs(patch - np.array(c)).sum(axis=2) < 40).sum()) for c in wanted)
+        on = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].astype(int).copy()
+        was = [a.get_visible() for a in artists]
+        for a in artists:
+            a.set_visible(False)
+        fig.canvas.draw()
+        off = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].astype(int).copy()
+        for a, v in zip(artists, was):
+            a.set_visible(v)
+        return int((_trace_ink(off, 20) & ~_trace_ink(on, 60)).sum())
 
-    assert _trace_pixels_inside(note) == 0, (
-        "a trace is drawn through the words of the note that explains the tie")
-    # The CONTROL, run second on the same figure: strip the ground the fix added and the traces come
-    # back through the words. Without it this guard passes on a figure that simply has no trace there.
-    note.set_bbox(None)
-    assert _trace_pixels_inside(note) > 0, (
-        "no trace crosses this note even with the opaque ground removed, so the assert above measured "
-        "nothing; rebuild the fixture so the tie falls where two traces nearly touch")
+    tie_art = [a for a in list(ax.texts) + list(ax.lines)
+               if str(a.get_label()).startswith(("tie ", "tie note "))]
+    assert tie_art, "nothing marks the tie at all"
+    assert _ink_destroyed(tie_art) == 0, (
+        "the tie marking paints over the traces it exists to separate")
+
+    # ...and the tie is NOT silent: a rule across the stack, a tag naming the REAL separation, and two
+    # labels a reader can tell apart by their leading spot numbers.
+    tag = [t for t in ax.texts if str(t.get_label()).startswith("tie note ")]
+    assert len(tag) == 1 and "apart" in tag[0].get_text()
+    apart = csf.tie_separations(got)[1]
+    assert f"{apart:.1f}" in tag[0].get_text() and apart > 10.0
+    assert [ln for ln in ax.lines if str(ln.get_label()) == "tie 1"], "no rule separates the pair"
+    labels = [t.get_text().strip() for t in ax.texts
+              if str(t.get_label()).startswith("distance ")]
+    assert labels[1] != labels[2] and labels[1].startswith("2") and labels[2].startswith("3")
+
+    # THE MUTATION CONTROL, run last on the same figure: put the old design back — the note inside
+    # the axes, in the gap, on an opaque white ground — and the measurement above must go RED.
+    y = 0.5 * (float(got.offsets[1]) + float(got.offsets[2]))
+    bad = ax.text(float(got.settings["display_from"]), y, " both traces read the same distance",
+                  va="bottom", ha="left", zorder=4, fontsize=7,
+                  bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0}, label="tie 1")
+    assert _ink_destroyed([bad]) > 0, (
+        "an opaque note drawn straight across the tied traces destroyed no trace ink, so the guard "
+        "above measured nothing; rebuild the fixture so the tie falls where two traces nearly touch")
+
+
+# --------------------------------------------------------------------------------------------------
+# What the marks stand on, and what the caption may not hold back (2026-09-25 review)
+# --------------------------------------------------------------------------------------------------
+def _flank_cell(n_points=10, seed=5):
+    """A cell whose C-H envelope carries NO resolved band at 2850 and whose 1300 is pure noise.
+
+    Both failure modes at once, and they are different: 2850 is a monotone flank with a perfectly good
+    signal level on it (the seeded "CH2 stretch" mark on both A5 cells), and 1300 is a resolved-looking
+    wiggle down in the noise (the seeded "Amide III" mark there). A test with only one of them passes a
+    gate that catches only the other.
+    """
+    rng = np.random.default_rng(seed)
+    wn = WN
+    rows = []
+    for k in range(n_points):
+        y = _background().copy()
+        y += (120.0 - 8.0 * k) * np.exp(-0.5 * ((wn - 2934.0) / 45.0) ** 2)   # the real C-H band
+        y += 60.0 * np.exp(-0.5 * ((wn - 1655.0) / 25.0) ** 2)                # a real fingerprint band
+        y += rng.normal(0.0, 1.2, wn.size)
+        rows.append(y)
+    return wn, np.asarray(rows)
+
+
+def _flank_assemble(settings=None, n_points=10):
+    wn, X = _flank_cell(n_points)
+    mask, pts = _cell_geometry(n_points)
+    return csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(n_points)),
+                        settings=settings, positions=pts, mask=mask, cell_id=550, well="A5")
+
+
+def test_a_mark_this_cell_does_not_support_is_drawn_differently_and_named():
+    """A mark is a CLAIM the figure makes, and a reader cannot measure it off the picture.
+
+    Before the 2026-09-25 review every seeded mark was drawn identically. Measured on the real A5
+    bundle: the "CH2 stretch" mark at 2850 has an interior local maximum within 25 cm-1 on 1 of 10
+    traces (cell 550) and 0 of 10 (cell 860) - it stands on the rising flank of the C-H envelope, at
+    21-31 % of the 2934 peak - while "Amide III" at 1300 sits at a median 1.2 and 1.4 sigma of those
+    cells' own noise with 6 and 7 of 10 traces below 3 sigma and 3 and 4 of 10 BELOW ZERO at the mark.
+    Both were drawn exactly like the CH2 bend mark at 1450, which is a resolved band at 5-7 sigma on
+    the same pages. The floor is the module's own MIN_CH_SNR, not a new number.
+    """
+    got = _flank_assemble()
+    by_wn = {m.wavenumber: m for m in csf.mark_supports(got)}
+    assert by_wn[2934.0].resolved and not by_wn[2934.0].weak, (
+        "the fixture's own C-H band is not supported, so this test measures nothing")
+    assert by_wn[1655.0].resolved and not by_wn[1655.0].weak
+    # NOT RESOLVED: signal there, but no peak of its own.
+    assert not by_wn[2850.0].resolved and by_wn[2850.0].weak
+    assert by_wn[2850.0].median_snr > csf.MARK_MIN_SNR, (
+        "2850 must fail on RESOLUTION, not on noise, or the two gates are not distinguishable")
+    assert "no local maximum" in by_wn[2850.0].words()
+    assert by_wn[2850.0].suffix().strip() == csf.UNSUPPORTED_MARK_KEY
+    # AT THE NOISE: nothing of its own above the cell's own sigma.
+    assert by_wn[1300.0].quiet and by_wn[1300.0].weak
+    assert by_wn[1300.0].median_snr < csf.MARK_MIN_SNR
+    assert by_wn[1300.0].suffix().strip() == csf.UNSUPPORTED_MARK_KEY
+    # The two failures are DIFFERENT facts and the caption keeps them apart, even though the axis
+    # wears one symbol for both: the words are free in a sentence and cost amplitude on the axis.
+    assert "at a median" in by_wn[1300.0].words() and "no local maximum" not in by_wn[1300.0].words()
+
+    # ...and the page SHOWS it: a third line style, a fade, a suffix on the label, and a sentence in
+    # the caption naming both with the measurement that condemned them.
+    fig = csf.render(got, panel=_panel())
+    _img, ax = _axes(fig)
+    marks = {str(ln.get_label()): ln for ln in _lines(ax, "mark ")}
+    assert marks["mark 2850"].get_linestyle() != marks["mark 2934"].get_linestyle()
+    assert marks["mark 1300"].get_linestyle() == marks["mark 2850"].get_linestyle()
+    assert marks["mark 2850"].get_alpha() < marks["mark 2934"].get_alpha()
+    printed = {str(t.get_label()): t.get_text() for t in ax.texts
+               if str(t.get_label()).startswith("mark label ")}
+    assert printed["mark label 2850"].endswith(csf.UNSUPPORTED_MARK_KEY)
+    assert printed["mark label 1300"].endswith(csf.UNSUPPORTED_MARK_KEY)
+    assert not printed["mark label 2934"].endswith(csf.UNSUPPORTED_MARK_KEY)
+    said = csf.unsupported_marks_warning(got)
+    weak = [m.wavenumber for m in csf.mark_supports(got) if m.weak]
+    assert 2850.0 in weak and 1300.0 in weak and 2934.0 not in weak and 1655.0 not in weak
+    assert "2850" in said and "1300" in said
+    assert said.startswith(f"{len(weak)} of the marks")
+    assert said in csf.caption_for(got, csf.circle_spec(got.settings, got.scale), panel=_panel()), (
+        "the sentence naming the unsupported marks is not on the DEFAULT page")
+
+    # THE CONTROL: a cell whose bands are all real gets no fade, no suffix and no sentence.
+    clean = _assemble()
+    assert not any(m.weak for m in csf.mark_supports(clean)), [
+        (m.wavenumber, m.resolved_on, m.median_snr) for m in csf.mark_supports(clean)]
+    assert csf.unsupported_marks_warning(clean) == ""
+
+
+def test_no_band_label_is_ever_printed_over_a_trace():
+    """The band-label fix moved a label ONTO the data, and only pixels could see it.
+
+    _spread_mark_labels resolved the 2850/2934 collision by dropping the lower label straight down,
+    with nothing in its loop that knew the traces existed: at a 7-inch column width "CH2 stretch"
+    printed across the top two traces' C-H peaks - the very band it names - destroying 183
+    trace-coloured pixels on cell 550 of A5 and 155 on cell 860. The displacement is sideways now and
+    the labels have a measured strip of their own above the traces, so the count is zero at BOTH
+    widths; this asks the pixels, because an artist-level check sees a Text with the right string
+    either way.
+    """
+    from matplotlib.colors import to_rgb
+    for width in (16.5, 7.0):
+        got = _assemble({"figure_width_in": width})
+        fig = csf.render(got, panel=_panel())
+        fig.canvas.draw()
+        ax = fig.axes[1]
+        labels = [t for t in ax.texts if str(t.get_label()).startswith("mark label ")]
+        assert len(labels) >= 2, "no band labels to measure"
+        on = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].astype(int).copy()
+        for t in labels:
+            t.set_visible(False)
+        fig.canvas.draw()
+        off = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].astype(int).copy()
+        for t in labels:
+            t.set_visible(True)
+        ink = np.zeros(on.shape[:2], bool)
+        for line in ax.lines:
+            if str(line.get_label()).startswith("trace "):
+                rgb = np.array([round(255 * v) for v in to_rgb(line.get_color())])
+                ink |= np.abs(off - rgb).sum(axis=2) < 20
+        destroyed = int((ink & (np.abs(on - off).sum(axis=2) > 30)).sum())
+        assert destroyed == 0, (
+            f"at {width} in the band labels print over {destroyed} pixels of trace")
+        # ...and the collision they were separated for is still gone.
+        boxes = [t.get_window_extent(fig.canvas.get_renderer()) for t in labels]
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                assert not (a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1), (
+                    f"at {width} in two band labels are printed over each other")
+
+
+def test_the_method_sentence_names_every_step_and_both_windows():
+    """The short caption asserted a COMPLETE method list and left despiking out of it.
+
+    _short_caption built its list from the baseline, the denoiser, the blank and the normalisation
+    only, while despike_enabled is True by default at 7 sigma - a step this project carries an open
+    finding about (un-despiked spikes feeding a difference of means). It also named the ANALYSIS crop
+    beside an axis drawn over a different window, which a reader cannot reconcile.
+    """
+    got = _assemble()
+    said = csf.method_words(got)
+    assert got.preprocess_params["despike_enabled"] is True
+    assert "despike at 7" in said, "the method sentence omits a step that is switched on: " + said
+    assert "370" in said and "3100" in said and "400" in said
+    assert "Fitted over" in said and "drawn over" in said
+    assert said in " ".join(csf.caption_for(got, csf.circle_spec(got.settings, got.scale)))
+    # The CONTROL: switched off, it is not claimed.
+    quiet = _assemble({"despike_enabled": False})
+    assert "despike" not in csf.method_words(quiet)
+
+
+def test_the_short_caption_states_what_the_pipeline_cost_the_amplitudes():
+    """The claim and the number that qualifies it may not be separated by a checkbox.
+
+    On cell 550 of A5 the drawn across-trace C-H amplitude ratio is 25.48 against 16.21 raw - 57 %
+    wider - because the worst-recovered trace keeps 62 % of its raw height while the strong traces keep
+    97 %. band_cost_warning did not fire (it reads the STRONG traces' slope, 0.969 there, well above
+    its floor), so the short caption printed "no normalisation, so the heights are comparable" and left
+    the correction behind Detailed Notes.
+    """
+    got = _assemble()
+    said, warn = csf.amplitude_words(got)
+    assert f"{got.flatness.ch_ratio:.2f}" in said and f"{got.flatness.raw_ch_ratio:.2f}" in said
+    assert "raw spectra" in said
+    short = csf.caption_for(got, csf.circle_spec(got.settings, got.scale))
+    assert said in short, "the amplitude cost is not on the default page"
+    # The warning form is gated on the WORST trace's recovery, which is what sets the printed ratio.
+    assert warn is (got.flatness.worst_height_recovery < csf.WORST_RECOVERY_WARN)
+    hurt = _assemble()
+    hurt.flatness = dataclasses.replace(got.flatness, worst_height_recovery=0.62)
+    text, flagged = csf.amplitude_words(hurt)
+    assert flagged is True and text.startswith("CAUTION"), text
+    assert "62 %" in text
+    assert csf.warning_count(hurt) == csf.warning_count(got) + 1
+    assert text in csf.caption_for(hurt, csf.circle_spec(hurt.settings, hurt.scale))
+
+
+def test_the_short_caption_says_the_marks_labelled_glass_are_the_coverslip():
+    """With the blank off - the operator's instruction, and the default - the two tallest peaks on
+    every trace are the substrate, and the sentence saying so was behind the checkbox.
+
+    Measured on the traces the figure draws: the tallest marked substrate band stands at 2.6x the
+    median C-H height on cell 550 of A5 and 4.6x on cell 860. The counts scale bar makes the omission
+    worse, not better, because it invites a reader to measure that peak and believe they measured the
+    cell.
+    """
+    got = _assemble()
+    assert got.blank_subtracted is False
+    said = csf.glass_control_words(got)
+    assert "NO BLANK WAS SUBTRACTED" in said and "SUBSTRATE" in said
+    assert "control, not its subject" in said and "do not bound the substrate" in said
+    for w in csf.substrate_marks(got):
+        assert f"{w:g}" in said, f"the sentence does not name the mark at {w:g}"
+    measured = csf.substrate_over_cell(got)
+    assert measured is not None and np.isfinite(measured[2]) and measured[2] > 0
+    assert f"{measured[2]:.1f}x" in said
+    assert f"{measured[0]:.0f} counts" in said and f"{measured[1]:.0f} at the C-H" in said
+    assert said in csf.caption_for(got, csf.circle_spec(got.settings, got.scale)), (
+        "the coverslip sentence is not on the DEFAULT page")
+
+
+def test_the_shape_sentence_says_which_kind_of_number_each_one_is():
+    """Three different quantities printed under one word "spread", and they do not reconcile.
+
+    ordering_shape returns a VARIANCE share and a STANDARD DEVIATION and the mask's own standard
+    deviations, and the sentence called all of them "spread": cell 550's printed "53.0 x 10.7 um
+    spread ... keeps 98 % ... hides 7.6 um" implies, read linearly, a total spread of 335 um against
+    an actual 50.4, and sits beside a distance label of "154.6 um" that is a full range against a mask
+    number that is one standard deviation.
+    """
+    blob = _ordered(*_blob_geometry())
+    shape = blob.cell_shape
+    said = shape.words()
+    assert "standard deviation" in said and "full extent" in said and "variance" in said
+    # Every printed number is in the sentence in the form the record holds it, and the two the reader
+    # is invited to combine do combine.
+    total = float(np.hypot(shape.kept, shape.discarded))
+    assert f"{shape.kept:.1f}" in said and f"{total:.1f}" in said
+    assert shape.kept_fraction == pytest.approx(shape.kept ** 2 / total ** 2, rel=1e-9)
+    # The full extent is the bigger number, and it is the one that compares with a distance label.
+    assert shape.long_extent > 2.0 * shape.long_sd
+    assert f"{shape.long_extent:.0f}" in said
+
+
+def test_the_radial_ordering_does_not_claim_a_stability_for_the_coordinate_it_drew():
+    """In the radial mode the shape sentence still printed "long axis determined to +/-2.0 deg" inside
+    the same sentence as "this ordering keeps N %", on a figure whose heading said the stack was ordered
+    by radius from the centroid. The CI describes the long axis, which that mode does not use."""
+    blob = _ordered(*_blob_geometry())
+    radial = _ordered(*_blob_geometry(), mode=csf.ORDER_RADIAL)
+    assert radial.cell_shape.axis_ci_deg == pytest.approx(blob.cell_shape.axis_ci_deg)
+    said = radial.cell_shape.words()
+    assert "which this ordering does not use" in said, said
+    assert "long axis determined to" not in said
+    # The CONTROL: in the long-axis mode it is the coordinate in force and it says so plainly.
+    assert "long axis determined to" in blob.cell_shape.words()
+    assert "does not use" not in blob.cell_shape.words()
+
+
+def test_the_image_boxes_are_sized_even_when_a_second_one_is_asked_for():
+    """render sized the bright-field column only when there was no second box, and in the two-box
+    configuration the dead space got WORSE: 80.6 % of everything left of the stack blank on cell 860 of
+    A5 against 77.9 % before the measured sizing existed, because the right margin grew for the longer
+    labels and the gridspec shrank every column in proportion."""
+    got = _assemble(n_points=6)
+    field = np.linspace(700.0, 1000.0, 400).reshape(20, 20)
+    second = csf.SecondPanel(image=field, title="Within-Cell Gradient", levels=(700.0, 1000.0),
+                             colorbar_label="counts")
+    one = csf.render(got, panel=_panel(6))
+    two = csf.render(got, panel=_panel(6), second=second)
+
+    def _stack_of(fig):
+        """The spectra axes, found by its TRACES. Not by `get_xlabel()`: a horizontal colour bar
+        carries its label as an x label too, and that is the axes this test is comparing against."""
+        return [a for a in fig.axes
+                if any(str(ln.get_label()).startswith("trace ") for ln in a.lines)][0]
+
+    def _blank_left_of_stack(fig):
+        fig.canvas.draw()
+        arr = np.asarray(fig.canvas.buffer_rgba())[:, :, :3]
+        cut = int(round(_stack_of(fig).get_position().x0 * arr.shape[1]))
+        return float((arr[:, :cut] > 249).all(axis=2).mean())
+
+    # THE CONTROL that makes this a measurement rather than a threshold: render the same two-box page
+    # with the sizing pass disabled, which is what the branch did before this fix (it ran only when
+    # `second is None`), and the measured version must leave less blank paper.
+    sizer = csf._fit_boxes
+    try:
+        csf._fit_boxes = lambda *a, **k: None
+        unsized = csf.render(got, panel=_panel(6), second=second)
+    finally:
+        csf._fit_boxes = sizer
+    assert _blank_left_of_stack(two) < _blank_left_of_stack(unsized) - 0.02, (
+        "sizing the columns leaves the left of a two-image page no emptier than not sizing them")
+    assert _blank_left_of_stack(one) < _blank_left_of_stack(unsized)
+    # Both boxes are sized against the SAME row height as the stack, and neither floats in the middle
+    # of a column it does not fill.
+    stack = _stack_of(two)
+    boxes = [a for a in two.axes if a.images and a is not stack]
+    assert len(boxes) == 2
+    row = stack.get_position()
+    for box in boxes:
+        # The ORIGINAL position is the row the box was given; `get_position()` is what
+        # ``aspect="equal"`` shrank it to, which is the thing being sized against the row.
+        assert box.get_position(original=True).height == pytest.approx(row.height, rel=1e-6)
+        assert box.get_position(original=True).y0 == pytest.approx(row.y0, rel=1e-6)
+        # Anchored NORTH, so the paper the aspect leaves over is all at the BOTTOM of the column and
+        # the image starts level with the top of the stack rather than floating in the middle.
+        assert box.get_position().y1 == pytest.approx(row.y1, abs=2e-3)
+        assert box.get_position().x1 <= row.x0 + 1e-9
+    # The colour bar lies UNDER its own box, not in the gap where the stack's y-axis label lives: the
+    # two overlapped by 28 x 112 px and the label read "...above the[counts]moved background...".
+    rend = two.canvas.get_renderer()
+    bar = [a for a in two.axes if a not in boxes and a is not stack]
+    assert len(bar) == 1
+    assert bar[0].get_window_extent(rend).x1 <= max(b.get_position().x1 for b in boxes) \
+        * two.bbox.width + 2.0
+    ylab = stack.yaxis.label.get_window_extent(rend)
+    assert not _overlap(ylab, bar[0].get_window_extent(rend)), (
+        "the colour bar is printed over the stack's y-axis label")
