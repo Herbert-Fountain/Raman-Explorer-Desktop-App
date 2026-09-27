@@ -19,10 +19,13 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-461 entries across 4 months, newest first — the same order as the notebook itself.
+464 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 104 entries
+### 2026-09 — 107 entries
 
+- 2026-09-27 — [The tie note that erased the traces, marks standing on bands that are not there, and warnings that a checkbox was holding back](#2026-09-27--the-tie-note-that-erased-the-traces-marks-standing-on-bands-that-are-not-there-and-warnings-that-a-checkbox-was-holding-back)
+- 2026-09-25 — [The Cell Spectra Figure's page: a caption printed through the axis, an empty half-page, no intensity scale, and the blank no longer subtracted by default](#2026-09-25--the-cell-spectra-figures-page-a-caption-printed-through-the-axis-an-empty-half-page-no-intensity-scale-and-the-blank-no-longer-subtracted-by-default)
+- 2026-09-25 — [What the Cell Spectra Figure's ordering coordinate throws away, and the trace whose baseline never converged](#2026-09-25--what-the-cell-spectra-figures-ordering-coordinate-throws-away-and-the-trace-whose-baseline-never-converged)
 - 2026-09-24 — [Two worker groups the swap did not know about, and why cancelling them would be worse](#2026-09-24--two-worker-groups-the-swap-did-not-know-about-and-why-cancelling-them-would-be-worse)
 - 2026-09-24 — [One render at a time, and a failed export that keeps saying so](#2026-09-24--one-render-at-a-time-and-a-failed-export-that-keeps-saying-so)
 - 2026-09-24 — [Two entries this branch owed: the figure's renderer, and the pixel a bright-field click lands on](#2026-09-24--two-entries-this-branch-owed-the-figures-renderer-and-the-pixel-a-bright-field-click-lands-on)
@@ -495,6 +498,507 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-27 — The tie note that erased the traces, marks standing on bands that are not there, and warnings that a checkbox was holding back
+
+### Motivation
+
+Three review passes over the two exported A5 figures from the work above — cell 550, the spindle, and cell
+860, the compact blob — each looked at the *rendered pixels* rather than at the matplotlib artists, and each
+found the same class of defect: a fix that satisfied its own acceptance test by destroying the thing the test
+was supposed to protect.
+
+The clearest case was the tie note. Cell 860 labels two traces "32.7 µm"; the previous entry's fix drew a
+sentence in the gap between them saying the two points are 42.3 µm apart in the cell, and — because at a
+single-column width that gap is narrower than the sentence is tall — put the sentence on an opaque white
+patch so it could be read. The acceptance test counted trace-coloured pixels *visible inside the note's box*
+and required zero. It got zero, and zero was the defect: the patch had painted them out. Hiding the note,
+re-rendering and asking what colour the changed pixels used to be (an "ink-over-ink" test) measures **908
+trace-coloured pixels destroyed** at the shipped 16.50-inch width and **751** at a 7-inch column — a band 23 %
+of the plot wide, cutting through both glass peaks of the upper tied trace and both ascending flanks of the
+lower one. Those are the two largest features on the page and they are the figure's own substrate control.
+
+The band-label fix had the same shape. Separating "CH₂ stretch" from "C-H stretch" by dropping the lower
+label vertically, with nothing in the loop that knew the traces existed, printed it across the top two
+traces' C-H peaks at a 7-inch width: 183 trace pixels destroyed on cell 550 and 155 on cell 860.
+
+And the caption shortening, which was right in intent, had moved the figure's own *corrections* behind a
+checkbox that ships off while leaving the reassuring halves of the same sentences printed. On cell 550 the
+short caption asserted "no normalisation, so the heights are comparable" while the measurement that qualifies
+it — a drawn across-trace C-H amplitude ratio of 25.48 against 16.21 raw, **+57.2 %** — was in the detailed
+notes. No guard fired, because `band_cost_warning` reads the *strong* traces' slope (0.969 there, comfortably
+above its 0.85 floor) and the inflation is made by the weakest trace, which keeps 62 % of its raw height.
+
+### What was implemented
+
+**The tie note left the data.** The dotted rule between two tied traces stays, under the traces
+(`zorder` 2 against their 3), where it separates without covering. The sentence became a short tag —
+"tie: 42.3 µm apart" — hung in the right-hand label column, where `_fit_right_labels` already measures and
+reserves the room; that function now measures the tie tags alongside the distance labels so neither can run
+off the canvas. The long form is in the caption, where a sentence costs nothing.
+
+**Every trace label leads with its spot number.** The bright field numbers its ten spots 1–10 and the stack
+labelled its ten traces with distances and no number, so the only link between a dot and its trace was
+colour — and adjacent viridis steps are about 13 CIE76 units apart across three thousand pixels of canvas.
+Worse, the caption named "trace 6" by a number that appeared nowhere on the stack. `trace_label` now prefixes
+the number, right-aligned over the stack's digit count, and the caption states that the numbered spots run
+bottom to top.
+
+**Band labels move sideways, and they have a strip of their own.** `_spread_mark_labels` displaces the
+colliding label horizontally, to the far side of its own mark line, instead of dropping it onto the data; and
+a new `_fit_mark_headroom` raises the top of the stack axes until no label reaches the traces beneath it —
+measured per label against the traces under its own x span, so a figure whose marks sit over empty axis gets
+no reservation at all. `INTENSITY_BAR_ROOM` came down from 2.1 to 1.4 to pay for it, and the intensity
+label got a few points of clear air and a white ground (safe there: that strip has no trace in it by
+construction).
+
+**A seeded mark is now tested against the cell it is drawn on.** `MarkSupport` asks two independent
+questions per mark, per cell: is there a local maximum interior to ±25 cm⁻¹ on most traces, and is the value
+at the mark above 3σ of this cell's own noise in 1900–2200 cm⁻¹ on most traces. A mark that fails either is
+drawn finely dotted and faded, labelled ‡ on the axis, and named in the caption with the measurement that
+condemned it.
+
+**The caption was split into description and warnings.** `caption_lines` now carries only the descriptive
+sentences; `figure_warnings` carries the ones that limit what the figure may be read for, and the short
+caption prints *all* of them whatever Detailed Notes says. The withheld count excludes them, so a reader is
+never told that a sentence they can see is missing. The method sentence (`method_words`) gained the despike
+step it had been omitting while asserting a complete list, and now names both windows — the analysis crop the
+baseline was fitted on and the window actually drawn.
+
+**Both image boxes are sized, not just one.** `_fit_cell_panel` became `_fit_boxes`, which sizes every
+aspect-locked box against the same row height and hands the width they do not need back to the stack. The
+second panel's colour bar is horizontal now, under its own box.
+
+**The shape sentence says what kind of number each one is.** See below — this is the scientific change.
+
+### Methodological decisions
+
+These affect what the exported figure *states*, so they are named individually.
+
+1. **The short caption now carries every warning, and is longer for it.** Ten wrapped lines at the shipped
+   width and eighteen to nineteen at 7 inches, against three before. That is a deliberate reversal of the
+   previous entry's "two or three lines": a figure may abridge its description and may not abridge its own
+   limits. `SHORT_CAPTION_MAX` is now a ceiling on *description* only.
+
+2. **The amplitude-comparability sentence always carries its numbers**, and becomes a `CAUTION` when the
+   worst-recovered trace keeps less than `WORST_RECOVERY_WARN` (0.85) of its raw C-H height. That constant is
+   the same number as `STRONG_SLOPE_MIN` and is **not** an acceptance floor — nothing is refused by it. It
+   decides only whether the sentence is worded as a warning. Measured through the shipped path: cell 550
+   ratio 25.48 drawn against 16.21 raw (+57.2 %), worst recovery 0.618, strong slope 0.969 — warned; cell 860
+   ratio 8.28 against 8.21 (+0.8 %), worst recovery 0.875 — stated, not warned.
+
+3. **Two of the seven seeded marks are not supported on either A5 cell, and the figure now says so.**
+   Measured on the traces the figure draws. `CH₂ stretch` at 2850 cm⁻¹ has an interior local maximum within
+   ±25 cm⁻¹ on 1 of 10 traces (cell 550) and 0 of 10 (cell 860): the local-max search returns the window edge
+   at 2872.2 cm⁻¹ on both, the value at the mark is 13.5 counts against 54.7 at 2934 (cell 550) and 8.2
+   against 33.8 (cell 860), and the first derivative there is +1.9 and +2.6 counts per cm⁻¹. It stands on the
+   rising flank of the C-H envelope, not on a band — its SNR is 11.4 and 6.5, which is exactly why a noise
+   test alone passes it. `Amide III` at 1300 cm⁻¹ fails the other way: median SNR 1.2 (cell 550) and 1.4
+   (cell 860), with 6 of 10 and 7 of 10 traces below 3σ and 3 of 10 and 4 of 10 sitting *below zero* at the
+   mark. By contrast `CH₂ bend` at 1450 reads median SNR 6.8 / 5.2 with a stable peak at 1448.4 / 1450.5, and
+   `Amide I` at 1655 reads 8.1 / 5.0 — both pass, so the gate separates rather than condemning everything.
+   **This matters past the page:** the project's lipid/protein work asks for a CH₂/CH₃ ratio, and a mark drawn
+   like a band at 2850 implies an amplitude can be read there that cannot.
+
+4. **The coverslip statement is on the default page, with its cost measured.** With the blank off (the
+   operator's instruction, and the default since the previous entry) the two tallest peaks on every trace are
+   the substrate. `substrate_over_cell` measures the tallest marked substrate band against the median C-H
+   height on the drawn traces: **2.6x on cell 550** (148 counts against 56) and **4.6x on cell 860** (166
+   against 36). The sentence also says the two marks do *not* bound the substrate — measured against this
+   well's own mean blank put through the same preprocessor, the blank/cell height ratio is 0.96–1.20 at
+   450, 569, 601, 954, 1097, 1180 and 2442 cm⁻¹ and 0.02–0.16 at 1450, 1655 and 2934, so **seven** features in
+   this window track the coverslip and only **two** are marked. The unmarked 601 cm⁻¹ band is 83 % the height
+   of the marked 569 one, and 2442 sits inside the window a reader might use as a null. No new marks were
+   seeded: 569 and 601 are 32 cm⁻¹ apart and their rotated labels cannot both be placed at this font size, so
+   the under-count is stated in words instead of drawn.
+
+5. **The scale bar now states what it is worth.** The bar invites a reader to measure any band on the page
+   against it, so the caption says the range it will be measured over and the noise at the small end: cell 550
+   runs 124.2 down to **4.9 counts** at **3.0σ** — against a 100-count bar — and the sentence says not to read
+   an amplitude off that trace. Cell 860 runs 170.6 down to 20.6 at 18.7σ and gets the range without the
+   warning. The gate is judged on the *printed* number, so a page that reads "3.0σ" cannot also imply the
+   trace cleared the floor.
+
+6. **The shape sentence names the kind of every quantity it prints.** It was printing a mask standard
+   deviation, a full extent, a standard-deviation ratio and a variance share all under the word "spread", and
+   the numbers did not reconcile under any linear reading: cell 550's "53.0 × 10.7 µm spread … keeps 98 % …
+   hides 7.6 µm" implies a total spread of 335 µm against an actual 50.4, beside a distance label of
+   "154.6 µm" that is a full range against a mask number that is one standard deviation. It now reads
+   "mask 53.0 x 10.7 µm standard deviation along/across the long axis, full extent 202 x 53 … This ordering
+   reproduces 49.8 µm of the measured points' 50.4 µm standard deviation (98 % of their variance) and hides
+   7.6 µm", and 49.8² + 7.6² = 50.4² exactly. The sidecar rows `mask_spread_long` / `mask_spread_short` were
+   renamed `mask_sd_long` / `mask_sd_short` and `mask_extent_long` / `mask_extent_short` added. The
+   spindle-or-blob question is carried by the elongation and the unsupported-pair count, which are unchanged:
+   4.96:1 with 0 of 9 pairs unsupported against 1.54:1 with 7 of 9.
+
+7. **In the radial mode the sentence no longer quotes the long axis's stability as if it were the
+   coordinate's.** It says "the long axis, which this ordering does not use, is determined to ±2.0°".
+
+8. **The failed-baseline key moved into the caption.** The ‡ and † symbols are different marks in different
+   places — ‡ rides a band label along the top of the axis, † rides a trace's label at the right of the stack
+   — and the dagger's explanation now opens the caption sentence that names the trace, instead of sitting in
+   the block above the title 8.89 inches away on the shipped export.
+
+9. **Export width is an operator decision with a cost, and the panel says so.** All added text is set in
+   points and does not scale with the page: the 16.50-inch default sets its body text at 7.0 pt, which is
+   2.97 pt once reduced into a 7-inch column. The Figure Width tooltip now says to export at the width the
+   page will print at.
+
+### Verification
+
+Every legibility claim here rests on an image that was opened and looked at, plus a number measured off the
+rendered canvas — never on an artist assertion alone.
+
+**Ink-over-ink** (render, hide the artists, re-render, ask what colour the changed pixels used to be), both
+cells at both widths, trace-coloured pixels destroyed:
+
+| artist | cell 550 @ 16.50 in | 550 @ 7 in | 860 @ 16.50 in | 860 @ 7 in |
+| --- | --- | --- | --- | --- |
+| tie note — before | — | — | 908 | 751 |
+| tie note — after | — | — | **0** | **0** |
+| band labels — before | 1 | 183 | 27 | 155 |
+| band labels — after | **0** | **0** | **0** | **0** |
+| intensity label — after | **0** | **0** | **0** | **0** |
+
+Also measured on all four final renders: no caption artist overlaps any x tick label or the axis title in
+display coordinates; nothing added runs off the canvas; the smallest added text is 7.0 pt; the spot numerals
+are 28 px tall at 300 dpi at both widths; both panels are framed on all four spines. The traces span 0.791 /
+0.777 / 0.786 / 0.754 of the y range (they were 0.759 / 0.774 before this change, and 0.909 before the
+intensity bar existed — the balance is the two reserved strips, one for the bar and one for the band
+labels). Blank paper left of the stack fell from 0.463 / 0.485 to 0.393 / 0.421 at the shipped width.
+
+**Mutation-proved.** Each new guard was made to go RED by reverting one statement at a time and re-running
+only that test: the mark-support gate (`weak` forced False), the band-label headroom (the call removed), the
+sideways displacement (restored to a vertical drop), the despike clause, the amplitude-cost tail, the
+coverslip's "do not bound" clause, the shape sentence's units, the radial CI wording, and the two-box sizing
+(restricted back to one box). Nine mutations, nine RED. The tie-note guard carries its own control inside the
+test: after asserting zero destroyed pixels it re-creates the old opaque in-axes note and asserts the count
+goes positive, so the measurement cannot pass on a figure that simply has no trace there.
+
+**Tests.** Re-run on the committed tree, not on the tree that wrote them: `test_cell_spectra_figure.py` (72 tests), `test_cell_spectra_panel.py` (65), `raman/imaging/test_preprocess.py` (42), `test_analysis_panel.py` (14) and `test_research_notebook_toc.py` — **209 passed in 4 min 52 s**. The figure module gained eight tests (64 → 72) and one rewrite, and fourteen existing tests were updated for the deliberate changes. (A hand-off number from the previous pass said 71 for this file at the earlier commit; it was 64. The count here is `grep -c '^def test_'` on the committed file.) `src/test_codebase_metrics.py` holds — longest function 800 lines against the 803 ceiling (unchanged,
+`napari_explorer:_make_experiment_controller`) and 448 stringly-keyed subscripts against 448 (unchanged).
+`test_no_silent_duplicates`, `test_no_dangling_globals`, `test_self_attrs_exist`, `test_no_bare_prints`,
+`test_ui_titlecase`, `test_body_identity` and `test_convert_closure` pass. The GUI harness runs the whole tab
+against the real A5 bundle: `python -m raman.app.gui_flows --flow cell_spectra_figure --session
+data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip`, 17 of 17 steps.
+
+**A bug this change surfaced and fixed.** `_wrap_to_width` derived its characters-per-line from the average
+character width of the *longest* paragraph, so a different paragraph made of wider characters overflowed at
+the same count. With the warning sentences back on the page the caption ran 33 px past the right edge of a
+7-inch canvas. It now lays the block out, measures it, and narrows until it fits.
+
+### Still open
+
+* At a 7-inch single-column width the page is still mostly empty paper — 86 % of the canvas, 77 % of
+  everything left of the stack. The image sits upper-left and the lower-left quadrant is nearly blank. The
+  fix is a stacked (image-above-spectra) layout for single-column output, or a `figure_height_in` that
+  follows the width instead of only the trace count; neither is in this change.
+* With a second image asked for, the two aspect-locked boxes share one 45 % column and neither fills the row
+  height. The measured sizing helps (it is better than not sizing, and better than the base commit) but the
+  two-box page is still emptier on the left than the one-box page.
+* The glass control's own diagnostic is not on the page: across cell 860's ten traces the C-H height
+  correlates with the 1097 cm⁻¹ glass height at 0.95, which bears on whether the amplitude fall is chemistry
+  or instrument response. The number is measurable from the drawn traces and is not printed.
+
+### Where this landed
+
+The code is commit `85fd54b` ("Finish the figure review: no label over a trace, and a mark must
+earn its line"); this entry follows it in a separate commit because the settle pass that wrote the
+code was interrupted by a restart and committed without it. CLAUDE.md asks for the entry and its code
+in one commit — that is the rule being stretched here, knowingly, and nothing in the entry is missing
+from the branch. If the lead squashes or cherry-picks this branch, keep the two together.
+
+## 2026-09-25 — The Cell Spectra Figure's page: a caption printed through the axis, an empty half-page, no intensity scale, and the blank no longer subtracted by default
+
+### Motivation
+
+The same two exported figures from well A5 of the Doxo bundle that drove the ordering work above — cell 550,
+a spindle, and cell 860, a compact stellate blob — were also unreadable in ways that no test in this
+repository could see. Every guard on the renderer was written against matplotlib **artists**: it asserted
+that a line existed, that a text carried the right string, that there was one circle per measured point. An
+artist-level assertion cannot see a caption printed straight through the x-axis tick labels, because both
+artists exist and both carry exactly the text they should. That is how the shipped figure came to print its
+method statement over "500", "1000" and "Raman shift (cm⁻¹)" on every export.
+
+Measured on the rendered canvas in **display coordinates**, before any change, on both cells at the shipped
+default size (16.50 × 9.40 in, 300 dpi) and at a 7-inch single-column width:
+
+| | cell 550 @ 16.5 in | cell 860 @ 16.5 in | cell 550 @ 7 in | cell 860 @ 7 in |
+|---|---|---|---|---|
+| caption block, wrapped lines | 16 | 17 | 16 | 17 |
+| axis labels the caption was printed over | 4 | 5 | 9 | 9 |
+| blank paper left of the stack axes | 73.0 % | 74.0 % | 87.1 % | 87.4 % |
+| blank paper in the lower-left quadrant | 75.5 % | 77.1 % | 88.9 % | 85.5 % |
+| bright-field panel, canvas px | 1072 × 1020 | 1061 × 970 | 382 × 364 | 371 × 340 |
+| clear air between the "CH₂ stretch" and "C-H stretch" labels | 53.7 px | 52.9 px | **−2.1 px** | **−3.0 px** |
+| intensity scale anywhere on the page | none | none | none | none |
+| visible spines: spectra panel vs bright field | 2 vs 4 | 2 vs 4 | 2 vs 4 | 2 vs 4 |
+
+The caption overprint has a specific and instructive cause. The bottom margin was reserved as
+`0.06 + 0.014 × len(caption)` — counting caption **sentences**, six or seven of them, while the block that
+actually gets printed is the **wrapped lines**, sixteen or seventeen. The strip was under half the height of
+the thing it was reserving for. A constant cannot reserve space for a block whose height depends on its
+content, and that is the general lesson: every margin on this figure is now measured off the drawn page.
+
+Two claims in the original review were checked and **retracted**, because the measurement did not support
+them. The spot numerals are legible: they render at **6.72 pt on paper at both widths** (a font size in
+points does not change with the figure width), and looking at the PNGs confirms the white numerals read
+clearly on the coloured dots. And the stack does fill its axes: the traces spanned **90.9 %** of the axes
+height at every size. The dead space was not inside the plot — it was 73–87 % of the canvas to the **left**
+of it, and another 95–98 % of the narrow strip reserved for the right-hand labels.
+
+Separately, Herb asked plainly: *"I dont want you performing spectra subtraction by default for these
+figures."* The module shipped `subtract_blank` defaulting to `True`.
+
+### What was implemented
+
+All of it in `src/raman/analysis/cell_spectra_figure.py` and its panel, and all of it measured rather than
+tuned.
+
+**The caption is short by default and the long form is one checkbox away.** A new `detailed_notes` field
+(off) selects between `caption_for` — three sentences: what was done and at what pixel size, what the zero
+means, and how many sentences are being withheld — and `full_caption_for`, which is the whole previous set
+and is what the sidecar table has always carried. The short form is not allowed to withhold silently: its
+third sentence counts the missing sentences and names the control that prints them, and says how many of
+them are warnings. An abridged caption that cannot be told from a complete one is worse than a long one,
+because on this figure the missing sentences are the figure's own limits.
+
+**No caption can land on the axis again.** `_fit_caption` renders the caption, measures its top edge and the
+bottom edge of everything hanging off the axes — the x tick labels, the axis title, the axes box itself — in
+display coordinates, and pushes the axes up until they clear, iterating because moving the axes moves its
+tick labels with it. When a caption is too tall for the page to give it (past 45 % of the height) the
+**caption** is shrunk rather than the plot, down to a 5 pt floor. The caption is also wrapped to a measured
+width rather than a constant 190 characters, which was right at 16.5 inches and a third too wide at 7.
+
+**The bright-field column is sized from the image, not from a constant.** `_fit_cell_panel` measures the
+axes' **data** aspect — not the array's shape, because the outline polygon and the spots share those axes
+and reach past the image window, and it is the data limits that `aspect="equal"` holds — and widens the
+column until the image fills the row height it was given, capped at 45 % of the inner width so the stack
+stays a spectrum. This runs **last**, because it writes axes positions outright and the `subplots_adjust`
+that sets the top margin re-derives every position from the gridspec.
+
+**An intensity scale bar, in counts, sized from the data.** The y axis carries a name and no ticks and the
+traces are offset, so before this there was no way to say how tall any band was — on a figure whose whole
+subject is amplitude. `nice_counts` rounds the cell's own pooled 1st–99th-percentile span down to 1, 2 or
+5 × 10ⁿ; the bar is drawn in a strip reserved by lowering `ylim`, so it cannot land on a trace however the
+stack is spaced, and its drawn length **is** the number it prints.
+
+**Both panels are framed the same way**, the two crowded band labels are separated by a **measured** nudge
+(only a pair that actually overlaps is moved, so the other five marks stay on one line, and it is the page
+width that decides), and the heading is wrapped to the axes width — at 7 inches it was about twice the axes
+width and ran off the canvas mid-word. The shape block above it now reserves the heading's **measured**
+height instead of a constant gap, which is the same lesson as the caption at the other end of the page.
+
+One thing outside the listed defects was fixed because the render showed it: the note that explains a tie
+sits in the gap the stack step leaves between the two tied traces, and on cell 860 that gap is narrower than
+the note is tall, so the sentence was printed over the two traces it is about. It now has an opaque white
+ground. Measured on the rendered pixels inside the note's box: **529 trace-coloured pixels at 16.5 in and
+454 at 7 in, both now 0**.
+
+### Methodological decisions
+
+**The blank is no longer subtracted by default, and the control states its own cost.** This changes the
+numbers on the page, so it is stated here rather than in a commit message. Measured through the shipped path
+at the shipped defaults, as the median across each cell's ten traces of the plotted height at the two marks
+the figure labels **Glass** (mean over ± 10 cm⁻¹ of the baseline-corrected traces), in counts above the
+removed background:
+
+| | 1097 cm⁻¹ without the blank | with it | 569 cm⁻¹ without | with |
+|---|---|---|---|---|
+| cell 550 | 144.5 | **−5.4** (9 of 10 traces below zero) | 132.4 | **−2.8** (8 of 10 below zero) |
+| cell 860 | 162.5 | **+6.3** | 150.1 | **+2.8** (1 of 10 below zero) |
+
+Neither setting is free, and that is exactly why the default matters. Subtracting the well's mean blank does
+not trim the coverslip's bands, it **removes** them — from ~145 and ~163 counts to roughly zero — and on
+cell 550 it over-corrects past zero on nine traces out of ten, so the figure's own "this cannot change
+chemically" control marks point at troughs. Leaving it in means every trace still carries the substrate, and
+the two Glass marks are the coverslip measured through the cell rather than anything about the cell. The
+figure now says which of the two it drew in its short caption, the panel quotes both columns of this table in
+the control's tooltip and in the note beside it, and the sidecar's `blank_subtracted` row is unchanged.
+Nothing else in this path subtracts a spectrum: `substrate_correction` is `None`, `normalize_enabled` is
+`False`, and the arPLS baseline is a fitted-background removal, which is the thing that was asked for.
+
+The intensity bar's length is deliberately read off the **pooled span** rather than the stack step or a fixed
+number of counts: the step is a multiple of the span already, so a bar of about one trace's own range comes
+out at a round number whatever the cell's amplitude turns out to be, and a reader can carry that number to
+any other band on the page.
+
+The band-label separation is keyed on a **measured overlap**, not on the two wavenumbers. A rule that said
+"always drop the 2850 label" would move it apart on a page where it was already fine, and would do nothing
+for the next pair of marks an operator adds at the same spacing. At 16.5 inches nothing is moved; at 7 inches
+the 2850 label drops below the 2934 one.
+
+### Verification
+
+Both cells rendered through the shipped path — `assemble` → `render` → `save` — on the real A5 bundle at the
+shipped default (16.50 × 9.40 in, 300 dpi) **and** at 7 inches wide, every PNG opened and looked at, and
+every claim backed by a number measured on the rendered canvas. After the change, on all four renders: the
+caption overprints **nothing** (was 4, 5, 9 and 9 axis labels), the caption is **3 lines** at the default
+width, the bright-field panel is **1844 × 1754** and **1826 × 1669** canvas px (was 1072 × 1020 and
+1061 × 970) and the image **fills its axes exactly** (ratio 1.0000), blank paper left of the stack is
+**46.3 %** and **48.5 %** (was 73.0 % and 74.0 %), the two C-H labels clear each other at both widths, the
+heading stays on the canvas, both axes carry the same four spines, and nothing added falls off the canvas at
+either width, smallest added label 7.0 pt.
+
+Nine new tests, each seen **RED** before its implementation. A mutation sweep of **24** single-statement
+mutations, one at a time on a byte copy with the file restored after each: **23 killed**. The one survivor —
+dropping the x tick labels from the set `_fit_caption` measures the floor over — was checked rather than
+waved away and is **equivalent**: the axis title always hangs lower than the lowest tick label on these
+figures (y 152.2 px against 210.8 px at both widths, on both cells), so the floor is the same number either
+way. The tick labels stay in the set, because a figure without an axis title would change that. Two of my own
+tests were strengthened after the first sweep found them asserting a binding rather than a value: the panel
+test now also covers an outline that overhangs the image window (which is what makes the **data**-aspect rule
+load-bearing), and the intensity-bar test now asserts in **data** coordinates that the whole bar sits below
+the lowest point any trace reaches — the display-coordinate check compares the bar against each trace's whole
+path bounding box, which is the full width of the axes, and passed for a bar drawn straight through the data.
+
+Targeted modules, all green (**not** the full suite — the lead runs that): `test_cell_spectra_figure.py`,
+`test_cell_spectra_panel.py`, `test_preprocess.py`, `test_analysis_panel.py`, `test_session_io.py`,
+`test_no_bare_prints.py`, `test_gui_capture_scenarios.py`, `test_gui_flows.py`, `test_no_silent_duplicates.py`,
+`test_no_conditional_state_restore.py`, `test_codebase_metrics.py`, `test_research_notebook_toc.py`.
+Repository metrics after the commits are unchanged: longest function **800** lines
+(`napari_explorer.py:_make_experiment_controller`) against a ceiling of 803, and `_state[`/`art[` subscripts
+**448** against a ceiling of 448 — no headroom consumed.
+
+Known and not fixed. At a 7-inch width the lower-left quadrant is still mostly blank (96 %), and the arithmetic
+says why rather than the code being wrong: the row is about 7 inches tall, the image column is capped at 45 %
+of a 5.5-inch inner width, and an image of this aspect would need 7.7 inches of width to fill that height.
+Raising the cap far enough would leave the stack too narrow to be a spectrum. The real fix is either a stacked
+layout for single-column output or a `figure_height_in` that follows the width instead of only the trace
+count, and both are larger questions than this change. At the shipped export size — which is what actually
+gets exported — the left column went from 73–74 % blank to 46–49 %.
+
+## 2026-09-25 — What the Cell Spectra Figure's ordering coordinate throws away, and the trace whose baseline never converged
+
+### Motivation
+
+Two exported figures from well A5 of the Doxo bundle put the same defect in front of us twice. Cell 550 is a
+spindle and its figure reads cleanly. Cell 860 is a compact, stellate blob, and its figure labels **two
+different traces "32.7 µm"** — stacked touching, reading as neighbours, and in fact two points **42.3 µm
+apart inside the cell**. Nothing on the page said so.
+
+The cause is not a bug in the ordering. It is that the figure orders points along the cell's long axis, which
+projects a two-dimensional scatter onto one line, and it never said how much of the scatter the line
+reproduces. Re-derived here through the shipped code on the real bundle (`order_points` on the A5 labels and
+the bundle's own replayed point positions, which reproduce the manifest's saved sample-point cache to
+**0.0000 px**):
+
+| | cell 550 | cell 860 |
+|---|---|---|
+| mask pixel spread along × across the long axis | 53.03 × 10.70 µm | 36.18 × 23.44 µm |
+| elongation (their ratio) | 4.96 | 1.54 |
+| long-axis direction, 95 % half-width under a bootstrap of the mask pixels | ± 0.63° | ± 1.98° |
+| area | 3888 µm² | 8556 µm² |
+| spread of the ten measured points the ordering KEEPS | 49.81 µm | 25.22 µm |
+| spread it DISCARDS | 7.58 µm | 20.63 µm |
+| fraction of the points' spread kept | 97.7 % | 59.9 % |
+
+So cell 860's long axis is **not degenerate** — two degrees is a well determined direction — it is a **weak
+summary**. Both failures produce the same-looking stack, which is why the figure now has to state both
+numbers rather than one.
+
+A second thing was buried. Cell 860's caption carried the sentence *"1 of 10 baseline fits did not
+converge, those traces carry whatever the solver reached"* as line eleven of a fourteen-line wall, naming no
+trace. Every trace on that page therefore carried the suspicion and none carried the mark.
+
+### What was implemented
+
+**The discarded coordinate now travels with the one that is shown.** `PointOrder` carries `offaxis` — the
+signed distance across the long axis, or the bearing from the centroid in the radial mode — one value per
+point, in the stack's own order. Every right-hand label prints it (`32.7 µm   across +18.0`), on every trace
+rather than only on tied ones, so an omission can never be read as a zero. It is a column in the sidecar
+(`Off Axis`, `Off Axis Units`) as well.
+
+**The figure measures its own cell and says what the ordering costs.** A new `OrderingShape` record carries
+the mask's elongation and its two axis spreads, the bootstrap half-width of the axis direction
+(`axis_direction_ci_deg`, 400 seeded resamples of the mask's own pixels), and — measured on the points
+actually projected — the spread kept, the spread discarded, and the fraction of the total kept. It is printed
+above the title as one sentence and recorded row-by-row in the provenance table. A reader can now tell a
+spindle from a blob from the numbers alone, with the bright field covered: *4.96:1, 53.0 × 10.7 µm, keeps
+98 %* against *1.54:1, 36.2 × 23.4 µm, keeps 60 %*.
+
+**"Weak summary" is decided per adjacency, not by a tuned threshold.** The stack claims that trace *k*+1 is
+the next point along the cell. That claim is safe when the separation the coordinate SHOWS is at least the
+separation it HIDES. For each adjacent pair the true 2-D distance `t` and the shown gap `g` give a hidden
+component `√(t² − g²)`; the adjacency is unsupported when that exceeds `g` — i.e. when the coordinate
+resolves less than half of the real distance. There is no fitted constant in that: 1.0 is the half-way point.
+
+**Ties are broken on the page.** Two adjacent traces whose *formatted* labels are identical get a dotted rule
+between them carrying the sentence *"both traces read 32.7 µm — the two points are 42.3 µm apart in the
+cell"*. The tie is detected off the formatted string, not off the float, because the defect is what the
+reader compares; a float tolerance could disagree with the rounding actually printed.
+
+**A trace whose baseline never converged is marked on the trace.** `RamanPreprocessor` now records
+`last_baseline_nonconverged_rows_` beside its existing count, in the same pass. `assemble` re-expresses those
+row indices in the STACK's order (the traces are reordered after preprocessing, so a preprocessor row index
+names a different trace than the one drawn at that height) and the renderer draws that trace **dashed**, tags
+its label with `†`, prints the key for `†` once under the shape line, names the trace by its distance in the
+notes, and records the failing sub-index in the sidecar (`baseline_nonconverged_sub_indices`) and per point
+(`Baseline Converged`).
+
+### Methodological decisions
+
+**The unsupported-adjacency test is a shape discriminator, and it was measured before it was wired in.** Over
+all 78 ten-point cells of the A5 bundle, under the shipped long-axis default, **50 cells have no unsupported
+adjacency and 28 have at least one**, and the split follows shape: every one of the 26 cells with elongation
+below 2 is flagged (mean 8.1 of 9 pairs), against 2 % of the 49 cells above elongation 3 (mean 0.18). Cell
+550 scores 0 of 9; cell 860 scores 7 of 9. The predicate therefore separates spindles from blobs rather than
+flagging everything or nothing.
+
+**The radial ordering is NOT made the default for compact cells, and the measurement is why.** It is the
+obvious repair — radius from the centroid is the coordinate the cohort's −2.5 to −2.8 %/µm within-cell
+gradient is defined in — and on the same 78 cells it is **worse on exactly the defect being fixed**: radius
+discards the whole angle, so **all 78 cells** carry at least one unsupported adjacency under it and 42 carry
+all nine. On cell 860 it keeps 14.1 % of the points' spread against the long axis's 59.9 %; on cell 550,
+26.4 % against 97.7 %. Switching the default by shape would also mean two cells in one cohort figure being
+ordered in different coordinates without the reader being told, and the along-axis and radial slopes do not
+even share a sign on the same cell. So the figure NAMES the weakness and leaves the coordinate to the
+operator, and both modes now report the same measured cell shape so the choice can be made on numbers.
+
+**A failed baseline is marked, not refused — with one exception.** Refusing a figure because one of ten
+baselines did not converge would delete nine good traces to suppress one bad one, and the module's standing
+practice for a cost it can measure is to state it on the page (the band-cost and flatness warnings already
+work that way). The trace is therefore drawn, dashed, named and tabulated. The **one** case that is refused
+is *every* fit failing: there is then no converged trace left to read the others against, and every band
+height on the page came out of a solver that stopped at `max_iter` rather than at a baseline. That refusal is
+in `assemble`, before anything is drawn, and says what to do instead.
+
+**The bootstrap is seeded (`AXIS_BOOTSTRAP_SEED = 20260925`, 400 draws).** For the same reason
+`canonical_axis` fixes the eigenvector's sign: a number printed on a paper figure must be a property of the
+cell and not of when it was drawn. Re-running the figure gives the same ± degrees. The deviations are taken
+modulo 180°, because an axis has no head and no tail. The cost is 110–150 ms per redraw on the real cells
+(1687 and 3712 mask pixels), against a full assemble-and-render already in the seconds.
+
+**`discarded` is derived from the total spread, not from a second projection**, so it means the same thing in
+both modes: the radial coordinate discards an angle, which is not a straight line one could project onto, and
+`√(total − kept²)` is the left-over spread either way. Nothing in the spectra, the baseline, the blank
+subtraction or the stacking arithmetic changed — this entry adds statements about the geometry and marks on
+the traces; the traces themselves are bit-identical to the previous build.
+
+### Verification
+
+Rendered both real cells through the shipped path (`assemble` → `render` → `save`) at the shipped default
+(16.50 × 9.40 in, 300 dpi) and at 7 in wide, **opened every PNG and looked at it**, because the previous
+build verified this renderer through matplotlib artists only — it asserted a line existed, never that the
+picture was readable, which is how a caption came to be printed over the axis tick labels. The renders are in
+`C:/Code/Raman Analysis Archive/2026-09-23 A5 Doxo Acquisition Test 2/cell_figure_review/`
+(`before_cell{550,860}.png`, `after_cell{550,860}.png`, `after_7in_cell{550,860}.png`). The `before_` pair
+reproduces Herb's exports exactly, including the 32.7/32.7 tie and the one non-converged fit.
+
+Legibility was then checked the way the caption defect should have been: **rendered bounding boxes in DISPLAY
+coordinates**. At both widths and on both cells, nothing this change adds falls off the canvas and nothing
+overlaps an axis tick label, the axis title or another added label; the smallest added label measures 6.7 pt.
+Two sizing defects were found and fixed that way and not by eye — the shape sentence ran off the right edge
+and, once wrapped, off the top, and the longer right-hand labels ran off the right edge (the constant 0.94
+right margin had been sized for `154.6 µm`). The right margin is now measured from the widest rendered label
+and the shape block reserves its own height; the nine-word "baseline did not converge" clause became `†` with
+a key, because at 7 in it had driven every distance label down to 4.8 pt.
+
+New tests, each seen RED before its implementation existed and then mutation-proved by reverting one
+statement at a time on a byte copy and checking the test went red (fifteen mutations in
+`cell_spectra_figure.py`, four in `preprocess.py`; every file restored afterwards and the suite re-run
+green). Two pre-existing tests were deliberately updated: the right-hand-label test now pins the first half
+of the label, and the sidecar test reads its columns by name rather than by index.
 
 ## 2026-09-24 — Two worker groups the swap did not know about, and why cancelling them would be worse
 

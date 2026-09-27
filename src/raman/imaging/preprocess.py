@@ -175,6 +175,10 @@ class RamanPreprocessor:
         self.n_features_in_: Optional[int] = None
         self.last_despike_counts_: Optional[np.ndarray] = None
         self.last_baseline_nonconverged_: Optional[int] = None
+        #: WHICH rows of the last block failed, as row indices into that block. Recorded beside the
+        #: count and in the same pass, because a consumer that marks the failure on a per-spectrum
+        #: result (a drawn trace, a table row) needs the identity and not only the tally.
+        self.last_baseline_nonconverged_rows_: tuple = ()
         self.substrate_direction_: Optional[np.ndarray] = None
         self.substrate_diagnostics_: Optional[dict] = None
 
@@ -299,9 +303,11 @@ class RamanPreprocessor:
         # The reference is one extra "spectrum" through the pipeline; it must not overwrite the
         # cohort's despike/baseline diagnostics, which callers read after fit_transform.
         counts, slow = self.last_despike_counts_, self.last_baseline_nonconverged_
+        slow_rows = self.last_baseline_nonconverged_rows_
         ref = corr.reference.on_axis(self.input_wavenumbers_)
         g = self._stages(np.asarray(ref, dtype=np.float64)[None, :])[0]
         self.last_despike_counts_, self.last_baseline_nonconverged_ = counts, slow
+        self.last_baseline_nonconverged_rows_ = slow_rows
         self.substrate_direction_, self.substrate_diagnostics_ = _sub.fit_direction(
             Xs, self.wavenumbers_, g, windows=corr.windows,
             min_cosine=corr.min_cosine, min_spectra=corr.min_spectra)
@@ -375,7 +381,7 @@ class RamanPreprocessor:
             from pybaselines import Baseline    # lazy import (keeps pickle clean)
             fitter = Baseline(x_data=wn)
             tol = self._baseline_tol(fitter)
-            n_slow = 0
+            slow_rows = []
             Xb = np.empty_like(Xc)
             for i in range(Xc.shape[0]):
                 bl, params = self._baseline_one(fitter, Xc[i])
@@ -386,10 +392,12 @@ class RamanPreprocessor:
                 # changing max_iter/tol here would change the science.
                 hist = params.get("tol_history") if isinstance(params, dict) else None
                 if tol is not None and hist is not None and len(hist) and hist[-1] > tol:
-                    n_slow += 1
-            self.last_baseline_nonconverged_ = n_slow
+                    slow_rows.append(i)
+            self.last_baseline_nonconverged_rows_ = tuple(slow_rows)
+            self.last_baseline_nonconverged_ = len(slow_rows)
         else:
             Xb = Xc
+            self.last_baseline_nonconverged_rows_ = ()
             self.last_baseline_nonconverged_ = 0
 
         # 4) denoise (Savitzky-Golay)

@@ -802,7 +802,29 @@ def gradient_second_panel(bag, state, cell_id, window, cfg, positions):
 SIDECAR_SUFFIX = "_figure.csv"
 
 #: Columns of the per-point half of the sidecar.
+#: What subtracting the mean blank does to the two marks the figure labels Glass, MEASURED on the two
+#: cells this control was reviewed on and quoted beside the control so the choice states its own cost.
+#: Both numbers are the median across the cell's ten traces of the plotted height at the mark (mean over
+#: ±10 cm⁻¹, on the baseline-corrected traces the figure draws), through the shipped path at the shipped
+#: defaults. The point is that the blank does not trim the glass bands, it REMOVES them and on one of
+#: the two cells overshoots into negative — which is the whole of what a reader sees at those marks.
+BLANK_COST_WORDS = (
+    "Measured on well A5 of the Doxo bundle, at the two marks labelled Glass (median over each cell's "
+    "ten traces, in counts above the removed background):\n"
+    "  • Cell 550 — 1097 cm⁻¹: 145 counts with the blank left in, −5 with it subtracted (9 of 10 traces "
+    "below zero); 569 cm⁻¹: 132 → −3 (8 of 10 below zero).\n"
+    "  • Cell 860 — 1097 cm⁻¹: 163 → +6; 569 cm⁻¹: 150 → +3.\n"
+    "So OFF (the default) leaves the coverslip's own bands standing in every trace, and they are the "
+    "substrate, not the cell. ON removes essentially all of them and can over-correct past zero where "
+    "the cell displaces the coverslip, which turns the figure's own control marks into troughs. "
+    "Neither is free; the figure states which one it drew.")
+
+#: "Off Axis" is the coordinate the ordering DISCARDED — across the long axis, or the bearing from the
+#: centroid — and it sits beside the distance because without it two points at the same distance are
+#: indistinguishable in this table exactly as they were on the figure. "Baseline Converged" is per
+#: point for the same reason: the figure marks the trace, so the table has to name the point.
 POINT_COLUMNS = ("Stack Order", "Sub Index", "Pixel X", "Pixel Y", "Distance", "Distance Units",
+                 "Off Axis", "Off Axis Units", "Baseline Converged",
                  "Position Provenance", "Circle Radius", "Circle Radius Units", "Circle Means")
 
 #: Everything a file name may NOT carry, collapsed to one underscore.
@@ -885,10 +907,15 @@ def sidecar_rows(inputs, circle, panel=None, second=None):
     units = inputs.order.units
     radius = "" if circle.radius_um is None else f"{float(circle.radius_um):.6g}"
     radius_units = "µm" if circle.radius_um is not None else ""
+    offaxis = inputs.order.offaxis
+    failed = set(int(k) for k in inputs.nonconverged_rows)
     points = []
     for k, (x, y) in enumerate(inputs.positions):
         points.append([k + 1, int(inputs.sub_indices[k]), f"{float(x):.4f}", f"{float(y):.4f}",
-                       f"{float(inputs.order.distance[k]):.6g}", units, inputs.position_source,
+                       f"{float(inputs.order.distance[k]):.6g}", units,
+                       "" if offaxis is None else f"{float(offaxis[k]):.6g}",
+                       inputs.order.offaxis_units, str(k not in failed),
+                       inputs.position_source,
                        radius, radius_units, str(inputs.settings["circle_means"])])
     return comments, points
 
@@ -1125,7 +1152,7 @@ class CellSpectraFigurePanel(QWidget):
                   _check("", "Subtract this well's own mean blank spectrum — the points measured with "
                              "no cell under them — before the baseline is fitted. Provenance rather "
                              "than flatness: it removes a substrate contribution the baseline would "
-                             "otherwise absorb silently."), "subtract_blank")
+                             "otherwise absorb silently.\n\n" + BLANK_COST_WORDS), "subtract_blank")
         self._blank_note = _muted("")
         form.addRow(self._blank_note)
         self._row(form, "Scale Each Trace To Its Own C-H Height",
@@ -1171,6 +1198,13 @@ class CellSpectraFigurePanel(QWidget):
                          "The colours the traces run through. The numbered spot on the bright field "
                          "carries the SAME colour as its trace, which is what lets a reader match one "
                          "to the other.", "cell_figure_cmap_combo"), "trace_colormap")
+        self._row(form, "Show An Intensity Scale Bar",
+                  _check("", "Draw a bar of a stated number of counts beside the stack. The traces are "
+                             "offset and the intensity axis carries no ticks, so without it there is "
+                             "no way to say how tall any band is — on a figure whose whole subject is "
+                             "amplitude. Its length is read off this cell's own pooled 1st–99th "
+                             "percentile span and rounded to 1, 2 or 5 times a power of ten."),
+                  "show_intensity_scale")
         return _group("Stacked Spectra", form)
 
     def _build_image_group(self):
@@ -1332,9 +1366,25 @@ class CellSpectraFigurePanel(QWidget):
 
     def _build_export_group(self):
         form = _form()
+        self._row(form, "Detailed Notes",
+                  _check("", "Print EVERY caption sentence on the figure — the method's limits, the "
+                             "flatness and band-cost measurements, the blank and normalisation "
+                             "statements, and what the figure no longer shows. Off by default: the "
+                             "full set wraps to seventeen lines of small grey type, which is where a "
+                             "reader stops reading. The short caption always says how many sentences "
+                             "it is holding back, so an abridged caption cannot pass for a complete "
+                             "one, and the table beside the exported figure carries all of them "
+                             "either way."), "detailed_notes")
         self._row(form, "Figure Width",
-                  _dspin(4.0, 24.0, 16.50, "Width of the exported figure, in inches.", decimals=2,
-                         suffix=" in", step=0.25, name="cell_figure_width_spin"), "figure_width_in")
+                  _dspin(4.0, 24.0, 16.50,
+                         "Width of the exported figure, in inches.\n\nEXPORT AT THE WIDTH THE PAGE "
+                         "WILL PRINT AT. Every added label is set in points, so they do not scale "
+                         "with the page: the shipped 16.50 in default sets its body text at 7.0 pt, "
+                         "which is 2.97 pt once the file is reduced into a 7-inch single column and "
+                         "is a grey smear at print size. Set this to 7 in for a single-column "
+                         "manuscript figure and the layout re-measures itself around that width.",
+                         decimals=2, suffix=" in", step=0.25,
+                         name="cell_figure_width_spin"), "figure_width_in")
         self._row(form, "Figure Height",
                   _dspin(3.0, 24.0, 7.0,
                          "Height of the exported figure, in inches. Seeded from the number of traces "
@@ -1665,9 +1715,16 @@ class CellSpectraFigurePanel(QWidget):
         elif self._blank_mean() is None:
             self._blank_note.setText(
                 "This well has no measured blank spectra, so no blank is subtracted here.")
+        elif self._collect()["subtract_blank"]:
+            self._blank_note.setText(
+                "This well's own mean blank spectrum is subtracted here, before the baseline is "
+                "fitted. On the two A5 cells this was measured on it takes the 1097 cm⁻¹ glass band "
+                "from 145 and 163 counts down to −5 and +6.")
         else:
             self._blank_note.setText(
-                "This well's own mean blank spectrum is subtracted here, before the baseline is fitted.")
+                "No blank is subtracted (the default). Every trace still carries this well's substrate "
+                "contribution, so the two marks labelled Glass stand on the coverslip's own bands — "
+                "about 145 and 163 counts at 1097 cm⁻¹ on the two A5 cells this was measured on.")
 
     # --- the cell -----------------------------------------------------------------------------------
     def _populate_cells(self):

@@ -400,7 +400,7 @@ def test_a_reopened_well_still_knows_its_own_position_accuracy(_app):
     circles = [p for ax in fig.axes for p in ax.patches if isinstance(p, Circle)]
     assert len(circles) == panel._last[0].n_traces, (
         f"{len(circles)} rings for {panel._last[0].n_traces} points on a well that knows its accuracy")
-    said = " ".join(csf.caption_for(panel._last[0], panel._circle(panel._last[0])))
+    said = " ".join(csf.full_caption_for(panel._last[0], panel._circle(panel._last[0])))
     assert f"{LANDMARK_WORST_RESIDUAL_UM:.2f}" in said and "refit" in said
     assert "records no landmark-fit residual" not in said
 
@@ -896,9 +896,10 @@ def test_the_sidecar_records_the_preprocessing_the_scale_and_every_points_proven
     rows = [line for line in text.splitlines() if line and not line.startswith("#")]
     assert rows[0].split(",")[:2] == ["Stack Order", "Sub Index"]
     assert len(rows) == 11, "expected a header plus one row per measured point"
-    first = rows[1].split(",")
-    assert first[0] == "1" and first[5] == "µm" and first[6] == "recorded"
-    assert first[7] == "3.499" and first[9] == "fit_accuracy"
+    first = dict(zip(csp.POINT_COLUMNS, rows[1].split(",")))
+    assert first["Stack Order"] == "1" and first["Distance Units"] == "µm"
+    assert first["Position Provenance"] == "recorded"
+    assert first["Circle Radius"] == "3.499" and first["Circle Means"] == "fit_accuracy"
 
 
 def test_the_sidecar_says_pixels_when_the_session_cannot_justify_micrometres(_app, tmp_path):
@@ -1193,7 +1194,7 @@ def test_a_blank_on_another_axis_is_refused_by_name_not_by_a_worker_traceback(_a
     mask, pts = _cell_geometry(4)
     with pytest.raises(csf.CellFigureRefusal) as exc:
         csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(4)),
-                     blank=np.zeros(wn.size // 2), mask=mask,
+                     settings={"subtract_blank": True}, blank=np.zeros(wn.size // 2), mask=mask,
                      positions={i: pts[i] for i in range(4)})
     said = str(exc.value)
     assert str(wn.size) in said and str(wn.size // 2) in said
@@ -1657,3 +1658,69 @@ def test_a_render_that_lands_after_a_well_swap_is_dropped_not_drawn(_app):
     panel._on_drawn(token, cid, (box0, box1), payload, other)
     assert panel._drawn is None, (
         "a figure rendered for another well was drawn under this well's name")
+
+
+def test_the_sidecar_names_the_discarded_coordinate_and_the_failed_baselines_per_point(_app, tmp_path):
+    """Per POINT, not only per figure: the two things a reader of the table has to be able to line up
+    with the page are where in the cell the point sits ACROSS the ordering coordinate, and whether that
+    trace's baseline converged. Both are on the figure; a table that carries the distance but not the
+    off-axis value cannot reproduce which of two traces reading the same number is which."""
+    panel, target = _exported(_app, tmp_path, "cell.png")
+    text = (tmp_path / ("cell" + csp.SIDECAR_SUFFIX)).read_text(encoding="utf-8")
+    rows = [line for line in text.splitlines() if line and not line.startswith("#")]
+    header = rows[0].split(",")
+    assert header[6:8] == ["Off Axis", "Off Axis Units"]
+    assert header[8] == "Baseline Converged"
+    got = panel._last[0]
+    for k, row in enumerate(rows[1:]):
+        fields = row.split(",")
+        assert fields[6] == f"{float(got.order.offaxis[k]):.6g}"
+        assert fields[7] == got.order.offaxis_units
+        assert fields[8] == str(k not in set(got.nonconverged_rows))
+    # and the figure-level shape record travels with them
+    assert "# ordering_is_a_weak_summary," in text
+    assert "# cell_elongation," in text
+    assert "# long_axis_direction_ci_deg," in text
+
+
+def test_the_blank_control_states_its_own_measured_cost(_app):
+    """Herb asked for no spectrum subtraction by default. The control stays, because a figure of the
+    cell over its own coverslip is a legitimate thing to ask for — but a control whose two settings
+    change the figure's own Glass marks from 145 counts to −5 has to say so where it is switched, not
+    in a notebook entry.
+
+    Both directions, because neither is free: OFF leaves the coverslip standing in every trace, ON
+    removes it and can over-correct past zero. The numbers quoted are measured through the shipped path
+    on the two A5 cells this was reviewed on.
+    """
+    explore, bridge = _sources()
+    bridge.state["band_results"] = SimpleNamespace(
+        point_spectra={("blank", 1): {0: np.full(1024, 5.0)}}, sample_points={})
+    bridge.state["subtract_background"] = False
+    panel = csp.build_cell_spectra_figure_widget(
+        SimpleNamespace(cell_listeners=[], app_state={}), _explore_source=explore,
+        _targeting_bridge=bridge, cfg={})
+    box = panel._w["subtract_blank"]
+    assert box.isChecked() is False, "the blank is subtracted by default"
+    tip = box.toolTip()
+    for number in ("145", "163", "−5", "1097", "569"):
+        assert number in tip, f"the blank control's tooltip does not quote {number}: {tip}"
+    assert "9 of 10" in tip, "the tooltip does not say how many traces the subtraction pushes negative"
+    assert "Cell 550" in tip and "Cell 860" in tip, "the tooltip does not say what was measured"
+    # And the note beside it follows the control rather than asserting one of the two states.
+    panel._refresh_blank_note()
+    off = panel._blank_note.text()
+    assert "No blank is subtracted" in off and "145" in off
+    box.setChecked(True)
+    panel._refresh_blank_note()
+    assert "is subtracted here" in panel._blank_note.text()
+
+
+def test_detailed_notes_is_a_control_and_is_off(_app):
+    """The long caption is moved, not deleted: one checkbox puts all of it back on the page."""
+    panel, _ctx, _bridge = _panel(_app)
+    box = panel._w["detailed_notes"]
+    assert box.isChecked() is False
+    assert panel._collect()["detailed_notes"] is False
+    box.setChecked(True)
+    assert panel._collect()["detailed_notes"] is True

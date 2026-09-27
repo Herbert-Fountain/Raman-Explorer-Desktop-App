@@ -319,7 +319,11 @@ FIELDS = {
     "sg_polyorder": ("choice", 3, SG_POLYORDERS),
     "despike_enabled": ("bool", True, None),
     "despike_threshold": ("float", 7.0, (4.0, 10.0)),
-    "subtract_blank": ("bool", True, None),
+    # OFF, on the operator's instruction: "I dont want you performing spectra subtraction by default
+    # for these figures." The control stays, because a figure of the cell over its own coverslip is a
+    # legitimate thing to ask for, and the cost of each choice is quoted beside it — MEASURED on cells
+    # 550 and 860 of A5 and printed in the panel's tooltip, not asserted.
+    "subtract_blank": ("bool", False, None),
     "scale_traces_to_ch": ("bool", False, None),
     # --- the stacked spectra ----------------------------------------------------------------------
     "display_from": ("float", 400.0, ANALYSIS_WINDOW),
@@ -328,6 +332,13 @@ FIELDS = {
     "trace_linewidth": ("float", 1.1, (0.1, 10.0)),
     "distance_label_pt": ("int", 9, (4, 96)),
     "trace_colormap": ("choice", "viridis", TRACE_COLORMAPS),
+    # The y axis carries a name and no ticks and the traces are offset, so without this bar a reader
+    # cannot say how big any band is — on a figure whose whole subject is amplitude.
+    "show_intensity_scale": ("bool", True, None),
+    # Off by default: the full caption wraps to seventeen lines, and seventeen lines of small grey type
+    # under a figure is where a reader stops reading. The short form says how many sentences it is
+    # withholding, so an incomplete caption cannot pass for a complete one.
+    "detailed_notes": ("bool", False, None),
     # --- the cell image ---------------------------------------------------------------------------
     "show_outline": ("bool", True, None),
     "outline_thickness": ("float", 1.4, (0.1, 12.0)),
@@ -551,6 +562,14 @@ class PointOrder:
     ``order`` indexes the points as they were supplied; ``distance`` is the coordinate value of each
     point IN THAT ORDER, already in ``units``. ``axis`` is the unit ``(dx, dy)`` the long-axis mode
     projected onto, in image pixel coordinates, and ``None`` for the radial mode.
+
+    ``offaxis`` is the coordinate the ordering THREW AWAY, one value per point in the same order:
+    signed distance across the long axis (in ``offaxis_units`` = ``units``) for the long-axis mode, and
+    the bearing from the centroid in degrees for the radial mode. It travels with the distance because
+    it is the only thing that can tell two points at the same ordering coordinate apart, and because
+    projecting a 2-D scatter onto a line without ever showing what was projected away is the defect
+    this record exists to close (2026-09-25 review: cell 860 of A5 printed "32.7 µm" twice for two
+    points 42.3 µm apart in the cell).
     """
     mode: str
     order: tuple
@@ -559,6 +578,10 @@ class PointOrder:
     words: str
     axis: Optional[tuple] = None
     elongation: Optional[float] = None
+    offaxis: Optional[np.ndarray] = None
+    offaxis_units: str = ""
+    offaxis_words: str = ""
+    cell_shape: Optional["OrderingShape"] = None
 
 
 def canonical_axis(axis):
@@ -594,6 +617,253 @@ def long_axis_of_mask(mask):
     elong, axis_rc = _elongation_and_axis(coords)
     axis_xy = canonical_axis((float(axis_rc[1]), float(axis_rc[0])))
     return float(elong), (float(axis_xy[0]), float(axis_xy[1]))
+
+
+#: Bootstrap resamples used to measure how well determined the long axis is. 400 draws put the 95 %
+#: half-width's own Monte-Carlo error near 5 % of itself, which is far finer than the figure quotes
+#: (one decimal of a degree), and 400 covariances of a few thousand mask pixels costs a few
+#: milliseconds — this runs on every redraw, including every step of a slider drag.
+AXIS_BOOTSTRAP_DRAWS = 400
+#: The seed those draws use. FIXED, for the same reason :func:`canonical_axis` fixes the eigenvector's
+#: sign: a number printed on a paper figure must be a property of the cell, not of when it was drawn.
+AXIS_BOOTSTRAP_SEED = 20260925
+
+#: When the separation an adjacency HIDES exceeds the separation it SHOWS, that adjacency in the stack
+#: is not supported by the coordinate that produced it. 1.0 is not a tuned tolerance: it is the point
+#: at which the ordering coordinate resolves less than half of the real distance between two traces the
+#: figure has drawn next to each other.
+#:
+#: Measured over the 78 ten-point cells of the A5 bundle, this separates shapes rather than flagging
+#: everything: under the long-axis default 50 cells have NO unsupported adjacency and 28 have at least
+#: one, and the split is by shape — every one of the 26 cells with elongation below 2 is flagged
+#: (mean 8.1 of 9 pairs) against 2 % of the 49 cells above elongation 3 (mean 0.18). Cell 550 (the
+#: spindle, elongation 4.96) has 0 of 9; cell 860 (the blob, 1.54) has 7 of 9.
+#:
+#: The same measurement is why the radial mode is NOT made the default for compact cells: radius from
+#: the centroid discards the whole angle, and under it ALL 78 cells carry at least one unsupported
+#: adjacency (42 of them all nine). Neither coordinate is safe unread; the figure's job is to say which
+#: spread the one in force is hiding.
+HIDDEN_OVER_SHOWN_MAX = 1.0
+
+
+@dataclass(frozen=True)
+class OrderingShape:
+    """What the ordering coordinate keeps, what it discards, and how well determined the axis is.
+
+    The stack orders a 2-D scatter of measured points by projecting it onto ONE coordinate. For a
+    spindle that is nearly lossless; for a compact cell it is not, and the figure then implies a
+    proximity between adjacent traces that the data do not support. Every field here is measured on the
+    cell being drawn so the figure can state the loss instead of leaving a reader to assume there is
+    none — and so a reader can tell a spindle from a blob from the numbers alone, without the image.
+
+    ``elongation``, ``long_sd`` and ``long_extent`` describe the MASK. **Every one of these numbers is
+    a different kind of quantity and the sentence has to say which**, because the 2026-09-25 review
+    found that it did not: ``long_sd``/``short_sd`` are STANDARD DEVIATIONS of the mask pixels along and
+    across the axis (the elongation is exactly their ratio, the ``sqrt(l1/l2)`` every shape measurement
+    in this project uses), ``long_extent``/``short_extent`` are the mask's FULL extents in those same
+    directions, and ``kept_fraction`` is a share of VARIANCE. Printed together under the one word
+    "spread" they do not reconcile: cell 550's "53.0 µm" is a 1-sd number sitting beside a "154.6 µm"
+    distance label that is a full range, and "keeps 98 %, hides 7.6 µm" read linearly implies a total
+    spread of 335 µm against an actual 50.4.
+
+    ``axis_ci_deg`` is the 95 % half-width of the axis DIRECTION under a bootstrap of those same mask
+    pixels, which is what separates "the axis is undetermined" from "the axis is fine and the summary
+    is still weak". It describes the LONG AXIS, so :meth:`words` says so out loud in the radial mode
+    rather than letting a reader attach it to the coordinate actually in force.
+
+    ``kept`` and ``discarded`` describe the MEASURED POINTS: the standard deviation the ordering
+    coordinate reproduces and the standard deviation it does not, in ``units``. ``unsupported`` names
+    the adjacent pairs by the index of the lower trace.
+    """
+    units: str
+    mode: str = ORDER_LONG_AXIS
+    elongation: Optional[float] = None
+    long_sd: Optional[float] = None
+    short_sd: Optional[float] = None
+    long_extent: Optional[float] = None
+    short_extent: Optional[float] = None
+    axis_ci_deg: Optional[float] = None
+    kept: float = 0.0
+    discarded: float = 0.0
+    kept_fraction: float = 1.0
+    unsupported: tuple = ()
+    n_pairs: int = 0
+
+    @property
+    def weak(self) -> bool:
+        """Whether this ordering is a WEAK SUMMARY of this cell — i.e. whether the stack, as drawn,
+        puts at least one pair of traces next to each other that the coordinate cannot place."""
+        return bool(self.unsupported)
+
+    def _axis_words(self) -> str:
+        """How well determined the LONG AXIS is — and, in the radial mode, that it is not the
+        coordinate the stack was ordered by.
+
+        Printed unconditionally before the 2026-09-25 review, inside the same sentence as "this
+        ordering keeps N %", on a figure whose heading said the stack was ordered by radius from the
+        centroid. A reader attaches a ±2.0° to the coordinate in force; in that mode the long axis is
+        not in force at all and the number describes nothing on the page.
+        """
+        if self.axis_ci_deg is None:
+            return ""
+        if self.mode == ORDER_LONG_AXIS:
+            return f", long axis determined to ±{self.axis_ci_deg:.1f}°"
+        return (f"; the long axis, which this ordering does not use, is determined to "
+                f"±{self.axis_ci_deg:.1f}°")
+
+    def words(self) -> str:
+        """The shape sentence the figure prints, in the units the distances are in — **with the kind
+        of each quantity named**.
+
+        Everything a reader needs to tell a spindle from a blob is here as a number, because the point
+        of the sentence is that the image is not always beside the stack — and because the two failure
+        modes (an undetermined axis, a lossy projection) read identically on the page unless both are
+        stated. The elongation and the unsupported-pair count are what carry the spindle-or-blob
+        question; the absolute sizes are what misled, so each one now says whether it is a standard
+        deviation, a full extent or a share of variance.
+        """
+        if self.elongation is None:
+            return ""
+        shape = (f"Cell shape {self.elongation:.2f}:1 (mask {self.long_sd:.1f} x {self.short_sd:.1f} "
+                 f"{self.units} standard deviation along/across the long axis, full extent "
+                 f"{self.long_extent:.0f} x {self.short_extent:.0f}{self._axis_words()}).")
+        keep = (f" This ordering reproduces {self.kept:.1f} {self.units} of the measured points' "
+                f"{np.sqrt(self.kept ** 2 + self.discarded ** 2):.1f} {self.units} standard deviation "
+                f"({self.kept_fraction * 100:.0f} % of their variance) and hides "
+                f"{self.discarded:.1f} {self.units}.")
+        if not self.weak:
+            return shape + keep + " Every adjacency in the stack is supported by the coordinate."
+        return (shape + keep + f" WEAK SUMMARY: {len(self.unsupported)} of {self.n_pairs} adjacent "
+                "pairs in this stack are further apart in the cell than the coordinate can show, so "
+                "neighbouring traces are NOT necessarily neighbouring points.")
+
+
+def axis_direction_ci_deg(mask, draws=AXIS_BOOTSTRAP_DRAWS, seed=AXIS_BOOTSTRAP_SEED):
+    """The 95 % half-width, in degrees, of the mask's long-axis DIRECTION under a bootstrap of its own
+    pixels — or ``None`` when the mask is too small to resample.
+
+    Resampling the mask pixels with replacement is the cheapest honest statement about how much of the
+    axis is the cell and how much is the particular pixels the segmenter drew. The deviations are taken
+    modulo 180°, because an axis has no head and no tail (:func:`canonical_axis` fixes the SIGN, not the
+    direction), so a draw that comes back at 179° is 1° away and not 179° away.
+    """
+    from raman.imaging.cell_sampling import _elongation_and_axis
+    coords = np.argwhere(np.asarray(mask).astype(bool))
+    n = int(coords.shape[0])
+    if n < 8:
+        return None
+    base = np.asarray(long_axis_of_mask(mask)[1], dtype=float)
+    base_deg = np.degrees(np.arctan2(base[1], base[0]))
+    rng = np.random.default_rng(int(seed))
+    devs = []
+    for _ in range(int(draws)):
+        pick = coords[rng.integers(0, n, n)]
+        try:
+            _elong, axis_rc = _elongation_and_axis(pick)
+        except (ValueError, np.linalg.LinAlgError):
+            continue
+        v = canonical_axis((float(axis_rc[1]), float(axis_rc[0])))
+        ang = np.degrees(np.arctan2(v[1], v[0]))
+        devs.append((ang - base_deg + 90.0) % 180.0 - 90.0)
+    if len(devs) < 8:
+        return None
+    lo, hi = np.percentile(np.asarray(devs, dtype=float), [2.5, 97.5])
+    return float(0.5 * (hi - lo))
+
+
+def _mask_shape(mask, per_pixel):
+    """``(elongation, sd_long, sd_short, extent_long, extent_short, axis_ci_deg)`` of one mask.
+
+    Split out of :func:`ordering_shape` so the four size numbers are computed in ONE place from ONE
+    projection of the mask pixels — the standard deviations and the full extents cannot then be taken
+    along different axes, which is the confusion the sentence printing them was found to have.
+    """
+    elong, axis = long_axis_of_mask(mask)
+    coords = np.argwhere(np.asarray(mask).astype(bool))
+    xy = np.column_stack([coords[:, 1], coords[:, 0]]).astype(float) * float(per_pixel)
+    ax = np.asarray(axis, dtype=float)
+    along = (xy - xy.mean(axis=0)) @ ax
+    across = (xy - xy.mean(axis=0)) @ np.array([-ax[1], ax[0]])
+    return (float(elong), float(np.std(along)), float(np.std(across)),
+            float(np.ptp(along)), float(np.ptp(across)), axis_direction_ci_deg(mask))
+
+
+def ordering_shape(mask, ordered_points, distance, units, per_pixel=1.0, mode=ORDER_LONG_AXIS):
+    """:class:`OrderingShape` for one drawn cell.
+
+    ``ordered_points`` are the measured points ALREADY in stacking order and already in ``units``;
+    ``distance`` is the ordering coordinate of each, in the same order and the same units. Both are
+    taken as given rather than recomputed, so what is described here cannot drift from what is drawn.
+    ``per_pixel`` converts the MASK's pixel coordinates into those same units.
+
+    ``discarded`` is derived from the TOTAL spread rather than from a second projection, so it means
+    the same thing for both modes: the radial coordinate discards the angle, which is not a straight
+    line to project onto, and ``sqrt(total - kept²)`` is the spread left over either way.
+    """
+    pts = np.asarray(ordered_points, dtype=float).reshape(-1, 2)
+    d = np.asarray(distance, dtype=float).reshape(-1)
+    elong = long = short = ci = None
+    span_long = span_short = None
+    if mask is not None and np.asarray(mask).any():
+        elong, long, short, span_long, span_short, ci = _mask_shape(mask, per_pixel)
+    total = float(np.sum(np.var(pts, axis=0))) if pts.shape[0] else 0.0
+    kept = float(np.std(d)) if d.size else 0.0
+    discarded = float(np.sqrt(max(0.0, total - kept ** 2)))
+    frac = 1.0 if total <= 0 else min(1.0, kept ** 2 / total)
+    shown = np.diff(d)
+    true = np.linalg.norm(np.diff(pts, axis=0), axis=1) if pts.shape[0] > 1 else np.zeros(0)
+    hidden = np.sqrt(np.maximum(0.0, true ** 2 - shown ** 2))
+    bad = tuple(int(k) for k in np.flatnonzero(hidden > HIDDEN_OVER_SHOWN_MAX * shown))
+    return OrderingShape(units=units, mode=str(mode), elongation=elong, long_sd=long, short_sd=short,
+                         long_extent=span_long, short_extent=span_short,
+                         axis_ci_deg=ci, kept=kept, discarded=discarded, kept_fraction=frac,
+                         unsupported=bad, n_pairs=int(max(0, d.size - 1)))
+
+
+def distance_label(order, k):
+    """The right-hand label of trace ``k``: the ordering coordinate AND the one it discarded.
+
+    Both halves, always. The distance alone is what let cell 860 of A5 print "32.7 µm" twice for two
+    points 42.3 µm apart in the cell; the off-axis value is what tells the two apart, and it is on every
+    trace rather than only on the tied ones so a reader never has to assume the omission means zero.
+    """
+    value = float(np.asarray(order.distance).reshape(-1)[int(k)])
+    head = f"{value:.1f} {order.units}"
+    if order.offaxis is None:
+        return head
+    off = float(np.asarray(order.offaxis).reshape(-1)[int(k)])
+    tail = f"bearing {off:+.0f}°" if order.offaxis_units == "°" else f"across {off:+.1f}"
+    return f"{head}   {tail}"
+
+
+def trace_label(order, k):
+    """The right-hand label of trace ``k`` as the FIGURE prints it: its spot number, then the ordering
+    coordinate, then the one the ordering discarded.
+
+    The number is the link the figure was missing. The bright field numbers its ten spots 1-10 and the
+    stack labelled its ten traces with distances and no number, so the only thing joining a dot to its
+    trace was colour — and adjacent viridis steps are 13 CIE76 units apart across three thousand pixels
+    of canvas. Worse, the caption named a trace ("trace 6 … carries whatever the solver reached") by a
+    number that appeared nowhere on the stack. ``distance_label`` stays numberless because it is also
+    the phrase those caption sentences embed, where the number is already in the carrier sentence.
+    """
+    # RIGHT-aligned over the stack's own digit count, so "10" does not hang a character to the left of
+    # every other label in the column.
+    wide = len(str(int(np.asarray(order.distance).size)))
+    return f"{int(k) + 1:>{wide}}   {distance_label(order, k)}"
+
+
+def tied_pairs(order):
+    """The adjacent trace pairs whose PRINTED distance is the same, by the lower trace's index.
+
+    Detected off the formatted string rather than off the float, because the defect is what the READER
+    compares: two labels that read alike. Deciding it on the number instead would need a tolerance that
+    could disagree with the rounding actually used, and then a tie would be marked where none is visible
+    or — worse — left unmarked where one is.
+    """
+    d = np.asarray(order.distance, dtype=float).reshape(-1)
+    text = [f"{float(v):.1f} {order.units}" for v in d]
+    return tuple(k for k in range(len(text) - 1) if text[k] == text[k + 1])
 
 
 def order_points(mask, points, um_per_px=None, mode=ORDER_LONG_AXIS, centroid=None):
@@ -635,14 +905,25 @@ def order_points(mask, points, um_per_px=None, mode=ORDER_LONG_AXIS, centroid=No
             raise CellFigureRefusal(
                 "the long-axis ordering needs the cell's mask; none was supplied")
         elong, axis = long_axis_of_mask(mask)
-        raw = (pts - cen) @ np.asarray(axis, dtype=float)
+        ax = np.asarray(axis, dtype=float)
+        raw = (pts - cen) @ ax
         raw = raw - raw.min()
+        # The coordinate the projection DISCARDS, kept in step with the one it keeps.
+        off = (pts - cen) @ np.array([-ax[1], ax[0]])
+        off_units, off_words = units, "across the long axis"
     else:
         raw = np.linalg.norm(pts - cen, axis=1)
+        off = np.degrees(np.arctan2(pts[:, 1] - cen[1], pts[:, 0] - cen[0]))
+        off_units, off_words = "°", "bearing from the centroid"
     order = tuple(int(i) for i in np.argsort(raw, kind="stable"))
-    dist = raw[list(order)] * (scale if scale else 1.0)
+    per = float(scale) if scale else 1.0
+    dist = raw[list(order)] * per
+    off = off[list(order)] * (per if mode == ORDER_LONG_AXIS else 1.0)
+    shape = ordering_shape(mask, pts[list(order)] * per, dist, units, per_pixel=per, mode=mode)
     return PointOrder(mode=mode, order=order, distance=np.asarray(dist, dtype=float), units=units,
-                      words=ORDERING_WORDS[mode], axis=axis, elongation=elong)
+                      words=ORDERING_WORDS[mode], axis=axis, elongation=elong,
+                      offaxis=np.asarray(off, dtype=float), offaxis_units=off_units,
+                      offaxis_words=off_words, cell_shape=shape)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -981,6 +1262,201 @@ def ch_norm_noise_warning(heights, noise):
             f"{'are' if many else 'is'} noise, drawn at the same amplitude as the rest.")
 
 
+#: How far either side of a seeded mark a band's own local maximum is looked for, in cm⁻¹. Wide
+#: enough to find a peak the instrument's calibration or the cell's chemistry has shifted (the C-H
+#: stretch sits at a median 2932.7 against a mark at 2934, and CH₂ bend at 1448.4 against 1450),
+#: narrow enough that the search cannot wander onto the neighbouring band: the closest pair of seeded
+#: marks, 1097 and 1180, is 83 cm⁻¹ apart.
+MARK_PEAK_SEARCH = 25.0
+
+#: The symbol a band label wears when this cell's own traces do not support the mark. A second symbol
+#: beside :data:`NONCONVERGED_MARK` and never confusable with it: that one rides a TRACE's label at the
+#: right of the stack, this one rides a BAND's label along the top of the axis.
+UNSUPPORTED_MARK_KEY = "‡"
+
+#: The signal-to-noise floor a seeded mark's band must clear on this cell before the figure draws it
+#: like a measurement. **The same 3 sigma the module already applies to the C-H band** — see
+#: :data:`CH_NORM_MIN_SNR` — against the same noise, the per-trace standard deviation over
+#: :data:`SILENT_WINDOW`. It was applied only to the per-trace-scaling mode; the seeded marks got no
+#: test at all, and the 2026-09-25 review measured what that costs: on cell 860 of A5 the "Amide III"
+#: mark at 1300 cm⁻¹ has a median SNR of 1.4, seven of ten traces below 3 sigma and four of
+#: ten sitting BELOW ZERO at the mark, and it was drawn in exactly the style of the CH₂ bend mark
+#: at 1450, whose median SNR on the same cell is 5.2.
+MARK_MIN_SNR = CH_NORM_MIN_SNR
+
+
+@dataclass(frozen=True)
+class MarkSupport:
+    """Whether one seeded mark is standing on a band THIS cell actually shows.
+
+    Two independent ways for a mark to be unsupported, and they are different facts about the figure:
+
+    * **Not resolved.** No local maximum inside :data:`MARK_PEAK_SEARCH` of the mark is interior to the
+      search window on most traces — the search keeps returning the window's own edge, which is
+      what a monotone flank does. The seeded "CH₂ stretch" at 2850 cm⁻¹ is this on both
+      A5 cells: an interior maximum on 1 of 10 traces (cell 550) and 0 of 10 (cell 860), the first
+      derivative at the mark reading +1.9 and +2.6 counts per cm⁻¹, and the value at the mark
+      21-31 % of the 2934 peak's. It is the rising flank of the C-H envelope, not a band. The SNR there
+      is fine, which is exactly why a noise test alone would pass it.
+    * **At the noise.** The band is resolved but its height is not above :data:`MARK_MIN_SNR` of this
+      cell's own noise on most traces.
+
+    Either one means the mark annotates where a band WOULD be, not a band that is there — and the
+    figure now draws it differently and says so, rather than leaving it in the style of the marks that
+    are real. This matters past cosmetics: the project's lipid/protein work asks for a CH₂/CH₃
+    ratio, and a mark drawn like a band at 2850 implies an amplitude can be read there that cannot.
+    """
+    wavenumber: float
+    label: str
+    n_traces: int
+    resolved_on: int
+    median_snr: float
+    below_snr: int
+
+    @property
+    def resolved(self) -> bool:
+        return self.resolved_on * 2 > self.n_traces
+
+    @property
+    def quiet(self) -> bool:
+        """Whether the band is DOWN in the noise — the failure the SNR test catches.
+
+        A non-finite median is "the noise was not measurable here", not "the band is weak", and it
+        makes no claim: a display crop that excludes :data:`SILENT_WINDOW` would otherwise condemn
+        every mark on the figure for a reason that is about the crop.
+        """
+        return bool(np.isfinite(self.median_snr)
+                    and (self.median_snr < MARK_MIN_SNR or self.below_snr * 2 > self.n_traces))
+
+    @property
+    def weak(self) -> bool:
+        return (not self.resolved) or self.quiet
+
+    def suffix(self) -> str:
+        """The mark the label on the axis wears, or ``""`` for a supported mark.
+
+        A SYMBOL, not the words. The words read better and they cost the figure real amplitude: these
+        labels hang down the axis, :func:`_fit_mark_headroom` reserves the strip they need above the
+        traces, and " (no peak here)" on the C-H label — which stands over the tallest part of the
+        page — more than doubled the label's length and took the traces from 0.79 of the y range
+        down to 0.63 at a single-column width. The distinction between the two failures is kept, in the
+        caption, where a sentence is free.
+        """
+        if not self.weak:
+            return ""
+        return " " + UNSUPPORTED_MARK_KEY
+
+    def words(self) -> str:
+        """The clause naming this mark in the caption, with the measurement that condemned it."""
+        if not self.weak:
+            return ""
+        if not self.resolved:
+            return (f"{self.label} at {self.wavenumber:g} cm⁻¹ has no local maximum within "
+                    f"{MARK_PEAK_SEARCH:g} cm⁻¹ either side on "
+                    f"{self.n_traces - self.resolved_on} of {self.n_traces} traces")
+        return (f"{self.label} at {self.wavenumber:g} cm⁻¹ sits at a median "
+                f"{self.median_snr:.1f}σ of this cell's noise, with {self.below_snr} of "
+                f"{self.n_traces} traces below {MARK_MIN_SNR:g}σ")
+
+
+def mark_support(wn, Y, wavenumber, label="", noise=None):
+    """:class:`MarkSupport` for one mark, measured on the traces the figure DRAWS.
+
+    On the drawn traces rather than on the raw block, because the question is what a reader of this
+    page can see at that mark — and the drawn traces are the processed ones.
+    """
+    wn = np.asarray(wn, dtype=float).reshape(-1)
+    Y = np.atleast_2d(np.asarray(Y, dtype=float))
+    w = float(wavenumber)
+    sd = silent_noise(wn, Y) if noise is None else np.asarray(noise, dtype=float)
+    m = (wn >= w - MARK_PEAK_SEARCH) & (wn <= w + MARK_PEAK_SEARCH)
+    inside = 0
+    if int(m.sum()) >= 3:
+        for row in Y[:, m]:
+            j = int(np.argmax(row))
+            inside += int(0 < j < int(m.sum()) - 1)
+    at = np.array([float(np.interp(w, wn, row)) for row in Y])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        snr = np.where((sd > 0) & np.isfinite(sd), at / sd, np.nan)
+    below = int(np.sum(snr[np.isfinite(snr)] < MARK_MIN_SNR))
+    # A window with no measurable noise (a fixture of straight lines, a display crop that excludes the
+    # silent region) gives an all-NaN ratio. nan is carried through rather than substituted, and
+    # `quiet` reads a non-finite median as "not above the floor" - the honest reading of "nothing here
+    # was measured against anything".
+    usable = snr[np.isfinite(snr)]
+    return MarkSupport(wavenumber=w, label=str(label), n_traces=int(Y.shape[0]),
+                       resolved_on=inside,
+                       median_snr=float(np.median(usable)) if usable.size else float("nan"),
+                       below_snr=below)
+
+
+def mark_supports(inputs):
+    """:class:`MarkSupport` for every seeded mark inside the DISPLAYED window, in drawing order."""
+    cfg = inputs.settings
+    lo, hi = float(cfg["display_from"]), float(cfg["display_to"])
+    noise = silent_noise(inputs.wavenumbers, inputs.traces)
+    return tuple(mark_support(inputs.wavenumbers, inputs.traces, float(line["wavenumber"]),
+                              label=str(line["label"]), noise=noise)
+                 for line in cfg["annotation_lines"] if lo <= float(line["wavenumber"]) <= hi)
+
+
+def unsupported_marks_warning(inputs):
+    """The sentence naming the marks this cell's own traces do not support, or ``""``.
+
+    In the SHORT caption, not behind Detailed Notes: a mark drawn on the page is a claim the figure
+    makes, and a reader cannot measure it off the picture.
+    """
+    weak = [m for m in mark_supports(inputs) if m.weak]
+    if not weak:
+        return ""
+    return (f"{len(weak)} of the marks on this figure are NOT supported by this cell's own traces: "
+            + "; ".join(m.words() for m in weak)
+            + f". Each is drawn dotted and pale and labelled {UNSUPPORTED_MARK_KEY} on the axis "
+              "— they show where a band would be, not a band that is here.")
+
+
+def ch_band_range(inputs):
+    """``(heights, snr)`` of the C-H band on every drawn trace, or ``(None, None)``.
+
+    The height is the local two-flank estimator the rest of the module uses, so it is the same number
+    the flatness diagnostic compares against the raw block; the noise is this cell's own standard
+    deviation over :data:`SILENT_WINDOW`.
+    """
+    from raman.analysis.substrate_confound import band_height
+    h = band_height(inputs.traces, inputs.wavenumbers, CH_BAND, CH_FLANKS)
+    if h is None:
+        return None, None
+    noise = silent_noise(inputs.wavenumbers, inputs.traces)
+    h = np.asarray(h, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        snr = np.where((noise > 0) & np.isfinite(noise), h / noise, np.inf)
+    return h, snr
+
+
+def ch_range_words(inputs):
+    """What the scale bar is worth: the largest and smallest C-H band on the page, and whether the
+    smallest is a band at all.
+
+    Printed UNCONDITIONALLY beside the bar, and deliberately not behind a threshold. The bar states a
+    number of counts, which invites a reader to measure any band on the page against it; the honest
+    accompaniment is the range it will be measured over and the noise the small end sits in. On cell
+    550 of A5 the bar is 100 counts and the weakest C-H band is 4.9 counts at 3.0 sigma — 5 % of
+    the bar, and exactly the module's own :data:`MARK_MIN_SNR` floor. Nothing on the page said so.
+    """
+    h, snr = ch_band_range(inputs)
+    if h is None or h.size == 0 or not np.all(np.isfinite(h)):
+        return ""
+    k = int(np.argmin(h))
+    out = (f" The C-H bands on this page run {float(np.max(h)):.1f} down to {float(h[k]):.1f} counts, "
+           f"the weakest on trace {k + 1} at {float(snr[k]):.1f}σ of this cell's noise")
+    # Judged on the number the sentence PRINTS, not on the unrounded one: a page that reads "3.0σ"
+    # and does not warn is telling a reader the trace cleared a floor it is printed as sitting on.
+    if round(float(snr[k]), 1) <= MARK_MIN_SNR:
+        return out + (f" — at or below the {MARK_MIN_SNR:g}σ this figure treats as a band, "
+                      "so do not read an amplitude off it against the bar.")
+    return out + "."
+
+
 def flatness_of(wn, Y, raw_wn=None, raw=None):
     """:class:`Flatness` for a processed block ``Y`` on axis ``wn``, against the raw block it came from."""
     Y = np.atleast_2d(np.asarray(Y, dtype=float))
@@ -1045,6 +1521,9 @@ class FigureInputs:
     position_source: str = "recorded"
     notes: tuple = ()
     baseline_nonconverged: Optional[int] = None
+    #: WHICH traces carry a baseline the solver never converged, as indices into the STACK (row 0 is the
+    #: bottom trace). A count alone puts the suspicion on all ten traces and the mark on none.
+    nonconverged_rows: tuple = ()
 
     @property
     def n_traces(self) -> int:
@@ -1062,6 +1541,8 @@ class FigureInputs:
         crop and which position provenance produced it.
         """
         cfg = self.settings
+        shape = self.order.cell_shape or OrderingShape(units=self.order.units)
+        tied = tied_pairs(self.order)
         rows = [
             ("well", str(self.well or "")),
             ("well_source", self.well_source or ("recorded by the acquisition" if self.well else "")),
@@ -1070,6 +1551,25 @@ class FigureInputs:
             ("ordering", self.order.mode),
             ("ordering_coordinate", self.order.words),
             ("distance_units", self.order.units),
+            # The shape of the cell being drawn, and how lossy the projection onto one coordinate was.
+            # Recorded here so a reader can check the sentence printed on the figure, and so a cohort of
+            # exported figures can be sorted by how much each one's ordering actually summarises.
+            ("cell_elongation", "" if shape.elongation is None else f"{shape.elongation:.4g}"),
+            # NAMED for what they are. "mask_spread_long" was read as a length beside a distance
+            # column that is a full range, and the two differ by a factor of ~2.3-2.9 on these cells.
+            ("mask_sd_long", "" if shape.long_sd is None else f"{shape.long_sd:.4g}"),
+            ("mask_sd_short", "" if shape.short_sd is None else f"{shape.short_sd:.4g}"),
+            ("mask_extent_long", "" if shape.long_extent is None else f"{shape.long_extent:.4g}"),
+            ("mask_extent_short", "" if shape.short_extent is None else f"{shape.short_extent:.4g}"),
+            ("long_axis_direction_ci_deg", "" if shape.axis_ci_deg is None
+             else f"{shape.axis_ci_deg:.4g}"),
+            ("ordering_spread_kept", f"{shape.kept:.4g}"),
+            ("ordering_spread_discarded", f"{shape.discarded:.4g}"),
+            ("ordering_spread_kept_fraction", f"{shape.kept_fraction:.4g}"),
+            ("ordering_unsupported_adjacent_pairs", f"{len(shape.unsupported)}/{shape.n_pairs}"),
+            ("ordering_is_a_weak_summary", str(bool(shape.weak))),
+            ("tied_distance_labels", ",".join(
+                f"{self.sub_indices[k]}+{self.sub_indices[k + 1]}" for k in tied)),
             ("um_per_px", "" if self.scale.um_per_px is None else f"{self.scale.um_per_px:.6g}"),
             ("um_per_px_source", str(self.scale.source or "not recorded")),
             ("um_per_px_in_force_words", self.scale.words),
@@ -1102,6 +1602,10 @@ class FigureInputs:
             ("ch_strong_trace_height_slope_floor", f"{STRONG_SLOPE_MIN:g}"),
             ("baseline_nonconverged_rows", "" if self.baseline_nonconverged is None
              else str(int(self.baseline_nonconverged))),
+            # The count says how many; this says WHICH, by the sub-index the acquisition gave the point,
+            # so a reader of the table can find the marked trace on the page and the point on the image.
+            ("baseline_nonconverged_sub_indices",
+             ",".join(str(self.sub_indices[k]) for k in self.nonconverged_rows)),
         ]
         rows += [("preprocess." + k, str(v)) for k, v in sorted(self.preprocess_params.items())]
         rows += [("note", n) for n in self.notes]
@@ -1117,6 +1621,13 @@ class FigureInputs:
         background; and the well's own mean blank was subtracted before any of that, which is the
         LARGEST single subtraction in the pipeline and the one whose consequence is visible on the page.
 
+        The sentences that are WARNINGS — the blank/coverslip statement, the amplitude-comparability
+        one, the unsupported marks, the band-cost measurement and every carried note — are NOT here:
+        they live in :func:`figure_warnings`, which the SHORT caption prints too. They were in this
+        list, which meant the short caption withheld them, which is the defect the 2026-09-25 review
+        found on cell 550 (a drawn across-trace amplitude ratio 57 % larger than the raw one, with the
+        sentence saying so behind an off-by-default checkbox and the reassuring half still printed).
+
         The blank sentences were missing until the 2026-09-24 review. The blank carries ~97 counts of the
         coverslip's 1097 cm⁻¹ band, so wherever the cell displaces the coverslip the subtraction
         over-corrects: measured over all 97 ten-point cells of the A5 bundle, the median trace sits BELOW
@@ -1131,17 +1642,9 @@ class FigureInputs:
         fraction of it while the figure barely changes. Ratios and orderings are what this figure is for.
         """
         cfg = self.settings
-        meth = str(cfg["baseline_method"])
         lines = []
         if cfg["baseline_enabled"]:
-            lines.append(
-                f"Every trace of this cell was processed with the SAME parameters: crop "
-                f"{ANALYSIS_WINDOW[0]:g}–{ANALYSIS_WINDOW[1]:g} cm⁻¹, "
-                + (f"despike at {cfg['despike_threshold']:g}σ, " if cfg["despike_enabled"] else "")
-                + f"{meth} baseline at λ = 1e{int(cfg['baseline_lam_exponent'])} fitted per trace, "
-                + (f"Savitzky-Golay {int(cfg['sg_window'])}/{int(cfg['sg_polyorder'])}, "
-                   if cfg["denoise_enabled"] else "")
-                + "no normalisation.")
+            lines.append(method_words(self))
             lines.append(
                 "Zero on the intensity axis is BACKGROUND REMOVED, not detector dark: the flat "
                 "pedestal is gone, so no absolute count level can be read off this figure. The "
@@ -1150,30 +1653,170 @@ class FigureInputs:
         else:
             lines.append("No baseline was subtracted: these traces still carry the detector pedestal "
                          "and the coverslip's broad background.")
-        if self.blank_subtracted:
-            # The sidecar's blank_subtracted row does not travel with the image, and the panel's own
-            # wording stays on screen. The one artefact that reaches a paper needs the explanation on
-            # the page.
-            lines.append(
-                "This well's own MEAN BLANK spectrum — the points measured with no cell under them — was "
-                "subtracted from every trace before the baseline was fitted. The blank carries the "
-                "coverslip's own glass bands, so at 1097 and 569 cm⁻¹ a trace can sit BELOW ZERO where "
-                "the cell displaces the coverslip, and the marks labelled Glass may point at troughs "
-                "rather than at peaks. That is the subtraction, not the chemistry.")
         if self.well and self.well_source:
-            lines.append(f"Well {self.well} is identified {self.well_source} — this acquisition recorded "
-                         "no well id of its own.")
-        if self.normalised:
-            lines.append("Each trace was divided by its OWN C-H height, so the traces are SHAPES and "
-                         "their heights are no longer comparable.")
-        else:
-            lines.append("No trace was normalised, so the heights are comparable between traces.")
+            lines.append(f"Well {self.well} is identified {self.well_source} — this acquisition "
+                         "recorded no well id of its own.")
         lines.append(self.flatness.note())
-        cost = band_cost_warning(self.flatness)
-        if cost:
-            lines.append(cost)
-        lines += [n for n in self.notes if n]
         return lines
+
+
+#: Below this processed/raw C-H height ratio on the WORST-recovered trace, the comparability sentence
+#: is a warning rather than a statement. The same number as :data:`STRONG_SLOPE_MIN` and for a related
+#: reason, but it is NOT an acceptance floor and nothing is refused by it: the pipeline costs each
+#: trace a roughly constant couple of counts, so a weak trace losing a large FRACTION says little about
+#: the baseline — and a great deal about the across-trace amplitude ratio the figure prints, which
+#: is a max/min the weakest trace sets. On cell 550 of A5 the worst trace keeps 62 % while the strong
+#: traces keep 97 %, and the drawn ratio comes out 57 % above the raw one.
+WORST_RECOVERY_WARN = STRONG_SLOPE_MIN
+
+
+def method_words(inputs):
+    """The one sentence that enumerates the processing — EVERY step of it, and both windows.
+
+    The short form of this sentence used to be built from the baseline, the denoiser, the blank and the
+    normalisation only, so it dropped "despike at 7 sigma" while asserting a complete list; despiking is
+    on by default and is scientifically load-bearing here (the project carries an open finding that
+    un-despiked spikes feed a difference of means). It also named the ANALYSIS crop while the axis
+    beside it was drawn over a different window, which a reader cannot reconcile. Both windows are
+    named now, and they are named as what they are.
+    """
+    cfg = inputs.settings
+    bits = []
+    if cfg["despike_enabled"]:
+        bits.append(f"despike at {cfg['despike_threshold']:g}σ")
+    bits.append(f"{cfg['baseline_method']} baseline at λ = "
+                f"1e{int(cfg['baseline_lam_exponent'])} fitted per trace" if cfg["baseline_enabled"]
+                else "no baseline")
+    if cfg["denoise_enabled"]:
+        bits.append(f"Savitzky-Golay {int(cfg['sg_window'])}/{int(cfg['sg_polyorder'])}")
+    bits.append("this well's mean blank subtracted" if inputs.blank_subtracted
+                else "no blank subtracted")
+    bits.append("no normalisation")
+    return (f"{inputs.n_traces} measured points, every one processed with the SAME parameters: "
+            + ", ".join(bits)
+            + f". Fitted over {ANALYSIS_WINDOW[0]:g}–{ANALYSIS_WINDOW[1]:g} cm⁻¹ and "
+              f"drawn over {cfg['display_from']:g}–{cfg['display_to']:g} cm⁻¹.")
+
+
+def substrate_marks(inputs):
+    """The wavenumbers of the SUBSTRATE marks inside the drawn window, low to high.
+
+    Read off the settings rather than seeded, because the marks are editable and the sentences about
+    them have to name the ones the figure actually drew.
+    """
+    lo, hi = float(inputs.settings["display_from"]), float(inputs.settings["display_to"])
+    return sorted(float(ln["wavenumber"]) for ln in inputs.settings["annotation_lines"]
+                  if ln["kind"] == ANNOTATION_SUBSTRATE and lo <= float(ln["wavenumber"]) <= hi)
+
+
+def substrate_over_cell(inputs):
+    """``(substrate counts, C-H counts, ratio)`` for the tallest marked substrate band, or ``None``.
+
+    Measured on the traces the figure draws: the median across traces of the largest value within
+    ±10 cm⁻¹ of the mark, against the median C-H band height. It is the number that says
+    how completely the coverslip dominates a figure drawn with no blank subtracted — 2.6x on cell
+    550 of A5 and 4.7x on cell 860 — and a reader of the picture alone cannot get it.
+    """
+    subs = substrate_marks(inputs)
+    h, _snr = ch_band_range(inputs)
+    if not subs or h is None or h.size == 0:
+        return None
+    wn = np.asarray(inputs.wavenumbers, dtype=float)
+    best = 0.0
+    for w in subs:
+        m = (wn >= w - 10.0) & (wn <= w + 10.0)
+        if m.any():
+            best = max(best, float(np.median(np.max(inputs.traces[:, m], axis=1))))
+    ch = float(np.median(h))
+    if not (np.isfinite(best) and np.isfinite(ch) and ch > 0):
+        return None
+    return best, ch, best / ch
+
+
+def glass_control_words(inputs):
+    """What the marked substrate bands are, when no blank was subtracted — or the opposite
+    statement when one was.
+
+    On the SHORT caption either way. With the blank off (the operator's instruction, and the default),
+    the two tallest peaks on every trace of the page are the coverslip, and the sentence saying so was
+    behind the Detailed Notes checkbox while the default caption mentioned the blank only as
+    "no blank subtracted" inside a parameter list. The new counts scale bar makes that worse, not
+    better: it invites a reader to measure a 1097 cm⁻¹ peak 2.6–4.7x the height of the
+    only real cell band on the page and believe they measured the cell.
+    """
+    at = ", ".join(f"{w:g}" for w in substrate_marks(inputs)) or "the substrate marks"
+    if inputs.blank_subtracted:
+        return ("This well's own MEAN BLANK was subtracted from every trace before the baseline was "
+                f"fitted. The blank carries the coverslip's own glass bands, so at {at} cm\u207b\u00b9 "
+                "a trace can sit BELOW ZERO where the cell displaces the coverslip and a mark labelled "
+                "Glass can point at a trough. That is the subtraction, not the chemistry.")
+    measured = substrate_over_cell(inputs)
+    how = ""
+    if measured is not None:
+        sub, ch, ratio = measured
+        how = (f" — the tallest of them stands at a median {sub:.0f} counts against {ch:.0f} at "
+               f"the C-H stretch, {ratio:.1f}x")
+    return (f"NO BLANK WAS SUBTRACTED, so every trace still carries this well's coverslip: the marks "
+            f"at {at} cm\u207b\u00b9 stand on the SUBSTRATE and are the figure's control, not its "
+            "subject" +
+            how + ". They do not bound the substrate either — it contributes across this whole "
+            f"window and only these {len(substrate_marks(inputs))} of its bands are marked.")
+
+
+def amplitude_words(inputs):
+    """``(sentence, is_warning)`` on whether the drawn heights may be compared with each other.
+
+    The claim and the number that qualifies it must not be separated by a checkbox. The short caption
+    used to assert "no normalisation, so the heights are comparable" and leave the measurement — on
+    cell 550 of A5, a drawn across-trace C-H amplitude ratio of 25.48 against 16.21 raw, +57.2 % —
+    in the detailed notes, which ship off. No existing guard fired, because
+    :func:`band_cost_warning` reads the STRONG traces' slope (0.969 there, comfortably above its floor)
+    and the inflation is made by the weakest trace, which keeps 62 % of its raw height.
+    """
+    if inputs.normalised:
+        return ("Each trace was divided by its OWN C-H height, so the traces are SHAPES and their "
+                "heights are NOT comparable between traces.", True)
+    flat = inputs.flatness
+    head = "No trace was normalised, so the heights are comparable between traces"
+    if flat.ch_ratio is None or flat.raw_ch_ratio is None:
+        return head + ".", False
+    worst = flat.worst_height_recovery
+    tail = (f" — with the pipeline's own cost on them: the across-trace C-H amplitude ratio drawn "
+            f"here is {flat.ch_ratio:.2f} against {flat.raw_ch_ratio:.2f} on the raw spectra "
+            f"({flat.ratio_change_pct:+.0f} %)")
+    if worst is None or not np.isfinite(worst):
+        return head + tail + ".", False
+    tail += (f", because the worst-recovered trace keeps {100.0 * worst:.0f} % of its raw height "
+             f"while the strong traces keep {100.0 * (flat.strong_height_recovery or 0.0):.0f} %")
+    if worst < WORST_RECOVERY_WARN:
+        return ("CAUTION, " + head[0].lower() + head[1:] + tail
+                + ". The amplitude RANGE on this page is wider than the raw one by that much.", True)
+    return head + tail + ".", False
+
+
+def figure_warnings(inputs):
+    """Every sentence that must reach the page whatever Detailed Notes says.
+
+    Detailed Notes decides how much DESCRIPTION is printed. It may not decide whether the figure states
+    its own limits: the 2026-09-25 review found the amplitude caveat, the coverslip statement and the
+    flatness/band-cost measurement all behind an off-by-default checkbox, with the reassuring halves of
+    the same sentences still on the page. So the short caption carries these, and only the descriptive
+    remainder is counted as withheld.
+    """
+    out = [glass_control_words(inputs)]
+    said, _warn = amplitude_words(inputs)
+    out.append(said)
+    out += [band_cost_warning(inputs.flatness), unsupported_marks_warning(inputs)]
+    out += list(inputs.notes)
+    return tuple(n for n in out if n)
+
+
+def warning_count(inputs):
+    """How many of :func:`figure_warnings` are warnings rather than plain statements — the number
+    the short caption's last sentence quotes."""
+    _said, warn = amplitude_words(inputs)
+    return int(bool(band_cost_warning(inputs.flatness))) + int(bool(unsupported_marks_warning(inputs))) \
+        + int(warn) + len([n for n in inputs.notes if n])
 
 
 def _pooled_span(traces):
@@ -1248,6 +1891,17 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
     Y = np.asarray(pre.fit_transform(X, wn), dtype=float)
     axis = np.asarray(pre.wavenumbers_, dtype=float)
     keep = (wn >= ANALYSIS_WINDOW[0]) & (wn <= ANALYSIS_WINDOW[1])
+    slow = tuple(int(i) for i in (pre.last_baseline_nonconverged_rows_ or ()))
+    if slow and len(slow) == Y.shape[0]:
+        # The ONE refusal this failure earns. A figure with SOME unconverged traces keeps them: they are
+        # marked on the page and named in the table, and refusing would delete every good trace for the
+        # sake of one bad one. A figure with NO converged trace is different in kind — there is nothing
+        # left to read the others against, and every band height on the page came out of a solver that
+        # stopped at max_iter rather than at a baseline.
+        raise CellFigureRefusal(
+            f"all {Y.shape[0]} of this cell's baseline fits did not converge, so there is no trace on "
+            "this figure that could be compared against a converged one. Raise the baseline stiffness, "
+            "or turn the baseline off and say so, rather than publishing a stack of solver states.")
 
     flat = flatness_of(axis, Y, raw_wn=wn[keep], raw=X[:, keep])
     ch = None
@@ -1293,9 +1947,20 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
 
     if scale.warning:
         notes.append(scale.warning)
-    if pre.last_baseline_nonconverged_:
-        notes.append(f"{int(pre.last_baseline_nonconverged_)} of {traces.shape[0]} baseline fits did "
-                     "not converge; those traces carry whatever the solver reached.")
+    # Re-expressed in the STACK's order — the traces were reordered above, so a row index from the
+    # preprocessor names a different trace than the one the figure draws at that height.
+    where = {int(src): row for row, src in enumerate(idx)}
+    slow_rows = tuple(sorted(where[i] for i in slow if i in where))
+    if slow_rows:
+        notes.append(
+            f"{NONCONVERGED_MARK} {len(slow_rows)} of {traces.shape[0]} baseline fits did not "
+            "converge; "
+            f"trace{'s' if len(slow_rows) > 1 else ''} "
+            + ", ".join(f"{r + 1} ({distance_label(order, r)})" for r in slow_rows)
+            + " carr" + ("y" if len(slow_rows) > 1 else "ies")
+            + " whatever the solver reached, not a converged baseline, and "
+            + ("are" if len(slow_rows) > 1 else "is")
+            + f" drawn dashed and marked {NONCONVERGED_MARK} in the stack.")
     return FigureInputs(
         wavenumbers=axis[show], traces=traces, offsets=offsets, step=step, span=span,
         order=order, sub_indices=subs, positions=tuple((float(x), float(y)) for x, y in pts),
@@ -1304,7 +1969,7 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
         well_source=str(well_source or ""),
         normalised=bool(cfg["scale_traces_to_ch"]), blank_subtracted=blank_used,
         position_source=str(position_source), notes=tuple(notes),
-        baseline_nonconverged=pre.last_baseline_nonconverged_)
+        baseline_nonconverged=pre.last_baseline_nonconverged_, nonconverged_rows=slow_rows)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1467,44 +2132,318 @@ def _trace_colors(name, n):
     return [cmap(v) for v in (np.linspace(0.0, 0.92, n) if n > 1 else [0.0])]
 
 
+#: The dash pattern a trace whose baseline never converged is drawn with. A LINE STYLE rather than a
+#: colour, because the colour is already spoken for: it is the one link between a trace and its numbered
+#: dot on the bright field, and recolouring the bad trace would break that link to say something else.
+NONCONVERGED_DASHES = (0, (5, 2))
+#: The mark that mark appears in the trace's own label, and the key printed once beneath the shape line.
+#: A symbol rather than the sentence: the sentence is nine words long, it would set the right margin for
+#: the whole figure, and at a 7-inch single-column width it drove the labels down to 4.8 pt — smaller
+#: than anything else on the page and smaller than the thing it was trying to warn about.
+NONCONVERGED_MARK = "†"
+#: The key is no longer a block of its own above the title. It led the mark and its explanation to sit
+#: at opposite corners of the page — 8.89 inches apart on the shipped 16.5-inch export, 5.28 at a
+#: 7-inch column — so the key now opens the caption sentence that names the trace, which is one
+#: statement instead of two and sits directly under the stack the mark is in.
+NONCONVERGED_KEY = ""
+
+
 def _draw_stack(ax, inputs, colors):
-    """The vertically stacked traces, their right-hand distance labels, and the axis limits."""
+    """The vertically stacked traces, their right-hand distance labels, and the axis limits.
+
+    Two things are marked ON the traces rather than left to the caption: a baseline that never converged
+    (that trace is dashed and its label says so), and a pair of traces whose printed distances are the
+    same (a rule between them, saying how far apart in the cell those two points really are).
+    """
     cfg = inputs.settings
     wn = inputs.wavenumbers
+    bad = set(int(k) for k in inputs.nonconverged_rows)
     for k in range(inputs.n_traces):
         ax.plot(wn, inputs.traces[k] + inputs.offsets[k], color=colors[k],
-                lw=float(cfg["trace_linewidth"]), label=f"trace {k}", zorder=3)
+                lw=float(cfg["trace_linewidth"]), label=f"trace {k}", zorder=3,
+                linestyle=(NONCONVERGED_DASHES if k in bad else "-"))
     for k in range(inputs.n_traces):
-        value = float(inputs.order.distance[k])
+        text = trace_label(inputs.order, k)
+        if k in bad:
+            text += "  " + NONCONVERGED_MARK
         ax.text(float(wn[-1]), inputs.offsets[k] + float(inputs.traces[k][-1]),
-                f"  {value:.1f} {inputs.order.units}", color=colors[k], va="center", ha="left",
+                "  " + text, color=colors[k], va="center", ha="left", label=f"distance {k}",
                 fontsize=int(cfg["distance_label_pt"]), clip_on=False)
+    _draw_ties(ax, inputs)
     ax.set_xlim(float(cfg["display_from"]), float(cfg["display_to"]))
     ax.set_xlabel("Raman shift (cm⁻¹)")
     ax.set_ylabel("Intensity, each trace over its own C-H height (offset)" if inputs.normalised
                   else "Intensity (counts above the removed background, offset)")
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
+    # BOXED, like the bright-field axes beside it. Dropping the top and right spines is the convention
+    # for an axis a reader reads values off; this one has no y ticks at all, and with one panel boxed
+    # and the other open the two halves of one figure read as two figures pasted together. The scale
+    # bar, not the frame, is what makes the amplitude readable.
     ax.set_yticks([])
 
 
+#: The colour of the rule that separates two traces reading the same number. Grey, thin and dotted, so
+#: it cannot be mistaken for a spectrum; the annotation marks are vertical and coloured, so the two
+#: kinds of line on this axes stay distinguishable.
+TIE_RULE_COLOR = "#6E6E6E"
+
+
+def tie_separations(inputs):
+    """``{lower trace index: true 2-D separation}`` for every pair whose printed distances are alike.
+
+    The separation is the real distance between the two points in the cell, not the difference of the
+    printed numbers — that difference is zero, and being zero is the defect.
+    """
+    pts = np.asarray(inputs.positions, dtype=float).reshape(-1, 2)
+    per = inputs.scale.um_per_px if inputs.scale.in_micrometres else 1.0
+    return {int(k): float(np.linalg.norm(pts[k + 1] - pts[k]) * float(per))
+            for k in tied_pairs(inputs.order)}
+
+
+def _draw_ties(ax, inputs):
+    """A rule between any two traces whose printed distance is identical, and a tag in the RIGHT
+    MARGIN saying how far apart in the cell those two points actually are.
+
+    This is the tie made visible without being paid for in data. Two touching traces labelled "32.7 µm"
+    read as one measurement taken twice; on cell 860 of A5 they were two points 42.3 µm apart, which is
+    more than half the cell.
+
+    **The note is outside the axes, and that is the whole point of this revision.** It used to sit in
+    the gap the stack step leaves, on an opaque white patch so it could be read over the traces — and
+    the 2026-09-25 review measured what the patch cost: an ink-over-ink test (hide the text, redraw, ask
+    what colour the changed pixels used to be) found 908 trace-coloured pixels DESTROYED at the shipped
+    width and 751 at a 7-inch column, a band 23 % of the plot wide cut straight through both glass
+    peaks of the upper tied trace and both ascending flanks of the lower one. The acceptance test of the
+    day counted trace pixels VISIBLE inside the note's box and read zero; zero was the erasure, not its
+    absence. So the note now hangs beside the two distance labels, where
+    :func:`_fit_right_labels` already measures and reserves the room, the dotted rule stays UNDER the
+    traces (``zorder`` 2 against their 3) where it separates without covering, and the tag is short
+    enough that it cannot set the right margin: the long form is in the caption.
+    """
+    lo, hi = float(inputs.settings["display_from"]), float(inputs.settings["display_to"])
+    for k, apart in tie_separations(inputs).items():
+        y = 0.5 * (float(inputs.offsets[k]) + float(inputs.offsets[k + 1]))
+        ax.plot([lo, hi], [y, y], color=TIE_RULE_COLOR, lw=0.8, linestyle=(0, (1, 3)),
+                label=f"tie {k}", zorder=2)
+        ax.text(hi, y, f"  tie: {apart:.1f} {inputs.order.units} apart",
+                color=TIE_RULE_COLOR, va="center", ha="left", zorder=4, clip_on=False,
+                fontsize=max(5, int(inputs.settings["distance_label_pt"]) - 2),
+                label=f"tie note {k}")
+
+
+#: The dash pattern and the opacity multiplier a mark this cell's own traces do not support is drawn
+#: with. A THIRD style, distinct from both the solid cell marks and the dashed substrate ones, because
+#: the module already spends those two on a scientific distinction (a glass band cannot change
+#: chemically) and "this band is not here" is a third fact, not a variant of either.
+UNSUPPORTED_MARK_DASHES = (0, (1, 4))
+UNSUPPORTED_MARK_FADE = 0.55
+
+
 def _draw_marks(ax, inputs):
-    """The vertical annotation lines and their labels, inside the displayed window only."""
+    """The vertical annotation lines and their labels, inside the displayed window only — each drawn
+    according to whether THIS cell's traces support it.
+
+    The labels hang from the top of the AXES rather than from the top of the data: ``get_xaxis_transform``
+    is x in data and y in axes fraction, so the marks stay put when the intensity scale reserves room
+    below the stack. Anchored to ``ylim`` they slid down by the reserved strip.
+
+    A mark that fails :class:`MarkSupport` is drawn finely dotted, faded, and labelled with what is
+    wrong with it. Until the 2026-09-25 review every seeded mark was drawn identically, so "CH₂ stretch"
+    standing on the rising flank of the C-H envelope and "Amide III" standing in noise looked exactly
+    like the CH₂ bend mark, which is a real resolved band on both cells measured.
+    """
     cfg = inputs.settings
     lo, hi = float(cfg["display_from"]), float(cfg["display_to"])
-    top = ax.get_ylim()[1]
-    for line in cfg["annotation_lines"]:
+    shown = [ln for ln in cfg["annotation_lines"] if lo <= float(ln["wavenumber"]) <= hi]
+    for line, support in zip(shown, mark_supports(inputs)):
         wn = float(line["wavenumber"])
-        if not (lo <= wn <= hi):
-            continue
-        ax.axvline(wn, color=line["color"], lw=float(line["thickness"]),
-                   alpha=float(line["opacity"]) / 100.0,
-                   linestyle=("--" if line["style"] == "dashed" else "-"),
+        weak = support.weak
+        alpha = float(line["opacity"]) / 100.0 * (UNSUPPORTED_MARK_FADE if weak else 1.0)
+        ax.axvline(wn, color=line["color"], lw=float(line["thickness"]), alpha=alpha,
+                   linestyle=(UNSUPPORTED_MARK_DASHES if weak else
+                              ("--" if line["style"] == "dashed" else "-")),
                    label=f"mark {wn:g}", zorder=1)
         if line["show_label"] and line["label"]:
-            ax.text(wn, top, f" {line['label']}", rotation=90, va="top", ha="left",
+            ax.text(wn, 1.0, f" {line['label']}{support.suffix()}", rotation=90, va="top", ha="left",
+                    transform=ax.get_xaxis_transform(), label=f"mark label {wn:g}",
                     fontsize=int(line["font_pt"]), color=line["color"],
-                    alpha=min(1.0, float(line["opacity"]) / 100.0 + 0.35))
+                    alpha=min(1.0, alpha + (0.15 if weak else 0.35)))
+
+
+#: Clear air left between two band labels that had to be separated, in points.
+MARK_LABEL_GAP_PT = 3.0
+
+
+def _mark_labels(ax):
+    """The band labels, ordered by the wavenumber each one hangs on."""
+    labels = [t for t in ax.texts if str(t.get_label()).startswith("mark label ")]
+    labels.sort(key=lambda t: float(str(t.get_label()).rsplit(" ", 1)[1]))
+    return labels
+
+
+def _nudge_x(fig, artist, points):
+    """Slide ``artist`` sideways by ``points``, keeping whatever transform it already had."""
+    from matplotlib.transforms import offset_copy
+    base = getattr(artist, "_mark_base_transform", None) or artist.get_transform()
+    artist._mark_base_transform = base
+    artist._mark_dx_pt = float(getattr(artist, "_mark_dx_pt", 0.0)) + float(points)
+    artist.set_transform(offset_copy(base, fig=fig, x=artist._mark_dx_pt, y=0.0, units="points"))
+
+
+def _spread_mark_labels(fig, ax, gap_pt=MARK_LABEL_GAP_PT):
+    """Slide the lower-wavenumber label of any band-label pair that MEASURES as overprinting the other
+    SIDEWAYS, to the far side of its own mark line.
+
+    2850 and 2934 cm⁻¹ are 84 cm⁻¹ apart on a 2700 cm⁻¹ axis: at the shipped 16.5-inch width their
+    rotated labels clear each other by 53 px, and at a 7-inch single-column width they overlap by 2–3 px
+    and the two names read as one. Nothing else on the default set collides.
+
+    Measured rather than seeded, so it is the figure's WIDTH that decides — a rule keyed on the two
+    wavenumbers would move them apart on a page where they were already fine, and would do nothing for
+    the next pair of marks an operator adds at the same spacing. Labels that do not collide are not
+    touched, so the five cell marks still hang from one line unless the page forces otherwise.
+
+    **Sideways, not down.** The first version of this rule dropped the colliding label vertically, with
+    nothing in its loop that knew the traces existed, and at a 7-inch width it printed "CH₂ stretch"
+    straight across the top two traces' C-H peaks — the very band it names (183 trace-coloured pixels
+    destroyed on cell 550, 155 on cell 860, measured by hiding the labels and re-rendering). These
+    labels are rotated, so their collision is horizontal and a horizontal displacement is the one that
+    answers it: the label moves to the other side of the line it belongs to, which is a few points, and
+    it stays in the strip along the top of the axes that :func:`_fit_mark_headroom` keeps clear of data.
+    """
+    labels = _mark_labels(ax)
+    if len(labels) < 2:
+        return
+    for _attempt in range(4):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        boxes = [t.get_window_extent(renderer) for t in labels]
+        moved = False
+        for i in range(len(labels) - 1):
+            a, b = boxes[i], boxes[i + 1]
+            if a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1:
+                over = (b.x0 - a.x1 - gap_pt * fig.dpi / 72.0) * 72.0 / fig.dpi
+                _nudge_x(fig, labels[i], over)
+                moved = True
+        if not moved:
+            return
+
+
+#: Clear air left between the foot of the band labels and the highest trace below them, in points.
+MARK_LABEL_TRACE_GAP_PT = 4.0
+
+
+def _trace_top_under(inputs, label_box, ax, renderer):
+    """The largest plotted value under ``label_box``'s x span, in DATA units, or ``None``.
+
+    Read off the drawn traces rather than off ``ylim``: a band label only has to clear the data that is
+    actually beneath it, and the C-H labels stand over the tallest part of the figure while the
+    low-wavenumber ones stand over almost nothing.
+    """
+    inv = ax.transData.inverted()
+    x0 = float(inv.transform((label_box.x0, 0.0))[0])
+    x1 = float(inv.transform((label_box.x1, 0.0))[0])
+    wn = np.asarray(inputs.wavenumbers, dtype=float)
+    m = (wn >= min(x0, x1)) & (wn <= max(x0, x1))
+    if not m.any():
+        return None
+    return float(np.max(inputs.traces[:, m] + inputs.offsets[:, None]))
+
+
+def _fit_mark_headroom(fig, ax, inputs, gap_pt=MARK_LABEL_TRACE_GAP_PT):
+    """Raise the top of the stack axes until no band label reaches the traces beneath it.
+
+    The labels hang from the top of the AXES, so the only way to keep them off the data without moving
+    them onto the data is to give them a strip of their own — the same reservation
+    :func:`_draw_intensity_scale` makes at the other end of the axes, measured instead of assumed. The
+    strip is sized from the longest label that has data under it, so a figure whose marks all sit over
+    empty axis gets no reservation at all.
+
+    Iterated because raising ``ylim`` changes how many data units a label's fixed pixel height is
+    worth; it converges in two or three passes because each pass only shrinks the discrepancy.
+    """
+    labels = _mark_labels(ax)
+    if not labels:
+        return
+    for _attempt in range(6):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        low, high = ax.get_ylim()
+        per_px = (high - low) / max(1e-9, ax.get_window_extent(renderer).height)
+        want = high
+        for t in labels:
+            box = t.get_window_extent(renderer)
+            top = _trace_top_under(inputs, box, ax, renderer)
+            if top is None:
+                continue
+            want = max(want, top + (box.height + gap_pt * fig.dpi / 72.0) * per_px)
+        if want <= high * (1.0 + 1e-6) and want - high < 0.5 * per_px:
+            return
+        ax.set_ylim(low, want)
+
+
+#: Where the intensity bar stands, as a fraction of the displayed wavenumber window from its left edge.
+INTENSITY_BAR_X = 0.012
+#: How much clear air is reserved under the lowest trace for the bar, as a multiple of the bar itself.
+#: 1.4, not the 2.1 this shipped at first: the reservation cost the stack more height than the bar
+#: used, and the traces came to fill 0.759 of the y range against 0.9091 before the bar existed —
+#: re-creating, at the bottom of the axes, the "the stack does not fill the axes" complaint the brief
+#: had retracted. 1.4 leaves the bar a fifth of its own height of clear air at each end, which is what
+#: keeps its caps off the lowest trace, and gives the rest back to the traces.
+INTENSITY_BAR_ROOM = 1.4
+
+
+def nice_counts(span):
+    """The largest 1/2/5 x 10ⁿ value at or below ``span`` — the bar's length, read off the data.
+
+    A scale bar is only useful if its number is one a reader can hold in their head and carry to
+    another band on the page, so it is rounded to one of three mantissas rather than printed as
+    "328.7 counts". Sized from the POOLED 1st-99th-percentile span of the plotted traces, which is the
+    same quantity the stack step is a multiple of: the bar is then about as tall as one trace's own
+    range, whatever the cell's amplitude turns out to be.
+    """
+    value = float(span)
+    if not np.isfinite(value) or value <= 0:
+        return 0.0
+    power = 10.0 ** np.floor(np.log10(value))
+    for mantissa in (5.0, 2.0, 1.0):
+        if mantissa * power <= value:
+            return float(mantissa * power)
+    return float(power)
+
+
+def _draw_intensity_scale(ax, inputs):
+    """A vertical bar of a stated number of counts, in reserved air below the lowest trace.
+
+    The figure offsets every trace and shows no y ticks, so before this bar there was no way to say how
+    tall any band was — on a figure whose whole subject is amplitude. The bar is drawn in a strip
+    reserved by lowering ``ylim``, not squeezed in beside the data, so it cannot land on a trace however
+    the stack is spaced; and its drawn length is the number it prints, so the two cannot drift apart.
+    """
+    if not inputs.settings["show_intensity_scale"]:
+        return
+    counts = nice_counts(inputs.span)
+    if counts <= 0:
+        return
+    low, high = ax.get_ylim()
+    foot = float(low) - INTENSITY_BAR_ROOM * counts
+    ax.set_ylim(foot, float(high))
+    lo, hi = float(inputs.settings["display_from"]), float(inputs.settings["display_to"])
+    x = lo + INTENSITY_BAR_X * (hi - lo)
+    y0 = foot + 0.5 * (INTENSITY_BAR_ROOM - 1.0) * counts
+    ax.plot([x, x], [y0, y0 + counts], color="#222222", lw=1.6, solid_capstyle="butt",
+            label="intensity bar", zorder=6)
+    for end in (y0, y0 + counts):
+        ax.plot([x - 0.006 * (hi - lo), x + 0.006 * (hi - lo)], [end, end], color="#222222",
+                lw=1.2, label="intensity cap", zorder=6)
+    unit = "× C-H height" if inputs.normalised else "counts"
+    # Set clear of the bar, and on a ground. The label sits in the strip reserved BELOW the lowest
+    # trace, so unlike the tie note a white ground here can only cover the dashed substrate marks that
+    # run down through it — which is what its glyphs were crossing before (10-89 pixels of mark ink,
+    # depending on the width). It can never cover a trace, because there is no trace in this strip.
+    ax.text(x + 0.022 * (hi - lo), y0 + 0.5 * counts, f"{counts:g} {unit}", color="#222222",
+            va="center", ha="left", fontsize=max(6, int(inputs.settings["distance_label_pt"]) - 1),
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.5},
+            label="intensity label", zorder=6)
 
 
 def _panel_extent(panel, umpp):
@@ -1618,25 +2557,371 @@ def _draw_second(fig, ax, second):
                 "reader cannot place on a scale is not data")
         im = ax.imshow(arr, cmap=str(second.colormap), origin="upper", interpolation="nearest",
                        aspect="equal", vmin=float(second.levels[0]), vmax=float(second.levels[1]))
-        bar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+        # HORIZONTAL, under the box. A vertical bar puts its label in the gap between this column and
+        # the stack, which is exactly where the stack's own y-axis label lives: measured on the
+        # rendered canvas, the two overlapped by 28 x 112 px and the words read
+        # "...above the[counts]moved background...". Under the box the label has the column's whole
+        # width and the strip it uses is the dead paper the aspect-locked image leaves anyway.
+        bar = fig.colorbar(im, ax=ax, orientation="horizontal", fraction=0.046, pad=0.04)
+        bar.ax.tick_params(labelsize=7)
         if second.colorbar_label:
             bar.set_label(second.colorbar_label, fontsize=8)
+        ax._csf_colorbar = bar.ax
     ax.set_title(second.title, fontsize=10)
     ax.set_xticks([])
     ax.set_yticks([])
 
 
-def _wrap(lines, width=190):
+#: The narrowest the stack axes may be squeezed to in order to fit the right-hand labels, as a fraction
+#: of the figure width. A label the figure cannot hold is worse than a narrow plot — it runs off the
+#: page, which is how "82.4 µm across +28.2" came out as "82.4 µm acros" — but a plot squeezed past this
+#: is no longer a spectrum. Below it the labels are shrunk instead.
+MIN_STACK_AXES_FRACTION = 0.55
+#: Space left between the longest right-hand label and the edge of the canvas, in points.
+LABEL_MARGIN_PAD_PT = 8.0
+
+
+def _fit_right_labels(fig, ax, right, pad_pt=LABEL_MARGIN_PAD_PT):
+    """Reserve exactly as much right margin as the widest right-hand label MEASURES, and return it.
+
+    Measured from the rendered artists in DISPLAY coordinates rather than estimated from the string
+    length: the label carries two numbers, a unit, a sign and — on a failed baseline — a whole clause,
+    and a character-count estimate of that at an arbitrary font size is how a label ends up half off the
+    page. One extra ``draw`` pays for it; text widths do not depend on the axes width, so the measure
+    taken before the adjustment is still right after it.
+
+    When the labels cannot be given their room without squeezing the plot past
+    :data:`MIN_STACK_AXES_FRACTION` — a 7-inch single-column print, chiefly — the labels are shrunk to
+    the size that does fit rather than the plot being shrunk further or the text left overflowing.
+    """
+    # "tie note " too: the tie tag hangs in this same margin, and a margin measured off the distance
+    # labels alone would let it run off the canvas — which is the edge the caption's own overflow bug
+    # was found at.
+    texts = [t for t in ax.texts if str(t.get_label()).startswith(("distance ", "tie note "))]
+    if not texts:
+        return right
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    left = ax.get_position().x0
+    for _attempt in range(6):
+        widest = max(t.get_window_extent(renderer).width for t in texts)
+        want = 1.0 - (widest + pad_pt * fig.dpi / 72.0) / float(fig.bbox.width)
+        if want >= right:
+            return right
+        if want - left >= MIN_STACK_AXES_FRACTION * (right - left):
+            return float(want)
+        for t in texts:
+            size = t.get_fontsize()
+            if size <= 4.0:
+                return float(max(want, left + MIN_STACK_AXES_FRACTION * (right - left)))
+            t.set_fontsize(size - 1.0)
+    return float(max(want, left + MIN_STACK_AXES_FRACTION * (right - left)))
+
+
+def _fit_title(fig, ax, heading):
+    """Wrap the axes heading onto as many lines as the axes width takes, MEASURED.
+
+    At a 7-inch single-column width the heading — cell, well, point count and the coordinate the stack
+    is ordered by — is about twice the width of the axes, and it ran straight off the right edge of the
+    canvas: "… ordered by" and then nothing. Shrinking it to fit instead would have taken it to about
+    6 pt, smaller than anything else on the page. Re-set from ``heading`` on every pass rather than
+    re-wrapped from its own wrapped text, so a second pass at a different width cannot wrap the wrapping.
+
+    Returns the heading's own artist. ``loc="left"`` writes a DIFFERENT ``Text`` from ``ax.title`` —
+    ``ax.title`` is the centre one and stays empty here — so the block above it has to be given this
+    object to measure rather than looking the title up on the axes.
+    """
+    title = ax.set_title(heading, fontsize=11, loc="left")
+    _wrap_to_width(fig, title, ax.get_position().width * float(fig.bbox.width))
+    return title
+
+
+#: Room left between the shape block and the TOP OF THE TITLE, in points. The title's own height is
+#: MEASURED and added to it, because the title wraps to two lines on a single-column page and a block
+#: sized by a constant is what put the caption through the axis at the other end of the figure.
+SHAPE_TITLE_GAP_PT = 16.0
+
+
+#: The largest share of the figure's inner width the bright-field column may take. The image is allowed
+#: to grow until it fills the height it is given; past this it would be growing at the spectra's
+#: expense, and a stack narrower than this stops being a spectrum.
+MAX_CELL_PANEL_FRACTION = 0.45
+#: Clear air between the bright-field column and the stack, in points.
+PANEL_GAP_PT = 26.0
+
+
+def _box_aspect(box_ax):
+    """The DATA aspect of one image box: height over width, from the axes limits.
+
+    The data limits, not the array's shape: the outline polygon and the spots share the bright field's
+    axes and can reach past the image window, and it is the limits that ``aspect="equal"`` holds.
+    """
+    x_span = abs(float(np.diff(box_ax.get_xlim())[0]))
+    y_span = abs(float(np.diff(box_ax.get_ylim())[0]))
+    return y_span / max(1e-9, x_span)
+
+
+#: Clear air left between an image box and the colour bar under it, in points, plus the bar's own
+#: height. The bar is drawn in the paper the aspect-locked image leaves below itself, so it costs the
+#: figure nothing; both numbers are small because the bar is a key, not a panel.
+CBAR_GAP_PT = 10.0
+CBAR_HEIGHT_PT = 9.0
+
+
+def _place_colorbar(fig, box_ax, left_px, top_frac, width_px, image_h_px):
+    """Put a box's colour bar in the strip directly under its image."""
+    bar_ax = getattr(box_ax, "_csf_colorbar", None)
+    if bar_ax is None:
+        return
+    width, height = float(fig.bbox.width), float(fig.bbox.height)
+    gap = CBAR_GAP_PT * fig.dpi / 72.0
+    tall = CBAR_HEIGHT_PT * fig.dpi / 72.0
+    y0 = top_frac - (image_h_px + gap + tall) / height
+    bar_ax.set_position([left_px / width, max(0.01, y0), width_px / width, tall / height])
+
+
+def _fit_boxes(fig, box_axes, ax):
+    """Widen the image column(s) until each aspect-locked image fills the height of its row.
+
+    The column used to be a constant ``width_ratios`` entry. An image drawn with ``aspect="equal"``
+    cannot fill an axes of a different shape, so it shrank to whatever its own aspect allowed and
+    floated in the middle of the column: on the two shipped A5 exports the bright field occupied 970 of
+    2820 canvas rows and 73-74 % of everything left of the stack was blank paper, most of it the whole
+    lower-left quadrant. So the ratio is MEASURED from the image and from the row height the caption
+    and the shape block ended up leaving, and it is set last - after ``bottom``, ``top`` and ``right``
+    are settled, because every one of those changes the height the image has to fill.
+
+    Generalised from the one-box version on the 2026-09-25 review, which measured that the one-box
+    case was skipped entirely whenever an operator asked for a second image: ``render`` ran the sizing
+    only when ``second is None``, and in the two-box configuration the branch's own change made the
+    dead space WORSE than before it (80.6 % of everything left of the stack blank against 77.9 % at the
+    base commit), because the right margin grew for the longer labels and the gridspec shrank every
+    column in proportion. Each box is now sized against the same row height, they share one cap, and
+    the width they do not need goes back to the stack.
+    """
+    boxes = [b for b in box_axes if b is not None and b.images]
+    if not boxes:
+        return
+    row = ax.get_position()
+    left = boxes[0].get_position(original=True).x0
+    width_px, height_px = float(fig.bbox.width), float(fig.bbox.height)
+    gap = PANEL_GAP_PT * fig.dpi / 72.0
+    inner = (row.x1 - left) * width_px - gap * len(boxes)
+    if inner <= 0:
+        return
+    wants = [row.height * height_px / max(1e-9, _box_aspect(b)) for b in boxes]
+    total = float(sum(wants))
+    cap = MAX_CELL_PANEL_FRACTION * inner
+    if not (total > 0):
+        return
+    if total > cap:
+        wants = [w * cap / total for w in wants]
+        total = cap
+    # Set BOTH positions outright rather than re-rating the gridspec: ``wspace`` is a fraction of the
+    # mean axes width, so it changes with the ratio it is supposed to sit beside, and the columns then
+    # no longer add up to the width they were measured against. This is the last structural step in
+    # `render` for the same reason - any later `subplots_adjust` would re-derive these from the
+    # gridspec.
+    at = left
+    for box, want in zip(boxes, wants):
+        box.set_position([at / width_px, row.y0, want / width_px, row.height])
+        box.set_anchor("N")
+        _place_colorbar(fig, box, at, row.y1, want, min(row.height * height_px,
+                                                        want * _box_aspect(box)))
+        at += want + gap
+    ax.set_position([at / width_px, row.y0, (inner - total) / width_px, row.height])
+
+
+#: Clear air between the top of the caption block and the lowest thing hanging off the stack axes —
+#: the x tick labels and the axis title — in points.
+CAPTION_AXIS_GAP_PT = 10.0
+#: The most of the figure's height the caption may push the axes up by. Past this the stack has stopped
+#: being the subject of the page, so the caption is SHRUNK instead of the plot.
+MAX_CAPTION_BOTTOM = 0.45
+#: The smallest the caption may be shrunk to, in points. Below this it is not a caption any more.
+MIN_CAPTION_PT = 5.0
+
+
+def _fit_caption(fig, ax, note, bottom, gap_pt=CAPTION_AXIS_GAP_PT):
+    """Push the axes up until nothing hanging off its bottom edge reaches the caption, and return the
+    margin that did it.
+
+    The margin used to be ``0.06 + 0.014 * len(caption)``, counting caption SENTENCES while the block
+    that gets printed is the WRAPPED lines — six sentences wrap to sixteen lines at the shipped width.
+    So the reserved strip was under half the height of the thing it was reserving for, and on both
+    shipped exports the caption printed straight through the "500" and "1000" tick labels and through
+    "Raman shift (cm⁻¹)".
+
+    Measured instead, from the rendered caption and the rendered tick labels in display coordinates,
+    and iterated because moving the axes moves the tick labels with it. That makes the reservation
+    independent of how the caption is worded, how many notes a cell carries and how wide the page is —
+    which is what "no caption can ever land on the axis again" has to mean.
+    """
+    if note is None or not note.get_text():
+        return bottom
+    gap = gap_pt * fig.dpi / 72.0
+    height_px = float(fig.bbox.height)
+    for _attempt in range(8):
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        hanging = [ax.xaxis.label] + list(ax.get_xticklabels())
+        floor = min([t.get_window_extent(renderer).y0 for t in hanging if t.get_text()]
+                    + [ax.get_window_extent(renderer).y0])
+        short_by = note.get_window_extent(renderer).y1 + gap - floor
+        if short_by <= 0.5:
+            return bottom
+        if bottom + short_by / height_px > MAX_CAPTION_BOTTOM:
+            # A caption too tall for the page it is on. Shrink the CAPTION rather than the plot, and
+            # rather than letting it print over the axis: the promise this function makes is that the
+            # tick labels stay readable, and a caption that has run out of room is the caption's problem.
+            size = note.get_fontsize()
+            if size <= MIN_CAPTION_PT:
+                return MAX_CAPTION_BOTTOM
+            note.set_fontsize(max(MIN_CAPTION_PT, size - 1.0))
+            continue
+        bottom = bottom + short_by / height_px
+        fig.subplots_adjust(bottom=bottom)
+    return bottom
+
+
+def _draw_shape_note(fig, ax, shape, key="", bottom=0.06, title=None):
+    """The shape sentence above the title, wrapped to the axes and given room of its own.
+
+    Placed on the FIGURE rather than on the axes, and the axes are then pushed down by exactly the
+    height the wrapped block measures: anchored to the axes it grew upward off the top of the canvas as
+    soon as it wrapped past two lines, which at a 7-inch single-column width it always does. Reserving
+    the space is the same rule the caption needs at the other end of the figure — a block whose height
+    depends on its content cannot sit in a margin sized by a constant.
+    """
+    for stale in [t for t in fig.texts if str(t.get_label()) == "shape"]:
+        stale.remove()                           # this runs once per layout pass; one block, not three
+    if shape is None or not shape.words():
+        return
+    # Anchored to the FIGURE's own margins, not to the stack axes. The bright-field column is sized
+    # last, from the row height this function settles, so a block that wrapped to the axes width would
+    # have to be re-wrapped after the column moved — and re-wrapping changes its height, which changes
+    # the row height, which changes the column. Spanning the page breaks that loop, and the sentence is
+    # about the cell in the image as much as about the stack beside it.
+    box = fig.subplotpars
+    left, room = float(box.left), (float(box.right) - float(box.left)) * float(fig.bbox.width)
+    text = shape.words() + (("\n" + key) if key else "")
+    note = fig.text(left, 0.99, text, va="top", ha="left", label="shape",
+                    fontsize=8, color=("#A03000" if shape.weak else "#333333"))
+    _wrap_to_width(fig, note, room)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    height = note.get_window_extent(renderer).height / float(fig.bbox.height)
+    tall = (title.get_window_extent(renderer).height
+            if (title is not None and title.get_text()) else 0.0)
+    gap = (SHAPE_TITLE_GAP_PT * fig.dpi / 72.0 + tall) / float(fig.bbox.height)
+    fig.subplots_adjust(top=max(bottom + 0.2, min(0.90, 0.99 - height - gap)), bottom=bottom)
+    note.set_position((left, 0.99))
+
+
+def _wrap_to_width(fig, artist, room):
+    """Wrap ``artist``'s text onto as many lines as it takes to fit ``room`` display pixels, MEASURED.
+
+    Both blocks this wraps are long by design — the shape sentence carries four numbers and, when the
+    ordering is a weak summary, the sentence that says so; the caption carries the figure's own limits —
+    and a sentence that runs off the right edge of the canvas states nothing. The characters-per-line is
+    derived from the rendered width of the text itself, so it follows the font size and the page width
+    rather than a character count that was right at one size and wrong at the other: a fixed 190
+    characters fits a 16.5-inch page and is a third wider than a 7-inch one.
+    """
     import textwrap
-    out = []
-    for line in lines:
-        out += textwrap.wrap(str(line), width) or [""]
-    return out
+    if artist is None or not artist.get_text():
+        return
+    paragraphs = artist.get_text().split("\n")
+    probe = max(paragraphs, key=len)
+    artist.set_text(probe)                       # measure ONE line, so the width is a line's width
+    fig.canvas.draw()
+    width = artist.get_window_extent(fig.canvas.get_renderer()).width
+    if width <= 0:
+        artist.set_text("\n".join(paragraphs))
+        return
+    columns = max(20, int(len(probe) * float(room) / width))
+
+    def _lay(cols):
+        out = []
+        for line in paragraphs:
+            out += textwrap.wrap(line, cols) or [""]
+        artist.set_text("\n".join(out))
+        fig.canvas.draw()
+        return artist.get_window_extent(fig.canvas.get_renderer()).width
+
+    # Laid out, MEASURED, and narrowed until it fits. One estimate is not enough: the columns come from
+    # the average character width of the LONGEST paragraph, and a different paragraph made of wider
+    # characters then overflows at the same count — which is how the caption came out 33 px past the
+    # right edge of a 7-inch canvas once the warning sentences moved back onto the page.
+    for _attempt in range(8):
+        got = _lay(columns)
+        if got <= float(room) or columns <= 20:
+            return
+        columns = max(20, int(columns * float(room) / got) - 1)
+
+
+#: How many DESCRIPTIVE sentences the on-figure caption carries when Detailed Notes is off: what was
+#: done, what the zero means, and the one that counts what is being withheld. Every WARNING sentence is
+#: printed on top of these whatever the checkbox says — see :func:`figure_warnings` — so this is
+#: a ceiling on description, not on the figure's statement of its own limits.
+SHORT_CAPTION_MAX = 3
 
 
 def caption_for(inputs, circle, panel=None, second=None):
-    """Every sentence printed under the figure, including the ones that limit what it may be read for."""
+    """The sentences printed under the figure — the short form, or the whole thing.
+
+    The long form is not deleted, it is moved: ``detailed_notes`` puts every sentence back on the page.
+    What the short form may NOT do is withhold silently, so its last sentence counts what is missing and
+    names the control that prints it — and it may not withhold a warning at all.
+    """
+    full = full_caption_for(inputs, circle, panel=panel, second=second)
+    if inputs.settings["detailed_notes"]:
+        return full
+    return _short_caption(inputs, full)
+
+
+def _reading_words(inputs):
+    """How to read the page: what zero means, what the bar is worth, and how a dot finds its trace."""
+    if not inputs.settings["baseline_enabled"]:
+        return ("No baseline was subtracted: these traces still carry the detector pedestal and the "
+                "coverslip's broad background.")
+    return ("Zero on the intensity axis is BACKGROUND REMOVED, not detector dark, so no absolute count "
+            "level can be read off this page; the bar at the left of the stack is the scale."
+            + ch_range_words(inputs)
+            + " Each trace is labelled with the number of its spot on the bright field, and the spots "
+              "run bottom to top up the stack.")
+
+
+def _short_caption(inputs, full):
+    """The method, how to read the page, every warning, and a count of what is withheld."""
+    size = ("no recorded pixel size" if inputs.scale.um_per_px is None
+            else f"{inputs.scale.um_per_px:.6g} µm/px")
+    head = (method_words(inputs) + f" Pixel size {size} ({inputs.scale.words}); distances in "
+            f"{inputs.order.units}.")
+    warnings = list(figure_warnings(inputs))
+    # Only DESCRIPTION can be withheld, so only description is counted. `full` already carries the
+    # warnings, and printing them here as well would double-count them into the withheld total and tell
+    # a reader that sentences they can see are missing.
+    withheld = max(0, len(full) - len(warnings) - (SHORT_CAPTION_MAX - 1))
+    n_warn = warning_count(inputs)
+    tail = ("" if not n_warn else
+            " One of the sentences above is a warning about this figure." if n_warn == 1 else
+            f" {n_warn} of the sentences above are warnings about this figure.")
+    return [head, _reading_words(inputs)] + warnings + [
+        f"{withheld} further sentences — the method's limits, the flatness measurement and what "
+        f"this figure no longer shows — are NOT printed here; tick Detailed Notes to put them on "
+        f"the page.{tail}"]
+
+
+def full_caption_for(inputs, circle, panel=None, second=None):
+    """Every sentence, including the ones that limit what the figure may be read for.
+
+    The warnings come first after the method, because they are the sentences a reader who stops early
+    most needs; the descriptive remainder follows. The short caption prints the same warnings, so the
+    two forms never disagree about what the figure is admitting to.
+    """
     out = list(inputs.caption_lines())
+    out[1:1] = list(figure_warnings(inputs))
     # Only describe a ring that reached the page. `_draw_cell` adds a patch when `radius_px` is not None,
     # so a radius in micrometres on a figure drawn in pixels draws NOTHING — and until the 2026-09-24
     # review the caption asserted "Circle radius = ... 3.50 µm" on exactly those figures. A caption
@@ -1675,24 +2960,55 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
     widths = [1.0] * len(boxes) + [2.6]
     grid = fig.add_gridspec(1, len(widths), width_ratios=widths, wspace=0.18)
     at = 0
+    cell_ax = None
     if panel is not None:
-        _draw_cell(fig.add_subplot(grid[0, at]), inputs, panel, circle)
+        cell_ax = fig.add_subplot(grid[0, at])
+        _draw_cell(cell_ax, inputs, panel, circle)
         at += 1
+    second_ax = None
     if second is not None:
-        _draw_second(fig, fig.add_subplot(grid[0, at]), second)
+        second_ax = fig.add_subplot(grid[0, at])
+        _draw_second(fig, second_ax, second)
         at += 1
     ax = fig.add_subplot(grid[0, at])
     _draw_stack(ax, inputs, _trace_colors(cfg["trace_colormap"], inputs.n_traces))
     _draw_marks(ax, inputs)
+    _draw_intensity_scale(ax, inputs)
 
     head = f"Cell {inputs.cell_id}" + (f" of well {inputs.well}" if inputs.well else "")
-    ax.set_title(f"{head} — {inputs.n_traces} measured points, ordered by {inputs.order.words}",
-                 fontsize=11, loc="left")
+    heading = f"{head} — {inputs.n_traces} measured points, ordered by {inputs.order.words}"
+    # The shape sentence sits WITH the claim it qualifies — under the line that says what ordered the
+    # stack — and not in the caption, which is where a reader stops reading. It is the only thing on the
+    # page that tells a spindle from a blob when the bright field is not beside it.
+    shape = inputs.order.cell_shape
     caption = caption_for(inputs, circle, panel=panel, second=second)
-    fig.text(0.01, 0.005, "\n".join(_wrap(caption)), fontsize=7, va="bottom", ha="left",
-             color="#333333")
-    fig.subplots_adjust(left=0.05, right=0.94, top=0.90,
-                        bottom=min(0.45, 0.06 + 0.014 * len(caption)))
+    note = fig.text(0.01, 0.005, "\n".join(caption), fontsize=7, va="bottom", ha="left",
+                    color="#333333", label="caption")
+    fig.subplots_adjust(left=0.05, right=0.94, top=0.90, bottom=0.10)
+    _wrap_to_width(fig, note, 0.97 * float(fig.bbox.width))
+    # EVERY margin below is measured off the drawn page, and each one has to be settled before the next
+    # can be: the caption sets how far up the axes starts, the shape block sets where it stops, and only
+    # then is the row height known that decides how wide the bright-field column has to be to fill it.
+    bottom = _fit_caption(fig, ax, note, 0.10)
+    # The right-hand labels grew when they took on the coordinate the ordering discards, and a constant
+    # margin sized for "154.6 µm" cut "82.4 µm   across +28.2" off at the canvas edge. Measure, then
+    # reserve.
+    # ``right`` depends on the labels alone, not on the column widths, so it is settled once.
+    fig.subplots_adjust(right=_fit_right_labels(fig, ax, 0.94), bottom=bottom)
+    # The last three measurements are mutually dependent — the bright-field column is sized from the row
+    # HEIGHT, the title wraps to the width that column leaves, and the shape block's own height (which
+    # sets the row height) is measured above the wrapped title. Two passes, in the order that ends with
+    # the title wrapped to the width it actually got: the loop converges because the only thing that can
+    # still change is the title's line count, and that changes in whole lines.
+    for _pass in range(2):
+        title = _fit_title(fig, ax, heading)
+        _draw_shape_note(fig, ax, shape, bottom=bottom, title=title)
+        # LAST in the pass: it writes axes positions outright, and the `subplots_adjust` the shape
+        # block uses to set `top` re-derives every position from the gridspec and would undo it.
+        # Re-running it from the original column edge and the new row height is exact, not cumulative.
+        _fit_boxes(fig, [cell_ax, second_ax], ax)
+    _spread_mark_labels(fig, ax)
+    _fit_mark_headroom(fig, ax, inputs)
     return fig
 
 
