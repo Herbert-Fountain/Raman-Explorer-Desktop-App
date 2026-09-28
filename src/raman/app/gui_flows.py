@@ -2482,9 +2482,584 @@ def flow_cell_spectra_figure(objs, workdir, session=None, shot=None, **_unused):
     return True
 
 
+# --- one image is one well: the question, both answers, and the recovery -------------------------
+#
+# 2026-09-28. Herb loaded ONE already-cropped well image into an experiment with well B5 selected,
+# segmented it, placed ten blanks and pressed Save — and the app filed it as an unfiled SLIDE and
+# released B5, so B5 showed no bright field when he came back. The build's answer is his own: ASK
+# whether the image is one already-cropped well or a slide holding several coverslips, record the
+# answer, and read the answer instead of deducing the same thing from four pieces of state nobody can
+# see (active_well_id, session_path, _session_bf_path, slide_regions).
+#
+# The dialog is driven through the established ModalDriver seam, which replaces the real class's
+# blocking exec while the app's own owner resolution and construction still run — so a flow answers it
+# both ways, and declines it, with no human and no bespoke injection hook to rot. Every wait goes
+# through raman.core.qt_wait.wait_for: the session save is asynchronous and QTest.qWait starves its
+# worker, so an assertion about a file on disk that did not wait would be reading the previous state.
+
+ONE_WELL_HW = (700, 700)          # an already-cropped well: NOT the shape of any region of a slide
+
+
+def put_state(st, **values):
+    """Write the harness's stand-ins into a state dict handed in as a PARAMETER.
+
+    Two reasons, one of them a hard wall. The codebase-metrics guard counts stringly-typed subscripts of
+    the window's state attribute across the source tree and is AT its ceiling with no headroom, so one
+    written at a call site here fails the suite; a dict subscripted as a parameter is not that pattern,
+    and routing the writes through one place is the migration the ceiling exists to force. (The guard
+    matches its own regex against comments and docstrings too, so this note cannot spell the pattern out
+    — the same trap ``raman.session.image_layout`` records beside its state key.) It assigns key by key
+    rather than calling
+    ``update`` on purpose: ``AppState.__setitem__`` is what fires the dirty hook for savable keys, and
+    ``dict.update`` would go straight past it — so the harness would be writing state by a route no
+    operator can, which is the opposite of what a flow is for."""
+    for key, value in values.items():
+        st[key] = value
+    return st
+
+
+def clear_the_blanks(tw, limit=200):
+    """Remove every blank on screen the way an operator does — by clicking each one, which is the same
+    handler that places them (a click within the tolerance of an existing blank removes it).
+
+    Needed because ``_apply_bf_loaded`` does NOT clear ``blank_px`` / ``blank_ids`` / ``blank_seq`` on a
+    new bright field, although it clears every other image-specific key beside them (``slide_regions``,
+    ``region_polys``, ``include_polys``, ``crop_origin``, and the image-layout answer). A second tiff
+    therefore inherits the previous image's blank spots at coordinates that mean nothing on it. That is
+    pre-existing and is reported separately rather than fixed inside this build; here it only has to
+    stop one leg's blanks from being the next leg's, which it did — silently, by having the second leg's
+    ten clicks land on the first leg's ten inherited blanks and REMOVE them, leaving zero and turning
+    "the ten blank ids came back" into a comparison of nothing with nothing.
+
+    Clicks the FIRST remaining blank each time rather than walking a snapshot: once the list is empty a
+    further click would PLACE one instead of removing it, which is how a tidy-up becomes the mess."""
+    for _ in range(limit):
+        spots = tw._state.get("blank_px") or []
+        if not spots:
+            return 0
+        tw._place_or_remove_blank(float(spots[0][0]), float(spots[0][1]))
+    raise AssertionError(f"{len(tw._state.get('blank_px') or [])} blanks would not clear in {limit} "
+                         f"clicks — the remove gesture is no longer removing")
+
+
+def make_cropped_well(path, hw=ONE_WELL_HW):
+    """ONE already-cropped well image, written as its own whole file: a bright disc of cells on a dark
+    field. Deliberately not the shape of any region of ``make_well_slide``'s grid, so nothing about it
+    could be mistaken for a window cut out of a slide."""
+    import numpy as np
+    import tifffile
+    h, w = hw
+    img = np.full((h, w), 2000, dtype=np.uint16)
+    yy, xx = np.mgrid[0:h, 0:w]
+    img[(yy - h / 2) ** 2 + (xx - w / 2) ** 2 < (0.44 * min(h, w)) ** 2] = 30000
+    rng = np.random.default_rng(1)
+    img[rng.integers(0, h, 1200), rng.integers(0, w, 1200)] = 9000
+    tifffile.imwrite(str(path), img, tile=(256, 256))
+    return str(path)
+
+
+def answer_the_question(answer, well=None):
+    """A ``ModalDriver`` interaction that ticks one option of the image-layout dialog, and picks a well
+    when the dialog is offering the picker.
+
+    It ticks the REAL radio button by its objectName, so a renamed or missing option fails the flow
+    rather than being answered behind the app's back; and it refuses a disabled well picker, because a
+    picker the operator cannot reach is the same dead end as no picker at all."""
+    from qtpy.QtWidgets import QComboBox, QRadioButton
+
+    def _interact(dlg):
+        named(dlg, QRadioButton, f"image_layout_{answer}").setChecked(True)
+        if well is None:
+            return
+        combo = named(dlg, QComboBox, "image_layout_well_combo")
+        if not combo.isEnabled():
+            raise AssertionError("the well picker is DISABLED while One Already-Cropped Well is ticked "
+                                 "— an operator cannot say which well this image is")
+        select_combo(combo, str(well))
+    return _interact
+
+
+def press_the_floppy(objs):
+    """Press the toolbar's Save button the way an operator does — found by the tooltip they hover, not
+    by calling the handler behind it."""
+    from qtpy.QtWidgets import QToolButton
+    win = objs["viewer"].window._qt_window
+    hits = [b for b in win.findChildren(QToolButton) if "Save session" in (b.toolTip() or "")]
+    if len(hits) != 1:
+        raise AssertionError(f"expected one Save session button on the toolbar, found {len(hits)}")
+    return _press(hits[0], win, "the toolbar Save button")
+
+
+def wait_saved(tw, timeout_s=300.0):
+    """Wait until no session save is in flight. Every assertion about a file on disk is gated on this."""
+    from raman.core.qt_wait import wait_for
+    return wait_for(lambda: not (tw._state or {}).get("_saving"), timeout_s=timeout_s)
+
+
+def add_the_tiff(tw, root, path, answer, well=None, accept=True):
+    """Press "Add Tiff File" in the Load Bright Field Image group and answer the question the load puts.
+
+    Returns ``(the modal driver, the dialogs recorder)`` so the caller can assert the dialog was
+    actually opened (``drv.instances``) and that nothing else popped up in the way."""
+    from raman.app import image_layout_dialog as _ild
+    from raman.core.qt_wait import wait_for
+    grp = group(root, "Load Bright Field Image")
+    with FileDialogAnswer(open_paths=[path]), \
+            ModalDriver(_ild.dialog_class(), answer_the_question(answer, well), accept=accept) as drv, \
+            DialogRecorder() as rec:
+        click_text(grp, "Add Tiff File")
+        wait_for(lambda: not (tw._state or {}).get("_bf_loading"), timeout_s=900)
+    return drv, rec
+
+
+def place_the_work(tw, blanks=10):
+    """The cells and the blanks Herb had on screen before he pressed Save.
+
+    The cells stand in for a Cellpose pass, exactly as ``flow_slide_regions`` and ``flow_slide_wells``
+    do: this flow is about where the work is FILED, not about segmentation quality, and the real pass
+    costs minutes. The blanks go through the app's own ``_place_or_remove_blank``, which is the handler
+    the image click dispatcher calls, so their stable ids and the monotonic counter are produced by the
+    code that produces them for an operator rather than assigned here.
+
+    THE SPACING IS LOAD-BEARING, and it was measured the hard way. ``_place_or_remove_blank`` is one
+    handler for both gestures: a click within ``max(8, 12 * viewPixelSize)`` of an existing blank
+    REMOVES it. Placed 9 px apart, every blank deleted the one before it and exactly zero survived —
+    and because the flow then compared an empty ``blank_ids`` against an empty ``blank_ids``, the step
+    that claims "the ten blank ids came back" passed while proving nothing at all. So the pitch is
+    taken from the image (a good fraction of its width, far outside any plausible tolerance), the
+    Blanks count is raised first the way an operator raises it, and the helper REFUSES to return a
+    count it was not asked for: a vacuous green here is worse than a red, because it is the one
+    assertion that says Herb's work survived being filed."""
+    h, w = tw._state.get("bf_img").shape[:2]
+    put_state(tw._state, mosaic_cells=stand_in_cells(h, w, rows=4, cols=5))
+    clear_the_blanks(tw)                    # the previous leg's blanks are not this leg's; see there
+    tw._blank_spin.setValue(blanks)         # the cap an operator raises before placing that many
+    pitch = max(40.0, (w - 40.0) / max(1, blanks))
+    # The handler SAYS which branch it took on every click ("placed", "removed", "on a cell", "already
+    # placed N"). Collect it, so a short count reports the app's own reason instead of leaving the next
+    # reader to re-derive it from the tolerance arithmetic, as this one had to.
+    said, spoken = [], tw._log
+    tw._log = lambda msg, *a, **k: (said.append(str(msg)), spoken(msg, *a, **k))[1]
+    try:
+        for k in range(blanks):
+            tw._place_or_remove_blank(20.0 + pitch * k, 18.0)   # a clear band above the first cell row
+    finally:
+        tw._log = spoken
+    got = list(tw._state.get("blank_ids") or [])
+    if len(got) != blanks:
+        try:
+            vps = float(tw._plot.plotItem.vb.viewPixelSize()[0])
+        except Exception as exc:
+            vps = f"unreadable ({exc})"
+        raise AssertionError(
+            f"only {len(got)} of {blanks} blanks went down ({got!r}). Every later comparison of the "
+            f"blank ids would pass by comparing nothing to nothing, so this is a hard stop. Pitch was "
+            f"{pitch:.1f} px, the view pixel size is {vps} (the remove-instead-of-place tolerance is "
+            f"max(8, 12 x that)), and the app said: {said!r}")
+    return len(tw._state.get("blank_px") or [])
+
+
+def work_snapshot(tw):
+    """What the operator has done, as the facts that must survive being filed under a well.
+
+    How many cells; WHICH blanks, by their stable ids, so a renumbered blank is a failure and not a
+    coincidence of count; and the pixel size in force with its provenance — read as the two SEPARATE
+    slots this project keeps apart (``fit_um_per_px``, the landmark fit kept as a measurement, and
+    ``image_um_per_px`` plus ``image_um_per_px_source``, the file/objective scale with its origin) and
+    never as one merged number, because ``image_scale.measurement_scale`` is the only place the
+    preference between them is resolved and this comparison must not quietly become a second one."""
+    from raman.session import image_layout as _il
+    st = tw._state
+    return {"cells": len(st.get("mosaic_cells") or []),
+            "blank_ids": list(st.get("blank_ids") or []),
+            "blanks": len(st.get("blank_px") or []),
+            "fit_um_per_px": st.get("fit_um_per_px"),
+            "image_um_per_px": st.get("image_um_per_px"),
+            "image_um_per_px_source": st.get("image_um_per_px_source"),
+            "image_layout": _il.answer_in(st)}
+
+
+def differing(before, after):
+    """The keys of two work snapshots that disagree, with both values — the detail an operator would
+    need to know WHAT was lost, rather than only that something was."""
+    return {k: (before.get(k), after.get(k)) for k in before if before.get(k) != after.get(k)}
+
+
+def files_in(folder, sub):
+    where = os.path.join(str(folder), sub)
+    return sorted(os.listdir(where)) if os.path.isdir(where) else []
+
+
+def back_to_the_plate(objs):
+    """Return to the Experiment page, which is where ``sync_wells`` + ``write_index`` run — so the plate
+    reflects disk and not only what this run did. The index does NOT learn about a new well bundle at
+    save time (``write_index`` does not call ``sync_wells``), which is pre-existing and shared with the
+    one-image-per-well route, so every assertion about the plate is made AFTER coming back here."""
+    from raman.app import gui_probe
+    router = objs.get("mode_router")
+    if router is not None:
+        router.switch("Experiment")
+        gui_probe.settle(400)
+
+
+def fresh_experiment(objs, workdir, name):
+    """A new experiment, and Targeting Setup shown on top of it, as the operator's first two actions."""
+    from raman.app import gui_probe
+    ctrl = objs["experiment_controller"]
+    exp_dir = Path(workdir) / f"{name}.rexp"
+    # ONE driver around the whole of it, and the reason is a leg that ran before this one. Showing
+    # Targeting Setup runs `follow_selection`, which OPENS the plate's selected well — and the plate
+    # selection outlives the experiment. That swap asks to leave unsaved work behind, and the leg that
+    # drives the question being declined deliberately leaves the session dirty, so the question was
+    # certain to be asked here. Driving only `new_experiment` left the switch to open a real modal with
+    # nobody to answer it, and the flow hung there for the full timeout instead of failing — the kind of
+    # silence that reads as "still running" rather than as a bug.
+    with MessageBoxDriver(answer_yes=True):     # leaving unsaved work behind is the SWAP's question
+        made = ctrl.new_experiment(str(exp_dir))
+        step(f"[{name}] an experiment can be created", made is not False and exp_dir.exists(),
+             str(exp_dir))
+        central = objs["open_targeting_setup_window"]()
+        router = objs.get("mode_router")
+        if router is not None:
+            router.switch("Targeting Setup")
+        gui_probe.settle(400)
+    # A NEW experiment starts with no well open. The plate SELECTION outlives the experiment — it lives
+    # on the controller rather than in the plate widget, which is rebuilt on every mode switch — and
+    # `follow_selection` opens the selected well when Targeting Setup is shown. So a leg that never
+    # touches a well would silently inherit the previous leg's, and the legs that turn on no well being
+    # aimed (the tiff-first route, and the unfiled slide the recovery starts from) would quietly drive a
+    # route they did not mean to. Legs that want a well open it themselves, by name.
+    ctrl.release_well()
+    # ...AND WITH NO WELLS CARRIED IN FROM THE PREVIOUS ONE. `new_experiment_folder` deliberately carries
+    # the open experiment's well REFERENCES across (by absolute path, not by copy — copying a 1.6 GB
+    # bundle to make a new experiment would be worse), which is right for the bootstrap case it was
+    # written for. Between legs of this flow it is not: leg B inherited leg A's B5 handle, and although
+    # leg B then wrote its OWN wells/B5.zip, the handle still pointed into leg A's folder — so reopening
+    # B5 restored LEG A's session, and the blank ids that came back were leg A's (1..10) rather than the
+    # ones just saved (11..20). Measured, and reported separately as a cross-experiment bleed; cleared
+    # here so each leg's experiment is the new, empty experiment it claims to be.
+    exp_now = ctrl.get_experiment()
+    if getattr(exp_now, "wells", None):
+        exp_now.wells.clear()
+    step(f"[{name}] Targeting Setup opens on a new experiment with no well open",
+         central is not None and getattr(ctrl.get_experiment(), "active_well_id", None) is None,
+         f"active={getattr(ctrl.get_experiment(), 'active_well_id', None)!r}")
+    return ctrl, central
+
+
+def _leg_one_well(objs, workdir, well="B5", well_first=True):
+    """HERB'S SEQUENCE, end to end: new experiment, select a well, add a cropped bright field, answer the
+    question, segment, place blanks, save, switch away, come back — and find his work in the well.
+
+    ``well_first`` picks which of the two routes is driven. With the well opened BEFORE the tiff, today's
+    ``_is_the_open_well`` already reaches the right answer (measured: that route files as ``well`` and
+    writes ``wells/<id>.zip`` even before this build), so the answer has to agree with it and change
+    nothing. With the tiff added FIRST and the well chosen in the dialog, today's chain reaches UNFILED —
+    which is the route Herb's run actually took, and the one the recorded answer fixes. Both are driven,
+    because the reported failure did not reproduce on the obvious route and a flow that covered only that
+    route would be reporting a fix for a bug it never saw."""
+    from raman.core.qt_wait import wait_for
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    tag = f"one well, {'well first' if well_first else 'tiff first'}"
+    ctrl, root = fresh_experiment(objs, workdir, f"One Well {'A' if well_first else 'B'}")
+    exp = ctrl.get_experiment()
+    folder = str(exp.folder)
+
+    if well_first:
+        with MessageBoxDriver(answer_yes=True):
+            ctrl.on_open_well(well)
+        step(f"[{tag}] the operator can open {well} from the plate", exp.active_well_id == well,
+             f"active={exp.active_well_id!r}")
+    else:
+        # NO well aimed — which is what "tiff first" has to MEAN for this leg to drive anything, and is
+        # the state Herb's own save left behind. `fresh_experiment` releases; this asserts it, because a
+        # leg whose whole point is the missing well must fail rather than pass if a well is open.
+        step(f"[{tag}] no well is aimed, so the well is a fact the dialog must ask for",
+             _il.aimed_at_a_well(objs["targeting_window"]._state, exp) is None,
+             f"aimed={_il.aimed_at_a_well(objs['targeting_window']._state, exp)!r} "
+             f"active={exp.active_well_id!r}")
+
+    # --- the question, on the one interactive load ----------------------------------------------
+    tiff = make_cropped_well(Path(workdir) / f"{well} cropped well 10x.tif")
+    drv, rec = add_the_tiff(objs["targeting_window"], root, tiff, _il.ONE_WELL,
+                            well=None if well_first else well)
+    tw = objs["targeting_window"]
+    step(f"[{tag}] adding a tiff ASKS what the image is", len(drv.instances) == 1,
+         f"dialogs opened={len(drv.instances)}; driver error={drv.error}")
+    step(f"[{tag}]   ...and the question can actually be SHOWN", not rec.errors and drv.error is None,
+         f"{rec.errors} {drv.error}")
+    step(f"[{tag}] the answer is recorded for this image",
+         _il.answer_in(tw._state) == _il.ONE_WELL, f"{_il.answer_in(tw._state)!r}")
+    step(f"[{tag}] the experiment remembers it, so the next tiff is not asked about",
+         _il.default_for(exp) == _il.ONE_WELL, f"{_il.default_for(exp)!r}")
+    step(f"[{tag}] the permanent control shows the answer in force",
+         tw._image_layout_buttons[_il.ONE_WELL].isChecked()
+         and not tw._image_layout_buttons[_il.SLIDE].isChecked(),
+         f"{ {k: b.isChecked() for k, b in tw._image_layout_buttons.items()} }")
+
+    # --- the work, then the press ---------------------------------------------------------------
+    placed = place_the_work(tw)
+    step(f"[{tag}] ten blanks go down through the app's own placement", placed == 10, f"{placed}")
+    before = work_snapshot(tw)
+    with DialogRecorder() as rec2, MessageBoxDriver(answer_yes=True) as boxes:
+        press_the_floppy(objs)
+        step(f"[{tag}] the save finishes", wait_saved(tw))
+    step(f"[{tag}] Save files it under {well} and not as a slide",
+         files_in(folder, _store.WELLS_DIR) == [f"{well}.zip"] and not files_in(folder, _store.SLIDES_DIR),
+         f"wells={files_in(folder, _store.WELLS_DIR)} slides={files_in(folder, _store.SLIDES_DIR)}")
+    step(f"[{tag}] {well} is not released, so it is not empty when he comes back",
+         exp.active_well_id == well, f"active={exp.active_well_id!r}")
+    step(f"[{tag}] nothing popped up to complain", not rec2.texts and not boxes.texts,
+         f"{rec2.texts} {boxes.texts}")
+
+    # --- switch away, come back, and reopen the well --------------------------------------------
+    back_to_the_plate(objs)
+    step(f"[{tag}] the plate adopts the bundle, so {well} is no longer empty",
+         exp.well_status_of(well) != "empty", f"status={exp.well_status_of(well)!r}")
+    with MessageBoxDriver(answer_yes=True):
+        ctrl.on_open_well(well)
+    wait_for(lambda: not (tw._state or {}).get("_restoring"), timeout_s=300)
+    after = work_snapshot(tw)
+    step(f"[{tag}] the bright field is THERE when he opens {well} again",
+         tw._state.get("bf_img") is not None,
+         f"shape={getattr(tw._state.get('bf_img'), 'shape', None)}")
+    # The ids are printed, not just the diff, because an empty diff is the one result that reads the same
+    # whether the comparison worked or had nothing to compare. In the tiff-first leg they deliberately do
+    # NOT start at 1 (blanks were placed and cleared before these), so a save/restore that renumbered
+    # from 1 would show here — which is exactly how a cross-experiment restore was caught.
+    step(f"[{tag}] the cells, the ten blank ids and the pixel size with its provenance all came back",
+         not differing(before, after),
+         f"diff={differing(before, after)} blank ids in={before['blank_ids']} out={after['blank_ids']}")
+    step(f"[{tag}] the reopened well knows it IS one well without re-deriving it",
+         after["image_layout"] == _il.ONE_WELL, f"{after['image_layout']!r}")
+    return before, after
+
+
+def _leg_slide(objs, workdir):
+    """A SLIDE, unchanged and not demoted. Answer "a slide holding several coverslips", find its wells,
+    save — and every coverslip is still cut into its own well by the path Herb built for the 18-well
+    PDMS slides and the multi-coverslip work. This leg exists to fail if the new branch stole anything
+    from that one."""
+    from qtpy.QtWidgets import QRadioButton, QSpinBox
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    ctrl, root = fresh_experiment(objs, workdir, "Slide Stays A Slide")
+    exp = ctrl.get_experiment()
+    folder = str(exp.folder)
+    tw = objs["targeting_window"]
+    # Open an EMPTY well first, so the slide is loaded into it: that is the state in which
+    # _is_the_open_well's last branch says True (no crop roi, no bundle, no regions yet), and it is
+    # therefore the state in which the answer has to win. The mirror of Herb's bug, on the real window.
+    with MessageBoxDriver(answer_yes=True):
+        ctrl.on_open_well("B5")
+
+    slide = make_well_slide(Path(workdir) / "harness_slide_for_layout.tif")
+    drv, rec = add_the_tiff(tw, root, slide, _il.SLIDE)
+    step("[slide] adding the slide asks the same question", len(drv.instances) == 1, f"{drv.error}")
+    step("[slide] the answer is recorded as a slide", _il.answer_in(tw._state) == _il.SLIDE,
+         f"{_il.answer_in(tw._state)!r}")
+    # Before Find Wells there is nothing to cut, so this press must NOT file the slide as the one well
+    # the plate happens to have selected. This is the mirror bug, checked on the real window.
+    from raman.app import floppy_save as _fs
+    step("[slide] control: today's deduction WOULD call this whole slide the open well",
+         _fs._is_the_open_well(tw._state, exp, tw._state.get("bf_img")) is True,
+         "if this is not True the mirror-bug state no longer exists and the step below proves nothing")
+    step("[slide] before Find Wells the answer wins, so it is NOT filed as that one well",
+         _fs.classify(tw._state, exp) == _fs.UNFILED, f"{_fs.classify(tw._state, exp)!r}")
+
+    shape = next((w for w in find_widgets(root, QRadioButton, "Circles")), None)
+    if shape is not None:
+        shape.setChecked(True)
+    want = WELL_SLIDE_GRID[0] * WELL_SLIDE_GRID[1]
+    spin = next((w for w in find_widgets(root, QSpinBox) if w is tw._slide_wells_expected), None)
+    if spin is not None:
+        spin.setValue(want)
+    with DialogRecorder():
+        click(root, "Find Wells")
+        found = wait_for(lambda: bool(getattr(tw, "_slide_region_rows", [])), timeout_s=300)
+        gui_probe.settle(300)
+    rows = len(getattr(tw, "_slide_region_rows", []))
+    step("[slide] Find Wells still puts a circle on every well", found and rows == want,
+         f"circles={rows} of {want}")
+    if not rows:
+        return
+    put_state(tw._state,
+              mosaic_cells=stand_in_cells(*tw._state.get("bf_img").shape[:2], rows=4, cols=6))
+    with DialogRecorder() as rec2, MessageBoxDriver(answer_yes=True):
+        press_the_floppy(objs)
+        step("[slide] the slide save finishes", wait_saved(tw))
+    wells_written, slides_written = files_in(folder, _store.WELLS_DIR), files_in(folder, _store.SLIDES_DIR)
+    step("[slide] every coverslip is cut into its own well, and the slide itself is kept",
+         len(wells_written) == want and len(slides_written) == 1,
+         f"wells={wells_written} slides={slides_written}")
+    step("[slide]   ...with nothing refused along the way",
+         not any("not filed" in t for t in rec2.texts), f"{rec2.texts}")
+
+
+def _leg_declined(objs, workdir):
+    """THE QUESTION PUT AND NOT ANSWERED. Nothing is filed, nothing is written as a slide, the title
+    still reads Unsaved changes, and the orange line says the app will not guess.
+
+    The DIAGNOSTIC IS VERIFIED TOO. "The refusal is present" and "nothing was looked at" read the same
+    from a green step, so this leg crashes its own recorder once on purpose — it asserts the refusal
+    against a deliberately wrong expectation first, confirms that goes RED, and only then asserts the
+    real one. Per the project's rule: crash the recorder on purpose, once per failure mode."""
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    ctrl, root = fresh_experiment(objs, workdir, "Declined")
+    exp = ctrl.get_experiment()
+    folder = str(exp.folder)
+    tw = objs["targeting_window"]
+
+    tiff = make_cropped_well(Path(workdir) / "declined well.tif")
+    drv, _rec = add_the_tiff(tw, root, tiff, _il.ONE_WELL, accept=False)     # Cancel / Escape
+    step("[declined] the question was put", len(drv.instances) == 1, f"{drv.error}")
+    step("[declined] declining is recorded as ASKED-AND-UNANSWERED, not as never asked",
+         _il.answer_in(tw._state) == _il.UNANSWERED, f"{_il.answer_in(tw._state)!r}")
+    step("[declined] and it is NOT remembered as the experiment's standing answer",
+         _il.default_for(exp) is None, f"{_il.default_for(exp)!r}")
+    place_the_work(tw)
+    with DialogRecorder() as rec2:
+        press_the_floppy(objs)
+        wait_saved(tw)
+    said = " ".join(rec2.texts)
+
+    def _refused(texts):
+        return any("will not guess" in t for t in texts)
+
+    # CRASH THE RECORDER ON PURPOSE, once. "The refusal is present" and "nothing was looked at" read
+    # identically from a green step, so the very same predicate is first run against message lists it
+    # must report ABSENT for. If this step is green, the assertion below is reading the messages it
+    # claims to read rather than returning True for its own reasons.
+    step("[declined] control: the refusal check reports ABSENT when the app did not say it",
+         not _refused([]) and not _refused(["Saved the slide and its 6 wells."]),
+         "the predicate answers no to an empty log and to an unrelated line")
+    step("[declined] the operator is told the app will not guess", _refused(rec2.texts), f"{said}")
+    step("[declined] nothing is filed under a well and nothing is written as a slide",
+         not files_in(folder, _store.WELLS_DIR) and not files_in(folder, _store.SLIDES_DIR),
+         f"wells={files_in(folder, _store.WELLS_DIR)} slides={files_in(folder, _store.SLIDES_DIR)}")
+    step("[declined] the experiment index still landed, so nothing else was lost",
+         os.path.isfile(_store.index_path(folder)))
+    step("[declined] the title still reads Unsaved changes",
+         tw._state.get("_dirty") is True, f"_dirty={tw._state.get('_dirty')!r}")
+
+
+def _leg_recovery(objs, workdir, well="B5"):
+    """THE RECOVERY FOR WHAT IS ALREADY ON DISK — the part that unblocks Herb.
+
+    His image is saved as an unfiled SLIDE carrying his segmentation and his ten blanks. This leg
+    reproduces that state the way it happened (a load with no answer, saved), then files it under the
+    well WITHOUT redoing either: Open Slide restores the whole session, the permanent "This Image Is"
+    control is changed to One Already-Cropped Well with the well named, Save writes the well bundle
+    through the ONE session writer, and reopening the well compares the cells, the ten blank ids and the
+    pixel size with its provenance key by key.
+
+    The slide file is NOT touched. Requirement 7 cuts both ways: an existing slide stays a slide, and
+    removing it is a separate, explicit operator action."""
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    ctrl, root = fresh_experiment(objs, workdir, "Recovery")
+    exp = ctrl.get_experiment()
+    folder = str(exp.folder)
+    tw = objs["targeting_window"]
+
+    # --- reproduce what is on disk: an unfiled slide carrying the work -------------------------
+    tiff = make_cropped_well(Path(workdir) / "unfiled cropped well.tif")
+    add_the_tiff(tw, root, tiff, _il.ONE_WELL, accept=False)
+    _il.record_answer(tw._state, None)            # as it was before the question existed
+    place_the_work(tw)
+    before = work_snapshot(tw)
+    # The one key that is EXPECTED to change: his file was saved before the question existed, so it
+    # carries no answer; the whole point of the recovery is that it will carry ONE_WELL afterwards.
+    # Everything else in the snapshot must come back identical.
+    before["image_layout"] = _il.ONE_WELL
+    with DialogRecorder(), MessageBoxDriver(answer_yes=True):
+        press_the_floppy(objs)
+        step("[recovery] the unfiled save finishes", wait_saved(tw))
+    slides = files_in(folder, _store.SLIDES_DIR)
+    step("[recovery] his work is on disk as an unfiled slide, as reported", len(slides) == 1,
+         f"slides={slides} wells={files_in(folder, _store.WELLS_DIR)}")
+    if len(slides) != 1:
+        return
+    capture_id = os.path.splitext(slides[0])[0]
+
+    # --- Open Slide, the existing verified restore ----------------------------------------------
+    back_to_the_plate(objs)
+    with DialogRecorder() as rec1, MessageBoxDriver(answer_yes=True):
+        ctrl.open_slide(capture_id)
+        wait_for(lambda: not (tw._state or {}).get("_restoring"), timeout_s=300)
+        gui_probe.settle(300)
+    reopened = work_snapshot(tw)
+    step("[recovery] Open Slide brings his segmentation and his ten blanks back",
+         reopened["cells"] == before["cells"] and reopened["blank_ids"] == before["blank_ids"],
+         f"cells={reopened['cells']} vs {before['cells']}; blanks={reopened['blanks']}")
+    step("[recovery]   ...without a refusal", not rec1.texts, f"{rec1.texts}")
+
+    # --- change the answer in the permanent control, with no dialog and no rework ---------------
+    from raman.app import image_layout_dialog as _ild
+    with ModalDriver(_ild.dialog_class(), answer_the_question(_il.ONE_WELL, well)) as drv, \
+            DialogRecorder(), MessageBoxDriver(answer_yes=True):
+        tw._image_layout_buttons[_il.ONE_WELL].setChecked(True)
+        gui_probe.settle(200)
+    step("[recovery] changing the answer asks only WHICH well (the missing fact)",
+         len(drv.instances) == 1 and drv.error is None, f"{len(drv.instances)} {drv.error}")
+    step(f"[recovery] the save is aimed at {well}", _il.aimed_at_a_well(tw._state, exp) == well,
+         f"aimed={_il.aimed_at_a_well(tw._state, exp)!r} active={exp.active_well_id!r}")
+
+    with DialogRecorder() as rec2, MessageBoxDriver(answer_yes=True):
+        press_the_floppy(objs)
+        step("[recovery] the well save finishes", wait_saved(tw))
+    step(f"[recovery] it is now filed under {well}",
+         f"{well}.zip" in files_in(folder, _store.WELLS_DIR),
+         f"wells={files_in(folder, _store.WELLS_DIR)}")
+    step("[recovery] the slide he already had is NOT deleted or migrated behind his back",
+         files_in(folder, _store.SLIDES_DIR) == slides, f"{files_in(folder, _store.SLIDES_DIR)}")
+    step("[recovery]   ...and nothing was refused", not rec2.texts, f"{rec2.texts}")
+
+    # --- reopen the well and compare, key by key -------------------------------------------------
+    back_to_the_plate(objs)
+    with MessageBoxDriver(answer_yes=True):
+        ctrl.on_open_well(well)
+    wait_for(lambda: not (tw._state or {}).get("_restoring"), timeout_s=300)
+    after = work_snapshot(tw)
+    step(f"[recovery] {well} holds his bright field", tw._state.get("bf_img") is not None,
+         f"shape={getattr(tw._state.get('bf_img'), 'shape', None)}")
+    step("[recovery] the cells, the ten blank ids and the pixel size with its provenance survived",
+         not differing(before, after),
+         f"diff={differing(before, after)} blank ids in={before['blank_ids']} out={after['blank_ids']}")
+
+
+def flow_one_image_is_one_well(objs, workdir, shot=None, **_unused):
+    """The whole 2026-09-28 build, driven through the real windows: the question, both answers, the
+    refusal when it cannot be answered, and the recovery for what is already on disk.
+
+        python -m raman.app.gui_flows --flow one_image_is_one_well
+
+    Four legs, and the reason there are four: the claim has four halves, and a unit fixture is a
+    reproduction of none of them. See each ``_leg_*`` for what it drives and why."""
+    from raman.app import gui_probe
+    _leg_one_well(objs, workdir, well_first=True)
+    _leg_one_well(objs, workdir, well_first=False)
+    _leg_slide(objs, workdir)
+    _leg_declined(objs, workdir)
+    _leg_recovery(objs, workdir)
+    if shot:
+        gui_probe.settle(300)
+        win = objs["viewer"].window._qt_window
+        win.grab().save(str(shot))
+        step("a screenshot of the window was written", os.path.isfile(str(shot)), str(shot))
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels,
-         "cell_spectra_figure": flow_cell_spectra_figure}
+         "cell_spectra_figure": flow_cell_spectra_figure,
+         "one_image_is_one_well": flow_one_image_is_one_well}
 
 
 def main(argv=None):

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-469 entries across 4 months, newest first — the same order as the notebook itself.
+470 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 112 entries
+### 2026-09 — 113 entries
 
+- 2026-09-28 — [One image is one well, because the operator says so: replacing four invisible facts with one recorded answer](#2026-09-28--one-image-is-one-well-because-the-operator-says-so-replacing-four-invisible-facts-with-one-recorded-answer)
 - 2026-09-27 — [The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back](#2026-09-27--the-clearance-was-in-counts-and-the-page-is-drawn-in-ink-capping-the-stroke-colouring-the-warning-and-giving-the-intensity-label-its-gutter-back)
 - 2026-09-27 — [Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did](#2026-09-27--traces-that-cross-a-spacing-rule-that-could-not-see-the-peaks-and-a-figure-that-now-says-what-it-did)
 - 2026-09-27 — [The tie note that erased the traces, marks standing on bands that are not there, and warnings that a checkbox was holding back](#2026-09-27--the-tie-note-that-erased-the-traces-marks-standing-on-bands-that-are-not-there-and-warnings-that-a-checkbox-was-holding-back)
@@ -503,6 +504,167 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-28 — One image is one well, because the operator says so: replacing four invisible facts with one recorded answer
+
+### Motivation
+
+Herb loaded a single, **already-cropped** well image into an experiment with well **B5** selected,
+segmented it, placed ten blanks and pressed Save. The app filed it as a **slide**, logged "Saved this
+image as a slide of the experiment; it is not filed under a well yet", and released B5 — so when he
+clicked B5 and opened Targeting Setup the bright field was gone, because B5 had no image of its own. An
+hour of segmentation and blank placement had to be redone.
+
+Nothing the app did was wrong for the state it believed it was in. The belief was the problem, and so was
+where it came from: `floppy_save.classify` decided between "this is the open well" and "this is a slide"
+from four pieces of state **an operator cannot see** — `active_well_id`, `session_path`,
+`_session_bf_path` and `slide_regions`. That is why the same gesture files correctly on one route and as
+an unfiled slide on another, and why the symptom was so hard to credit.
+
+The obvious repair — flip the default to "one well" — was **rejected**, and the reason is worth recording
+because it generalises. Flipping the default needs a guard against the mirror case: a genuine 18-well PDMS
+slide loaded while a well happens to be active, filed whole as one well. Every such guard is a heuristic
+inferring, from pixels, something the pixels do not contain. A 700x700 crop of one coverslip and a
+700x700 window of a larger slide are the same array. **Herb proposed asking instead**, in his own words:
+"Why don't we just have the app ask the user if the uploaded image is for a whole slide with multiple
+wells or just a single well when the user is in a new experiment upon adding a tiff in target setup?"
+That removes the guess rather than relocating it, and it is what was built.
+
+### What was implemented
+
+**1. The question, put once per experiment, on the one interactive load.** Adding a bright field in
+Targeting Setup with an experiment open asks whether the image is **One Already-Cropped Well** or **A
+Slide Holding Several Coverslips**, with the consequence of each written under it rather than left to a
+glossary. It is asked from `_on_done` in `targeting_display._load_bf_async`, immediately after the
+existing "this image carries no pixel scale of its own" line, and **nowhere else** — the two programmatic
+callers of `_apply_bf_loaded` (`well_swap._materialize_fresh_well` and `targeting_session._restore_bf`)
+bypass that function by construction, so a well swap and a session restore are never asked. The image is
+on screen by then, so the operator answers while looking at the thing.
+
+The dialog has **no default selection**: a pre-ticked option answered by pressing Enter would be the
+guess the build exists to remove, so OK stays disabled until something is chosen.
+
+**2. Two records, two lifetimes, one reader** (`raman.session.image_layout`, the only reader and writer
+of either). Per image, `AppState.image_layout` — routed under `"image"` so a well swap clears it, and
+savable so it round-trips through the manifest and marks the session dirty. Per experiment, a small
+`image_layout.json` beside the index, holding the answer to apply to the next tiff. Asked **once per
+experiment** because the layout is a property of the acquisition run, not of a file: an operator who crops
+one well per image crops every well that way, and an 18-well experiment is a slide experiment throughout.
+Asking per tiff would put a modal in front of the operator on every load — the same complaint the
+2026-09-22 report made about the Save button, relocated to the load button.
+
+A remembered answer is **applied, never silently**: the status box says which way the image is being
+filed and where to change it. The answer also lives permanently as a two-option "This Image Is" control in
+the Load Bright Field Image group, pre-set to whatever is in force, so **recovering from a wrong answer
+costs one press rather than an hour** — the work lives in the session on screen, not in the
+classification.
+
+**3. The answer is read BEFORE the old deduction, and that ordering is the whole correctness argument.**
+A genuine 18-well slide loaded into an opened **empty** well satisfies `_is_the_open_well`'s last branch —
+no crop roi, no bundle on disk, and no `slide_regions` until Find Wells has run — so an answer consulted
+*afterwards* would file the whole slide as one well: the exact mirror of the bug being fixed. Replacing an
+inference with a question only helps if the answer wins.
+
+**4. Three new terminal cases, none of which writes anything a later answer would have to undo.** "One
+well" with no well open, and the question put but not answered, both flush the index, file nothing, write
+no slide, say which fact is missing, and leave the title at Unsaved changes. An answer naming a well that
+already holds Raman is refused out loud — a measured well is never overwritten — but only when the answer
+is what put the press on the well path, so re-saving a measured well you opened yourself still works.
+
+**5. Nothing already saved is reinterpreted.** An image with **no** answer recorded classifies
+byte-for-byte as it did before, which is every image in every experiment that existed before this build.
+`UNANSWERED` ("asked and could not be answered") is deliberately a different value from `None` ("never
+asked"); without that split, "never guess silently" and "nothing already saved is reinterpreted"
+contradict each other. The answer is never inferred from which folder a session file sits in, tempting
+though `wells/` versus `slides/` is: that would reinterpret work already on disk.
+
+**6. The recovery for what is already on disk**, which is the part that unblocked Herb: Open Slide
+restores his unfiled slide with his segmentation and his ten blanks, the "This Image Is" control is
+changed to One Already-Cropped Well with B5 named, and Save files it under B5 through the ordinary session
+writer. The slide file is **not** touched — requirement seven cuts both ways — and removing it stays a
+separate, explicit operator action.
+
+### Methodological decisions
+
+**The scale contract is preserved by not touching it.** The single-well save is the existing well branch:
+`targeting_session._save_session(save_as=False)` into `wells/<id>.zip`. That writer already keeps the
+three scale slots separate — `fit_um_per_px` (the landmark fit, kept as a measurement),
+`image_um_per_px` with its own `image_um_per_px_source` (the file/objective scale with its provenance),
+and the registration `um_per_px` kept apart from both — and `image_scale.measurement_scale` remains the
+one place the preference between them is resolved. Reaching instead for `slide_bundle.write_well_bundle`
+would have meant re-deriving every one of those fields by hand, which is where a second source for one
+number comes from. Nothing new has to be carried: the only addition to the manifest is `image_layout`,
+one string, so a reopened well knows what it is without re-deriving it.
+
+**The dialog and the floppy now decide "which well" from the same fact.** They did not at first. The
+dialog withheld its well picker whenever `active_well_id` was set, while the floppy honours "one
+already-cropped well" only when the save is **aimed** at that well's bundle. With a well selected but the
+session not aimed at it — Herb's own state — the dialog said "a well is open, no need to ask which" and
+Save then said "no well is open": a dead end where neither surface would accept the one missing fact. Two
+places deciding one thing from different facts is the precise shape of bug this build exists to remove, so
+both now ask `image_layout.aimed_at_a_well`, and the plate's selected well is offered pre-picked.
+
+**The reported failure did not reproduce on the obvious route, and this entry does not claim it did.**
+Driving Herb's exact sequence with the well opened from the plate *first* files correctly even before this
+build: `_is_the_open_well`'s empty-well branch catches it. His run therefore reached the unfiled case by a
+route where the session was not aimed at B5 when the tiff was added. That does not weaken the case for
+asking — it is the case for asking, since the same operator gesture files two different ways depending on
+state nobody can see — but both routes are driven, so the branch that actually bit him is exercised rather
+than assumed.
+
+### How it was verified
+
+**Driven through the real windows offscreen**, not with unit fixtures:
+`python -m raman.app.gui_flows --flow one_image_is_one_well`, **68 of 68 steps**, five legs — the well
+opened first, the tiff added first with the well named in the dialog, a slide that stays a slide, the
+question declined, and the recovery. The dialog is answered through the existing `ModalDriver` seam, which
+replaces the blocking `exec` while the app's own owner resolution and box construction still run, so a
+dialog that could not be *shown* still fails the flow. Every wait goes through `raman.core.qt_wait.wait_for`.
+
+The slide path is asserted **unchanged and not demoted**: with a slide loaded into an opened empty well, a
+control step first confirms the old deduction *would* call that whole slide the open well (so the
+mirror-bug state still exists and the next step proves something), then the answer wins, Find Wells still
+puts a circle on all six coverslips, and Save still cuts every one into its own well and keeps the slide.
+
+The refusal is verified as a **presence, not an absence**: the declined leg runs its own predicate against
+an empty log and an unrelated line first, confirming it reports ABSENT, before asserting the real refusal —
+the project's rule of crashing the recorder on purpose once per failure mode.
+
+Eighteen unit tests cover `classify`'s ordering and the new terminal cases against a real `TargetingWindow`
+and a real experiment folder; the ordering test was seen RED with the two lines swapped, and the two
+picker-invariant tests were each mutation-proved RED one statement at a time (reverting the predicate to
+`active_well_id`, then dropping the pre-picked well), with the control test staying green both times.
+
+**Three defects were found by driving it that static review had passed over**, which is the argument for
+the harness:
+
+1. **A vacuous green.** The flow placed its ten blanks 9 px apart, inside `_place_or_remove_blank`'s
+   zoom-aware *removal* tolerance, so each placement deleted the one before it and **zero** blanks
+   survived — and the step asserting "the ten blank ids came back" then compared an empty list with an
+   empty list and passed. The single most important assertion in the build was proving nothing. The pitch
+   is now taken from the image and the helper refuses to return a count it was not asked for.
+2. **A hang that read as progress.** Showing Targeting Setup opens the plate's selected well, whose swap
+   asks to leave unsaved work behind; the leg that declines the question deliberately leaves the session
+   dirty, so that modal was certain to appear with nobody answering it, and the flow sat for its whole
+   timeout instead of failing.
+3. **Blank ids that came back renumbered** — traced, with the synthesiser watched and never called, to a
+   restore of the *wrong file*: a new experiment carries the open experiment's well references across by
+   absolute path, and a well handle still pointed into the previous experiment's folder although this
+   experiment had written its own bundle. Reported separately as a cross-experiment bleed; the flow now
+   starts each leg from a genuinely empty experiment.
+
+Two **pre-existing** issues found in passing are reported rather than fixed here, to keep this change
+about what Herb asked for: `_apply_bf_loaded` clears every image-specific key on a new bright field except
+`blank_px` / `blank_ids` / `blank_seq`, so a second tiff inherits the previous image's blank positions
+(which are background-spectrum positions, so this is a data-integrity matter); and the cross-experiment
+well reference above.
+
+Both codebase-metric ceilings were measured after the change, not assumed: stringly-typed state
+subscripts back to **448 of 448** (the new state goes through `image_layout`'s accessors, and the harness
+writes through one helper taking the state as a parameter — the guard's regex matches its own pattern in
+comments and docstrings too, which cost one debugging round), and the longest functions at **801** and
+**775** against a ceiling of 803.
+
 
 ## 2026-09-27 — The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back
 
