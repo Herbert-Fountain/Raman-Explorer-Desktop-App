@@ -33,6 +33,16 @@ import logging
 _logger = logging.getLogger("raman.app.well_swap")
 
 
+#: The sentence both forms of the unsaved-work warning open with, spelled once so the two-way and the
+#: three-way box cannot drift apart and a test can assert on it without quoting a whole prompt.
+UNSAVED = "The current well has unsaved changes."
+
+#: How long "Save it first, then switch" waits for that save to land before giving up and cancelling
+#: the swap. Matches ``experiment.SWAP_SAVE_TIMEOUT_S``, the budget step 2 of the same swap already
+#: allows an in-flight save, because this IS that wait — only started by us.
+SAVE_BEFORE_SWAP_TIMEOUT_S = 30.0
+
+
 class WellSwapDriver:
     """Binds the :func:`swap_active` driver protocol to the live ``TargetingWindow`` + ``ExploreWindow``.
 
@@ -47,8 +57,12 @@ class WellSwapDriver:
         ``capture_transient_state`` / ``restore_transient_state``, and the forced-sync rebuild entry
         ``_maybe_autobuild(sync=True)``.
     confirm
-        The confirm dialog callable (defaults to :func:`raman.app.dialogs.confirm`); injected so the
-        dirty-guard is unit-testable without a real dialog.
+        The Yes/No confirm dialog callable (defaults to :func:`raman.app.dialogs.confirm`); injected so
+        the dirty-guard is unit-testable without a real dialog. Used when no session save is reachable.
+    choose
+        The three-way save/discard/cancel dialog callable (defaults to
+        :func:`raman.app.dialogs.save_discard_cancel`), used when a session save IS reachable; returns
+        ``"save"`` / ``"discard"`` / ``"cancel"``. Injected for the same reason.
     owner
         The dialog-parent widget for ``confirm`` (defaults to ``targeting_window``).
     """
@@ -78,7 +92,7 @@ class WellSwapDriver:
     # get here at all.
     QUIESCED_GROUPS = ("band-build", "find_wells", "debris_filter") + CANCEL_GROUPS
 
-    def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None,
+    def __init__(self, targeting_window, explore_window, *, confirm=None, choose=None, owner=None,
                  get_captures=None):
         self._tw = targeting_window
         self._ew = explore_window
@@ -86,6 +100,10 @@ class WellSwapDriver:
             from raman.app import dialogs
             confirm = dialogs.confirm
         self._confirm_fn = confirm
+        if choose is None:
+            from raman.app import dialogs
+            choose = dialogs.save_discard_cancel
+        self._choose_fn = choose
         self._owner = owner if owner is not None else targeting_window
         # Optional: the experiment's shared multi-well captures, needed only to resolve a `crop`
         # source. Injected so the driver stays constructible (and testable) without an Experiment.
@@ -97,11 +115,41 @@ class WellSwapDriver:
         return bool(self._tw._state.get("_dirty"))
 
     def confirm(self) -> bool:
-        """Ask the operator whether to discard unsaved changes before swapping. True = proceed."""
-        return bool(self._confirm_fn(
-            self._owner,
-            "The current well has unsaved changes. Switch wells and discard them?",
-            destructive=True))
+        """Ask the operator what to do about unsaved changes before swapping. True = proceed.
+
+        The warning itself is not the problem and is not softened: a swap DISCARDS the outgoing well's
+        unsaved work and nothing can get it back, so :meth:`is_dirty` keeps exactly the sensitivity it
+        has. What was wrong was the set of ANSWERS. Yes/No gave the operator one way forward and it
+        destroyed their work; "No" kept the work but left them unable to move. On 2026-09-28 that cost
+        a segmentation and three blanks, because one save route (creating an experiment) had written
+        nothing and the only button that went forward discarded it.
+
+        So when a save is possible the box offers three ways — save it first, discard it, or cancel —
+        and the save is the one the operator gets by pressing Enter past nothing, because Cancel is the
+        default. When no save is possible (before ``main()`` wires the toolbar, and for every window
+        with no bus) there is nothing a Save button could do, so the question stays the two-way one it
+        has always been, word for word, and ``confirm=`` keeps its old meaning for every test double.
+
+        "Save it first" presses the floppy and then VERIFIES: the write is asynchronous, so it waits on
+        the same pumped wait the swap's own step 2 uses and proceeds only if the state came out clean.
+        A refused or failed save therefore CANCELS the swap rather than carrying on to discard the work
+        the operator just asked to keep — they are told in the log, and Discard is still there if they
+        meant it.
+        """
+        from raman.app import new_experiment as _new_exp
+        save = _new_exp.session_saver(self._tw)
+        if save is None:
+            return bool(self._confirm_fn(self._owner, f"{UNSAVED} Switch wells and discard them?",
+                                         destructive=True))
+        choice = self._choose_fn(self._owner, f"{UNSAVED} Save them before switching wells?")
+        if choice != "save":
+            return choice == "discard"
+        save()
+        if self.wait_for_save(SAVE_BEFORE_SWAP_TIMEOUT_S) and not self.is_dirty():
+            return True
+        self._say("The save did not finish, so the well was not switched and nothing was discarded — "
+                  "see above. Switch again to choose Discard if you meant to lose it.", "orange")
+        return False
 
     def is_saving(self) -> bool:
         """True while a session save is writing to disk (the ``_saving`` flag)."""
@@ -426,13 +474,18 @@ class WellSwapDriver:
             reads.append((cid, path, res))
         return reads
 
-    def _say(self, msg: str) -> None:
-        """Tell the operator (the Targeting Setup status box, when there is one) and the developer log."""
-        _logger.info(msg)
+    def _say(self, msg: str, colour: "str | None" = None) -> None:
+        """Tell the operator (the Targeting Setup status box, when there is one) and the developer log.
+
+        ``colour`` marks a line the operator must not read past — a refusal, or a save that did not
+        finish — and raises the developer log to WARNING to match, because a line worth colouring is a
+        line worth finding afterwards. Without it, the plain progress line this has always written.
+        """
+        (_logger.warning if colour else _logger.info)(msg)
         say = getattr(self._tw, "_log", None)
         if callable(say):
             try:
-                say(msg)
+                say(msg, color=colour) if colour else say(msg)
             except Exception:
                 _logger.debug("status log write failed", exc_info=True)
 

@@ -643,6 +643,64 @@ re-dirties the state *while the save is in flight*. Today it always lands before
 _mark_clean`, so it is harmless. If that autobuild ever completed *after* `_on_done`, the flag would go stale and
 a genuine phantom would sit on top of this bug. Recorded here as the ordering this fix depends on.
 
+### Follow-on, same day: the warning now has a third answer, "Save it first"
+
+Fixing the one route that wrote nothing does not fix the warning it ran into, and the warning is reached from
+every route. Read it as the operator sees it:
+
+> *The current well has unsaved changes. Switch wells and discard them?*  **[Yes] [No]**
+
+**Yes** destroys work nothing can recover; **No** keeps it and leaves the operator stuck where they were, with no
+button that goes forward and keeps their data. That pair is what turned one unwritten save into an actual loss on
+2026-09-28: the only answer that moved was the one that discarded.
+
+So when a session save is reachable, the box now offers three ways — *Save It First, Then Switch* / *Discard It
+And Switch* / *Cancel* — using Qt's Save/Discard/Cancel standard buttons (so which button Escape lands on comes
+from Qt's roles and not from us) with **Cancel as the default**, so a reflexive Enter changes nothing.
+
+Decisions worth recording:
+
+- **`is_dirty` is untouched.** The guard's sensitivity is exactly what it was. Only the answer set changed. This
+  was deliberate and is the point: the reported symptom was a prompt, and the temptation was to make the prompt
+  go away.
+- **"Save it first" verifies rather than assumes.** The write is asynchronous, so the operator having pressed Save
+  is not evidence that their work is on disk — the dirty flag still being set is evidence that it is not. The
+  guard therefore presses the floppy, waits on the swap's own pumped wait (the same 30 s budget step 2 of
+  `swap_active` already allows an in-flight save), and proceeds **only if the state came out clean**. A refused or
+  failed save CANCELS the swap, says so in orange, and leaves Discard available for an operator who really meant
+  it. Falling through to the swap after a failed save would have been the same data loss by a longer route.
+- **With no save reachable, the question is unchanged, word for word.** Before `main()` wires the toolbar, and for
+  every window with no shared bus (every test double), a Save button could not do anything, so the two-way box
+  stays and `confirm=` keeps its old meaning. The split is the honest one: the third answer appears exactly when
+  it can be honoured.
+- One method, not two. The first draft of this added a second `_say` to `WellSwapDriver`, which already had one;
+  Python would have kept only the later definition and silently dropped the earlier, and
+  `src/test_no_silent_duplicates.py` caught it. The existing `_say` gained an optional `colour` (which also raises
+  its developer-log line to WARNING, because a line worth colouring is a line worth finding later).
+
+#### Verification
+
+- `src/raman/app/test_swap_guard_offers_to_save.py`, 17 tests. The FIRST one is the control that the warning still
+  appears on genuinely unsaved work, and it is there to be defended rather than deleted.
+- Mutation-proved, one statement at a time. Treating Cancel as Discard reddens the two cancel tests. Dropping the
+  post-save verification reddens the failed-save and timed-out-save tests. Removing the `save()` press reddens the
+  two save-first tests. Forcing the two-way box always reddens the three-way test. Removing the no-saver fallback
+  aborts the existing `test_well_swap.py` suite outright (the doubles get a real modal box). In every case the
+  other tests stayed green.
+- The dialog itself is pinned: each standard button maps to its word, a box closed any other way means "cancel",
+  Cancel holds both the default and the reject role (so Enter and Escape change nothing), the labels are spelled
+  out in the house style, and the window title is "Warning" and not "Question".
+- Through the FULL boot, offscreen — real napari window, real menubar, real panels, so `main()`'s wiring is what
+  supplies the dialog. Work made and never saved, then a well swap: answering **Cancel** left the active well
+  unset with all 25 cells and 3 blanks still on screen and no dirty/clean events at all; answering **Save it
+  first** wrote `slides/cap_1b87f3d58cbffdaf.zip` and `captures/…tif`, cleared the flag through
+  `slide_files.py:260`'s `_mark_clean`, put the title at "Guard 9_28_26 — Well B5 — Saved", and swapped to B5.
+- The reported sequence was re-run after both changes and still asks nothing: File ▸ Save As, then open well B5,
+  `dialog_asked: []`.
+- Both repository metric ceilings unmoved by this half: longest function 801 (ceiling 803, and it is
+  `_make_experiment_controller`, which the first half grew by exactly one line — its import), `_state[`/`art[`
+  subscripts 448 (ceiling 448 — no new raw state subscript was added anywhere in either half).
+
 ## 2026-09-27 — The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back
 
 ### Motivation
