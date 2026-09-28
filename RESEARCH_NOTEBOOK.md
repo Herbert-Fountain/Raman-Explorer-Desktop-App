@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-469 entries across 4 months, newest first — the same order as the notebook itself.
+470 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 112 entries
+### 2026-09 — 113 entries
 
+- 2026-09-28 — ["Save a new experiment" wrote the folder and not the work: the well-swap warning was telling the truth](#2026-09-28--save-a-new-experiment-wrote-the-folder-and-not-the-work-the-well-swap-warning-was-telling-the-truth)
 - 2026-09-27 — [The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back](#2026-09-27--the-clearance-was-in-counts-and-the-page-is-drawn-in-ink-capping-the-stroke-colouring-the-warning-and-giving-the-intensity-label-its-gutter-back)
 - 2026-09-27 — [Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did](#2026-09-27--traces-that-cross-a-spacing-rule-that-could-not-see-the-peaks-and-a-figure-that-now-says-what-it-did)
 - 2026-09-27 — [The tie note that erased the traces, marks standing on bands that are not there, and warnings that a checkbox was holding back](#2026-09-27--the-tie-note-that-erased-the-traces-marks-standing-on-bands-that-are-not-there-and-warnings-that-a-checkbox-was-holding-back)
@@ -503,6 +504,144 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-28 — "Save a new experiment" wrote the folder and not the work: the well-swap warning was telling the truth
+
+### Motivation
+
+Herb, from the bench: *"there is an issue where when I save a new experiment but after loading the images and
+performing cell segmentation and placing blanks that the app prompts me with this error"* — the error being the
+well-swap guard, **"The current well has unsaved changes. Switch wells and discard them?"**, raised on the very
+next click. His title bar read *"Raman Cell Explorer — Doxo 40x Well B5 9_28_26 — Unsaved changes"* over a folder
+he had just saved into, which looks exactly like a stale flag: a nuisance prompt about work that is safely on
+disk.
+
+It was not a stale flag. Before touching anything we settled which of two bugs this was, because they have
+opposite fixes: a PHANTOM (the work is on disk, the flag is stale, so clear the flag) or a REAL one (the work is
+genuinely unwritten, so the warning is honest and the save is what is broken). The distinction matters more than
+usual here, because the "fix" for a phantom — loosening the guard until the prompt stops — is, if the work really
+is unwritten, a silent data-loss machine.
+
+### What was established, and how
+
+Reproduced offscreen through the real windows (the `gui_flows` boot seam: real napari window, real Targeting
+Setup panel, real menubar, real click dispatcher), driving Herb's own sequence rather than poking state: cold
+start with no experiment → load a bright field → 25 cells into `mosaic_cells` → tick the real "place blank"
+checkbox and place three blanks through `_on_plot_mouse_clicked` → **File ▸ Save As**, naming the folder
+*"Doxo 40x Well B5 9_28_26.rexp"* → Experiment page → select well B5 → open it. The title bar came out character
+for character as his, and the dialog came out with his wording, raised from `well_swap.py:101` via
+`experiment.swap_active`.
+
+Then we compared, key by key over `SAVABLE_KEYS`, what the in-memory state held against what was on disk at the
+instant the dialog appeared. **The folder the operator had just named held exactly one file, `experiment.json`.**
+No `slides/*.zip`, no `wells/*.zip`, no `captures/`. Fourteen savable keys held work and not one of them was
+anywhere on disk: the bright field (a 512×512 array), `mosaic_cells` (25 cells), `blank_px`/`blank_ids`/`blank_seq`
+(3 blanks), `landmarks` (4), `labels`, `layer_display`, `scale_bar`, `fl`, the three view-orientation keys. The
+differing set was not "some keys" — it was every key that carried work.
+
+We then answered **Yes** to the dialog, the way an operator who trusts their own save does: cells 25 → 0, blanks
+3 → 0, and the folder still held no bundle. The work was gone with no file anywhere holding it.
+
+**Verdict: REAL.** The guard was honest and the save was broken.
+
+Two controls made that a measurement rather than a story. (1) The same work saved with the **toolbar floppy**
+instead of File ▸ Save As wrote `slides/cap_<id>.zip` plus `captures/`, cleared the dirty flag through
+`slide_files.py`'s `_on_done → _mark_clean`, put the title at "Saved", and then swapped to well B5 asking nothing;
+reloading that file through the real loader and re-comparing key by key showed `blank_px`, `blank_ids`,
+`blank_seq`, `labels`, `landmarks`, `layer_display`, `scale_bar`, `seg_params` and `fl` identical and all 25 cells
+present, so the guard is not crying wolf on a route that does save. (2) The hypothesis that
+`_write_active_view()` — called one line before `swap_active` — re-dirties the state was **tested and is false**:
+it writes `handle.view_path` on the WellHandle and never assigns into `AppState` (`well_view.py` contains no
+assignment into `state` at all), and with `_mark_dirty`/`_mark_clean`/the AppState hook instrumented to log their
+call sites, the drains around both of its calls printed zero events in both runs. So "every well switch would
+prompt" is ruled out by measurement, not by reading.
+
+### The mechanism
+
+"Save a new experiment" **is** File ▸ Save As with nothing open — the app's only experiment-creation route
+(`save_experiment_as` → the `_holder["folder"] is None` branch → `new_experiment_folder`). That branch laid out
+the folder, carried the typed Experiment-page metadata and well references across, wrote `experiment.json`, and
+returned. It never called `_save_session`, never wrote a well or slide bundle, and therefore never reached
+`_mark_clean` — whose only call sites are the targeting-session save/load routes and the slide save's `_on_done`.
+The event log confirms it: the `[File ▸ Save As]` drain showed zero DIRTY and zero CLEAN events. The flag was
+already True from the operator's real work, and nothing cleared it because nothing had saved that work.
+
+The empty Parameters form and the "Editing" banner in his screenshot are a red herring: in a folder-backed
+experiment `experiment_panel._fire_dirty → _on_meta_dirty` rewrites the index immediately and never touches
+`_dirty`, so Parameters edits are already on disk and are not what the dialog is about. His title also has no
+"— Well <id> —" segment, which is how we know no well was active and that this is the creation route, not the
+well route.
+
+### What was implemented
+
+**The creation route now saves the session into the folder it just made**, by pressing the floppy for the
+operator (`src/raman/app/new_experiment.py`, called from the one changed statement in `save_experiment_as`).
+
+The floppy, not a second save path. `raman.app.floppy_save` already knows where a session belongs once an
+experiment exists — a slide whose wells are named gets its wells cut and the slide kept; an image filed under no
+well yet is kept as a slide of the experiment in `slides/<capture id>.zip` with its images kept once in
+`captures/`; a well opened from the plate goes to its own bundle. Herb's case is the "unfiled" one. Reusing that
+routine means Save As stores exactly what the floppy stores — the route whose round-trip we had just measured —
+and the dirty flag is cleared by the single existing place that clears it for a slide save, so **no new
+`_mark_clean` call site was introduced** and no new raw `_state[...]` subscript was added (both repository metric
+ceilings were at their limits).
+
+Three honesty details, each one a decision rather than an accident:
+
+- **Nothing on screen → no session is invented.** With no bright field loaded the route reports the plain "Saved
+  to <folder>." and does not reach the floppy at all, because reaching it would *construct* the Targeting panel
+  and its state — the 2026-07-29 "a session made out of nothing" report.
+- **The note says the session is *being* written, not that it has landed.** The write is asynchronous. The title
+  going to "Saved" is what says it landed; if the write is refused or fails, the title stays at "Unsaved changes"
+  with a loud line, which is the truth.
+- **No saver on the bus is a real answer, not a failure.** The floppy is built after the experiment controller, so
+  it cannot be an argument to it; `main()` publishes it on the Targeting window's shared bus (the same bus that
+  already carries `mark_dirty`, `save_slide_wells` and `commit_slide_regions`) under one spelled-once key. A
+  window with no bus — every test double — simply has no saver, and the route still creates the experiment and
+  does not claim a session was saved.
+
+**What was deliberately NOT done: the guard was not loosened.** `is_dirty` is untouched. A well swap discards the
+outgoing well's unsaved work and that is unrecoverable, so making the dialog stop appearing by widening the
+tolerance would have traded a nuisance for silent loss — which, given the verdict above, is precisely the loss we
+had just measured.
+
+### Methodological note
+
+Nothing here changes how any quantity is computed. It changes whether measured work reaches disk, which is a data
+*integrity* matter rather than a data *analysis* one: before this, a session created through File ▸ Save As and
+then continued into another well lost its segmentation and its blanks — the cell outlines that define every
+per-cell readout, and the blank positions that define the substrate reference — with no file holding them and one
+dialog as the only warning.
+
+### Verification
+
+- New standing tests, `src/raman/app/test_save_as_keeps_the_session.py`, driven through real objects (a real
+  `TargetingWindow` built offscreen, a real `AppState`, the real experiment controller, the real floppy from
+  `_make_session_toolbar_ops`, the real session writer, a real folder under `tmp_path`), with every dialog the app
+  can raise recorded so a prompt cannot sneak into the save route. `raman.core.qt_wait.wait_for` pumps the loop
+  while the write lands — `QTest.qWait` starves the worker.
+- **Seen RED first, and mutation-proved statement by statement.** Reverting the one new call in
+  `save_experiment_as` turns exactly the four data-loss tests red (the folder holds no bundle; the bundle holds no
+  cells and no blanks; the flag stays dirty; the note is the old one) and leaves the other four green. Forcing
+  `WellSwapDriver.is_dirty` to return `False` turns the guard test red. Deleting the bus publication in `main()`
+  turns the wiring test red.
+- The bundle is checked **off disk** as the session format stores it — the 9 cells as rows of
+  `mosaic_cells.csv`, the 3 blanks as `blank_px.json` — so a bundle that exists but is empty of the work fails.
+- `test_the_swap_still_warns_when_the_work_was_never_saved` proves the guard still bites: work made and never
+  saved, then a well swap, and the operator is warned, the swap aborts, and the work is still on screen. This test
+  exists to stop a future session silencing the prompt instead of fixing a save.
+- The reproduction driver itself was re-run against the fix: File ▸ Save As now writes
+  `slides/cap_1b87f3d58cbffdaf.zip` and `captures/…tif`, the flag goes to False through `slide_files.py`'s
+  `_mark_clean`, the title reads "… — Saved", and opening well B5 afterwards asks nothing and swaps.
+- Neighbouring suites green: `test_well_swap.py`, `test_floppy_saves_the_experiment.py`,
+  `test_floppy_saves_the_slide.py`, `test_napari_explorer_helpers.py`, `test_codebase_metrics.py`.
+
+### A near-miss recorded so it cannot become the next bug
+
+During both floppy saves, `explore_window._build_cells` (via `bridges.autobuild`) writes `labels` and so
+re-dirties the state *while the save is in flight*. Today it always lands before the asynchronous `_on_done →
+_mark_clean`, so it is harmless. If that autobuild ever completed *after* `_on_done`, the flag would go stale and
+a genuine phantom would sit on top of this bug. Recorded here as the ordering this fix depends on.
 
 ## 2026-09-27 — The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back
 
