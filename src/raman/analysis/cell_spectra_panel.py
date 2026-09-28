@@ -1204,9 +1204,10 @@ class CellSpectraFigurePanel(QWidget):
                   _dspin(0.0, 5.0, 0.62,
                          "Gap between stacked traces, as a multiple of the pooled 1st–99th percentile "
                          "span of this cell's traces — a multiple rather than a count of counts, so it "
-                         "stays sensible when the baseline or the crop changes. 0 overlays them. Under "
-                         "either automatic rule this is the MINIMUM spacing, raised where traces would "
-                         "otherwise touch.",
+                         "stays sensible when the baseline or the crop changes. Under either automatic "
+                         "rule this is the MINIMUM spacing, raised where traces would otherwise touch, "
+                         "and the line below says when it was raised; 0 overlays the traces only under "
+                         "Exactly As Typed.",
                          decimals=2, step=0.02, name="cell_figure_spacing_spin"), "trace_spacing")
         self._spacing_note = _muted("")
         form.addRow(self._spacing_note)
@@ -1953,21 +1954,37 @@ class CellSpectraFigurePanel(QWidget):
             self._spacing_note.setText("")
             self._spacing_note.setStyleSheet(_MUTED)
             return
-        said = spacing.warning()
-        if said:
+        if not spacing.gaps:
+            # 25 of the 305 cells in the A5 bundle carry ONE measured point. The sentence below then
+            # counted "the tightest of the 0 adjacent pairs" and printed an em-dash where a number
+            # belongs, because `min(())` has no answer. A cell with one trace has nothing to overlap.
+            self._spacing_note.setText("A single trace: there is no pair of traces to overlap.")
+            self._spacing_note.setStyleSheet(_MUTED)
+            return
+        said = " ".join(_csf.stack_warnings(inputs))
+        if spacing.failing:
+            # A pair really is inside the clearance (or cannot be measured at all). The measurement
+            # below would be a reassurance, and there is nothing to reassure about.
             self._spacing_note.setText(said)
             self._spacing_note.setStyleSheet(_WARN)
             return
-        tight = f"{min(spacing.gaps):.1f}" if spacing.gaps else "—"
+        # A per-gap stack clears every pair AND owes its reader the unequal-offsets sentence, so it gets
+        # both: the warning first, in the warning colour, and then what the stack actually achieved.
+        self._spacing_note.setStyleSheet(_WARN if said else _MUTED)
         self._spacing_note.setText(
+            (said + " " if said else "") +
             f"No two traces overlap: the tightest of the {len(spacing.gaps)} adjacent pairs clears by "
-            f"{tight} counts against this cell's {spacing.clearance:.1f}-count clearance (a tenth of "
-            f"the row spacing, never less than the traces' own "
+            f"{min(spacing.gaps):.1f} counts, line to line, against this cell's "
+            f"{spacing.clearance:.1f}-count clearance (a tenth of the row the rule derives from this "
+            f"cell's own worst pair, never less than the traces' own "
             f"{spacing.noise:.1f}-count peak-to-peak noise over "
             f"{_csf.SILENT_WINDOW[0]:g}–{_csf.SILENT_WINDOW[1]:g} cm⁻¹). "
             + ("Offsets are equal, at " + f"{spacing.step:.0f} counts."
-               if spacing.equal else "Offsets are NOT equal; the figure says so on its intensity axis."))
-        self._spacing_note.setStyleSheet(_MUTED)
+               if spacing.equal else "Offsets are NOT equal; the figure says so on its intensity axis.")
+            # The other direction of "nothing was silently moved": under either automatic rule the drawn
+            # multiple can be LARGER than the one in the spin box, and until now only the typed rule's
+            # refusal to move was stated.
+            + (" " + spacing.raised_words() if spacing.raised_words() else ""))
 
     def _refresh_export_note(self):
         """What the export will produce, or why it will not — the SAME predicate the handler reads."""
