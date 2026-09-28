@@ -199,6 +199,23 @@ def aim_at_well(state, exp, well_id) -> str:
     return bundle
 
 
+def stop_aiming_at_the_well(state, exp=None):
+    """Detach this image's save from the well it was aimed at, and return None.
+
+    The operator said "one already-cropped well" and then REFUSED to overwrite what that well already
+    holds — its Raman, or its own saved image, cells and blanks. Something has to give, and it is the
+    aim, not the well: the well keeps every byte it had, and the press that follows is refused out loud
+    with the missing fact named (``floppy_save.UNFILED_NO_WELL``) instead of quietly rewriting a bundle.
+
+    The well stays OPEN, which is deliberate. ``active_well_id`` is what the plate and the window title
+    mean by "the well you are working in", and the operator did not leave it; only the save's target is
+    withdrawn. Clearing it here would also need the title republished through a seam this module does not
+    have, and the honest reading of the state is "B5 is open, and this image is not B5's"."""
+    if state is not None:
+        state["session_path"] = None
+    return None
+
+
 def measured_well_refusal(exp, well_id):
     """Why filing this image under ``well_id`` is REFUSED, or None. A well that holds Raman is never
     overwritten — this build's standing law (``recheck_before_cut``), asked again here because the

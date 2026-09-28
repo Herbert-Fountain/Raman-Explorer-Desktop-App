@@ -110,6 +110,18 @@ def _is_the_open_well(state, exp, bf) -> bool:
     return not state.get("slide_regions")      # an empty well, filed by loading its image into it
 
 
+def looks_like_the_open_well(state, exp, bf) -> bool:
+    """:func:`_is_the_open_well`, for the one reader outside this module.
+
+    ``targeting_display`` asks it at LOAD time for two questions the save must never be left to
+    discover: whether the experiment's remembered "a slide holding several coverslips" is about to
+    contradict the well the operator just opened (it asks again rather than applying it), and whether
+    filing under the aimed well would replace that well's OWN saved image rather than re-save it (it
+    confirms, by name). Both are decided from exactly the predicate the floppy decides with, because two
+    surfaces deciding one thing from different facts is the bug this whole build exists to remove."""
+    return _is_the_open_well(state, exp, bf)
+
+
 def classify(state, exp) -> str:
     """Which case the floppy is in. Pure: reads, never writes.
 

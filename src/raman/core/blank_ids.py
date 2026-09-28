@@ -9,11 +9,37 @@ blanks by list position, two physically-different blanks collide on one number, 
 blank's background spectrum is silently dropped at merge.
 
 This module keeps an id per blank in a list PARALLEL to the placed-blank positions, plus a
-monotonic sequence counter that is never reused. Pure (no Qt / no app state) so the id
-bookkeeping is unit-tested. The GUI stores the parallel list in ``_state['blank_ids']`` and
+monotonic sequence counter that is never reused. Pure (no Qt) so the id bookkeeping is
+unit-tested; the one function that touches app state takes it as a parameter. The GUI stores the parallel list in ``_state['blank_ids']`` and
 the counter in ``_state['blank_seq']`` and keeps them in step at every mutation.
 """
 from __future__ import annotations
+
+
+def clear_for_new_image(state) -> None:
+    """A NEW bright field has no blanks on it: drop the placed spots and their ids, and KEEP the
+    monotonic counter.
+
+    Blanks are the acquisition targets for the mean blank — the subtrahend of the co-primary RAW arm —
+    so a spot carried over from the previous image measures "background" at a coordinate that means
+    nothing on this one, plausibly on a cell, and the exported WITec point list carries it.
+    ``_apply_bf_loaded`` cleared every other image-specific key beside these three (the coverslip
+    boxes, the gate polygons, the crop origin, the image-layout answer) and left the blanks; measured
+    2026-09-28, a 640x640 image loaded after a 700x700 one arrived carrying the first image's ten blank
+    ids at the first image's pixels, and the second operator report showed a save that asks nothing
+    then writing them into a well's bundle.
+
+    The COUNTER survives on purpose, and that is the one departure from "clear all three". It is the
+    high-water mark that stops a blank placed after this load from reusing a ``blank_NNN`` name already
+    exported for this session — the same reason ``targeting_session`` folds it in with ``max`` and the
+    same reason "Clear blanks" keeps it. Resetting it would trade a stale coordinate for an id
+    collision at merge, which is the worse of the two.
+
+    ``state`` is a parameter rather than the window's own attribute so this stays one accessor with one
+    write site per key (the codebase-metrics ceiling on stringly-typed state subscripts is at its limit
+    with no headroom, and routing new state through an accessor is the migration it exists to force)."""
+    state["blank_px"] = []
+    state["blank_ids"] = []
 
 
 def blank_point_name(blank_id) -> str:

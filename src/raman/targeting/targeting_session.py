@@ -1670,6 +1670,16 @@ class SessionMixin(_Base):
         so reopening a bundle does not report unsaved changes for a value it just read back."""
         from raman.session import image_layout as _img_layout
         _img_layout.record_answer(self._state, manifest.get("image_layout"))
+        # SHOW IT. Without this, reopening a well filed as One Already-Cropped Well left the permanent
+        # "This Image Is" control reading whatever was ticked last — measured 2026-09-28: the control
+        # said A Slide Holding Several Coverslips while the restored state said one_well and the floppy
+        # would have filed it as a well. The control is the designated recovery surface for a wrong
+        # answer, so a control that can disagree with the save is worse than no control. Guarded: the
+        # restore must never abort over a widget, and a test double has no radio buttons to sync.
+        try:
+            self._sync_image_layout_row()
+        except Exception:
+            _logger.debug("could not re-state the image-layout control after a restore", exc_info=True)
 
     def _restore_fit_scale(self, manifest, path=None):
         """Put the saved LANDMARK-FIT SCALE back into ``state["fit_um_per_px"]``.

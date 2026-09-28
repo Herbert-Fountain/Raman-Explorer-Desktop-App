@@ -164,3 +164,20 @@ def test_the_applied_line_names_the_well_and_where_to_change_the_answer():
 
 def test_the_unanswered_line_says_the_app_will_not_guess():
     assert "will not guess" in _il.applied_line(_il.UNANSWERED)
+
+
+def test_withdrawing_the_aim_leaves_the_well_open_and_the_save_pointed_nowhere(exp):
+    """Declining to overwrite a well's saved session withdraws the SAVE'S AIM, not the well.
+
+    Something has to give when the operator says "one already-cropped well" and then refuses to replace
+    what that well already holds, and it is the aim: the well keeps every byte it had, the next press is
+    refused out loud with the missing fact named, and nothing is written that a later answer would have
+    to undo. ``active_well_id`` is what the plate and the window title mean by "the well you are working
+    in" and the operator did not leave it, so it is deliberately untouched."""
+    os.makedirs(os.path.join(str(exp.folder), _store.WELLS_DIR), exist_ok=True)
+    state = {}
+    _il.aim_at_well(state, exp, "B5")
+    assert _il.aimed_at_a_well(state, exp) == "B5"
+    assert _il.stop_aiming_at_the_well(state, exp) is None
+    assert _il.aimed_at_a_well(state, exp) is None
+    assert exp.active_well_id == "B5", "the well the operator is working in is not taken away from them"

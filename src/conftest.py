@@ -52,3 +52,31 @@ def _never_open_a_file_manager():
         yield
     finally:
         mp.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _never_put_the_image_layout_question():
+    """No test is ever ASKED what the image is — the question is answered, or it is refused, never shown.
+
+    "Is this one already-cropped well or a slide holding several coverslips?" is a REAL modal dialog put
+    from the bright-field load (``raman.session.image_layout``, the 2026-09-28 build). A test that loads a
+    bright field with an experiment open therefore opened a modal with nobody to answer it and the nested
+    event loop never returned: ``test_opening_a_slide_cut_well.py::
+    test_add_tiff_file_leaves_no_band_plan_from_the_image_before`` hung the whole suite there — measured
+    on two trees, so it is the question and not any one change. A HANG READS AS PROGRESS, which is why it
+    survived a review.
+
+    ``ASK_DISABLED`` is the module's own documented escape hatch for "a script that must never be asked",
+    and a pytest run is exactly that. The question then comes back
+    :data:`~raman.session.image_layout.UNANSWERED` — "it was put and could not be answered" — so the app
+    refuses to file rather than guessing, which is the behaviour the build specifies for a headless run.
+    A test that wants the dialog drives it through ``gui_flows.ModalDriver`` (which replaces the class's
+    blocking ``exec`` and never consults this flag) or sets the flag False for itself.
+    """
+    from raman.app import image_layout_dialog
+    mp = pytest.MonkeyPatch()
+    mp.setattr(image_layout_dialog, "ASK_DISABLED", True)
+    try:
+        yield
+    finally:
+        mp.undo()

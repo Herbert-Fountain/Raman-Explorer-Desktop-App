@@ -385,7 +385,7 @@ def test_flow_slide_regions_accepts_the_shared_keyword_set():
 
 def test_every_registered_flow_accepts_the_options_main_passes():
     assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels",
-                                    "cell_spectra_figure"}
+                                    "cell_spectra_figure", "one_image_is_one_well"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
                                    segment=False, wells=None, session=None, shot=None, rss={})
@@ -662,3 +662,34 @@ def test_no_flow_searches_the_panel_for_the_unparented_layer_switches():
     assert "_tgl_fl_channels" in src, "control: the flows do read the backing switch"
     hits = re.findall(r"named\([^()]*[\"']tgl_", src)
     assert not hits, hits
+
+
+def test_the_undriven_modal_guard_turns_a_hang_into_a_failed_step():
+    """VERIFY THE DIAGNOSTIC ITSELF: crash the recorder on purpose, once.
+
+    A hang READS AS PROGRESS — that is why two slide flows sat silently for minutes when the
+    image-layout question was added to the bright-field load, with no failure and no output. The guard
+    only earns trust if it is seen catching a modal, so this opens one with nobody driving it and asserts
+    a failed step was recorded and the call returned instead of entering a nested event loop.
+
+    It also pins the precedence the guard depends on: ``ModalDriver`` patches the dialog SUBCLASS, so a
+    dialog that IS driven must never reach the guard."""
+    from qtpy.QtWidgets import QApplication, QDialog
+    _ = QApplication.instance() or QApplication([])
+    before = len(gui_flows._STEPS)
+    with gui_flows.UndrivenModalGuard() as guard:
+        rc = QDialog().exec()
+    added = gui_flows._STEPS[before:]
+    assert guard.seen and rc == QDialog.DialogCode.Rejected
+    assert added and all(s["ok"] is False for s in added), added
+    assert "nobody driving it" in added[0]["name"]
+
+    class _Driven(QDialog):
+        pass
+
+    with gui_flows.UndrivenModalGuard() as guard2:
+        with gui_flows.ModalDriver(_Driven, lambda _dlg: None) as drv:
+            _Driven().exec()
+    assert len(drv.instances) == 1 and guard2.seen == [], (
+        "a driven dialog must be answered by its driver and never reach the guard")
+    del gui_flows._STEPS[before:]                      # this module's own steps are not a flow's report

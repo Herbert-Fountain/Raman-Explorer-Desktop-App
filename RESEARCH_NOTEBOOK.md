@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-470 entries across 4 months, newest first — the same order as the notebook itself.
+471 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 113 entries
+### 2026-09 — 114 entries
 
+- 2026-09-28 — [The control that could not be pressed: making the answer re-assertable, and never replacing a well's session without asking](#2026-09-28--the-control-that-could-not-be-pressed-making-the-answer-re-assertable-and-never-replacing-a-wells-session-without-asking)
 - 2026-09-28 — [One image is one well, because the operator says so: replacing four invisible facts with one recorded answer](#2026-09-28--one-image-is-one-well-because-the-operator-says-so-replacing-four-invisible-facts-with-one-recorded-answer)
 - 2026-09-27 — [The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back](#2026-09-27--the-clearance-was-in-counts-and-the-page-is-drawn-in-ink-capping-the-stroke-colouring-the-warning-and-giving-the-intensity-label-its-gutter-back)
 - 2026-09-27 — [Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did](#2026-09-27--traces-that-cross-a-spacing-rule-that-could-not-see-the-peaks-and-a-figure-that-now-says-what-it-did)
@@ -504,6 +505,209 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-28 — The control that could not be pressed: making the answer re-assertable, and never replacing a well's session without asking
+
+### Motivation
+
+The build recorded in the entry below replaced four invisible facts with one recorded answer, and an
+adversarial pass over it — driven through the real windows from two operators' points of view, the
+single-well operator and the slide operator — found that the **recovery surface the design leans on could
+not be used from the state the app itself steers the operator into**. Nine findings, two of them blockers.
+Every one was reproduced on the unmodified tree before it was touched; the reproduction logs are kept in
+the scratchpad beside this work.
+
+The shape of the worst of them is worth stating plainly, because it is a class of bug rather than one
+mistake. When the app refuses to file an image it says: *"Choose in Load Bright Field Image ▸ This Image
+Is, then press Save again."* In the state that refusal is issued from, that control **already shows the
+option the operator needs**. So the instruction is "press this thing", the thing is already pressed, and
+Qt sends no signal for pressing an already-ticked radio button — the app's own advice was a dead end. The
+only escape was to tick the **wrong** option first and then the right one, which rewrote the experiment's
+remembered answer on the way past, with the operator's work unsaved throughout. A surface that reports
+state and a surface that changes state are not the same widget, and this one was being asked to be both
+without the wiring for it.
+
+The second blocker was quieter and worse. A second tiff loaded into a well that already held a saved
+session **replaced it** — image, cells and blanks — with no confirmation and nothing to go back to; the
+status box said only "✓ Saved session → B5.zip". The confirmation for exactly that,
+`image_layout.replacing_image_question`, had been written, unit-tested, and was **unreachable**: its one
+call site required an explicit well id, and the route an operator actually takes (the experiment's
+remembered answer applied to an already-aimed well) carries none. A guard that is only reachable from the
+route nobody uses is not a guard.
+
+### What was implemented
+
+**1. The permanent "This Image Is" control can report "nothing chosen", and its options are
+re-assertable.** Two independent causes, both measured, both fixed in
+`targeting_window._build_image_layout_row`:
+
+- The `QButtonGroup` was **exclusive**, and an exclusive group ignores `setChecked(False)` on the member
+  that is ticked — that is its job. So once anything had been answered in the session, nothing could put
+  the control back to "nothing chosen". It is now **not** exclusive, and `_sync_image_layout_row` — the
+  only code that ever writes the tick — enforces the one-of rule instead. That function is the single
+  writer, so "exactly one, or none" is a property of one place rather than of Qt's bookkeeping.
+- The answer is wired to **`clicked`**, not `toggled`. `clicked` fires on every press, ticked or not;
+  `toggled` does not fire at all for a press that changes nothing, which is precisely the press the
+  refusal asks for. `toggled` is deliberately **not** also connected: both would fire for one mouse press
+  and the handler can open a dialog.
+
+`targeting_display._on_image_layout_chosen` no longer returns early merely because the answer is
+unchanged. It returns early only when the answer is unchanged **and nothing is missing** — where
+"missing" means One Already-Cropped Well with no well aimed at. The thing that is missing is missing
+whether or not the answer changed, so "you already said that" was never a reason to do nothing.
+
+**2. Every route that changes the recorded answer re-states the control.** It was previously synced from
+`_apply_image_layout_answer` alone, so two routes left it lying: `targeting_session._restore_image_layout`
+(reopening a well filed as one already-cropped well left the control reading whatever was ticked last) and
+a load that asks nothing because no experiment is open (the previous image's tick stood over a recorded
+answer of `None`). Both now sync, and the flow asserts `ticked == answer_in(state)` after every load,
+restore and well swap rather than once.
+
+**3. A well's saved session is never replaced without being asked about, by name.** Both routes into
+"file it under a well" — a well named in the dialog, and a well already aimed at because the remembered
+answer was applied — now go through one helper, `targeting_display._file_under_the_well`, which asks the
+two questions filing needs off the **same predicate the floppy classifies with**
+(`floppy_save.looks_like_the_open_well`, newly public for this one reader). An operator re-saving the well
+they opened, with that well's own image on screen, is still asked nothing; that is the common case and the
+control test for the fix not becoming a nag.
+
+Declining withdraws the **save's aim**, not the well (`image_layout.stop_aiming_at_the_well`). The well
+keeps every byte it had, `active_well_id` is untouched — the operator did not leave the well they are
+working in — and the next press is refused out loud with the missing fact named. Nothing is written that a
+later answer would have to undo, which is the actual cost of a wrong guess and the reason a refusal beats
+one here.
+
+**4. A remembered answer is never applied where it cannot be acted on, or where it provably contradicts
+what the operator just did** (`targeting_display._remembered_must_be_asked_again`). Two cases:
+
+- **One Already-Cropped Well with no well open** — the next-day route: File ▸ Open Experiment, Targeting
+  Setup, add a tiff. The answer is a preference; *which* well is a fact, and it was missing. Applied
+  anyway it read as progress ("Filing this image as one already-cropped well.", naming nothing) and the
+  operator learnt the app could not file it only after segmenting, placing ten blanks and pressing Save.
+  The dialog's own well picker exists for that missing fact, so the question is put — preset to the
+  remembered answer, asking only what is not known. "Asked once per experiment" still holds for the
+  *answer*; what is asked again is the fact.
+- **A Slide Holding Several Coverslips over the well just opened** — the slide operator's mirror of the
+  original report. In a slide experiment, opening an **empty** well of the plate and loading one
+  already-cropped well image into it made the remembered answer contradict the gesture: the Save released
+  the well and wrote the image as another slide of the experiment, reproducing Herb's two status lines
+  word for word for a different operator. The remembered answer is a standing default, not a statement
+  about *this* image, so where it disagrees the question is put. This is the one place the old deduction
+  still earns its keep — not to decide anything, but to notice the disagreement.
+
+**5. A new bright field arrives with no blanks on it.** `_apply_bf_loaded` cleared every other
+image-specific key (the coverslip boxes, the gate polygons, the crop origin, the image-layout answer) and
+left `blank_px` / `blank_ids`. Measured: a 640x640 image loaded after a 700x700 one arrived carrying the
+first image's ten blank ids at the first image's pixels, and combined with finding 2 above a save that
+asked nothing then wrote them into a well's bundle.
+
+### Methodological decisions — read this part
+
+**A blank is a measurement position, so this fix is quantitative.** Blanks are the acquisition targets for
+the mean blank, which is the **subtrahend of the co-primary RAW arm**. A blank spot inherited from the
+previous image measures "background" wherever that coordinate happens to land on this coverslip —
+plausibly on a cell — and the exported WITec point list carries it, so the subtracted background is
+contaminated by cell signal at the very step that is supposed to remove substrate. `blank_px` and
+`blank_ids` are cleared on every bright-field load, through one accessor
+(`raman.core.blank_ids.clear_for_new_image`).
+
+**The monotonic blank-id counter deliberately SURVIVES that clear**, which departs from the reviewer's
+suggested fix of clearing all three keys, and the reason is a different data-integrity rule that would
+otherwise be broken. `blank_seq` is the high-water mark that stops a blank placed after the load from
+reusing a `blank_NNN` name already exported for this session; `pointlist_results` re-identifies blanks by
+that number and the per-band merge dedups on `(kind, id)` first-wins, so a reused id silently **drops one
+blank's background spectrum at merge**. Clearing the counter would have traded a stale coordinate for an
+id collision, which is the worse of the two. This is the same reason `targeting_session` folds the counter
+in with `max` on restore and the same reason "Clear blanks" keeps it. The unit test asserts all three:
+positions gone, ids gone, counter kept.
+
+**The scale contract is untouched, and now actually tested.** The reviewer found that "the pixel size with
+its provenance came back" was asserted in three legs of the shipped flow while **all three scale slots
+held `None` on both sides** — the step compared `None` with `None` and would have passed with the feature
+deleted. The harness's cropped-well stand-in now carries a real BioTek `ImageDescription` stating the
+physical field **span** (not a µm/px number), so the app derives `image_um_per_px` the way it does from a
+real export — span ÷ the pixel width of the same image, which is what makes it downsample-proof — and
+tags it `image_metadata`. A landmark fit is stood in at a **different** value in `fit_um_per_px`. The
+numbers are the two the project measured: ~0.9312 µm/px for the file (the real 18-well PDMS slide's
+implied scale, not the 10x formula's 0.755) and 1.5182 µm/px for the fit (well A5's twenty paired
+landmarks, 2026-09-23 — the case that proved why the two slots are kept apart, since every area in that
+well came out 4.04x too small when the fit was lost). The three slots stay separate and are still resolved
+only by `image_scale.measurement_scale`; nothing here merges them. The flow's step prints all three on
+both sides, so an empty diff can no longer read as a comparison.
+
+**Mutation-proved, because a vacuous green is worse than a red here.** Stripping the tiff's tag drives
+`image_um_per_px` and its source to `None`; removing the fit drives `fit_um_per_px` to `None`. In both the
+old half of the assertion (`diff == {}`) stays **green** — which is the finding, demonstrated — and the
+new half goes red. Nine source mutations were run against the new unit tests one statement at a time, each
+confirmed to redden exactly the tests that claim to cover it, and the tree confirmed green again after
+each.
+
+### How it was verified
+
+**Everything was reproduced first, on the unmodified tree.** SWO-1 (the control contradicting the app
+after a cancelled question, and the press the refusal names doing nothing), SWO-2 (B5.zip rewritten with
+no warning; reopening returned the second image's four blanks and none of the first image's ten), SWO-3
+(the control reading "A Slide Holding Several Coverslips" while the state said `one_well`), SWO-4 (the
+remembered answer applied with no well and the refusal arriving only after the work was placed), SWO-5
+(all three scale slots `None`), SWO-7 (ten inherited blank ids on a 640x640 image), SLIDE-1 (both slide
+flows stalling forever) and SLIDE-2 (the empty-well contradiction, with the two reported status lines
+captured verbatim).
+
+**`--flow one_image_is_one_well` drives the real windows: 114/114 steps, up from 68.** Three new legs
+carry the new claims, each named for what it measured:
+
+- *answer, then cancel* — answer one tiff, start another experiment, cancel its question. The control goes
+  **blank**; Save refuses and writes nothing; pressing the option the refusal names is honoured; the
+  experiment is **not** left remembering the wrong answer on the way past; the very next Save files the
+  work under B5.
+- *day two* — File ▸ Open Experiment with the answer remembered and no well open. The question **is** put,
+  the well is settled **before any work is placed** (`classify` reads `well`, not `unfiled: no well
+  open`), and the press files it under C3 leaving B5 as it was.
+- *not overwritten* — driven **both ways**, because a wall is not a gate. Declining the named
+  confirmation leaves `B5.zip` byte-identical by SHA-256 and the save aimed at no well; accepting it files
+  the new image under B5 and reopening gives exactly the work asked for.
+
+A fourth leg was added to the slide half (*slide, then one well*): a slide experiment that also holds one
+already-cropped well. The question is asked again rather than the remembered answer applied, the image is
+filed under the open well, **every well cut from the slide is still there**, the well is not released, and
+no second slide is written.
+
+**A tenth problem was found while verifying, and it was the worst of them: the FAST SUITE ITSELF
+hung.** `test_opening_a_slide_cut_well.py::test_add_tiff_file_leaves_no_band_plan_from_the_image_before`
+presses Add Tiff File with an experiment and a well open, so the question was put as a real modal with
+nobody to answer it and the nested event loop never returned — the run stopped at test 606 of 1333 and
+sat there. Measured on **two** trees (before and after this work), so it is the question itself and not
+any change here; it slipped through review for the same reason the slide flows did, because a hang
+produces no output to read. Fixed where it belongs, in `src/conftest.py`: one autouse session fixture
+sets `image_layout_dialog.ASK_DISABLED`, which is that module's own documented escape hatch for "a script
+that must never be asked". The question then returns UNANSWERED — "put and could not be answered" — so a
+test run refuses to file rather than guessing, exactly as the build specifies for a headless run, and a
+test that wants the dialog still drives it through `ModalDriver`, which never consults the flag.
+
+**The two pre-existing slide flows work again, and a hang can no longer pass for progress.**
+`--flow slide_regions` (17/17) and `--flow slide_wells --wells 6` (35/35) both stalled *forever* on the
+new modal before this: no failure, no timeout, no output — polled for minutes with the process alive.
+They now answer the question through the same `ModalDriver` seam the operator's dialog goes through, and
+say so in a step. Separately, **every flow now runs inside `UndrivenModalGuard`**, which replaces
+`exec`/`exec_` on `QDialog` itself — shadowed by `ModalDriver` on the subclass and `MessageBoxDriver` on
+`QMessageBox`, so a driven dialog never reaches it — and turns an undriven modal into a **failed step**
+instead of a silent hang. The guard is itself verified by opening an undriven modal on purpose and
+asserting the failed step appears, and by confirming a driven dialog never reaches it.
+
+**Twelve new unit tests on the real rig** (`test_the_control_is_the_way_out.py`: a real `TargetingWindow`
+built offscreen, the real experiment controller, the real session writer), plus one accessor test in
+`test_image_layout.py` pinning that withdrawing the aim leaves the well open. `test_gui_flows.py`'s
+flow-registry assertion was updated — it had been left listing four flows after the fifth was added, a red
+in the fast suite unrelated to any of this.
+
+`MAX_SUBSCRIPTS` is **448/448, unchanged**: every new state write goes through an accessor that takes the
+state as a parameter (`image_layout.stop_aiming_at_the_well`, `blank_ids.clear_for_new_image`), which is
+the migration that ceiling exists to force. `MAX_FN_LINES` is unchanged at 801/803.
+
+**Not done, and why.** One minor finding is left open: after a wrong "slide" answer is corrected, the
+slide written by the wrong answer is still in the experiment and the operator is not told, and the
+Experiment page has no way to remove one. The removal action belongs in `experiment_panel.py`, which
+another workflow owns on another branch, so it is recorded rather than edited here.
 
 ## 2026-09-28 — One image is one well, because the operator says so: replacing four invisible facts with one recorded answer
 

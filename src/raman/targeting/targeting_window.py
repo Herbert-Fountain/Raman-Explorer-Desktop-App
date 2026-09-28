@@ -1267,12 +1267,19 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                          "press Save. Asked once per experiment when a tiff is added; change it here "
                          "whenever it was answered wrongly — nothing has to be done again.")
         grp1_layout.addWidget(title)
-        # Exclusive, but with NOTHING checked to begin with: an unanswered image must not look answered.
-        # Kept off autoExclusive so a group with no member checked is a legal state on every binding.
+        # NOT EXCLUSIVE, and that is a correctness requirement rather than a style choice (measured
+        # 2026-09-28, the second operator report on this build). An exclusive QButtonGroup IGNORES
+        # setChecked(False) on the member that is ticked — it is the group's job to keep exactly one
+        # ticked — so once anything had been answered in the session, `_sync_image_layout_row` could
+        # never put the control back to "nothing chosen". After a cancelled question the control then
+        # read "One Already-Cropped Well" while the recorded answer was UNANSWERED and the save was
+        # refusing: the control CONTRADICTED the app, and the surface the refusal points at was the one
+        # surface that could not be trusted. Exactly one member ticked (or none) is enforced by
+        # `_sync_image_layout_row` instead, which is the only thing that ever writes the tick.
         # No parent: TargetingWindow is not a QObject (measured — QButtonGroup(self) raises TypeError
         # on PySide6), so the group is kept alive by this reference on the window instead.
         self._image_layout_group = QButtonGroup()
-        self._image_layout_group.setExclusive(True)
+        self._image_layout_group.setExclusive(False)
         self._image_layout_buttons = {}
         for _answer, _label, _because in _ild.OPTIONS:
             _rb = QRadioButton(_label)
@@ -1286,8 +1293,15 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             _why.setStyleSheet("color: gray; font-size: 11px;")
             grp1_layout.addWidget(_why)
             self._image_layout_buttons[_answer] = _rb
-            # `toggled` fires for the button going OFF as well, so only the ON edge is an answer.
-            _rb.toggled.connect(lambda on, a=_answer: on and self._on_image_layout_chosen(a))
+            # `clicked`, NOT `toggled`, and this is the second half of the same 2026-09-28 report.
+            # Qt emits no `toggled` at all when an option that is ALREADY ticked is pressed — so the
+            # one gesture the refusal asks for ("choose in Load Bright Field Image ▸ This Image Is",
+            # when the control already shows the option wanted and the missing fact is the WELL) sent
+            # no signal and did nothing. `clicked` fires on every press, ticked or not, which is what
+            # makes the answer re-assertable. It also fires for a press that Qt read as un-ticking:
+            # the handler re-asserts the answer either way and `_sync_image_layout_row` then puts the
+            # tick back, so the control cannot be left blank by a stray press.
+            _rb.clicked.connect(lambda _checked=False, a=_answer: self._on_image_layout_chosen(a))
         self._sync_image_layout_row()
 
     def _build_acquisition_rounds_section(self, cov_layout):
