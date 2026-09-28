@@ -1058,8 +1058,15 @@ def _wait_for_copy(task, outcome, ui, src, dest, parent):
     import os as _os
     from qtpy.QtCore import QEventLoop, Qt
     from qtpy.QtWidgets import QProgressDialog
+    from raman.app import dialogs
+    # RESOLVED to a real widget, never trusted as one: every caller passes the TargetingWindow, which
+    # is a plain controller (not a QWidget), and PySide6 refuses it — "QProgressDialog.__init__ called
+    # with wrong argument types" raised inside the Save As handler, which then reported "Could not save
+    # the experiment" over a destination folder that had been written in full (measured 2026-09-28).
+    # dialogs.main_parent is the module that already answers this question for every popup in the app.
     dlg = QProgressDialog(f"Copying {_os.path.basename(str(src))} to "
-                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000, parent)
+                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000,
+                          dialogs.main_parent(parent))
     dlg.setWindowTitle("Saving the experiment")
     dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
     dlg.setMinimumDuration(0)
@@ -1106,6 +1113,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     reflects the live container (cheap: a scatter + a form)."""
     from types import SimpleNamespace
     from raman.app.experiment_panel import build_experiment_widget
+    from raman.app import new_experiment as _new_exp
     from raman.app.well_swap import WellSwapDriver
     from raman.session import capture_scale as _cap_scale
     from raman.session import experiment as _exp_mod
@@ -1225,9 +1233,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
         Two cases, and the one that matters is the first:
 
-        * **Nothing open** — CREATE the experiment there. This is the app's only creation route, so it
-          has to work from a cold start, and it has to keep the parameters the operator already typed
-          (see :func:`new_experiment_folder`).
+        * **Nothing open** — CREATE the experiment there, and KEEP THE SESSION ON SCREEN IN IT (see
+          :mod:`raman.app.new_experiment`). The app's only creation route, so it works from a cold
+          start, keeping the typed parameters (:func:`new_experiment_folder`) AND the work.
         * **An experiment IS open** — COPY the whole folder to the new one and continue in the copy.
 
         **Why copy and not re-point.** An experiment is a folder — an index plus ``wells/<id>.zip``
@@ -1255,7 +1263,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         dest = _os.path.abspath(str(folder))
         if _holder["folder"] is None:
             new_experiment_folder(dest, name=name)
-            return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
+            return _publish_save_state(*_new_exp.keep_the_session(targeting_window, dest))
         src = _os.path.abspath(str(_holder["folder"]))
         status = save_experiment()                 # flush the index BEFORE anything is copied
         if status.get("saved") is False:
@@ -1336,13 +1344,13 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _publish_save_state(None, "Held in the session only — File ▸ Save As to store these "
                                          "parameters on disk.")
 
-    def _publish_save_state(saved, note):
-        """Record the outcome for the window title, and hand it back for the panel."""
+    def _publish_save_state(saved, note, session=None):
+        """Outcome for the window title + the panel; ``session``: ``new_experiment.keep_the_session``."""
         st = _state()
         if st is not None:
             st["experiment_saved"] = saved
         _refresh_title()
-        return {"saved": saved, "note": note}
+        return {"saved": saved, "note": note, "session": session}
 
     def _refresh_title():
         refresh = getattr(targeting_window, "_update_window_title", None)
@@ -2077,6 +2085,12 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             if status.get("saved") is False:
                 dialogs.error(owner, str(status.get("note")
                                          or "The experiment could not be saved."))
+            elif status.get("session") == "refused":
+                # The folder was made, the session on screen was NOT put in it. Said here, in front of
+                # the operator: returned as a note under saved=True it reached nobody, and the title
+                # then read Saved for a folder holding only its index (measured 2026-09-28).
+                dialogs.warn(owner, str(status.get("note")
+                                        or "The image on screen was not saved into the experiment."))
 
     def _open_experiment():
         folder = dialogs.get_directory(owner, "Open experiment folder", start_dir=_start_dir())
@@ -2928,6 +2942,12 @@ def main():
     _toolbar_save_session, _toolbar_save_session_as = _make_session_toolbar_ops(
         _open_targeting_setup_window, _targeting_session_ops,
         targeting_shared=_targeting_shared, controller=_experiment_controller)
+    # Two routes need the floppy itself, and neither can be handed it as an argument: creating an
+    # experiment (File ▸ Save As with nothing open) must KEEP the work on screen rather than leave it in
+    # no file at all, and the well-swap guard must be able to offer Save instead of only Discard. Both
+    # are built above this line, so they read it off the shared bus — see raman.app.new_experiment.
+    from raman.app import new_experiment as _new_experiment
+    _targeting_shared[_new_experiment.SAVE_SESSION] = _toolbar_save_session
 
     # The three session buttons (floppy, two-floppies, open folder) to the LEFT of the File menu.
     # This trio is the WHOLE session .zip surface — the File menu's two entries act on the experiment

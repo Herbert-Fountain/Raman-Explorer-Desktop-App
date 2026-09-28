@@ -385,7 +385,7 @@ def test_flow_slide_regions_accepts_the_shared_keyword_set():
 
 def test_every_registered_flow_accepts_the_options_main_passes():
     assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels",
-                                    "cell_spectra_figure"}
+                                    "cell_spectra_figure", "new_experiment"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
                                    segment=False, wells=None, session=None, shot=None, rss={})
@@ -662,3 +662,21 @@ def test_no_flow_searches_the_panel_for_the_unparented_layer_switches():
     assert "_tgl_fl_channels" in src, "control: the flows do read the backing switch"
     hits = re.findall(r"named\([^()]*[\"']tgl_", src)
     assert not hits, hits
+
+
+def test_the_new_experiment_flow_drives_the_sequence_the_operator_reported():
+    """``--flow new_experiment`` is Herb's own 2026-09-28 sequence, end to end.
+
+    Registered by name so it is a real choice, and pinned here because the sequence it protects —
+    work, then "save a new experiment", then click another well — is the one that lost a segmentation
+    and three blanks. It takes the shared keyword set like every other flow, so ``main`` can pass it
+    the options it passes everyone.
+    """
+    assert gui_flows.FLOWS["new_experiment"] is gui_flows.flow_new_experiment
+    params = inspect.signature(gui_flows.flow_new_experiment).parameters
+    assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    src = inspect.getsource(gui_flows.flow_new_experiment)
+    for step_text in ("the bright field loads", "Save As writes the WORK into the folder",
+                      "opening another well asks NOTHING about unsaved changes",
+                      "a SECOND Save As copies the experiment to the new folder"):
+        assert step_text in src, f"the flow no longer checks: {step_text}"

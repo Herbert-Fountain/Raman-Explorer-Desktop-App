@@ -802,3 +802,25 @@ def test_the_well_shapes_are_savable_and_mark_the_session_dirty():
     s._dirty_cb = marked.append
     s["slide_region_wells"] = {"A1": {"kind": "circle", "cx": 1.0, "cy": 1.0, "r": 5.0}}
     assert marked == ["slide_region_wells"]
+
+
+def test_savable_revision_counts_every_edit_to_saved_work():
+    """The number a save compares across the gap between gathering its data and finishing the write.
+
+    Counted on the STATE, not on the window, and without needing a dirty callback: the write runs on a
+    worker for minutes on a real session, and the only question that matters at the end is whether the
+    file holds what is on screen now. Suspended writes (the load/save brackets) are not edits, and a
+    key that is not saved is not an edit to saved work.
+    """
+    s = app_state.AppState()
+    start = s.savable_revision()
+    s["labels"] = "one"
+    after_edit = s.savable_revision()
+    assert after_edit != start, "an edit to a savable key must move the revision"
+    s["_glue_flag"] = True                       # not in SAVABLE_KEYS
+    assert s.savable_revision() == after_edit, "only saved work counts"
+    with s.suspend_dirty():                      # what a load / a save-time fold brackets itself with
+        s["labels"] = "two"
+    assert s.savable_revision() == after_edit, "a suspended write is not an operator edit"
+    s["labels"] = "three"
+    assert s.savable_revision() != after_edit
