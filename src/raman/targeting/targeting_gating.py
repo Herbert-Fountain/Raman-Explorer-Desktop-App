@@ -44,6 +44,27 @@ def _audit_action(action, cell):
     return f"{action}_but_gated" if action.startswith("restored") and cell.get("excluded") else action
 
 
+def _dbf_default_remove_saturated() -> bool:
+    """``debris_filter.REMOVE_SATURATED_DEFAULT``, imported where it is used so this module stays
+    import-light — the rule itself is heavy and is imported inside the handler for that reason."""
+    from raman.imaging.debris_filter import REMOVE_SATURATED_DEFAULT
+    return bool(REMOVE_SATURATED_DEFAULT)
+
+
+def _debris_arm_of(cell) -> str:
+    """WHICH arm of the debris rule removed this cell — ``"small"``, ``"dark"``, ``"bright"`` — or ``""``.
+
+    Read off the cell's own stored verdict, which is where ``classify_cells`` now records the label
+    ``classify`` had already computed, so the audit writer needs no new argument and cannot disagree with
+    the record. Empty for every cell this rule did not remove, and empty for a verdict stored before the
+    label was carried: an absent label is "not recorded", which is what a blank column says.
+    """
+    from raman.imaging.debris_exclusion import REASON as _reason_debris
+    if not isinstance(cell, dict) or cell.get("excl_reason") != _reason_debris:
+        return ""
+    return str((cell.get("debris_metrics") or {}).get("label") or "")
+
+
 def _audit_rows(cells, action):
     """``{row action: the cells that get it}`` for a withdrawal covering many cells.
 
@@ -450,7 +471,8 @@ class GatingMixin(_Base):
                         f"{cell['x']:.1f}", f"{cell['y']:.1f}",
                         cell.get("area_px", ""), action,
                         cell.get("excl_reason", "") or "",
-                        "true" if _meas else "false", _exclusion_log_user()])
+                        "true" if _meas else "false", _exclusion_log_user(),
+                        _debris_arm_of(cell)])
         except Exception as _e:
             self._log(f"[exclusions] could not write log: {_e}", color="red")
 
@@ -550,6 +572,64 @@ class GatingMixin(_Base):
         self._log(f"Cell {target.get('id')} {action} — {_n} excluded "
              f"(purple; dropped from the point list and all analysis).")
 
+    def _debris_pass_running(self):
+        """Is a Remove Debris pass of this group still in flight? Read-only — it cancels nothing.
+
+        The question :meth:`_debris_refused` has to ask before it lowers the bar. ``cancel_debris_run``
+        asks the same question by CANCELLING and reading the answer, which is exactly what a refusal must
+        not do, so the read is its own call. Reconciled against ``Task.is_alive()`` rather than trusting
+        the group slot: a task already delivered can still be sitting in ``_GROUPS`` until the main thread
+        gets to it, and treating that as "running" would put Herb's stranded bar back for one press."""
+        from raman.core import qt_worker as _qw
+        task = _qw._current_group_task(_DEBRIS_GROUP)
+        if task is None or getattr(task, "cancelled", False):
+            return False
+        try:
+            return bool(task.is_alive())
+        except Exception:                       # a test double with no thread: not running
+            return False
+
+    def _debris_refused(self, why, *, log=None, color="red", bar_down=None):
+        """The ONE exit for a Remove Debris press that ends with NOTHING EXCLUDED: bar down, reason
+        beside the button, line in the log.
+
+        Every refusal in :meth:`_on_remove_debris` returns through here, and so do the paths where a
+        finished pass has its verdicts discarded, because to the operator all of them are the same event
+        — "I pressed it and nothing happened" — and each used to answer in a different place, or not at
+        all. Herb's 2026-09-28 report is what this is: he pressed the button on a freshly segmented 40x
+        well and watched a progress bar sit at 0 %. The press had been refused (his bright field carries
+        no pixel size, so the rule's 450 µm² cutoff cannot be turned into pixels), the handler had raised
+        the bar BEFORE it tested the scale, and the refusal returned without lowering it — so the one
+        state that means "working" was the state that meant "refused", indefinitely, while the reason sat
+        in the status box at the other end of a scrolling column. Measured in the real offscreen window on
+        his own saved well: the bar was still up at 0 % sixty seconds after the press, with no worker ever
+        started, and a second press's refusal was invisible because the bar it would have raised was
+        already up.
+
+        Three things, in one call, so a refusal added later cannot do two of them:
+
+        * ``_set_debris_progress(None)`` — the bar comes DOWN even for the refusals that sit BEFORE it
+          goes up, because those return without touching it and so leave a bar an earlier refused press
+          stranded. Idempotent: the paths in ``_apply`` have already lowered it. **Unless a pass of this
+          group is still RUNNING**, in which case the bar is not this press's to take: a refused second
+          press used to blank the first pass's bar, measured in the real window as 1 of 8 samples 120 ms
+          apart with the task still in flight, until the running pass's next progress report put it back.
+          ``bar_down=True`` overrides the check for the one caller that has just STOPPED the pass that
+          owned the bar (:meth:`cancel_debris_run`) and for ``_apply``/``_err``, which own it by
+          delivering.
+        * ``_set_debris_reason(why)`` — the sentence goes on the group's own line, under the button.
+        * ``_log`` — the status box keeps the line it always had, verbatim, because that box is the
+          record an operator scrolls back through and the audit that goes with a session.
+
+        ``why`` is the sentence, and the log gets ``"Remove debris: " + why`` unless ``log`` states the
+        line in full (the error path, which has always led with "The debris rule"). ``color`` is the log's
+        own colour and the line's: red for a refusal, orange for a caution. ``bar_down`` forces the bar
+        down (True) or leaves the in-flight check to decide (None, the default)."""
+        if bar_down or not self._debris_pass_running():
+            self._set_debris_progress(None)
+        self._log(log if log is not None else f"Remove debris: {why}", color=color)
+        self._set_debris_reason(why, color=color)
+
     def _on_remove_debris(self):
         """Run the debris rule over this image's cells and exclude what it flags — off the UI thread.
 
@@ -591,8 +671,10 @@ class GatingMixin(_Base):
         verdict that lands after the operator has moved to another well is a silent data change.
 
         NO WIDGET IS BUILT OR TOUCHED HERE, on purpose. The Remove Debris group of spec §3.3 now exists
-        (``TargetingWindow._build_remove_debris_section``) and owns a progress bar, so the 73 s pass is
-        reported through that group's one method, :meth:`TargetingWindow._set_debris_progress`, and
+        (``TargetingWindow._build_remove_debris_section``) and owns both of this pass's surfaces — a
+        progress bar and a line for saying why a press did nothing — so the 73 s pass is reported
+        through that group's two methods, :meth:`TargetingWindow._set_debris_progress` and
+        :meth:`TargetingWindow._set_debris_reason` (the latter always via :meth:`_debris_refused`), and
         through nothing else. Not the window's busy indicator: that is the ONE ``dialogs.Busy`` the whole
         Targeting window shares, an indicator a bright-field decode of a multi-gigabyte image may be the
         current owner of, and driving it from here is what the 2026-09-20 revert took out (notebook,
@@ -606,7 +688,7 @@ class GatingMixin(_Base):
         cells = self._state.get("mosaic_cells") or []
         bf = self._state.get("bf_img")
         if not cells or bf is None:
-            self._log("Remove debris: load the bright field and segment the cells first.", color="red")
+            self._debris_refused("load the bright field and segment the cells first.")
             return
         # "Apply to" (Segment Cells): ONE well's objects are judged, snapshotted, checked and marked, and no
         # other well's; so a well segmented again on its own can be judged again without restoring the
@@ -616,8 +698,8 @@ class GatingMixin(_Base):
         if well:
             cells = cells_of_well(self, well)
             if not cells:
-                self._log(f"Remove debris: well {well} holds no cells. Segment it first, or choose another "
-                          f"well under “Apply to”.", color="red")
+                self._debris_refused(f"well {well} holds no cells. Segment it first, or choose another "
+                                     f"well under “Apply to”.")
                 return
         # A second press on an image that already carries debris exclusions. `debris_exclusion.mark`
         # NEVER rewrites an existing debris record — deliberate, and tested, because that record is the
@@ -637,12 +719,17 @@ class GatingMixin(_Base):
         # handler's own unjudged-darkness line says to "run it again to bring the darkness arm in".
         _already = sum(1 for c in cells if c.get("excl_reason") == _pre_dbx.REASON)
         if _already:
-            self._log(f"Remove debris: {_already} of {len(cells)} object(s){where} are already "
-                      f"excluded as debris, and a verdict already on record is never re-judged. Press "
-                      f"Restore Debris Exclusions first, then Remove Debris again to run the rule over "
-                      f"every object{where}.", color="orange")
+            self._debris_refused(f"{_already} of {len(cells)} object(s){where} are already excluded as "
+                                 f"debris, and a verdict already on record is never re-judged. Press "
+                                 f"Restore Debris Exclusions first, then Remove Debris again to run the "
+                                 f"rule over every object{where}.", color="orange")
             return
         self._set_debris_progress(0.0)      # the panel's own bar, up for the whole pass
+        # ...and the last press's reason comes DOWN with it. This is the one line in the method that is
+        # only reached by a press that was ACCEPTED, so it is where "this image has no pixel size" stops
+        # being true; left standing it would sit under a bar climbing to 100 %, which is a contradiction
+        # the operator has to resolve on their own.
+        self._set_debris_reason(None)
         # Read on the GUI thread, before the worker starts — a widget must never be touched off it.
         snapshot = [{"id": c.get("id"), "x": c.get("x"), "y": c.get("y"),
                      "area_px": c.get("area_px"), "outline": c.get("outline")} for c in cells]
@@ -660,7 +747,7 @@ class GatingMixin(_Base):
         from raman.imaging.debris_filter import scale_provenance as _scale_prov
         _prov = _scale_prov(umpp, _src)
         if _prov["refusal"]:
-            self._log(f"Remove debris: {_prov['refusal']}", color="red")
+            self._debris_refused(_prov["refusal"])
             return
         if _prov["warning"]:
             self._log(f"Remove debris: {_prov['warning']}", color="orange")
@@ -676,8 +763,35 @@ class GatingMixin(_Base):
             from raman.imaging.debris_filter import thresholds_for_scale as _thr
             areas = _thr(umpp)
         except ValueError as exc:
-            self._log(f"Remove debris: {exc}", color="red")
+            # Defensive, and kept: `scale_provenance` above already refuses the only state that reaches
+            # this raise (no positive scale at all), so today this is unreachable — driven in the real
+            # window on 2026-09-28, a scale-less image is refused two blocks earlier. A future cutoff
+            # that cannot be converted for some other reason must not be the one refusal that strands
+            # the bar again.
+            self._debris_refused(str(exc))
             return
+
+        # Read on the GUI thread with everything else the worker is handed, because it is a widget. The
+        # checkbox for the saturation clause, which is OFF by default: its cutoff has no out-of-sample
+        # evidence and costs 4 of Herb's 17 adjudicated cells at 1.10x his exposure
+        # (debris_filter.REMOVE_SATURATED_DEFAULT). Absent panel -> the rule's own default, so the
+        # headless harness and the unit tests run the shipped setting rather than an invented one.
+        #
+        # A CONTROL THAT CANNOT STATE A BOOLEAN HAS NOT STATED ONE, so the rule's own default stands. Not
+        # pedantry: `bool(getattr(ns, "_chk_debris_saturated", None).isChecked())` is TRUE on a MagicMock
+        # namespace, which is what every unit test here and the gui_flows harness hand this handler — so
+        # the un-typed read silently turned the clause ON, in tests, for the one setting whose whole point
+        # is that it is off. Caught by `test_remove_debris_runs_the_real_driver_on_the_state_it_reads`
+        # comparing the stored record against `policy()`.
+        _checked = None
+        _chk_sat = getattr(self, "_chk_debris_saturated", None)
+        if _chk_sat is not None:
+            try:
+                _checked = _chk_sat.isChecked()
+            except Exception:                        # not a checkbox: it has not stated anything
+                _checked = None
+        _remove_sat = (_checked if isinstance(_checked, bool)
+                       else _dbf_default_remove_saturated())
 
         def _identity(cs):
             return [(c.get("id"), c.get("x"), c.get("y"), c.get("area_px")) for c in cs]
@@ -703,7 +817,7 @@ class GatingMixin(_Base):
             # reported value on the MAIN thread. A QProgressBar touched off it is a crash, not a glitch.
             from raman.imaging import debris_filter as _dbf     # the rule; heavy, imported here
             return _dbf.classify_cells(snapshot, bf, shapes=shapes, um_per_px=umpp,
-                                       um_per_px_source=_src, **areas,
+                                       um_per_px_source=_src, remove_saturated=_remove_sat, **areas,
                                        progress=(lambda f: task.report(f) if task is not None else None),
                                        cancelled=(lambda: task is not None and task.cancelled))
 
@@ -712,6 +826,14 @@ class GatingMixin(_Base):
             # FIRST, before any of the branches below returns: the pass is over however it ended, and a
             # bar left at the fraction it stopped at makes the next press look like it did nothing.
             self._set_debris_progress(None)
+            # ...and any reason line that landed WHILE this pass ran comes down with it. The
+            # accepted-press clear above happens when a press STARTS, so it cannot reach a refusal that
+            # arrived after that: the operator's second press, refused, left its red sentence standing
+            # under a bar climbing to 100 % while the run logged its own success. Measured in the real
+            # window, with "Excluded N of 3200 object(s)" and "well B2 holds no cells" on screen together.
+            # A branch below that discards these verdicts says so through `_debris_refused`, which writes
+            # its own line after this one — so clearing here loses nothing and asserts nothing.
+            self._set_debris_reason(None)
             if res.get("cancelled"):
                 # The driver withholds the verdicts of a partial pass, so there is nothing to apply and
                 # nothing to claim: "Excluded 0 of N object(s) as debris" would read as a complete pass
@@ -720,8 +842,8 @@ class GatingMixin(_Base):
                 # callback for a task whose flag is set — so a superseded press, and the well swap's
                 # quiesce, are both silent here. It stays because the cost of being wrong about that is
                 # a half-judged image reported as a finished one.
-                self._log("Remove debris: the run was cancelled before it had judged every object; "
-                          "nothing was excluded.", color="orange")
+                self._debris_refused("the run was cancelled before it had judged every object; "
+                                     "nothing was excluded.", color="orange", bar_down=True)
                 return
             # Layer 2: these verdicts name one well's objects, so they are applied to that well or to
             # nowhere. Reached whenever the active well moved without this run being cancelled — a
@@ -733,18 +855,19 @@ class GatingMixin(_Base):
             # two WELLS' objects differ in those four numbers.
             active = self._state.get("active_well_id")
             if for_well and active and for_well != active:
-                self._log(f"Remove debris: discarded the verdicts computed for well {for_well} — "
-                          f"well {active} is open now. Nothing was excluded; press Remove Debris "
-                          f"again on {active} if you want them.", color="orange")
+                self._debris_refused(f"discarded the verdicts computed for well {for_well} — well "
+                                     f"{active} is open now. Nothing was excluded; press Remove Debris "
+                                     f"again on {active} if you want them.", color="orange",
+                                     bar_down=True)
                 _logger.warning("dropped stale debris verdicts: computed for %s, active is %s",
                                 for_well, active)
                 return
             current = cells_of_well(self, well) if well else (self._state.get("mosaic_cells") or [])
             if _identity(current) != judged:
-                self._log("Remove debris: the cells changed while the rule was running (a new "
-                          "segmentation, a cell edit or another image), so its verdicts no longer "
-                          "name the same cells. Nothing was excluded; press Remove Debris again.",
-                          color="orange")
+                self._debris_refused("the cells changed while the rule was running (a new "
+                                     "segmentation, a cell edit or another image), so its verdicts no "
+                                     "longer name the same cells. Nothing was excluded; press Remove "
+                                     "Debris again.", color="orange", bar_down=True)
                 return
             marked = _dbx.mark(current, res["verdicts"], policy=res["policy"])
             # Audited like every manual click, but in ONE open: a press over a whole slide excludes
@@ -778,6 +901,21 @@ class GatingMixin(_Base):
             # names a test that was not applied.
             _blind = int(res.get("unjudged_dark") or 0)
             _dark = "" if _blind >= len(current) else f", darkness {pol.get('dark_p05')}"
+            # The BRIGHT clause is quoted on its own terms, and it is NOT dropped when the darkness one
+            # is: the bright arm has no wall margin, so on a well with no circle recorded — where the
+            # darkness arm judges nothing at all — it is the only measurement still acting, and a line
+            # that stayed silent about it would credit the whole removal to the minimum-area floor.
+            # Its saturation half is quoted only when it VOTED — which by default it does not, because
+            # that cutoff costs 4 of Herb's 17 adjudicated cells at 1.10x his exposure
+            # (`debris_filter.REMOVE_SATURATED_DEFAULT`) — and only when the image could say where it
+            # clips, for which see `debris_filter.saturation_level`. Quoting it otherwise names a test
+            # that was not applied, which is the same defect the darkness clause above was fixed for.
+            _clip = pol.get("saturation_level")
+            _sat_on = bool(pol.get("remove_saturated")) and bool(_clip)
+            _bright = "" if not pol.get("remove_bright") else (
+                f", brightness {float(pol.get('bright_p05')):.2f}"
+                + (f" and {float(pol.get('sat_frac')):.0%} clipped at {float(_clip):g}"
+                   if _sat_on else ""))
             # WHERE the pixel cutoff came from, not just what it was: it is the rule's µm² converted at
             # this image's scale, so "517 px², validated at 0.933 µm/px" would read as if the pixel number
             # itself had been validated here — on another slide it is a different number entirely.
@@ -792,9 +930,20 @@ class GatingMixin(_Base):
                 + (f" from {pol['um_per_px_source']}" if pol.get("um_per_px_source") else "")
                 + (", measured on this image" if pol.get("um_per_px_measured")
                    else ", a trusted value not measured on this image") + ")")
+            # WHICH ARM DID THE WORK, and not only how many went. Herb asked specifically about the
+            # BRIGHT pattern, and a total beside two quoted thresholds cannot tell him whether his specks
+            # went for being bright or for being under the area floor — the question he pressed the button
+            # to answer. The counts come from the label array the driver now returns, so they add up to
+            # the total by construction and no arm can be double-counted (`classify` gives one label per
+            # object). Named only when non-zero: "0 dark" on a well with no circle recorded credits a
+            # silence to an arm that never ran.
+            _arms = {"small": "below the minimum area", "dark": "dark", "bright": "bright"}
+            _counted = [f"{n} {_arms[k]}" for k, n in (res.get("by_arm") or {}).items()
+                        if _arms.get(k) and n]
+            _how = f"{', '.join(_counted)}; " if _counted else ""
             self._log(f"Excluded {len(marked)} of {len(current)} "
-                      f"object(s){where if well else ''} as debris (rule {pol.get('rule')}, minimum area "
-                      f"{pol.get('min_area_px')} px²{_at}{_dark}; the rule was validated at "
+                      f"object(s){where if well else ''} as debris ({_how}rule {pol.get('rule')}, minimum "
+                      f"area {pol.get('min_area_px')} px²{_at}{_dark}{_bright}; the rule was validated at "
                       f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
                       f"point list and from every statistic; press Restore Debris Exclusions to undo.")
             if _blind:
@@ -806,11 +955,54 @@ class GatingMixin(_Base):
                          "carry each circle into its well, then run it again here."
                          if (not shapes and self._state.get("crop_origin") is not None) else
                          "Detect the well circles and run it again to bring the darkness arm in.")
+                # WHICH ARMS DID ACT on those objects, named rather than assumed. Before the bright
+                # arm this was always "only the minimum-area arm", and on a well with no circle that
+                # was the whole rule. The bright arm has NO wall margin, so on exactly that well it
+                # judges every object — and on Herb's B5 it is the only measurement that does. Saying
+                # "only the minimum-area arm" there credits the removal to the wrong arm and hides the
+                # one arm still working, so the sentence is built from what the record says ran.
+                _still = (["the minimum-area"]
+                          + (["the brightness"] if pol.get("remove_bright") else []))
+                _acted = (" and ".join(_still) + (" arms" if len(_still) > 1 else " arm"))
                 self._log(f"{_blind} of {len(current)} object(s) could not be judged on darkness — no "
                           f"fitted well wall to measure from, or no background could be fitted around "
-                          f"them. Only the minimum-area arm acted on those"
+                          f"them. {_acted[0].upper() + _acted[1:]} acted on those"
                           f"{', which here is the whole rule' if _blind >= len(current) else ''}. "
                           f"{_next}", color="orange")
+            # HOW MUCH ROOM THE SATURATION CUTOFF HAD LEFT, on this image, at this exposure. The whole
+            # reason the clause is off by default is that this gap closed to nothing 10% of an exposure
+            # away from Herb's own settings (4 of his 17 adjudicated cells removed at 1.10x), so an
+            # operator who has turned it on is told where they are standing instead of being left to
+            # assume the 28% margin the one labelled well showed. Two facts, both measured on THIS run:
+            # the gap to the brightest object the rule KEPT, and whether the frame's own clipped fraction
+            # is inside the range any labelled evidence covers (one frame, at 29.2%).
+            _ksat, _cut = res.get("kept_sat_max"), pol.get("sat_frac")
+            _cfrac, _cmax = (pol.get("saturation_clipped_frac"),
+                             pol.get("saturation_validated_clipped_frac"))
+            if pol.get("remove_saturated") and _clip and _ksat is not None and _cut:
+                _gap = float(_cut) - float(_ksat)
+                _wide = _cfrac is not None and _cmax and float(_cfrac) > float(_cmax)
+                if _gap < 0.07 or _wide:
+                    self._log(
+                        f"Clipping was judged with little room to spare: the cutoff is "
+                        f"{float(_cut):.0%} and the most-clipped object the rule KEPT is at "
+                        f"{float(_ksat):.0%} — a gap of {_gap:.0%}, against the {7:d}% the one "
+                        f"hand-labelled 40x well showed. "
+                        + (f"This frame is {float(_cfrac):.0%} clipped, outside the {float(_cmax):.0%} "
+                           f"that clause was ever measured at. " if _wide else "")
+                        + "A longer exposure moves real cells over that cutoff (4 of 17 hand-labelled "
+                        "cells at 1.10x the measured exposure), so check what was removed, or clear "
+                        "“Also Remove Objects The Camera Clipped” and press Remove Debris again.",
+                        color="red")
+            if pol.get("remove_bright") and pol.get("remove_saturated") and not _clip:
+                # Quiet, but it changes what the rule DID: with no clip level every object's clipped
+                # fraction was NaN and the saturation half abstained on all of them, which an operator
+                # cannot tell from "nothing on this image was clipped". The p05 half still voted.
+                self._log(f"This bright field could not say where it clips, so the bright arm's "
+                          f"saturation half judged 0 of {len(current)} object(s); its "
+                          f"{float(pol.get('bright_p05')):.2f} brightness half judged them all. An "
+                          f"image that was never near its sensor's ceiling is the ordinary reason.",
+                          color="orange")
             # A refused detection was not judged on its darkness at all, so the count above is a pass
             # over fewer objects than the image holds. Say so: "Excluded 1 of 2" reads as a complete
             # pass, and an operator who is not told will take an unmeasured wall mark for a kept cell.
@@ -825,8 +1017,13 @@ class GatingMixin(_Base):
                           f"{' …' if len(_refused) > 10 else ''}.", color="orange")
 
         def _err(exc):
-            self._set_debris_progress(None)
-            self._log(f"The debris rule could not be run: {exc}", color="red")
+            # `log=` keeps the status-box line exactly as it has always read; the group's own line gets
+            # the same sentence, because a press that raised is a press that excluded nothing.
+            # `bar_down`: a raise IS the delivery, so this press owns the bar however the group slot
+            # reads, and the reason line is cleared first for the same reason `_apply` clears it.
+            self._set_debris_reason(None)
+            self._debris_refused(f"The debris rule could not be run: {exc}",
+                                 log=f"The debris rule could not be run: {exc}", bar_down=True)
             _logger.warning("debris classification failed", exc_info=exc)
 
         _qw.run_task(_compute, on_done=_apply, on_error=_err,
@@ -856,9 +1053,14 @@ class GatingMixin(_Base):
         from raman.core import qt_worker as _qw
         if _qw.cancel_group(_DEBRIS_GROUP) is None:
             return
-        self._set_debris_progress(None)
-        self._log("Remove Debris was stopped because another well was opened; nothing was excluded. "
-                  "Press Remove Debris again on the well you want it for.", color="orange")
+        # `bar_down`: the cancel above has just stopped the pass that owned the bar, and the daemon
+        # thread it ran on may still be draining, so the in-flight check would report "running" for the
+        # very pass this call exists to clean up after.
+        self._debris_refused("Remove Debris was stopped because another well was opened; nothing was "
+                             "excluded. Press Remove Debris again on the well you want it for.",
+                             log="Remove Debris was stopped because another well was opened; nothing "
+                                 "was excluded. Press Remove Debris again on the well you want it for.",
+                             color="orange", bar_down=True)
 
     def _on_restore_debris(self):
         """Undo every debris exclusion, audited. Other reasons are untouched: a manual click and a
@@ -869,6 +1071,7 @@ class GatingMixin(_Base):
         from raman.imaging import debris_exclusion as _dbx
         from raman.targeting.targeting_segmentation import cells_of_well, chosen_well
         well = chosen_well(self)
+        where_r = f" in well {well}" if well else " on this image"
         freed = _dbx.restore(cells_of_well(self, well) if well else (self._state.get("mosaic_cells") or []))
         if freed:
             self._mark_dirty()
@@ -892,6 +1095,22 @@ class GatingMixin(_Base):
         self._refresh_cov_counts()
         self._apply_layer_display()
         self._log(f"Restored {len(freed)} debris exclusion(s)" + (f" in well {well}." if well else "."))
+        # THE SAME SURFACE THE OTHER BUTTON GOT, for the same reason. This button is 20 px below Remove
+        # Debris and had no reason line of its own: pressed with nothing to restore it said "Restored 0
+        # debris exclusion(s)." to the status box only, which is the exact defect the 2026-09-28 pass fixed
+        # above it — press, nothing visibly happens, and the account is metres of scroll away. Driven in
+        # the real window as the FIRST press of a session, the group was pixel-identical before and after.
+        #
+        # And a restore that DID free something takes the line away, whatever it said. Every sentence this
+        # group can print is a statement about the exclusions now on the image, so a successful restore
+        # falsifies all of them — worst case the refusal that sent the operator to this very button, which
+        # afterwards still claimed objects were excluded and still told them to press it. Measured: the
+        # line was byte-identical before and after a restore that freed all six.
+        self._set_debris_reason(
+            None if freed else
+            f"nothing to restore — no object{where_r} is excluded as debris. The rule's own exclusions "
+            f"are the only ones this button withdraws: a cell you excluded by hand, or that a region "
+            f"polygon keeps out, is left exactly as it is.", color="orange")
 
     def _refresh_blank_overlay(self):
         """Draw the stored blank pixel positions on the Targeting Setup BF as
@@ -1025,7 +1244,7 @@ class GatingMixin(_Base):
             with open(path, "a", newline="", encoding="utf-8") as _f:
                 _csvx.writer(_f).writerow([
                     _exclusion_log_now(), "", "", "", "", note, "", "",
-                    _exclusion_log_user()])
+                    _exclusion_log_user(), ""])          # a region event names no debris arm
         except Exception as _e:
             self._log(f"[audit] could not write region log: {_e}", color="red")
 

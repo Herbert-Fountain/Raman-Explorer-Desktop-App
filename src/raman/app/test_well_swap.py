@@ -890,6 +890,14 @@ def _debris_tw(cells, dest_cells=None, *, wells=None):
     # make ``quiesce_workers`` cancel NOTHING, and the quiesce test below would pass on a swap that
     # never stopped the pass. Its progress-bar call lands on the MagicMock, which is the panel's job.
     ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+    # ...and the ONE EXIT every refusal and every discarded pass returns through, for the same reason
+    # ``test_debris_gating._remove_ns`` binds it: a MagicMock here answers the call and writes nothing, so
+    # a discarded pass logs NOTHING and this file's "the result reached the window" assertion has no
+    # evidence left to read. (Measured 2026-09-28: green at 13c456b, red from 3a65e44, which moved the
+    # three discard branches onto this exit — a regression this fixture hid from the branch that made it.)
+    # Its three sinks stay mocks, which is what the assertions count.
+    ns._debris_refused = types.MethodType(GatingMixin._debris_refused, ns)
+    ns._debris_pass_running = types.MethodType(GatingMixin._debris_pass_running, ns)
     if dest_cells is not None:
         def _load(_path):
             ns._state["mosaic_cells"] = dest_cells

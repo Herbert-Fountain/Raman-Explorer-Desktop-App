@@ -1,10 +1,12 @@
 """debris_filter.py — tell debris from cells among the detections inside a well. Qt-free.
 
 A Cellpose run inside a PDMS well returns cells, but also dust, PDMS crumbs, fibres, scratches and marks
-on the well wall. Two measurements separate them:
+on the well wall. Three measurements separate them:
 
 * **area** — most junk is small;
-* **darkness against a LOCAL QUADRATIC BACKGROUND SURFACE** — dust and crumbs are opaque, cells are not.
+* **darkness against a LOCAL QUADRATIC BACKGROUND SURFACE** — dust and crumbs are opaque, cells are not;
+* **brightness against that same surface, and saturation** — specular junk reflects, and reads at the
+  other extreme. See "THE BRIGHT ARM" below, which is why this module's rule is ``debris/2``.
 
 Why the surface is load-bearing and not a detail. The earlier version of this measurement compared each
 object with the MEDIAN of the empty pixels around it. On the ramp of the wall's shadow the background
@@ -53,6 +55,111 @@ sampled at another density — the 2026-09-20 culture array is roughly half — 
 stays put instead of the pixel count. An image with NO scale is refused rather than judged at another
 slide's pixel counts.
 
+THE BRIGHT ARM (2026-09-28), what it is NOT, and WHICH HALF OF IT SHIPS.
+
+    bright if remove_bright and (p05_d > BRIGHT_P05
+                                 or (remove_saturated and sat_frac >= SAT_FRAC))
+
+**``remove_saturated`` is FALSE by default.** The arm has two halves and they are not equal evidence:
+:data:`BRIGHT_P05` is derived and exposure-robust, :data:`SAT_FRAC` is fitted on one non-blind labelling
+of one 40x well and costs 4 of Herb's 17 adjudicated real cells at 1.10x of his own exposure.
+:data:`REMOVE_SATURATED_DEFAULT` holds the measured sweep and what would put the clause back on. So the
+DEFAULT rule below is the p05 half alone; the counts in "What it costs and catches" name both settings.
+
+Herb's observation at the instrument was that in a shadow-cast contrast (DIC, and the phase-like 40x
+exports these cells are imaged in) debris reads at BOTH extremes: specular or opaque, while a cell is
+mid-grey with texture. Measured, on his own well B5 (1,340 detections at 40x) against the 10x slide the
+darkness arm was validated on: the bright field's background sits at 0.35 of the sensor's full scale
+instead of 0.48, the median object's 95th-percentile ratio is 1.59 instead of 1.15, and **54% of its
+objects hold at least one CLIPPED pixel against 0.7% on the slide**. He is describing a real and
+separate regime, not the one the darkness arm was tuned in.
+
+**The feature is p05_d, read the other way, and it is the existing one.** A specular blob is bright ALL
+THE WAY THROUGH — its DARKEST 5% is already above its own fitted background — exactly as a black crumb
+is dark all the way through. Over the 105 labelled real cells of both images (88 blind + double-labelled
+on the 10x slide, 17 adjudicated on the 40x well) the brightest-through reaches p05_d 1.0796;
+:data:`BRIGHT_P05` is ``1 / DARK_P05`` = 1.4286, the darkness cutoff MIRRORED, which clears that by
+0.349. Nothing new is stored for it: ``p05_d`` is already one of :data:`VERDICT_METRICS`.
+
+**Saturation is a second, separate test, because a blob whose own background ring is bright fits a
+surface that rides up with it** — three of the 40x debris objects sit at p05_d 0.88-1.03 while more than
+half of each is clipped. :data:`SAT_FRAC` (0.32) is the midpoint of the second run of empty values going
+up from the last labelled real cell (0.2498): the first is (0.2498, 0.2560) and the second (0.2560,
+0.3869), and the second is chosen because three thousandths of clearance over a real cell is clearance
+the next frame's noise decides. Every cutoff in (0.2560, 0.3869) gives identical verdicts on **all 416
+labelled objects** — 366 blind and double-labelled on the 10x slide, 50 adjudicated once on the 40x well
+— so it is the RUN that is measured rather than the number. (416 is the whole labelled population, and
+the number to quote: an earlier draft of this header printed a figure 6.6x larger, three times, which
+was not a count of anything labelled.) Over every MEASURED object in hand the run holds two more, both unlabelled and both
+off the well circle; :data:`SAT_FRAC` states that exactly. "Any clipped pixel" is emphatically NOT the
+rule: on the 10x slide it would be right (0 of 88 cells hold one) and on Herb's 40x well it would remove
+720 of 1,340 objects, most of them real cells with a specular highlight inside them.
+
+**And it is the half that does not ship on.** The 88 blind cells constrain :data:`SAT_FRAC` not at all —
+their sat_frac is exactly 0.0000, every one of them, because a 10x exposure at 0.48 of full scale clips
+nothing — so the only evidence below the cutoff is a single 40x cell at 0.2498 and the only evidence
+above it a single 40x debris object at 0.3869, both from the one table that also chose the number, by one
+adjudicator who knew the arm being built, with no second labeller and no held-out split. 13 of the 20
+removals it is credited with on that table depend on it alone. :data:`REMOVE_SATURATED_DEFAULT` carries
+the exposure sweep that settles it.
+
+**What was measured and REFUSED.** A brightness-RATIO arm analogous to the darkness arm's ``p95_b`` /
+``bright_frac`` pair does not separate, and is not shipped. On the 366 the real cells are the BRIGHTER
+population (p95_b median 1.211 against junk's 1.084), and behind the wall margin no junk object reaches
+the real cells' maximum at all; on the 40x well the adjudicated cells reach p95_b 2.866 against the
+debris' 2.875. There is no cutoff. The literal multiplicative mirror of the darkness arm's second
+clause would also have been wrong: ``p95_b > 1/0.70`` removes real cells on both images.
+
+**No wall margin, and no large-object rider, both on purpose.** The margin exists because the wall's
+SHADOW darkens honest cells on its ramp; there is no bright counterpart that the fitted surface does
+not already remove, and every one of the five objects the arm flags on the 366 sits INSIDE that margin
+(d_wall 5-64 px), so applying it would catch nothing. Dropping it is also what lets the arm work on a
+well with no circle recorded — which is Herb's B5, where the darkness arm judged 0 of 1,340 objects.
+The large-object rider is not carried over because it is stated in µm² and would put a SCALE dependence
+back into an arm that has none: a ratio and a fraction of an object's own pixels carry no µm, so unlike
+the area arm — whose 450 µm² floor was applied as 1,821 µm² on well A5 and called 231 real objects
+debris — this arm gives the same verdict at 0.189, 0.755, 0.933 and 1.518 µm/px.
+
+**What it costs and catches, at BOTH settings.** Neither setting costs a labelled real cell anywhere.
+
+============================== ================== =====================
+population                     DEFAULT (p05 only) with the sat clause on
+============================== ================== =====================
+366 blind: real cells removed  0 of 88            0 of 88
+366 blind: fragments/uncertain 0 of 124 / 0 of 9  0 of 124 / 0 of 9
+366 blind: objects flagged     4 (all wall/PDMS)  5 (all wall/PDMS)
+50 adjudicated 40x: cells      0 of 17            0 of 17
+50 adjudicated 40x: debris     6 of 33            20 of 33
+Herb's whole B5 (1,340)        6                  20
+well A5 (1,059)                0                  0
+18-well slide (10,965)         (unchanged)        16
+============================== ================== =====================
+
+So switching the clause on is worth one more object on the 366 and fourteen more on Herb's own well. That
+is the loss taken on purpose, and :data:`REMOVE_SATURATED_DEFAULT` says why. A5's 0 is the honest limit of
+the arm's reach in the other direction: its 10x exposure sits at 0.79 of full scale and clips almost
+nothing.
+
+**WHAT THIS ARM HAS NO LABELLED EVIDENCE ABOUT: rounded cells at 40x.** ``testdata/README.md`` defines
+``cell`` as "a spread or spindly fibroblast with textured cytoplasm and visible organelles" and ``debris``
+as "a blown-out white patch with no internal structure" — so a rounded, refractile mitotic or apoptotic
+fibroblast is DEBRIS *by that definition*, not by evidence, and "0 of 17 cells" cannot speak for one.
+There is no ``rounded_cell`` label anywhere in the 40x table. The 366's 28 rounded_cell objects cannot
+stand in: they are 10x, unclipped (sat_frac all 0.0000) and top out at p05_d 0.9827, which constrains
+nothing in the regime this arm acts in. Measured, the concern is not hypothetical — of the 6 objects the
+DEFAULT flags on Herb's 50, two (ids 1044 and 868, equivalent diameter 12.0 and 8.5 µm) sit inside the
+adjudicated cells' own 7.3-25.5 µm range; with the saturation clause on it is 8 of 20. Shipping the
+clause off cuts that exposure from 8-in-20 to 2-in-6, which is part of why it is off. What closes the gap
+properly is adding ``rounded_cell`` to the 40x vocabulary and re-adjudicating BLIND, with the explicit
+instruction that a round refractile cell IS a cell.
+
+WHERE THE CLIP LEVEL COMES FROM, and why it is not the dtype. The app converts every bright field to
+float32 before the rule sees it (``targeting_display._bf_gray_f32``), so a level read off the array's
+dtype would silently never fire where it is needed most. :func:`saturation_level` answers it from the
+image itself — see its docstring — and :func:`classify_cells` asks ONCE per run and records the answer.
+An image that cannot name a clip level leaves ``sat_frac`` NaN, which is UNMEASURED and not zero: the
+saturation test then abstains and the p05 test still votes.
+
 The wall margin exists because darkness is not trustworthy in the wall's shadow — both wall marks and
 cells on the shadow ramp live there. The large-object clause exists because a black crumb resting on a
 big spread cell darkens only a sliver of that cell's mask (measured 4%), while every large black crumb
@@ -64,7 +171,14 @@ import math
 
 import numpy as np
 
-RULE_ID = "debris/1"
+#: This build's rule. ``debris/2`` adds the bright arm to ``debris/1``'s area and darkness arms.
+RULE_ID = "debris/2"
+#: Every rule this build can RE-DERIVE a stored verdict under. ``debris/1`` is readable because this
+#: build knows exactly what it was: this rule with ``remove_bright`` off. Refusing it instead would
+#: turn every verdict already on disk into "cannot say" — which keeps the exclusion but loses the
+#: reason, for verdicts this build can reproduce exactly. A rule this build does not know is still
+#: refused: we cannot say what it did.
+READABLE_RULES = ("debris/1", RULE_ID)
 
 #: Below this an object is debris. 517 px^2 = 450 µm^2 at 0.933 µm/px (the validated scale).
 MIN_AREA_PX = 517
@@ -83,6 +197,116 @@ DARK_WALL_MARGIN_PX = 200.0
 LARGE_DARK_FRAC = 0.20
 #: A pixel counts as dark below this fraction of its fitted background.
 DARK_PIXEL_RATIO = 0.60
+#: Above this, an object's DARKEST 5% is already brighter than its own fitted background and it is
+#: specular junk. ``1 / DARK_P05`` and nothing else: as far above the background as the darkness arm
+#: asks for below it. The brightest-through of the 105 labelled real cells reaches 1.0796, so this
+#: clears the measured cell population by 0.349. Scale-free — it is a ratio.
+BRIGHT_P05 = 1.0 / DARK_P05
+#: At or above this fraction of an object CLIPPED at the sensor's full scale, the object is not an
+#: image of anything — IF :data:`REMOVE_SATURATED_DEFAULT` says this clause votes at all, which by
+#: default it does not. See that constant: the cutoff is 28% above the brightest cell ever labelled on
+#: a 40x frame, on a quantity that rises with exposure, and 1.10x of Herb's own exposure puts four of
+#: his cells over it. Scale-free — a fraction of the object's own pixels — but NOT exposure-free, which
+#: is the property that matters here. See the module header for why "any clipped pixel" is not the rule.
+#:
+#: WHICH RUN THIS IS THE MIDPOINT OF, because the sentence that used to sit here was not the one that
+#: produced the number. Going up from the last labelled real cell (0.2498), the occupied values over the
+#: 416 labelled objects are 0.2560, 0.3869, 0.3889, … So there are two empty runs to choose from:
+#:
+#: * the FIRST, (0.2498, 0.2560), midpoint **0.2529** — nearer the cell population by 0.003;
+#: * the SECOND, (0.2560, 0.3869), midpoint **0.3214 ≈ 0.32** — the one shipped.
+#:
+#: The second is chosen deliberately: it is 0.07 from the brightest labelled cell instead of 0.003, at
+#: the price of leaving B5 debris object 1253 (0.2560) uncaught. A cutoff three thousandths above a real
+#: cell is a cutoff that the next frame's noise decides. Every value in (0.2560, 0.3869) gives all 416
+#: identical verdicts, so it is the RUN that is measured and not the number.
+#:
+#: Stated exactly, because the run is NOT empty over every object in hand: widening the count to all
+#: 13,729 measured (not labelled) objects of the three bundles puts two UNLABELLED ones inside it, both
+#: on the 18-well slide (well 14 cells 259 and 267), and both sitting OUTSIDE their well circle at
+#: d_wall -15 and -61 px — where their labelled neighbours are all wall_or_pdms. One of the two, cell
+#: 259, is caught by the p05 test whatever this value is. So exactly ONE object in hand has its verdict
+#: decided by where in the run this number sits, it is unlabelled, and it is off the well.
+SAT_FRAC = 0.32
+#: Whether the saturation clause VOTES. **False, and that is the finding, not a default.**
+#:
+#: The bright arm has two halves and they are not equal evidence. :data:`BRIGHT_P05` is DERIVED —
+#: ``1 / DARK_P05``, never fitted to a brightness observation — so its margin over the labelled cells is
+#: an honest out-of-sample check. :data:`SAT_FRAC` is FITTED, on the 50 non-blind objects of one 40x
+#: well, by one adjudicator who knew the arm being built, with no second labeller and no held-out split;
+#: the 366 blind double-labelled objects constrain it not at all, because a 10x exposure at 0.48 of full
+#: scale clips nothing and all 88 of their real cells sit at sat_frac exactly 0.0000.
+#:
+#: And it is close. Emulating a longer exposure on Herb's own B5 capture as ``min(raw * g, 65535)`` —
+#: the linear model, his frame having no pedestal (percentiles 0.01/0.1/1 of the raw uint16 are all 0.0)
+#: — and recomputing the features of his 17 adjudicated cells:
+#:
+#: ===== =============== ==================== ================ ==============
+#: gain  clipped, frame  cells at sat ≥ 0.32  max cell sat     p05 half costs
+#: ===== =============== ==================== ================ ==============
+#: 0.50  0.0000          0                    0.2498           0 of 17
+#: 1.00  0.2920          0                    0.2498           0 of 17
+#: 1.10  0.3330          **4 REAL CELLS**     0.5864           0 of 17
+#: 1.25  0.3731          8                    0.9150           0 of 17
+#: 1.60  0.4792          13                   1.0000           0 of 17
+#: 3.00  0.8922          0 (abstains)         nan              0 of 17
+#: ===== =============== ==================== ================ ==============
+#:
+#: A 10% longer exposure destroys four of his cells; the p05 half destroys none over a SIXFOLD range and
+#: never comes within 0.34 of its cutoff. Worse, the failure is non-monotonic: past ~1.85x the frame's
+#: clipped fraction exceeds :data:`MAX_SATURATED_FRAC`, no level can be read, and the clause silently
+#: abstains rather than over-removing — so an operator sweeping exposure passes THROUGH the destructive
+#: band without the surface changing.
+#:
+#: So the clause ships OFF and stays available. Turning it on is worth 14 of the 20 removals measured on
+#: Herb's 50 adjudicated objects and 1 of 5 on the 366; what it costs is unknown outside one exposure of
+#: one well. It goes back on by default when a 40x well has been labelled BLIND by someone who does not
+#: know this arm, including objects below the 5%-clipped selection so the cell population's upper tail is
+#: sampled and not only its clipped tail.
+REMOVE_SATURATED_DEFAULT = False
+#: The clipped fraction of the ONE frame the saturation clause's cost was ever measured on (Herb's B5,
+#: 9342x10260 at 40x). Recorded in :func:`policy` beside each run's own clipped fraction, because that is
+#: the comparison the cost claim rests on: a frame clipped far more than this is outside the range any
+#: labelled evidence covers, whatever :data:`MAX_SATURATED_FRAC` allows.
+VALIDATED_CLIPPED_FRAC = 0.2920
+#: A FLOATING image whose maximum is shared by fewer pixels than this did not CLIP; it merely has a
+#: brightest pixel — so :func:`saturation_level` refuses to call that maximum a clip level. Measured on
+#: the 20 crops the rule is ACTUALLY HANDED (the 18-well slide's 18 well crops, A5's 3132² crop, and
+#: Herb's whole B5 capture), whose plateaus run from 3,395 pixels (slide well 02) to 27,987,185 (B5),
+#: while an unclipped field holds exactly one: every value in (1, 3_395] answers identically on all 20.
+#: 64 is 8x8, the smallest patch worth calling a plateau, and sits well inside that run.
+#:
+#: A DELIBERATE PIXEL-COUNT DEPENDENCE, inside an arm the header otherwise calls scale-free, and it is
+#: kept rather than expressed as a fraction of the frame. The consequence, measured: a 4000x4000 frame
+#: with 400 pixels on its maximum reads a clip level, and the same scene DOWNSAMPLED to 900x900 with 20
+#: pixels on its maximum reads none — and the Keyence saver downsamples 4.5x on the way to disk. It is
+#: kept because a plateau is a physical thing (a patch of the sensor that ran out of range) whose
+#: meaningful size is in pixels, not in fractions of however much field was cropped, and because the
+#: failure direction is safe: a downsampled frame ABSTAINS from the saturation test rather than
+#: over-removing. What it is not is invisible — a run's own answer is recorded in :func:`policy` as
+#: ``saturation_level``, ``saturation_clipped_frac`` and ``saturation_frame_px``, so a reader of a stored
+#: verdict can see which frame it was read from and whether it was read at all.
+MIN_SATURATED_PX = 64
+#: ...and a "clip level" that covers more than this much of the image is the FIELD, not a highlight.
+#: The failure it prevents is a FALSE removal — read a flat frame's own background as the sensor's
+#: ceiling and every ordinary object on it comes back 100% clipped — which is the one outcome this arm
+#: may not produce. Measured over the same 20 crops: plateaus are 0.01%-0.71% of the frame on the 18
+#: slide wells, 3.46% on A5 and 29.20% on Herb's B5, whose frame outside the well is largely blown out.
+#: The cap has to clear 29.20%, and 0.50 does with the nearest real image 20 points below it.
+#:
+#: BUT IT IS A BACKSTOP, NOT THE GUARD THAT FIRES, and saying otherwise was wrong: if more than half
+#: the pixels sit on the maximum then the MEDIAN is that maximum, so the ``top > median`` test in
+#: :func:`saturation_level` has already refused the level before this cap is consulted. Measured on the
+#: flat frame that motivated it, the median test is what answers. The cap can only ever decide a case
+#: where the SUB-SAMPLED median disagrees with the true one — the stride landing off a plateau that
+#: really does cover most of the frame — which is exactly why it is kept: it makes the refusal a
+#: property of the whole frame rather than of the sample. `test_the_AREA_CAP_alone_refuses_a_plateau_
+#: THE_SUB_SAMPLE_UNDER_COUNTS` constructs that case and is the only test it is load-bearing for.
+MAX_SATURATED_FRAC = 0.50
+#: About how many pixels :func:`saturation_level` sub-samples for its median. It asks one yes/no
+#: question — is this level above the field? — so a sample answers it, and a full sort of the slide's
+#: 1.25 Gpx would not.
+_MEDIAN_SAMPLE_PX = 1_000_000
 #: The scale the thresholds above were validated at (µm per pixel).
 VALIDATED_UM_PER_PX = 0.933
 
@@ -115,7 +339,7 @@ MAX_WINDOW_PX = 4_000_000
 #: A detection with more pixels of its own than this is not measured.
 MAX_OBJECT_PX = 500_000
 
-LABELS = ("kept", "small", "dark")
+LABELS = ("kept", "small", "dark", "bright")
 
 
 def _MEASURED_SOURCES():
@@ -234,13 +458,74 @@ def wall_distance_px(x, y, *, cx, cy, r):
     return float(r) - np.hypot(x - float(cx), y - float(cy))
 
 
+def saturation_level(image):
+    """The grey level at which this image CLIPPED, or ``None`` if it cannot be said. Asked ONCE a run.
+
+    An integer array answers from its dtype: a ``uint16`` camera clips at 65535 and nothing about the
+    array can change that — so unlike a float array it needs no plateau to prove a ceiling exists, and a
+    frame that never reached 65535 correctly gets the level anyway (every ``sat_frac`` is then 0.0, which
+    is a measurement: nothing clipped). But it DOES get the two guards below, which it used to skip: a
+    display-stretched or autocontrast 8-bit export whose BACKGROUND sits on the dtype ceiling was handed
+    that ceiling unconditionally, so every ordinary object on it read as fully clipped and was removed —
+    a false debris removal, which is the one outcome this arm may not produce, and the identical float
+    frame had always been refused. The dtype is not a way around the guard.
+
+    A FLOATING array has no such ceiling, and it is the case that matters, because the app converts
+    every bright field to float32 before the rule ever sees it (``targeting_display._bf_gray_f32``)
+    — a level read off the dtype would be meaningless there and the saturation test would silently
+    never fire on exactly the 40x images it was built for. So the level is read off the image itself:
+    its maximum, IF at least :data:`MIN_SATURATED_PX` pixels sit exactly on it. A sensor that clipped
+    writes a PLATEAU at one value; an image that merely has a brightest pixel does not, and gets
+    ``None`` rather than a clip level invented from its brightest speck.
+
+    The float32 cast is exact for what this test reads: 65535 and 255 are whole numbers well inside
+    float32's exactly-representable range, and the channel MEAN the app takes of a colour bright field
+    returns 65535.0 for a pixel clipped in every channel, which is the pixel this arm is about. A pixel
+    clipped in one channel only is not on the plateau and is not counted — correctly: it is not a
+    clipped measurement of the object.
+
+    THE PLATEAU IS NOT ENOUGH ON ITS OWN, and the failure it does not catch is the dangerous one. A
+    flat or near-flat frame's background IS a plateau at its own maximum, and calling that the clip
+    level makes every ordinary object on it read as fully clipped — a false debris removal, which is
+    the one outcome this arm may not produce. So the level must also be ABOVE the image's median (a
+    ceiling the background already sits on is the background) and must cover no more than
+    :data:`MAX_SATURATED_FRAC` of the frame. Both are measured against the 20 crops the rule is
+    actually handed: their plateaus are 0.01-29.20% of the frame at 1.27-2.08x the median.
+
+    ``None`` propagates as an UNMEASURED ``sat_frac`` (NaN), never as zero. Zero would assert that the
+    object holds no clipped pixel, which is a measurement nobody made.
+    """
+    arr = np.asarray(image)
+    if arr.size == 0:
+        return None
+    is_int = bool(np.issubdtype(arr.dtype, np.integer))
+    if not (is_int or np.issubdtype(arr.dtype, np.floating)):
+        return None
+    top = float(np.iinfo(arr.dtype).max) if is_int else float(np.nanmax(arr))
+    if not (math.isfinite(top) and top > 0):
+        return None
+    plateau = int(np.count_nonzero(arr == top))
+    if plateau > MAX_SATURATED_FRAC * arr.size:
+        return None                     # a "ceiling" over half the frame is the FIELD, not a highlight
+    if not is_int and plateau < MIN_SATURATED_PX:
+        return None       # a float array's plateau is the only evidence a ceiling exists; see above
+    if plateau == 0:
+        return top        # an integer capture that never reached its own ceiling: nothing clipped, 0.0
+    # The median off a strided sub-sample: a full sort of a 1.25 G-pixel slide costs seconds, and this
+    # test only asks whether the level is above the field, which every n-th pixel answers as well. The
+    # stride is derived from the size, so the cost is bounded and the answer is deterministic.
+    flat = arr.reshape(-1)
+    return top if top > float(np.median(flat[::max(1, flat.size // _MEDIAN_SAMPLE_PX)])) else None
+
+
 def _design(yy, xx, sy, sx):
     """Quadratic design matrix ``[1, u, v, u^2, uv, v^2]`` in window coordinates scaled to about +-1."""
     u, v = (xx - sx) / sx, (yy - sy) / sy
     return np.column_stack([np.ones_like(u), u, v, u * u, u * v, v * v])
 
 
-def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_PX):
+def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_PX,
+                    saturation_level=None):
     """Darkness features for one detection, measured against its own fitted background.
 
     Parameters
@@ -258,16 +543,26 @@ def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_
         surface up and makes an ordinary object read as dark (measured: p05 0.75 instead of 1.00, and with
         a brighter neighbour the object is classified "dark" outright).
     pad_px : the background ring around the object's bounding box.
+    saturation_level : the RAW grey level at which this IMAGE clipped, from :func:`saturation_level`,
+        or None when it cannot be said. It is a property of the whole image, not of this window, so the
+        caller asks once and passes the answer down; a window's own maximum is not a clip level.
 
     Returns
     -------
-    dict with ``area_px``, ``mean_d``, ``p05_d``, ``dark_frac_d``, ``grad`` (background range across the
+    dict with ``area_px``, ``mean_d``, ``p05_d``, ``dark_frac_d``, ``sat_frac``, ``grad`` (background
+    range across the
     window over its median — how steep the ramp was) and ``n_background``; or **None** when the object is
     empty, has too few empty pixels around it to fit a surface, or the fitted surface falls to
     ``BACKGROUND_FLOOR_FRAC`` of the background median or below anywhere under the object. None means the
     DARKNESS is unmeasured, not the object: its area is its mask's pixel count, fit or no fit. So pass
-    :func:`classify` the real area with NaN for ``p05_d`` and ``dark_frac`` only — the darkness arm then
-    never removes it and the size arm still does. A NaN area keeps a crumb the validated rule removes.
+    :func:`classify` the real area with NaN for ``p05_d``, ``dark_frac`` and ``sat_frac`` only — the
+    darkness and bright arms then never remove it and the size arm still does. A NaN area keeps a crumb
+    the validated rule removes.
+
+    ``sat_frac`` is the fraction of the object's pixels AT OR ABOVE ``saturation_level``, measured on
+    the RAW grey levels and never on the ratio: clipping is a fact about the sensor, not about the
+    fitted background. With no level it is NaN — unmeasured, not zero — and the saturation test
+    abstains.
     """
     image = np.asarray(image)
     obj = np.asarray(object_mask, dtype=bool)
@@ -305,34 +600,61 @@ def object_features(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_
     surface = _design(rr.astype(float), cc.astype(float), sy, sx) @ coef
     if np.any(surface <= BACKGROUND_FLOOR_FRAC * median):
         return None
-    ratio = img[rr, cc].astype(np.float64) / surface
+    raw = img[rr, cc].astype(np.float64)
+    ratio = raw / surface
     fitted = design @ coef
     return {"area_px": int(rr.size), "mean_d": float(ratio.mean()),
             "p05_d": float(np.percentile(ratio, 5)),
             "dark_frac_d": float((ratio < DARK_PIXEL_RATIO).mean()),
+            "sat_frac": (float("nan") if saturation_level is None
+                         else float((raw >= float(saturation_level)).mean())),
             "grad": float((fitted.max() - fitted.min()) / median),
             "n_background": int(by.size)}
 
 
-def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05,
-             wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
-             large_dark_frac=LARGE_DARK_FRAC, remove_dark=True):
-    """Label each detection ``"kept"``, ``"small"`` or ``"dark"``. All four inputs must be the same shape.
+def classify(area_px, p05_d, d_wall_px, dark_frac, *, sat_frac=None, min_area_px=MIN_AREA_PX,
+             dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
+             large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, bright_p05=BRIGHT_P05,
+             sat_frac_cut=SAT_FRAC, remove_bright=True,
+             remove_saturated=REMOVE_SATURATED_DEFAULT):
+    """Label each detection ``"kept"``, ``"small"``, ``"dark"`` or ``"bright"``. Same shape throughout.
 
-    ``"small"`` wins when both apply, so the interface's two counters never double-count one object.
-    Every comparison against NaN is False, so an object whose background could not be fitted
-    (``object_features`` returned None) is never ``"dark"`` — but it is still ``"small"`` below
-    ``min_area_px``, because its area comes from its mask, not from the fit. Pass that real area and NaN
-    for ``p05_d`` and ``dark_frac`` only: a NaN area is never small either, and switches the size arm off.
+    ``"small"`` wins over both measurements and ``"dark"`` wins over ``"bright"``, so the interface's
+    counters never double-count one object. Every comparison against NaN is False, so an object whose
+    background could not be fitted (``object_features`` returned None) is never ``"dark"`` or
+    ``"bright"`` — but it is still ``"small"`` below ``min_area_px``, because its area comes from its
+    mask, not from the fit. Pass that real area and NaN for the measurements only: a NaN area is never
+    small either, and switches the size arm off.
+
+    ``sat_frac`` is the fraction of the object the sensor CLIPPED (:func:`object_features`). It is
+    optional and defaults to "unmeasured" for every object, so a caller written against the darkness
+    rule keeps its answers: the saturation test simply abstains, while the ``p05_d`` test, whose metric
+    that caller already passes, still votes. The bright arm has NO wall margin and NO area rider, so it
+    is the one arm that is free of the image's scale; the module header says what was measured to
+    decide both.
+
+    ``remove_saturated`` is the saturation clause's own switch and is **off** by default: the clause
+    costs 4 of Herb's 17 adjudicated cells at 1.10x his exposure, and :data:`REMOVE_SATURATED_DEFAULT`
+    carries the sweep. So ``remove_bright`` on its own means the ``p05_d`` half alone, which is the
+    combination with out-of-sample evidence. ``remove_bright=False`` switches BOTH halves off, because it
+    is the arm's switch and a caller asking for ``debris/1``'s behaviour must get it whatever this one
+    says.
     """
     area = np.asarray(area_px, dtype=float)
     p05 = np.asarray(p05_d, dtype=float)
     d_wall = np.asarray(d_wall_px, dtype=float)
     dark = np.asarray(dark_frac, dtype=float)
-    if not (area.shape == p05.shape == d_wall.shape == dark.shape):
-        raise ValueError(f"classify needs four arrays of the same shape, got area {area.shape}, "
-                         f"p05_d {p05.shape}, d_wall_px {d_wall.shape}, dark_frac {dark.shape}")
+    sat = (np.full(area.shape, np.nan) if sat_frac is None else np.asarray(sat_frac, dtype=float))
+    if not (area.shape == p05.shape == d_wall.shape == dark.shape == sat.shape):
+        raise ValueError(f"classify needs arrays of the same shape, got area {area.shape}, "
+                         f"p05_d {p05.shape}, d_wall_px {d_wall.shape}, dark_frac {dark.shape}, "
+                         f"sat_frac {sat.shape}")
     out = np.full(area.shape, "kept", dtype=object)
+    if remove_bright:
+        is_bright = p05 > bright_p05
+        if remove_saturated:
+            is_bright = is_bright | (sat >= sat_frac_cut)
+        out[is_bright] = "bright"
     if remove_dark:
         is_dark = ((p05 < dark_p05) & (d_wall >= wall_margin_px)
                    & ((area < large_area_px) | (dark >= large_dark_frac)))
@@ -341,14 +663,28 @@ def classify(area_px, p05_d, d_wall_px, dark_frac, *, min_area_px=MIN_AREA_PX, d
     return out
 
 
-#: The four per-cell metrics a stored verdict is re-derived from — :func:`classify`'s four inputs.
+#: The four per-cell metrics a stored verdict is re-derived from, and WITHOUT WHICH it cannot be.
+#: ``sat_frac`` is deliberately NOT here. It is a fifth metric the bright arm reads, but an absent one
+#: is "unmeasured" (NaN) and :func:`classify` already judges that exactly right — the saturation test
+#: abstains and every other arm votes. Listing it would turn every verdict written before this build,
+#: and every verdict on an image whose clip level could not be said, into "cannot say": the exclusion
+#: would stand but the reason would be lost, for verdicts this build can re-derive precisely.
 VERDICT_METRICS = ("area_px", "p05_d", "d_wall_px", "dark_frac_d")
+#: The metric the bright arm adds. Read when present, unmeasured when not; see above.
+OPTIONAL_METRICS = ("sat_frac",)
 #: Record key -> :func:`classify` keyword. The ONE place the two name spaces are joined, in either
 #: direction: :func:`policy` writes the record and :func:`classify_settings` reads it back, so a threshold
 #: whose stored name differs from its keyword (the wall margin) cannot be dropped by one side only.
 _POLICY_TO_CLASSIFY = {"min_area_px": "min_area_px", "dark_p05": "dark_p05",
                        "dark_wall_margin_px": "wall_margin_px", "large_area_px": "large_area_px",
-                       "large_dark_frac": "large_dark_frac", "remove_dark": "remove_dark"}
+                       "large_dark_frac": "large_dark_frac", "remove_dark": "remove_dark",
+                       "bright_p05": "bright_p05", "sat_frac": "sat_frac_cut",
+                       "remove_bright": "remove_bright", "remove_saturated": "remove_saturated"}
+#: The keys above that ``debris/1`` records do not carry, with what that rule DID — the bright arm
+#: was off, so its cutoffs and both its switches decided nothing and the rule is reproduced exactly
+#: without them. This is not a default filled in behind the record's back: it is what the named rule was.
+_DEBRIS_1_CLASSIFY = {"bright_p05": BRIGHT_P05, "sat_frac_cut": SAT_FRAC, "remove_bright": False,
+                      "remove_saturated": False}
 #: Record key -> :func:`object_features` keyword, for the same reason: the background ring is stored under
 #: a different name again, and it decides whether a crowded object is measured at all.
 _POLICY_TO_OBJECT_FEATURES = {"background_pad_px": "pad_px"}
@@ -367,17 +703,21 @@ def is_debris(metrics, policy):
 
     * a metric in :data:`VERDICT_METRICS` is absent or ``None``. A driver that could not MEASURE an
       object's darkness stores NaN for ``p05_d`` and ``dark_frac_d``, which is a measurement ("unmeasured")
-      and is judged exactly as :func:`classify` judges it — the size arm still applies;
+      and is judged exactly as :func:`classify` judges it — the size arm still applies. ``sat_frac``
+      is in :data:`OPTIONAL_METRICS` instead and an absent one is read as unmeasured, so a verdict
+      written before the bright arm existed still re-derives (see that constant for why);
     * the area is not finite: a NaN area switches the validated size arm off, so it is not a record;
     * a threshold is absent. It is never filled from this module: a record that quotes a default the
       verdict did not use is a false record, and re-deriving from it re-labels;
-    * the record's ``rule`` is not :data:`RULE_ID`: this build implements one rule, not a later one.
+    * the record's ``rule`` is not one of :data:`READABLE_RULES`. ``debris/1`` IS re-derivable, because
+      this build knows exactly what that rule was — this one with the bright arm off — and reading it
+      that way is naming the rule, not defaulting a threshold. A rule this build does not know is not.
 
     Those last two are :func:`classify_settings`' refusals, caught here rather than restated: the one
     reader of the record decides what "re-derivable" means, so this function and a caller that re-measures
     an object cannot disagree about it.
     """
-    if not metrics or not policy or policy.get("rule") != RULE_ID:
+    if not metrics or not policy or policy.get("rule") not in READABLE_RULES:
         return None
     if any(metrics.get(k) is None for k in VERDICT_METRICS):
         return None
@@ -388,8 +728,10 @@ def is_debris(metrics, policy):
         settings = classify_settings(policy)
     except ValueError:
         return None          # the record cannot re-derive its own verdict; None, not False — see above
+    sat = metrics.get("sat_frac")
     label = classify([area], [float(metrics["p05_d"])], [float(metrics["d_wall_px"])],
-                     [float(metrics["dark_frac_d"])], **settings)[0]
+                     [float(metrics["dark_frac_d"])],
+                     sat_frac=[float("nan") if sat is None else float(sat)], **settings)[0]
     return bool(label != "kept")
 
 
@@ -457,6 +799,9 @@ def _whole_px(name, value) -> int:
 
 def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX,
            large_area_px=LARGE_AREA_PX, large_dark_frac=LARGE_DARK_FRAC, remove_dark=True,
+           bright_p05=BRIGHT_P05, sat_frac_cut=SAT_FRAC, remove_bright=True,
+           remove_saturated=REMOVE_SATURATED_DEFAULT, saturation_level=None,
+           saturation_clipped_frac=None, saturation_frame_px=None,
            pad_px=BACKGROUND_PAD_PX, max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX,
            um_per_px=None, um_per_px_source=None) -> dict:
     """The record stored beside every debris decision, so a later scale change re-derives rather than
@@ -479,6 +824,20 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
     ``object_features`` reads them from there too; the last two choose which empty pixels the surface is
     fitted to, and a different choice moves the features.
 
+    ``saturation_level`` is the grey level the IMAGE clipped at, and it is recorded for the same reason
+    as the ring: without it every ``sat_frac`` was NaN and the saturation test abstained, which is a
+    different run from one where nothing happened to be clipped.
+
+    ``saturation_clipped_frac`` / ``saturation_frame_px`` name the FRAME that level was read from, and
+    they are recorded because the level is a property of the array handed in, not of any object: the app
+    crops a capture per well, and a capture whose whole-frame clipped fraction is over
+    :data:`MAX_SATURATED_FRAC` abstains entirely while a crop of it under the cap becomes active, judging
+    the very same object differently. They are also the exposure statistic the clause's cost claim rests
+    on — ``saturation_validated_clipped_frac`` is the one frame it was ever measured on
+    (:data:`VALIDATED_CLIPPED_FRAC`), so a reader of a stored verdict can see whether this run's exposure
+    was inside the range any labelled evidence covers. Provenance, never a rule input:
+    :data:`_POLICY_TO_CLASSIFY` does not list them, so a record from another frame cannot re-judge.
+
     ``max_window_px`` / ``max_object_px`` are recorded for the same reason as the ring: they decide
     whether a detection is measured AT ALL (:func:`classify_cells` refuses one above them, so its
     darkness reads NaN and only the size arm can act on it), and two runs that measured different
@@ -490,6 +849,26 @@ def policy(*, min_area_px=MIN_AREA_PX, dark_p05=DARK_P05, wall_margin_px=DARK_WA
     """
     return {"rule": RULE_ID, "min_area_px": _whole_px("min_area_px", min_area_px),
             "dark_p05": float(dark_p05),
+            "bright_p05": float(bright_p05),
+            "sat_frac": float(sat_frac_cut),
+            "remove_bright": bool(remove_bright),
+            # Whether the saturation CLAUSE voted, separately from the arm: off by default, because its
+            # cutoff costs 4 of 17 real cells at 1.10x the one exposure it was fitted on. Without this in
+            # the record a stored verdict cannot be told from one made when the clause was on and nothing
+            # happened to be clipped. See `REMOVE_SATURATED_DEFAULT` for the sweep.
+            "remove_saturated": bool(remove_saturated),
+            # The grey level THIS image clipped at, or None when it could not be said. Recorded beside
+            # the cutoff because the cutoff means nothing without it: with no level every object's
+            # sat_frac was NaN and the saturation test abstained on all of them, which a reader of the
+            # verdict cannot tell from "nothing was clipped". See `saturation_level`.
+            "saturation_level": None if saturation_level is None else float(saturation_level),
+            # ...and WHICH FRAME it was read from. A well crop and its parent capture read different
+            # levels, so without these two a stored verdict cannot say what it was judged against.
+            "saturation_clipped_frac": (None if saturation_clipped_frac is None
+                                        else float(saturation_clipped_frac)),
+            "saturation_frame_px": (None if saturation_frame_px is None
+                                    else _whole_px("saturation_frame_px", saturation_frame_px)),
+            "saturation_validated_clipped_frac": float(VALIDATED_CLIPPED_FRAC),
             "dark_wall_margin_px": float(wall_margin_px),
             "large_area_px": _whole_px("large_area_px", large_area_px),
             "large_dark_frac": float(large_dark_frac),
@@ -522,10 +901,19 @@ def _settings_from(record, mapping, callee) -> dict:
     field that is gone and what to do about it; a missing keyword names nothing at all.
     """
     record = record or {}
-    if record.get("rule") != RULE_ID:
+    if record.get("rule") not in READABLE_RULES:
         raise ValueError(f"a debris record of rule {record.get('rule')!r} cannot be read by this build, "
-                         f"which implements {RULE_ID!r}. Re-run Remove Debris to judge these objects "
-                         f"under the rule this build has.")
+                         f"which can re-derive {' and '.join(READABLE_RULES)}. Re-run Remove Debris to "
+                         f"judge these objects under the rule this build has.")
+    if record.get("rule") == "debris/1" and mapping is _POLICY_TO_CLASSIFY:
+        # An EARLIER rule this build knows exactly: `debris/1` had no bright arm. Filling the three
+        # bright keys from `_DEBRIS_1_CLASSIFY` is not defaulting a threshold the record lost, it is
+        # naming what that rule did, which is the one thing `rule` is stored to let us say.
+        return dict(_DEBRIS_1_CLASSIFY,
+                    **_settings_from(dict(record, rule=RULE_ID),
+                                     {k: v for k, v in mapping.items()
+                                      if k not in ("bright_p05", "sat_frac", "remove_bright")},
+                                     callee))
     missing = [key for key in mapping if record.get(key) is None]
     if missing:
         raise ValueError(f"this debris record does not carry {', '.join(missing)}, so {callee} cannot be "
@@ -674,11 +1062,13 @@ def _wall_distances(xs, ys, circles):
 
 def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, min_area_px=MIN_AREA_PX,
                    dark_p05=DARK_P05, wall_margin_px=DARK_WALL_MARGIN_PX, large_area_px=LARGE_AREA_PX,
-                   large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, pad_px=BACKGROUND_PAD_PX,
+                   large_dark_frac=LARGE_DARK_FRAC, remove_dark=True, bright_p05=BRIGHT_P05,
+                   sat_frac_cut=SAT_FRAC, remove_bright=True,
+                   remove_saturated=REMOVE_SATURATED_DEFAULT, pad_px=BACKGROUND_PAD_PX,
                    max_window_px=MAX_WINDOW_PX, max_object_px=MAX_OBJECT_PX, um_per_px=None,
                    um_per_px_source=None) -> dict:
     """Judge every detection on the bright field: ``{"verdicts": {cell_id: metrics}, "policy": record,
-    "refused": [...], "cancelled": bool, "unjudged_dark": int}``.
+    "refused": [...], "cancelled": bool, "unjudged_dark": int, "unjudged_clipping": int}``.
 
     The driver the Remove Debris button runs, on a worker thread: numpy and skimage only, never
     matplotlib (``_on_compute_readouts`` explains why that matters off the UI thread).
@@ -708,6 +1098,14 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
     reached — so the caller can report how many objects went unmeasured instead of quietly judging fewer
     than it was given. ``object_px`` is ``None`` for one refused on its window, whose mask was never
     rasterized.
+
+    ``unjudged_clipping`` counts the detections whose CLIPPED FRACTION could not be measured: their
+    background could not be fitted, or — and this is the whole-image case — the bright field could
+    not say where it clips (:func:`saturation_level` returned None, recorded in the policy as a
+    ``saturation_level`` of None). The p05 half of the bright arm still voted on every one of them; only
+    the saturation half abstained. Reported for the same reason as ``unjudged_dark``: with no clip level
+    it is EVERY detection at once, and a caller that quoted the saturation cutoff there would be naming
+    a test that was not applied.
 
     ``unjudged_dark`` counts the detections the darkness arm could not act on for want of a measurement:
     a NaN ``p05_d`` (no background could be fitted, no usable outline, or refused as too large) or a NaN
@@ -749,12 +1147,24 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
 
     rule = {"min_area_px": min_area_px, "dark_p05": dark_p05, "wall_margin_px": wall_margin_px,
             "large_area_px": large_area_px, "large_dark_frac": large_dark_frac,
-            "remove_dark": remove_dark}
-    record = policy(pad_px=pad_px, max_window_px=max_window_px, max_object_px=max_object_px,
-                    um_per_px=um_per_px, um_per_px_source=um_per_px_source, **rule)
+            "remove_dark": remove_dark, "bright_p05": bright_p05, "sat_frac_cut": sat_frac_cut,
+            "remove_bright": remove_bright, "remove_saturated": remove_saturated}
     image = bf if hasattr(bf, "shape") else np.asarray(bf)
     if len(image.shape) != 2:
         raise ValueError(f"classify_cells needs a 2-D grey bright field, got shape {image.shape}")
+    # ONCE per run, over the whole image, because clipping is a property of the exposure and not of any
+    # one detection's window. One pass over the bright field against a pass that fits a quadratic
+    # surface per detection: on the 18-well slide's 6600 x 6600 crop it is milliseconds beside 73 s.
+    clip = saturation_level(image)
+    # ...and WHICH FRAME answered, recorded with it. The level is a property of the array handed in, so a
+    # well crop and its parent capture can disagree about the same object; and the clipped fraction is the
+    # exposure statistic the saturation clause's cost claim rests on (see `VALIDATED_CLIPPED_FRAC`).
+    record = policy(pad_px=pad_px, max_window_px=max_window_px, max_object_px=max_object_px,
+                    um_per_px=um_per_px, um_per_px_source=um_per_px_source,
+                    saturation_level=clip, saturation_frame_px=int(image.size),
+                    saturation_clipped_frac=(None if clip is None else
+                                             float(np.count_nonzero(image == clip)) / image.size),
+                    **rule)
     h, w = int(image.shape[0]), int(image.shape[1])
     cells = list(snapshot or [])
     n = len(cells)
@@ -771,6 +1181,7 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
     area[~(area > 0)] = np.nan
     p05 = np.full(n, np.nan)
     dark = np.full(n, np.nan)
+    sat = np.full(n, np.nan)
     masks: dict = {}
     refused: list = []
 
@@ -834,9 +1245,10 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
                 for j in sorted(near - {i}):
                     _paste_detection(occupied, win, j)
                 feat = object_features(np.asarray(image[win[0]:win[1], win[2]:win[3]]), obj,
-                                       occupied=occupied, pad_px=pad_px)
+                                       occupied=occupied, pad_px=pad_px, saturation_level=clip)
                 if feat is not None:
                     p05[i], dark[i] = feat["p05_d"], feat["dark_frac_d"]
+                    sat[i] = feat["sat_frac"]
         if k % 256 == 0:
             for j in [j for j in masks if shapes_[j][1][1] < win[0]]:
                 del masks[j]
@@ -846,7 +1258,8 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
         # No verdicts at all, and no final progress report: this pass did not happen. Half the objects
         # of the image excluded and the other half not is worse than none of them.
         return {"verdicts": {}, "policy": record, "refused": refused, "cancelled": True,
-                "unjudged_dark": 0}
+                "unjudged_dark": 0, "unjudged_clipping": 0,
+                "by_arm": {lab: 0 for lab in LABELS if lab != "kept"}, "kept_sat_max": None}
     circles = list(normalize_well_shapes(shapes).values())
     xs = np.array([_float_or_nan(c.get("x")) for c in cells], dtype=float)
     ys = np.array([_float_or_nan(c.get("y")) for c in cells], dtype=float)
@@ -858,16 +1271,35 @@ def classify_cells(snapshot, bf, *, shapes=None, progress=None, cancelled=None, 
     # is EVERY detection and the rule quietly degrades to a pure minimum-area filter, so the caller has
     # to be able to say so instead of quoting a darkness threshold that was never applied.
     unjudged_dark = int(np.count_nonzero(~np.isfinite(p05) | ~(d_wall >= 0)))
-    labels = classify(area, p05, d_wall, dark, **rule)
+    # The saturation half of the bright arm, counted separately from the darkness arm: it has no wall
+    # to measure from, so a detection is blind to it only when its own clipped fraction is unmeasured
+    # — which is every detection at once when the image could not say where it clips.
+    unjudged_clipping = int(np.count_nonzero(~np.isfinite(sat)))
+    labels = classify(area, p05, d_wall, dark, sat_frac=sat, **rule)
     verdicts = {}
     for i, cell in enumerate(cells):
         if labels[i] != "kept" and cell.get("id") is not None:
             verdicts[cell.get("id")] = {"area_px": float(area[i]), "p05_d": float(p05[i]),
-                                        "d_wall_px": float(d_wall[i]), "dark_frac_d": float(dark[i])}
+                                        "d_wall_px": float(d_wall[i]), "dark_frac_d": float(dark[i]),
+                                        "sat_frac": float(sat[i]),
+                                        # WHICH ARM. Already computed, and thrown away until 2026-09-28:
+                                        # Herb asked for the BRIGHT pattern and could not confirm from
+                                        # the app that it, rather than the area floor, caught his specks.
+                                        # NOT in VERDICT_METRICS, so it changes no re-derivation.
+                                        "label": str(labels[i])}
     if progress is not None:
         progress(1.0)
+    # How much room the saturation cutoff has left on THIS image: the most-clipped object the rule KEPT.
+    # The clause is off by default because that gap closed to nothing at 1.10x Herb's exposure, so the
+    # number is reported rather than assumed — a caller can warn before an operator turns the clause on.
+    _kept_sat = sat[np.array([lab == "kept" for lab in labels], dtype=bool)] if len(labels) else sat[:0]
+    _kept_sat = _kept_sat[np.isfinite(_kept_sat)]
     return {"verdicts": verdicts, "policy": record, "refused": refused, "cancelled": False,
-            "unjudged_dark": unjudged_dark}
+            "unjudged_dark": unjudged_dark, "unjudged_clipping": unjudged_clipping,
+            # {"small": n, "dark": n, "bright": n} over the objects removed, for a result line that says
+            # which arm did the work instead of a bare total beside two quoted thresholds.
+            "by_arm": {lab: int(np.count_nonzero(labels == lab)) for lab in LABELS if lab != "kept"},
+            "kept_sat_max": (None if not _kept_sat.size else float(_kept_sat.max()))}
 
 
 def area_um2(area_px, um_per_px):
