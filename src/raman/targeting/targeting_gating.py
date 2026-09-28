@@ -823,6 +823,17 @@ class GatingMixin(_Base):
             # names a test that was not applied.
             _blind = int(res.get("unjudged_dark") or 0)
             _dark = "" if _blind >= len(current) else f", darkness {pol.get('dark_p05')}"
+            # The BRIGHT clause is quoted on its own terms, and it is NOT dropped when the darkness one
+            # is: the bright arm has no wall margin, so on a well with no circle recorded — where the
+            # darkness arm judges nothing at all — it is the only measurement still acting, and a line
+            # that stayed silent about it would credit the whole removal to the minimum-area floor.
+            # Its saturation half is quoted only when the image could say where it clips; see
+            # `debris_filter.saturation_level` for why some images cannot.
+            _clip = pol.get("saturation_level")
+            _bright = "" if not pol.get("remove_bright") else (
+                f", brightness {float(pol.get('bright_p05')):.2f}"
+                + (f" and {float(pol.get('sat_frac')):.0%} clipped at {float(_clip):g}"
+                   if _clip else ""))
             # WHERE the pixel cutoff came from, not just what it was: it is the rule's µm² converted at
             # this image's scale, so "517 px², validated at 0.933 µm/px" would read as if the pixel number
             # itself had been validated here — on another slide it is a different number entirely.
@@ -839,7 +850,7 @@ class GatingMixin(_Base):
                    else ", a trusted value not measured on this image") + ")")
             self._log(f"Excluded {len(marked)} of {len(current)} "
                       f"object(s){where if well else ''} as debris (rule {pol.get('rule')}, minimum area "
-                      f"{pol.get('min_area_px')} px²{_at}{_dark}; the rule was validated at "
+                      f"{pol.get('min_area_px')} px²{_at}{_dark}{_bright}; the rule was validated at "
                       f"{pol.get('validated_um_per_px')} µm/px). Their Raman is dropped from the "
                       f"point list and from every statistic; press Restore Debris Exclusions to undo.")
             if _blind:
@@ -851,11 +862,29 @@ class GatingMixin(_Base):
                          "carry each circle into its well, then run it again here."
                          if (not shapes and self._state.get("crop_origin") is not None) else
                          "Detect the well circles and run it again to bring the darkness arm in.")
+                # WHICH ARMS DID ACT on those objects, named rather than assumed. Before the bright
+                # arm this was always "only the minimum-area arm", and on a well with no circle that
+                # was the whole rule. The bright arm has NO wall margin, so on exactly that well it
+                # judges every object — and on Herb's B5 it is the only measurement that does. Saying
+                # "only the minimum-area arm" there credits the removal to the wrong arm and hides the
+                # one arm still working, so the sentence is built from what the record says ran.
+                _still = (["the minimum-area"]
+                          + (["the brightness"] if pol.get("remove_bright") else []))
+                _acted = (" and ".join(_still) + (" arms" if len(_still) > 1 else " arm"))
                 self._log(f"{_blind} of {len(current)} object(s) could not be judged on darkness — no "
                           f"fitted well wall to measure from, or no background could be fitted around "
-                          f"them. Only the minimum-area arm acted on those"
+                          f"them. {_acted[0].upper() + _acted[1:]} acted on those"
                           f"{', which here is the whole rule' if _blind >= len(current) else ''}. "
                           f"{_next}", color="orange")
+            if pol.get("remove_bright") and not _clip:
+                # Quiet, but it changes what the rule DID: with no clip level every object's clipped
+                # fraction was NaN and the saturation half abstained on all of them, which an operator
+                # cannot tell from "nothing on this image was clipped". The p05 half still voted.
+                self._log(f"This bright field could not say where it clips, so the bright arm's "
+                          f"saturation half judged 0 of {len(current)} object(s); its "
+                          f"{float(pol.get('bright_p05')):.2f} brightness half judged them all. An "
+                          f"image that was never near its sensor's ceiling is the ordinary reason.",
+                          color="orange")
             # A refused detection was not judged on its darkness at all, so the count above is a pass
             # over fewer objects than the image holds. Say so: "Excluded 1 of 2" reads as a complete
             # pass, and an operator who is not told will take an unmeasured wall mark for a kept cell.

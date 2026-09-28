@@ -1025,6 +1025,87 @@ def test_remove_debris_does_not_quote_a_darkness_threshold_nothing_was_judged_by
     assert "whole rule" in none_judged, "the operator is told the rule degraded to a size filter"
 
 
+def _bright_policy(**kw):
+    """A ``debris/2`` record, the rule this build runs, for the result-line tests below."""
+    return dict(_POLICY, **{"rule": "debris/2", "bright_p05": 1.4285714285714286, "sat_frac": 0.32,
+                            "remove_bright": True, "saturation_level": 65535.0, **kw})
+
+
+def test_the_result_line_names_the_BRIGHT_arm_and_the_level_it_called_clipped(monkeypatch):
+    """The bright arm has no wall margin, so it is the one measurement still acting on a well with no
+    circle recorded — which is Herb's B5, where the darkness arm judged 0 of 1,340 objects. A line
+    that named only the minimum-area floor there would credit the whole removal to the arm that did
+    not make it."""
+    def _press(policy, unjudged_dark=0, unjudged_clipping=0):
+        ns = _remove_ns(_handler_cells())
+        _patch_rule_and_worker(
+            monkeypatch,
+            lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
+                "verdicts": {}, "policy": policy, "refused": [], "unjudged_dark": unjudged_dark,
+                "unjudged_clipping": unjudged_clipping})
+        ns._on_remove_debris()
+        return " ".join(str(c) for c in ns._log.call_args_list)
+
+    line = _press(_bright_policy())
+    assert "brightness 1.43" in line, line
+    assert "32% clipped at 65535" in line, line
+
+    # ...and it survives the case that switches the DARKNESS clause off, which is the point.
+    blind = _press(_bright_policy(), unjudged_dark=2)
+    assert "darkness 0.7" not in blind, "control: the darkness clause still goes when nothing votes"
+    assert "brightness 1.43" in blind, (
+        f"the bright arm has no wall margin and still judged every object, unsaid: {blind!r}")
+
+    off = _press(_bright_policy(remove_bright=False))
+    assert "brightness" not in off, f"a threshold nothing was judged by was quoted: {off!r}"
+
+
+def test_the_darkness_caveat_NAMES_the_arms_that_did_act_and_the_bright_one_is_one(monkeypatch):
+    """On Herb's B5 the darkness arm judged 0 of 1,340 objects — no well circle was recorded — and the
+    bright arm, which has no wall margin, was the only MEASUREMENT still acting. Before this the line
+    read "Only the minimum-area arm acted on those", which credits the removal to the wrong arm and
+    hides the one that is working."""
+    def _press(policy, unjudged_dark):
+        ns = _remove_ns(_handler_cells())
+        _patch_rule_and_worker(
+            monkeypatch,
+            lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
+                "verdicts": {}, "policy": policy, "refused": [], "unjudged_dark": unjudged_dark,
+                "unjudged_clipping": 0})
+        ns._on_remove_debris()
+        return " ".join(str(c) for c in ns._log.call_args_list)
+
+    blind = _press(_bright_policy(), unjudged_dark=2)
+    assert "The minimum-area and the brightness arms acted on those" in blind, blind
+    assert "Only the minimum-area arm acted" not in blind, (
+        f"the bright arm judged every one of them and was not named: {blind!r}")
+
+    # CONTROL: with the bright arm off the sentence is what it always was.
+    off = _press(_bright_policy(remove_bright=False), unjudged_dark=2)
+    assert "The minimum-area arm acted on those" in off, off
+    assert "brightness" not in off, f"an arm that was off was named as acting: {off!r}"
+
+
+def test_an_image_that_cannot_say_where_it_clips_is_SAID_to_have_judged_none_on_it(monkeypatch):
+    """With no clip level every object's clipped fraction is NaN and the saturation half abstained on
+    all of them — which an operator cannot tell from "nothing on this image was clipped". The
+    brightness half still voted, and the line says which did which."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(
+        monkeypatch,
+        lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
+            "verdicts": {}, "policy": _bright_policy(saturation_level=None), "refused": [],
+            "unjudged_dark": 0, "unjudged_clipping": 2})
+    ns._on_remove_debris()
+    line = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "could not say where it clips" in line, line
+    assert "saturation half judged 0 of 2" in line, line
+    assert "1.43 brightness half judged them all" in line, line
+    assert "clipped at" not in line, f"a clip level was quoted that was never read: {line!r}"
+    assert any(c.kwargs.get("color") == "orange" for c in ns._log.call_args_list), \
+        "a half of the rule that abstained is a caveat on the result, not a routine line"
+
+
 # ---- a press that does NOTHING: the bar comes down, and the reason is beside the button -----------
 #
 # Herb, at the instrument on 2026-09-28, on a freshly segmented 40x well (1340 cells, no landmarks

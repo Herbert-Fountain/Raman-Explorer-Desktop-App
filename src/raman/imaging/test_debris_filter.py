@@ -55,8 +55,15 @@ def labelled():
 
 
 def _labels(labelled, **kw):
+    """The rule as ``debris/1`` shipped it: the size and darkness arms, the BRIGHT arm off.
+
+    Every count in this file is one of that rule's published numbers, so they are reproduced under the
+    rule that produced them — which is this module's own discipline about not merging two checks into
+    one sentence. The bright arm's own cost and catch, including what it adds to the 101 of 145 below,
+    live in ``test_debris_bright.py``; ``test_turning_the_bright_arm_off_leaves_the_rule_exactly_as_it
+    _shipped`` there ties the two together by re-deriving three of these counts with the arm off."""
     return classify(labelled["area_px"], labelled["p05_d"], labelled["d_wall_px"],
-                    labelled["dark_frac_d"], **kw)
+                    labelled["dark_frac_d"], **{"remove_bright": False, **kw})
 
 
 # ------------------------------------------------- which detections the published counts describe
@@ -217,9 +224,12 @@ def test_wall_distance_is_positive_inside_and_negative_outside():
 
 def test_policy_records_the_thresholds_and_both_scales():
     rec = policy(um_per_px=1.11)
-    assert rec["rule"] == RULE_ID == "debris/1"
+    assert rec["rule"] == RULE_ID == "debris/2"
     assert rec["min_area_px"] == 517 and rec["dark_p05"] == 0.70
     assert rec["validated_um_per_px"] == 0.933 and rec["um_per_px"] == 1.11
+    # The bright arm's own record: test_debris_bright.py pins what the three mean.
+    assert rec["bright_p05"] == dbf.BRIGHT_P05 and rec["sat_frac"] == dbf.SAT_FRAC
+    assert rec["remove_bright"] is True and rec["saturation_level"] is None
 
 
 def test_policy_records_every_threshold_classify_was_actually_given():
@@ -288,8 +298,11 @@ def test_classify_settings_asks_for_every_threshold_classify_takes():
     silently use this module's default for it. Compared against classify's own signature so that adding
     one without a stored name fails here rather than in the field."""
     import inspect
+    # ``sat_frac`` is a fifth MEASUREMENT classify takes, not a threshold it is configured with: it
+    # is per-object data like the four positional ones, it is stored on the cell rather than in the
+    # policy, and its cutoff is ``sat_frac_cut``, which IS in the mapping below.
     thresholds = set(inspect.signature(classify).parameters) - {"area_px", "p05_d", "d_wall_px",
-                                                               "dark_frac"}
+                                                               "dark_frac", "sat_frac"}
     assert thresholds, "control: the scan really sees classify's keyword thresholds"
     assert set(classify_settings(policy())) == thresholds
 
@@ -314,13 +327,16 @@ def test_the_settings_helpers_refuse_a_record_that_lost_a_threshold(lost):
         reader(rec)
 
 
-def test_the_settings_helpers_refuse_a_record_of_another_rule():
-    """This build implements one rule. Reading another build's record through this one's thresholds would
-    re-derive a verdict under a rule that never judged it."""
-    rec = dict(policy(), rule="debris/2")
+def test_the_settings_helpers_refuse_a_record_of_a_rule_this_build_does_not_know():
+    """Reading another build's record through this one's thresholds would re-derive a verdict under a
+    rule that never judged it. ``debris/1`` is the one exception and it is not an exception to this:
+    this build knows exactly what that rule was and reproduces it (``test_debris_bright.py``'s
+    ``test_a_record_of_the_rule_BEFORE_the_bright_arm_re_derives_with_it_OFF``)."""
+    rec = dict(policy(), rule="debris/9")
     for reader in (classify_settings, object_features_settings):
-        with pytest.raises(ValueError, match="debris/2"):
+        with pytest.raises(ValueError, match="debris/9"):
             reader(rec)
+    assert classify_settings(dict(policy(), rule="debris/1"))["remove_bright"] is False
 
 
 @pytest.mark.parametrize("field,stored", [("min_area_px", "min_area_px"),
@@ -492,6 +508,17 @@ def test_policy_records_the_background_ring_the_features_were_measured_with():
     assert rec["background_sample_seed"] == BACKGROUND_SAMPLE_SEED
 
 
+def _same_features(a, b):
+    """Feature dicts compared NaN-aware. ``sat_frac`` is NaN whenever the caller passed no clip level,
+    and ``nan != nan``, so a plain ``==`` would report two identical measurements as different."""
+    if a is None or b is None:
+        return a is b
+    if set(a) != set(b):
+        return False
+    return all(v == b[k] or (isinstance(v, float) and np.isnan(v) and np.isnan(b[k]))
+               for k, v in a.items())
+
+
 def test_object_features_is_deterministic_even_when_the_background_is_subsampled():
     rng = np.random.default_rng(2)
     img = np.full((400, 400), 20000.0) + rng.normal(0, 40, (400, 400))
@@ -499,7 +526,7 @@ def test_object_features_is_deterministic_even_when_the_background_is_subsampled
     obj[190:220, 190:220] = True
     first = object_features(img, obj)
     assert first["n_background"] == 4000, "this window must exceed the sub-sample cap"
-    assert object_features(img, obj) == first
+    assert _same_features(object_features(img, obj), first)
 
 
 def test_object_features_returns_none_when_it_cannot_measure():
@@ -611,7 +638,7 @@ def test_a_window_around_the_object_gives_bit_identical_features_to_the_whole_cr
         window = (slice(r0, r1), slice(c0, c1))
         windowed = object_features(img[window], obj[window],
                                    occupied=None if occupied is None else occupied[window])
-        assert whole is not None and windowed == whole
+        assert whole is not None and _same_features(windowed, whole)
 
 
 def test_object_features_allocates_its_window_not_the_whole_crop():
@@ -664,7 +691,9 @@ def test_is_debris_agrees_with_classify_on_every_labelled_object(labelled):
     recompute). It must be the validated rule and nothing else, so it is checked against classify on all
     366 labelled objects — not on a hand-picked few, where a transposed feature can agree by luck."""
     expected = _labels(labelled) != "kept"
-    rec = policy(um_per_px=VALIDATED_UM_PER_PX)
+    # The record has to quote the rule the verdicts were made under — here ``_labels``', with the
+    # bright arm off, which is precisely the point this test is making about records.
+    rec = policy(um_per_px=VALIDATED_UM_PER_PX, remove_bright=False)
     got = np.array([is_debris(_record(labelled, i), rec) for i in range(len(expected))])
     assert int(expected.sum()) > 0 and int((~expected).sum()) > 0, "control: both answers occur"
     assert (got == expected).all(), f"{int((got != expected).sum())} verdicts differ from classify"
@@ -693,7 +722,7 @@ def test_is_debris_holds_an_unmeasured_object_to_the_size_arm():
     {"drop_metric": "dark_frac_d"}, {"none_metric": "p05_d"}, {"nan_area": True},
     {"drop_policy": "min_area_px"}, {"drop_policy": "dark_p05"}, {"drop_policy": "dark_wall_margin_px"},
     {"drop_policy": "large_area_px"}, {"drop_policy": "large_dark_frac"}, {"drop_policy": "remove_dark"},
-    {"rule": "debris/2"}, {"rule": None},
+    {"rule": "debris/9"}, {"rule": None},
 ])
 def test_is_debris_is_None_when_the_record_cannot_re_derive_the_verdict(broken):
     """None, never False: the caller (debris_exclusion.redecide) keeps a verdict it cannot recompute and
@@ -774,7 +803,8 @@ def test_classify_cells_judges_every_detection_by_the_validated_rule():
         "the crumb is small, the black object far from the wall is dark; the ordinary cell and the black "
         "object inside the wall margin are kept")
     for cid, metrics in res["verdicts"].items():
-        assert set(metrics) == set(dbf.VERDICT_METRICS), f"cell {cid}: {sorted(metrics)}"
+        assert set(metrics) == set(dbf.VERDICT_METRICS) | set(dbf.OPTIONAL_METRICS), (
+            f"cell {cid}: {sorted(metrics)}")
         assert is_debris(metrics, res["policy"]) is True, f"cell {cid}'s stored verdict does not re-derive"
     small, dark = res["verdicts"][2], res["verdicts"][3]
     assert small["area_px"] == 256.0
@@ -825,8 +855,8 @@ def test_classify_cells_hands_object_features_a_window_and_the_neighbours_to_lea
     calls = []
     real = dbf.object_features
 
-    def _spy(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_PX):
-        out = real(image, object_mask, occupied=occupied, pad_px=pad_px)
+    def _spy(image, object_mask, *, occupied=None, pad_px=BACKGROUND_PAD_PX, **kw):
+        out = real(image, object_mask, occupied=occupied, pad_px=pad_px, **kw)
         calls.append((np.shape(image), None if occupied is None else np.shape(occupied), pad_px,
                       int(np.sum(object_mask)), out))
         return out
@@ -839,10 +869,19 @@ def test_classify_cells_hands_object_features_a_window_and_the_neighbours_to_lea
         assert max(image_shape) <= most, f"object_features was handed {image_shape} of {n} x {n}"
         assert occupied_shape == image_shape, "the other detections must be handed over, cut the same way"
         assert pad == BACKGROUND_PAD_PX
-    whole = real(img, _mask(obj, img.shape), occupied=_mask(neighbour, img.shape))
+    # …with the clip level the driver read off this same image, or the reference measurement would
+    # differ from the driver's in `sat_frac` alone and say the window had changed something.
+    whole = real(img, _mask(obj, img.shape), occupied=_mask(neighbour, img.shape),
+                 saturation_level=dbf.saturation_level(img))
     windowed = [out for *_, n_px, out in calls if n_px == 900]
-    assert windowed == [whole], "the window must change nothing: bit-identical to the whole image"
-    assert res["verdicts"] == {}, "the ordinary object was read dark: its bright neighbour was not left out"
+    assert len(windowed) == 1 and _same_features(windowed[0], whole), (
+        "the window must change nothing: bit-identical to the whole image")
+    assert 1 not in res["verdicts"], (
+        "the ordinary object was read dark: its bright neighbour was not left out")
+    # The neighbour itself IS 3x its own background and every pixel of it is the image's own maximum,
+    # so the bright arm removes it. That is the arm working, not this test's subject; what this test
+    # asserts is that object 1 survived it.
+    assert set(res["verdicts"]) == {2}
 
 
 def test_an_unmeasured_detection_is_judged_on_its_real_area_with_NaN_darkness():

@@ -104,3 +104,59 @@ column it was 20,343 / 19,976 bytes (`1160f6e6…` / `bb102b11…`). This is exa
 provenance digest is taken over the PARSED identity columns instead: it is the same number on both
 platforms. No test asserts a whole-file digest, and `csv.DictReader` is line-ending agnostic, so the
 366 rows parse identically on both.
+
+---
+
+## `debris_labelled_366_bright.csv` — the BRIGHT features of the same 366 objects (2026-09-28)
+
+The table above carries only the DARKNESS features (`p05_d`, `dark_frac_d`). The bright arm added on
+2026-09-28 reads two more, so they were **recomputed for all 366 objects from the source image**, which was
+reachable: `data/slide_wells_real/Full Slide All Wells 10x.tif`, the same 18-well 10x slide and the same
+detection run the original table names (`cellpose_default_auto_diameter_2026-09-17`). One row per object,
+joined to the table above on `(well, cell_id)`; a test asserts the two files hold exactly the same 366 pairs
+so a regeneration cannot silently re-attribute a count.
+
+* `sat_frac` — the fraction of the object's pixels at the uint16 full scale (65535). This is what the bright
+  arm's saturation test reads, and it is measured on the RAW grey levels, never on the background ratio:
+  clipping is a fact about the sensor, not about the fitted surface.
+* `p05_d_recomputed`, `area_px_raster` — the recompute's own values for two columns the committed table
+  already has, kept **so the join can be audited rather than trusted**. They are not what the tests judge on:
+  every verdict count in the test suite uses the committed table's dark features, because those are what the
+  published 101/145 and 0/88 rest on. The caveat about mask rasterisation in the section above applies here
+  in full, and is why these two columns are named as the recompute and not as the truth.
+
+**Limits.** Brightness features only; the labels live in the file above. The 88 real cells of this slide hold
+**no clipped pixel at all** (`sat_frac` 0 for every one), which is a fact about a 10x exposure at 0.48 of full
+scale — it is why this table alone cannot set a saturation cutoff, and why the 40x adjudication below exists.
+
+## `debris_adjudicated_b5_50.csv` — 50 objects of a 40x well, and WEAKER evidence than the 366
+
+What it answers, and nothing else: **where do the real cells of a bright 40x exposure stop?** The 366 cannot,
+because none of its cells is clipped. Every object of Herb's well B5 whose outline holds at least 5 % clipped
+pixels — 50 of that well's 1,340 detections — was judged from rendered contact sheets and recorded here.
+
+Provenance: `data/targeting/sessions/Doxo 40x Well B5 9_28_26.rexp`, capture
+`bright_field-2062f7952b26d344.tif` (10260x9342 uint16), detection run
+`cpsam_auto_diameter_2026-09-28_well_B5_40x`, 1,340 detections and no exclusions of any kind. Columns:
+`cell_id`, `label`, `area_px`, `p05_d`, `sat_frac`, `p95_b`, `source_run`.
+
+**Read this before quoting it.** It is deliberately weaker evidence than the 366 and must not be cited as if
+it were the same kind of thing:
+
+* **one adjudicator** (an AI session, 2026-09-28), not two, so there is no inter-rater agreement to quote;
+* **not blind** — the adjudicator knew the arm being built, which is exactly the bias the 366 was drawn to
+  avoid;
+* **not a random sample.** It is the clipped tail of one well, selected by a brightness criterion, so its
+  33-junk-to-17-cell split says nothing about the prevalence of debris anywhere;
+* **no calibration/held-out split**, because with 50 selected objects a split would be theatre.
+
+Labels use the vocabulary above. `debris` here is a blown-out white patch with no internal structure, a bright
+streak, or a bright patch of well wall or an out-of-focus edge; `cell` is a spread or spindly fibroblast with
+textured cytoplasm and visible organelles whose outline happens to contain one or more specular highlights.
+Several of the debris objects sit **on** a real cell — the segmentation cut the blob out as its own object,
+which is why removing it does not remove the cell. The single most arguable object is recorded in the
+notebook entry: the saturation cutoff was derived to sit above it, so a second labeller disagreeing about it
+would not move the threshold.
+
+The count the tests assert from this table is **0 of 17 cells removed**, which is the bar, alongside 20 of 33
+debris caught. The 0 is the claim that matters; the 20 is a yield, and a yield measured on a selected tail.

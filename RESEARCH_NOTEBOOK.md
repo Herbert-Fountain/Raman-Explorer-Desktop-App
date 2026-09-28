@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-470 entries across 4 months, newest first — the same order as the notebook itself.
+471 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 113 entries
+### 2026-09 — 114 entries
 
+- 2026-09-28 — [The bright arm: debris in DIC reads at both extremes, and a specular blob is bright all the way through](#2026-09-28--the-bright-arm-debris-in-dic-reads-at-both-extremes-and-a-specular-blob-is-bright-all-the-way-through)
 - 2026-09-28 — [A refusal and a hung pass looked identical: Remove Debris lowers its bar and says why beside the button](#2026-09-28--a-refusal-and-a-hung-pass-looked-identical-remove-debris-lowers-its-bar-and-says-why-beside-the-button)
 - 2026-09-27 — [The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back](#2026-09-27--the-clearance-was-in-counts-and-the-page-is-drawn-in-ink-capping-the-stroke-colouring-the-warning-and-giving-the-intensity-label-its-gutter-back)
 - 2026-09-27 — [Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did](#2026-09-27--traces-that-cross-a-spacing-rule-that-could-not-see-the-peaks-and-a-figure-that-now-says-what-it-did)
@@ -504,6 +505,161 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-28 — The bright arm: debris in DIC reads at both extremes, and a specular blob is bright all the way through
+
+### Motivation
+
+The second half of Herb's message from the instrument, and it is an observation about physics rather than
+a bug report: *"I notice that DIC microscopy images the debris is often either super bright or super dark.
+In this image you can see some really bright debris. Can this pattern be added to the debris removal
+function?"* His screenshot shows several very bright specks **outlined as cells and carrying green target
+points** — so bright debris was not merely surviving the filter, it was being handed Raman acquisitions.
+
+He is right, and the existing rule was deaf to exactly half of what he described. `debris_filter` had an
+**area** arm and a **darkness** arm — the darkest 5 % of an object's pixels against a local quadratic
+background surface — and no brightness arm at all. In a shadow-cast contrast a piece of junk is specular or
+opaque and reads at one extreme or the other, while a cell is mid-grey with texture. This entry adds the
+bright arm and the rule becomes `debris/2`.
+
+### The regime is genuinely different, which is why the darkness arm's tuning does not transfer
+
+The darkness arm was validated on a 10x 18-well slide. Herb's well B5 is 40x. Measured against each other:
+the bright field's background sits at 0.35 of the sensor's full scale instead of 0.48, the median object's
+95th-percentile ratio is 1.59 instead of 1.15, and **54 % of B5's objects hold at least one clipped pixel
+against 0.7 % on the slide**. That is a different exposure regime, not a different slide, and it is the one
+Herb is working in.
+
+### Methodological decisions — every one of these moves the numbers
+
+**The brightness feature is `p05_d`, read the other way, and it already existed.** A specular blob is bright
+*all the way through*: its darkest 5 % is already above its own fitted background, exactly as a black crumb
+is dark all the way through. So `BRIGHT_P05` is `1 / DARK_P05` = 1.4286 — the darkness cutoff mirrored,
+nothing fitted, nothing chosen. Over the 105 labelled real cells of both images the brightest-through
+reaches `p05_d` 1.0796, so the cutoff clears the measured cell population by 0.349. Nothing new is stored
+for it, because `p05_d` is already one of `VERDICT_METRICS`.
+
+**Saturation is a second and separate test, not a stricter version of the first.** A blob whose own
+background ring is bright fits a surface that rides up with it: three of the 40x debris objects sit at
+`p05_d` 0.88–1.03 while more than half of each is clipped, so the ratio test alone misses them. `SAT_FRAC`
+is 0.32, and it is a **run** that was measured rather than a number. Going up from the last labelled real
+cell (0.2498), the first stretch of values no labelled object occupies is (0.2560, 0.3869); every cutoff in
+it gives all 2,764 labelled objects identical verdicts, and 0.32 is its midpoint. Stated honestly, the run
+is *not* empty over every object in hand: widening to all 13,729 measured objects of the three bundles puts
+two unlabelled ones inside it, both on the 18-well slide and both sitting **outside** their well circle
+(d_wall −15 and −61 px) where every labelled neighbour is wall-or-PDMS. One of the two is caught by the
+ratio test whatever this value is, so exactly **one** object in hand has its verdict decided by where in
+the run the number sits. That is the real width of the evidence and the docstring says so.
+
+**"Any clipped pixel" is emphatically not the rule.** On the 10x slide it would look perfect — 0 of 88 real
+cells hold a clipped pixel. On Herb's 40x well it would remove **720 of 1,340** objects, most of them real
+cells with a specular highlight inside them. The threshold had to be measured in his regime, not the one
+that flattered it.
+
+**A brightness-ratio arm mirroring the darkness arm's second clause was measured and REFUSED.** An analogous
+`p95_b` / `bright_frac` pair does not separate: on the 366 the real cells are the *brighter* population
+(`p95_b` median 1.211 against junk's 1.084), and behind the wall margin no junk object reaches the real
+cells' maximum at all; on the 40x well the adjudicated cells reach 2.866 against the debris' 2.875. There is
+no cutoff to find, so none was invented. The literal multiplicative mirror, `p95_b > 1/0.70`, removes real
+cells on both images.
+
+**No wall margin and no large-object rider, both deliberately.** The darkness arm needs a margin because the
+wall's *shadow* darkens honest cells on its ramp; there is no bright counterpart the fitted surface does not
+already remove, and all five objects the new arm flags on the 366 sit inside that margin (d_wall 5–64 px), so
+imposing one would catch nothing. Dropping it is also what lets the arm work on a well with **no circle
+recorded** — which is Herb's B5, where the darkness arm judged 0 of 1,340 objects. The large-object rider is
+not carried over because it is stated in µm² and would put a scale dependence back into an arm that has
+none.
+
+**The arm is scale-free, and that is a property worth naming.** A ratio and a fraction of an object's own
+pixels carry no µm, so the bright arm gives the same verdict at 0.189, 0.755, 0.933 and 1.518 µm/px. This is
+in direct contrast to the area arm, whose 450 µm² floor was applied as 1,821 µm² on well A5 and called 231
+real objects debris. Nothing added here reintroduces a scale dependence, and a test asserts it.
+
+**Where the clip level comes from, and why it cannot be the dtype.** The app converts every bright field to
+float32 before the rule sees it (`targeting_display._bf_gray_f32`), so a level read off the array's dtype
+would silently never fire on exactly the 40x images this arm exists for. `saturation_level` answers from the
+image itself: its maximum, if at least `MIN_SATURATED_PX` pixels sit on it, the level is above the field's
+median, and the plateau covers no more than `MAX_SATURATED_FRAC` of the frame. An image that cannot name a
+clip level leaves `sat_frac` **NaN — unmeasured, not zero** — the saturation test abstains and the ratio test
+still votes.
+
+**A correction to that guard's own rationale, found by mutation testing.** `MAX_SATURATED_FRAC` was first
+documented as the thing that stops a flat field's background being read as the sensor's ceiling. It is not:
+if more than half the pixels sit on the maximum then the *median* is that maximum, so the `top > median`
+test has already refused the level before the cap is consulted. Driven on the flat frame that motivated it,
+the median test is what answers. The cap can only ever decide a case where the **sub-sampled** median
+disagrees with the true one — the stride landing off a plateau that really does cover most of the frame —
+which is why it is kept, and the test that pins it constructs exactly that case. Two tests written against
+the wrong rationale passed for the wrong reason and were caught only because their mutants survived.
+
+### Validation — the darkness arm's bar was zero real cells, and the bright arm clears it
+
+The 366 hand-labelled objects carry only the *darkness* features, so the brightness features were
+**recomputed for all 366 from the source images, which were reachable**, and the recompute is committed as
+`debris_labelled_366_bright.csv` beside the original table. The dark side of every object is kept from the
+committed table, because that is what the published 101/145 and 0/88 rest on.
+
+On the 366: **0 of 88 real cells removed**, 0 of 124 cell fragments, 0 of 9 uncertain. Five objects flagged,
+every one labelled wall-or-PDMS; four are below the area floor as well, so the whole rule's junk removal
+rises from 101 of 145 to **102 of 145**, and the object it adds is in the *held-out* half.
+
+The 366 cannot answer the one question that matters most here, because its 88 cells hold no clipped pixel at
+all: **where do the real cells of a 40x exposure stop?** So every object of Herb's B5 whose outline holds
+at least 5 % clipped pixels (50 of 1,340) was adjudicated from rendered contact sheets and committed as
+`debris_adjudicated_b5_50.csv`. This is weaker evidence than the 366 and is labelled as such in its own
+README: one adjudicator, not blind, not double-labelled. On those 50: **20 of 33 debris caught, 0 of 17
+cells**. Several of the debris sit *on* a real cell — the segmentation cut the blob out as its own object,
+which is why removing it does not remove the cell.
+
+A trap worth recording, because it inverted a result. The scratch validation script computed each object's
+"before" verdict by calling the current `classify`, whose `remove_bright` now defaults to `True` — so the
+baseline already contained the arm being measured, and it reported 0 additional debris instead of 1. The
+committed test computes the baseline with `remove_bright=False` explicitly and asserts all three published
+`debris/1` counts alongside the new one.
+
+### The prize, and it is honest rather than flattering
+
+On the bundles reachable: 16 of 10,965 measured objects on the 18-well slide, 20 of 1,339 on Herb's B5, and
+**0 of 1,059 on well A5**. A5 is the only bundle carrying exported Raman points (715 of its 1,059 objects),
+and the bright arm removes none of them — its 10x exposure sits at 0.79 of full scale and clips almost
+nothing. So **the measured acquisition time this saves on the bundles in hand is zero**, and the arm's reach
+is limited to the brighter 40x regime Herb is now working in. The well in his screenshot holds 1,340 cells
+and is B5, not A5's 1,059; B5 carries no exported points yet, which is why the saving there is prospective.
+
+On B5 all 20 objects the arm flags are already below the area floor *as that floor is currently computed*
+(12,635 px² at the objective's 0.188721 µm/px) — but 10 of the 20 are above the 517 px² the floor would be
+at the validated scale, so they are objects no correctly-scaled area arm would have caught. The
+1,199-of-1,340 over-removal on that well is the pre-existing scale defect flagged in the previous entry and
+is untouched here.
+
+### Verification
+
+New `src/raman/imaging/test_debris_bright.py`, 32 tests, plus 3 in `test_debris_gating.py`. Every one was
+seen RED before the code that satisfies it, and **15 single-statement mutants were required to turn their
+named tests RED and each was restored**: both cutoffs loosened, each half of the arm switched off
+independently, the precedence that stops double-counting, the three `saturation_level` guards, the
+unmeasured-becomes-zero substitution, the clip level not recorded, a `debris/1` record re-derived with the
+arm on, and the four operator-line changes. Two mutants survived on the first pass and exposed the
+`MAX_SATURATED_FRAC` rationale error above; the harness now refuses to start unless every find-text is
+present and the suite is green, after an aborted run left a mutation in the file and the next run adopted it
+as its baseline.
+
+Driven in the real offscreen window on a copy of Herb's own B5 session (`data/` untouched): the clip level
+the app reads off its float32 bright field is 65535.0 with 27,987,185 pixels on it, the pass completes in
+3.5 s, and the arm alone removes 20 of 1,340. The run also caught a defect the new arm *introduced* in the
+operator's line — with the darkness arm blind it still read "Only the minimum-area arm acted on those",
+crediting the removal to the wrong arm and hiding the only measurement still working. It now names the arms
+the record says ran: "The minimum-area and the brightness arms acted on those, which here is the whole
+rule."
+
+Suites: 199 passed across the two debris modules, `test_debris_exclusion`, `test_debris_gating`,
+`test_remove_debris_panel` and `test_codebase_metrics`; 351 passed and 12 skipped across the targeting
+window, docks, helpers, surface and display suites; 55 passed across the static guards. The full suite was
+deliberately not run. Metrics measured after the change: `MAX_FN_LINES` worst is 800
+(`napari_explorer._make_experiment_controller`) against a ceiling of 803, and `MAX_SUBSCRIPTS` is unchanged
+at 448 — nothing added touches `_state[` or `art[`.
+
 
 ## 2026-09-28 — A refusal and a hung pass looked identical: Remove Debris lowers its bar and says why beside the button
 
