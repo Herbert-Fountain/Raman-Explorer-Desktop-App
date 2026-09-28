@@ -76,6 +76,7 @@ about bands and not about broad background.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -305,6 +306,21 @@ def sanitize_annotation_lines(lines):
 #: ``name -> (kind, default, extra)``. One table, so :func:`default_settings`, :func:`sanitize` and the
 #: panel's own house-style test all read the same list of fields instead of three hand-kept copies.
 #: ``extra`` is the ``(lo, hi)`` clamp for a number and the allowed tuple for a choice.
+#: How the vertical offsets are chosen. ``SPACING_UNIFORM`` is the default and is what the figure
+#: should normally be drawn with: equal offsets are what let a reader compare one pair of traces with
+#: another, and the rule only ever RAISES the operator's multiple, never lowers it. ``SPACING_PER_GAP``
+#: sizes each gap to its own pair — a shorter stack, at the price of a vertical axis whose spacing
+#: means something different at every height, which the page then has to say. ``SPACING_TYPED`` draws
+#: the multiple exactly as typed, overlaps included, and reports them.
+SPACING_UNIFORM = "uniform"
+SPACING_PER_GAP = "per_gap"
+SPACING_TYPED = "typed"
+SPACING_MODES = (SPACING_UNIFORM, SPACING_PER_GAP, SPACING_TYPED)
+#: Slack, in counts, on every gap-versus-clearance comparison. Floating-point only: the smallest real
+#: quantity on these figures is the noise band, about 5.6 counts, so nothing physical hides under it.
+GAP_TOLERANCE = 1e-6
+
+
 FIELDS = {
     # --- which cell, and in what order the traces are stacked -------------------------------------
     "ordering": ("choice", ORDER_LONG_AXIS, ORDERING_MODES),
@@ -328,6 +344,12 @@ FIELDS = {
     # --- the stacked spectra ----------------------------------------------------------------------
     "display_from": ("float", 400.0, ANALYSIS_WINDOW),
     "display_to": ("float", 3100.0, ANALYSIS_WINDOW),
+    # HOW the offsets are chosen, and the multiple the two typed-value rules read. Automatic (uniform)
+    # is the default because a stacking step computed from a pooled percentile span cannot see the top
+    # 1 % of the values — which is exactly where the C-H and glass peaks live — so a trace whose peak
+    # stands above its own bulk punched into the trace above it: measured on cell 860 of A5 at the
+    # shipped 0.62, two of nine adjacent pairs crossed, the worst by 37.1 counts.
+    "trace_spacing_mode": ("choice", SPACING_UNIFORM, SPACING_MODES),
     "trace_spacing": ("float", 0.62, (0.0, 5.0)),
     "trace_linewidth": ("float", 1.1, (0.1, 10.0)),
     "distance_label_pt": ("int", 9, (4, 96)),
@@ -1524,6 +1546,10 @@ class FigureInputs:
     #: WHICH traces carry a baseline the solver never converged, as indices into the STACK (row 0 is the
     #: bottom trace). A count alone puts the suspicion on all ten traces and the mark on none.
     nonconverged_rows: tuple = ()
+    #: How the offsets above were chosen, and the per-pair clearance they achieve. Carried on the record
+    #: rather than recomputed by each reader, so the figure, the caption, the sidecar and the panel's
+    #: warning are all quoting one measurement of one stack.
+    spacing: Optional[StackSpacing] = None
 
     @property
     def n_traces(self) -> int:
@@ -1577,9 +1603,11 @@ class FigureInputs:
             ("display_window_cm-1", f"{cfg['display_from']:g}-{cfg['display_to']:g}"),
             ("blank_subtracted", str(bool(self.blank_subtracted))),
             ("per_trace_ch_normalised", str(bool(self.normalised))),
+            ("stack_spacing_rule", str(cfg["trace_spacing_mode"])),
             ("stack_spacing_multiple", f"{cfg['trace_spacing']:g}"),
             ("stack_pooled_span_counts", f"{self.span:.10g}"),
             ("stack_step_counts", f"{self.step:.10g}"),
+        ] + self.spacing_rows() + [
             ("position_source", self.position_source),
             ("silent_window_cm-1", f"{SILENT_WINDOW[0]:g}-{SILENT_WINDOW[1]:g}"),
             ("silent_flatness_counts_median", f"{self.flatness.silent_span:.4g}"),
@@ -1610,6 +1638,26 @@ class FigureInputs:
         rows += [("preprocess." + k, str(v)) for k, v in sorted(self.preprocess_params.items())]
         rows += [("note", n) for n in self.notes]
         return rows
+
+    def spacing_rows(self):
+        """The stack's clearance, as rows for the sidecar — the proof that no two traces touch.
+
+        A reader who wants to know whether this published figure overlaps should not have to measure
+        the picture: the worst gap, the clearance it was judged against, how many pairs failed it and
+        every offset are all here, in counts on the drawn traces.
+        """
+        sp = self.spacing
+        if sp is None:
+            return []
+        return [
+            ("stack_offsets_equal", str(bool(sp.equal))),
+            ("stack_offsets_counts", ",".join(f"{v:.4g}" for v in sp.offsets)),
+            ("stack_clearance_counts", f"{sp.clearance:.4g}"),
+            ("stack_clearance_window_cm-1", f"{SILENT_WINDOW[0]:g}-{SILENT_WINDOW[1]:g}"),
+            ("stack_tightest_gap_counts", "" if not sp.gaps else f"{min(sp.gaps):.4g}"),
+            ("stack_pairs_below_clearance", f"{len(sp.failing)}/{len(sp.gaps)}"),
+            ("stack_pairs_overlapping", f"{len(sp.crossing)}/{len(sp.gaps)}"),
+        ]
 
     def caption_lines(self):
         """The caption, including what the figure NO LONGER shows.
@@ -1834,6 +1882,260 @@ def _pooled_span(traces):
     return float(max(0.0, hi - lo))
 
 
+# --------------------------------------------------------------------------------------------------
+# How far apart the traces are stacked, and the arithmetic that proves they do not touch
+# --------------------------------------------------------------------------------------------------
+
+
+def stack_gaps(traces, offsets):
+    """The vertical clearance of every adjacent pair of traces AS DRAWN, in counts, bottom pair first.
+
+    ``gaps[k]`` is the SMALLEST vertical distance anywhere in the plotted window between trace ``k``
+    and the trace stacked above it, so it is positive exactly when the two never touch and its
+    magnitude is how much white is left at their closest point. The traces passed in are the ones the
+    renderer draws — already cropped to the display window — because cropping changes which peaks are
+    in view and so changes the answer.
+
+    This is the one definition of "do these two traces overlap": the panel's warning, the automatic
+    spacing and the tests all read it, so none of them can disagree about what an overlap is.
+    """
+    Y = np.atleast_2d(np.asarray(traces, dtype=float))
+    off = np.asarray(offsets, dtype=float).reshape(-1)
+    if Y.shape[0] < 2 or off.size != Y.shape[0] or Y.shape[1] == 0:
+        return ()
+    drawn = Y + off[:, None]
+    return tuple(float(np.min(drawn[k + 1] - drawn[k])) for k in range(Y.shape[0] - 1))
+
+
+def pair_rises(traces):
+    """Per adjacent pair, how far apart the two traces must be offset to exactly touch, in counts.
+
+    ``rises[k] = max over the plotted channels of (lower - upper)``, which makes the whole rule exact:
+    with an offset increment ``d`` between the pair, :func:`stack_gaps` returns ``d - rises[k]``
+    identically, so the step that buys any wanted clearance can be solved for rather than searched.
+
+    It is deliberately NOT ``max(lower) - min(upper)``. That bound assumes the lower trace's tallest
+    point and the upper trace's lowest point land at the same wavenumber; they do not, and on cell 860
+    of the A5 bundle it asks for 200.5 counts where the pair actually needs 137.8 — a 46 % taller
+    figure bought for nothing.
+    """
+    Y = np.atleast_2d(np.asarray(traces, dtype=float))
+    if Y.shape[0] < 2 or Y.shape[1] == 0:
+        return ()
+    return tuple(float(np.max(Y[k] - Y[k + 1])) for k in range(Y.shape[0] - 1))
+
+
+#: How much of one trace ROW the white gap at the tightest point has to be, as a fraction.
+#:
+#: Measured, not chosen. The traces are drawn as strokes of a stated width, and two strokes closer
+#: than their own thickness merge into one line however far apart the numbers behind them are. On the
+#: four real geometries this figure is drawn at — the shipped 16.50 x 9.40 in, the 7.00 in height a
+#: four-trace cell derives, a 7 in single-column width and a deliberately squashed 6 in height — the
+#: 1.1 pt stroke measures 2.5, 2.5, 3.8 and 5.9 % of the stack's row spacing. A tenth of a row is
+#: therefore wider than the ink at every geometry the panel can produce, and leaves 4-7.5 % of a row
+#: of actual white at the closest point: 2.7 pt on the shipped page, 0.7 pt on the squashed one.
+#:
+#: The first build of this rule used the cell's own noise band alone (5.6 counts on cell 860, and that
+#: IS the resolution limit of the page) — and the rendered figure showed the two traces kissing at the
+#: C-H peak, because 5.6 counts is 1.5 pt there and 1.1 pt of it is ink. The raster is why this
+#: constant exists; :func:`noise_band` survives as the floor under it.
+CLEARANCE_FRACTION = 0.10
+
+
+def noise_band(wavenumbers, traces):
+    """The counts a reader cannot resolve on this cell: the traces' own peak-to-peak wiggle.
+
+    A white gap narrower than the wiggle of the two lines bounding it cannot be read as a gap. The
+    measure is each trace's peak-to-peak excursion over a window where nothing is happening
+    (:data:`SILENT_WINDOW`, this project's clean null), medianed over the traces: 5.58, 5.63 and 5.94
+    counts on the three real A5 cells, about 4x the per-trace standard deviation.
+
+    It is the FLOOR under the clearance, not the clearance — being larger than the noise does not make
+    a gap visible if the ink is wider still, which is what :data:`CLEARANCE_FRACTION` measures.
+
+    When the display crop excludes the silent window the same measure is taken over the QUIETEST
+    window of the same width that is actually drawn, rather than falling back to zero and letting the
+    traces touch. On the real cells that scan lands on 1852-2152 cm-1 and returns within 7 % of the
+    silent-window number, so the two rules agree where both apply.
+    """
+    wn = np.asarray(wavenumbers, dtype=float).reshape(-1)
+    Y = np.atleast_2d(np.asarray(traces, dtype=float))
+    if Y.size == 0 or wn.size != Y.shape[1]:
+        return 0.0
+    width = float(SILENT_WINDOW[1] - SILENT_WINDOW[0])
+    if wn.min() <= SILENT_WINDOW[0] and wn.max() >= SILENT_WINDOW[1]:
+        starts = [float(SILENT_WINDOW[0])]
+    else:
+        stop = max(float(wn.min()), float(wn.max()) - width)
+        starts = list(np.linspace(float(wn.min()), stop, 25))
+    seen = [_band_excursion(wn, Y, lo, width) for lo in starts]
+    seen = [v for v in seen if v is not None]
+    if not seen:
+        seen = [float(np.median(Y.max(axis=1) - Y.min(axis=1)))]
+    return float(max(0.0, min(seen)))
+
+
+def _band_excursion(wn, Y, lo, width):
+    """Median per-trace peak-to-peak counts inside ``[lo, lo + width]``, or ``None`` if too few
+    channels fall in it to measure anything."""
+    m = (wn >= lo) & (wn <= lo + width)
+    if m.sum() < 3:
+        return None
+    band = Y[:, m]
+    return float(np.median(band.max(axis=1) - band.min(axis=1)))
+
+
+@dataclass(frozen=True)
+class StackSpacing:
+    """Where each trace sits vertically, and the measurement that says the stack is readable.
+
+    Everything here is in counts on the drawn traces. ``rises`` and ``gaps`` are per adjacent pair,
+    bottom pair first; ``offsets`` is per trace, bottom trace first, and is what the renderer draws at.
+    """
+    mode: str
+    offsets: tuple
+    rises: tuple
+    gaps: tuple
+    #: The white a pair must keep at its closest point: a tenth of the row spacing, floored at the
+    #: cell's own noise band. One number for the whole figure — see :func:`spacing_plan`.
+    clearance: float
+    #: The floor that clearance sits on, kept separately because it is what the page quotes when it
+    #: explains where the number came from.
+    noise: float
+    span: float
+    typed_step: float
+
+    @property
+    def equal(self) -> bool:
+        """Whether every trace is offset from the one below it by the SAME amount."""
+        d = np.diff(np.asarray(self.offsets, dtype=float))
+        return bool(d.size == 0 or np.allclose(d, d[0], rtol=0.0, atol=1e-9))
+
+    @property
+    def step(self) -> float:
+        """The offset increment — the mean of them when the mode made them unequal."""
+        d = np.diff(np.asarray(self.offsets, dtype=float))
+        return 0.0 if d.size == 0 else float(np.mean(d))
+
+    @property
+    def failing(self) -> tuple:
+        """The pairs closer than the clearance: the ones this figure must not be published with.
+
+        Compared with a slack of :data:`GAP_TOLERANCE` counts because the automatic rules solve for
+        equality — the pair that sets the step lands exactly ON the clearance, and without the slack
+        the rule would report its own solution as a failure once in every few cells.
+        """
+        return tuple(k for k, g in enumerate(self.gaps) if g < self.clearance - GAP_TOLERANCE)
+
+    @property
+    def crossing(self) -> tuple:
+        """The pairs whose lines actually cross — a subset of :attr:`failing`, and the worse half."""
+        return tuple(k for k, g in enumerate(self.gaps) if g <= 0.0)
+
+    @property
+    def needed_step(self) -> float:
+        """The smallest uniform offset increment that clears every pair."""
+        return (max(self.rises) + self.clearance) if self.rises else 0.0
+
+    @property
+    def multiple(self) -> float:
+        """The typed step as a multiple of the pooled span — what the operator's spin box holds."""
+        return 0.0 if self.span <= 0.0 else self.typed_step / self.span
+
+    @property
+    def needed_multiple(self) -> float:
+        """:attr:`needed_step` in the units of the spin box, so the warning can quote a number the
+        operator can type. ``0.0`` when the traces are flat and there is no span to divide by."""
+        return 0.0 if self.span <= 0.0 else self.needed_step / self.span
+
+    @property
+    def quoted_multiple(self) -> float:
+        """:attr:`needed_multiple` rounded UP to the two decimals the spin box holds.
+
+        Up, not to nearest: on cell 860 the exact answer is 0.9429, and a sentence that told the
+        operator to type "0.94" would be telling them to type a value that still leaves the tightest
+        pair 0.5 counts inside the clearance. A number a figure quotes has to be a number that works
+        when it is typed back in.
+        """
+        return math.ceil(self.needed_multiple * 100.0 - 1e-9) / 100.0
+
+    def warning(self) -> str:
+        """The sentence for a TYPED spacing whose traces touch, or ``""``.
+
+        Carries the three numbers the operator needs to act — how many pairs, by how much, and the
+        multiple that would clear them — and states outright that nothing was moved, because a figure
+        that silently corrected a typed number would be lying about what was asked for. Only the typed
+        mode can produce it: the automatic rules clear the stack by construction.
+        """
+        if self.mode != SPACING_TYPED or not self.failing or not self.gaps:
+            return ""
+        crossed = len(self.crossing)
+        return (f"THE TRACES TOUCH: at the typed vertical spacing {self.multiple:.2f}, "
+                f"{len(self.failing)} of {len(self.gaps)} adjacent pairs of traces are closer than "
+                f"this cell's {self.clearance:.1f}-count clearance"
+                + (f" and {crossed} of them CROSS" if crossed else "")
+                + f"; the tightest pair is {min(self.gaps):+.1f} counts apart. The typed spacing was "
+                f"drawn exactly as typed and nothing was moved — a spacing of "
+                f"{self.quoted_multiple:.2f} or more clears every pair, and the automatic rule sets "
+                "it there for you.")
+
+    def unequal_words(self) -> str:
+        """The sentence a non-uniform stack owes its reader, or ``""`` when the offsets are equal."""
+        if self.equal or len(self.offsets) < 2:
+            return ""
+        return ("THE VERTICAL OFFSETS ON THIS FIGURE ARE NOT EQUAL: each gap was sized to its own pair "
+                "of traces, so the traces sit at "
+                + ", ".join(f"{v:.0f}" for v in self.offsets)
+                + " counts from the bottom up. Two vertical distances on this page are measured with "
+                "two different rulers, so compare heights WITHIN a trace, not gaps between traces.")
+
+    def axis_words(self) -> str:
+        """What the intensity axis says about the stacking, so the page always states the rule."""
+        if len(self.offsets) < 2:
+            return "not offset"
+        if self.equal:
+            return f"traces equally offset by {self.step:.0f} counts"
+        return "traces UNEQUALLY offset, see the note"
+
+
+def spacing_plan(wavenumbers, traces, settings):
+    """The offsets one cell's stack is drawn at, under whichever of the three rules is set.
+
+    The automatic rules never pack TIGHTER than the operator's multiple: they are that multiple raised
+    — as one step, or gap by gap — to the smallest offset that leaves every pair its clearance. That
+    is what keeps a fix from becoming a redesign: on A5 cells 550 and 1156, whose traces already clear
+    at 0.62, the automatic rule returns exactly 0.62 and the figure is unchanged; on cell 860, where
+    two pairs collide, the uniform rule goes to 0.88 and the per-gap rule lifts only those two pairs.
+    """
+    cfg = sanitize(settings)
+    Y = np.atleast_2d(np.asarray(traces, dtype=float))
+    span = _pooled_span(Y)
+    typed = float(cfg["trace_spacing"]) * span
+    mode = str(cfg["trace_spacing_mode"])
+    rises = pair_rises(Y)
+    noise = noise_band(wavenumbers, Y)
+    worst = max(rises) if rises else 0.0
+    # The automatic UNIFORM step, solved rather than searched: a gap of a tenth of a row is
+    # ``step * CLEARANCE_FRACTION``, and the gap is ``step - worst``, so the step that buys it is
+    # ``worst / (1 - CLEARANCE_FRACTION)``. The noise floor is the other candidate, and the operator's
+    # own multiple is the third — the automatic rules only ever RAISE what was typed.
+    room = max(typed, worst / (1.0 - CLEARANCE_FRACTION), worst + noise)
+    # ONE clearance for the whole figure, and it is deliberately NOT a function of what was typed: the
+    # standard for "do these two traces overlap" is a property of the cell and of the page, so typing a
+    # smaller spacing cannot make the stack pass by lowering the bar it is judged against.
+    clear = max(noise, CLEARANCE_FRACTION * room)
+    if mode == SPACING_TYPED or not rises:
+        steps = [typed] * len(rises)
+    elif mode == SPACING_PER_GAP:
+        steps = [max(typed, r + clear) for r in rises]
+    else:
+        steps = [max(typed, worst + clear)] * len(rises)
+    offsets = np.concatenate([[0.0], np.cumsum(steps)]) if steps else np.zeros(Y.shape[0])
+    return StackSpacing(mode=mode, offsets=tuple(float(v) for v in offsets), rises=rises,
+                        gaps=stack_gaps(Y, offsets), clearance=float(clear), noise=float(noise),
+                        span=float(span), typed_step=float(typed))
+
+
 def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=None,
              positions=None, position_source="recorded", mask=None, scale=None,
              cell_id=None, well=None, well_source="", extra_notes=()):
@@ -1941,9 +2243,13 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
             f"the display window {cfg['display_from']:g}–{cfg['display_to']:g} cm⁻¹ contains no "
             "recorded channel of this spectrum")
     traces = Y[:, show]
-    span = _pooled_span(traces)
-    step = float(cfg["trace_spacing"]) * span
-    offsets = np.arange(traces.shape[0], dtype=float) * step
+    # The stacking is decided HERE, on the traces as they will be drawn, and it carries its own
+    # arithmetic with it: which pairs would have touched, how close they come, and (when the operator
+    # typed a multiple that overlaps) the sentence saying so. Nothing downstream re-derives an offset.
+    spacing = spacing_plan(axis[show], traces, cfg)
+    span, step = spacing.span, spacing.step
+    offsets = np.asarray(spacing.offsets, dtype=float)
+    notes += [n for n in (spacing.warning(), spacing.unequal_words()) if n]
 
     if scale.warning:
         notes.append(scale.warning)
@@ -1969,7 +2275,8 @@ def assemble(*, wavenumbers, spectra, sub_indices=None, settings=None, blank=Non
         well_source=str(well_source or ""),
         normalised=bool(cfg["scale_traces_to_ch"]), blank_subtracted=blank_used,
         position_source=str(position_source), notes=tuple(notes),
-        baseline_nonconverged=pre.last_baseline_nonconverged_, nonconverged_rows=slow_rows)
+        baseline_nonconverged=pre.last_baseline_nonconverged_, nonconverged_rows=slow_rows,
+        spacing=spacing)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -2148,6 +2455,53 @@ NONCONVERGED_MARK = "†"
 NONCONVERGED_KEY = ""
 
 
+#: The colour a touching pair is marked in — the same red the app uses for a warning, and nothing else
+#: on this axes is red except an annotation line the operator chose themselves.
+OVERLAP_MARK_COLOR = "#B00020"
+
+
+def _draw_overlap_marks(ax, inputs):
+    """Mark, ON the traces, every adjacent pair drawn closer than the clearance.
+
+    The sentence in the caption is 7 pt grey type at the foot of a page readers stop reading, and the
+    panel's red line is not on the exported PNG at all — so the pair that touches is marked WHERE it
+    touches: a bar between the two traces at the wavenumber of their closest approach, with the gap in
+    counts beside it. Only the typed rule can produce one; the automatic rules clear the stack first.
+    """
+    sp = inputs.spacing
+    if sp is None or not sp.failing:
+        return
+    wn = np.asarray(inputs.wavenumbers, dtype=float)
+    drawn = np.asarray(inputs.traces, dtype=float) + np.asarray(inputs.offsets, dtype=float)[:, None]
+    for k in sp.failing:
+        j = int(np.argmin(drawn[k + 1] - drawn[k]))
+        lo, hi = float(drawn[k][j]), float(drawn[k + 1][j])
+        ax.plot([wn[j], wn[j]], [min(lo, hi), max(lo, hi)], color=OVERLAP_MARK_COLOR, lw=1.6,
+                solid_capstyle="butt", zorder=6, label=f"overlap {k}")
+        ax.text(float(wn[j]), max(lo, hi), f" {k + 1}/{k + 2}: {sp.gaps[k]:+.0f}",
+                color=OVERLAP_MARK_COLOR, fontsize=7, va="bottom", ha="left",
+                label=f"overlap label {k}", clip_on=False)
+
+
+def _stack_ylabel(inputs):
+    """The intensity axis's name, which also says HOW the traces were stacked.
+
+    The axis is where a reader looks to find out what a vertical distance means, so it is where the
+    stacking rule belongs: a stack with unequal offsets is a page with two rulers on it, and a reader
+    who cannot tell that from the figure can be misled by it. Equal offsets say so with the step, so
+    the statement is falsifiable against the scale bar rather than being a reassurance.
+    """
+    head = ("Intensity, each trace over its own C-H height" if inputs.normalised
+            else "Intensity (counts above the removed background)")
+    tail = inputs.spacing.axis_words() if inputs.spacing is not None else "offset"
+    # TWO LINES, and that is not cosmetic. A rotated label is as TALL as its longest line, and the
+    # one-line version of this sentence (84 characters) ran off the bottom of a four-trace figure and
+    # printed "Intensity" through the first line of the caption — measured on cell 1156 of A5, 7.00 in
+    # tall: ylabel y0 = 276 px against a caption reaching 298. Split, the longest line is 46 characters,
+    # shorter than the label this replaced.
+    return head + chr(10) + tail[0].upper() + tail[1:]
+
+
 def _draw_stack(ax, inputs, colors):
     """The vertically stacked traces, their right-hand distance labels, and the axis limits.
 
@@ -2172,8 +2526,7 @@ def _draw_stack(ax, inputs, colors):
     _draw_ties(ax, inputs)
     ax.set_xlim(float(cfg["display_from"]), float(cfg["display_to"]))
     ax.set_xlabel("Raman shift (cm⁻¹)")
-    ax.set_ylabel("Intensity, each trace over its own C-H height (offset)" if inputs.normalised
-                  else "Intensity (counts above the removed background, offset)")
+    ax.set_ylabel(_stack_ylabel(inputs))
     # BOXED, like the bright-field axes beside it. Dropping the top and right spines is the convention
     # for an axis a reader reads values off; this one has no y ticks at all, and with one panel boxed
     # and the other open the two halves of one figure read as two figures pasted together. The scale
@@ -2618,6 +2971,45 @@ def _fit_right_labels(fig, ax, right, pad_pt=LABEL_MARGIN_PAD_PT):
     return float(max(want, left + MIN_STACK_AXES_FRACTION * (right - left)))
 
 
+def _fit_left_label(fig, ax, left, pad_pt=LABEL_MARGIN_PAD_PT):
+    """Reserve as much LEFT margin as the intensity label measures, and return it.
+
+    The same "measure, then reserve" rule the right-hand labels get, and for the same reason: the
+    label now carries the stacking rule on a second line, and two rotated lines are wider than the
+    0.05 constant margin at a 7-inch single-column width — measured on cell 1156, the label started
+    2.3 px OFF the left edge of the canvas. The margin is only ever widened, so a figure that already
+    fits is untouched.
+    """
+    fig.canvas.draw()
+    box = ax.yaxis.label.get_window_extent(renderer=fig.canvas.get_renderer())
+    if box.width <= 0.0:
+        return left
+    # The label is positioned from the axes' left edge, so widening the margin moves it right by the
+    # same amount: the deficit at the canvas edge IS the extra margin needed.
+    short = (pad_pt * fig.dpi / 72.0) - box.x0
+    return float(left if short <= 0.0 else left + short / float(fig.bbox.width))
+
+
+def _fit_ylabel_height(fig, ax, pad_pt=LABEL_MARGIN_PAD_PT):
+    """Shrink the intensity label until it is no taller than the axes it names.
+
+    A rotated label is centred on the axes, so one taller than the axes hangs past BOTH ends — into
+    the x tick labels below and the title above. Run LAST, because the axes height is only final after
+    the caption, the shape block and the bright-field column have all been fitted; on a four-trace
+    figure at 7 in the axes loses 83 px between the first fit and the last, which is exactly the
+    overhang. Half a point at a time, never below 5 pt.
+    """
+    label = ax.yaxis.label
+    room = ax.get_position().height * fig.bbox.height - pad_pt * fig.dpi / 72.0
+    for _attempt in range(16):
+        fig.canvas.draw()
+        box = label.get_window_extent(renderer=fig.canvas.get_renderer())
+        if box.height <= room or label.get_fontsize() <= 5.0:
+            return float(label.get_fontsize())
+        label.set_fontsize(max(5.0, label.get_fontsize() - 0.5))
+    return float(label.get_fontsize())
+
+
 def _fit_title(fig, ax, heading):
     """Wrap the axes heading onto as many lines as the axes width takes, MEASURED.
 
@@ -2972,6 +3364,7 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
         at += 1
     ax = fig.add_subplot(grid[0, at])
     _draw_stack(ax, inputs, _trace_colors(cfg["trace_colormap"], inputs.n_traces))
+    _draw_overlap_marks(ax, inputs)
     _draw_marks(ax, inputs)
     _draw_intensity_scale(ax, inputs)
 
@@ -2994,7 +3387,8 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
     # margin sized for "154.6 µm" cut "82.4 µm   across +28.2" off at the canvas edge. Measure, then
     # reserve.
     # ``right`` depends on the labels alone, not on the column widths, so it is settled once.
-    fig.subplots_adjust(right=_fit_right_labels(fig, ax, 0.94), bottom=bottom)
+    fig.subplots_adjust(right=_fit_right_labels(fig, ax, 0.94), bottom=bottom,
+                        left=_fit_left_label(fig, ax, 0.05))
     # The last three measurements are mutually dependent — the bright-field column is sized from the row
     # HEIGHT, the title wraps to the width that column leaves, and the shape block's own height (which
     # sets the row height) is measured above the wrapped title. Two passes, in the order that ends with
@@ -3009,6 +3403,7 @@ def render(inputs, panel=None, second=None, fit_residual_um=None,
         _fit_boxes(fig, [cell_ax, second_ax], ax)
     _spread_mark_labels(fig, ax)
     _fit_mark_headroom(fig, ax, inputs)
+    _fit_ylabel_height(fig, ax)
     return fig
 
 

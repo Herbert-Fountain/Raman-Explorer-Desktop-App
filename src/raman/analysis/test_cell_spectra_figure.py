@@ -417,20 +417,25 @@ def test_radial_order_option():
 
 
 def test_offsets_are_a_multiple_of_the_pooled_span():
-    """The stack step is a fraction of the pooled 1–99 percentile span of the PLOTTED traces.
+    """The TYPED stack step is a fraction of the pooled 1–99 percentile span of the PLOTTED traces.
 
     A raw count would stop making sense the moment the baseline or the crop changed; 0.62 of the pooled
     span reproduces the prototype (span 328.7 counts → step 203.8) and 0.00 overlays the traces.
+
+    Updated on 2026-09-27, when the automatic rules landed and became the default: the multiple is now
+    what the TYPED rule draws and the floor the automatic ones start from, so the spacing mode is named
+    here rather than assumed. What the multiple means is unchanged.
     """
-    got = _assemble({"trace_spacing": 0.62})
+    got = _assemble({"trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": 0.62})
     lo, hi = np.percentile(got.traces.reshape(-1), [1.0, 99.0])
     assert got.span == pytest.approx(hi - lo)
     assert got.step == pytest.approx(0.62 * got.span)
     assert got.offsets == pytest.approx(np.arange(got.n_traces) * got.step)
-    flat = _assemble({"trace_spacing": 0.0})
+    flat = _assemble({"trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": 0.0})
     assert flat.step == 0.0 and np.all(flat.offsets == 0.0)
     # The span follows the crop, so the spacing control keeps its meaning after a crop.
-    cropped = _assemble({"display_from": 1900.0, "display_to": 2200.0, "trace_spacing": 0.62})
+    cropped = _assemble({"display_from": 1900.0, "display_to": 2200.0,
+                         "trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": 0.62})
     assert cropped.span < got.span
 
 
@@ -1130,7 +1135,8 @@ FROZEN_DEFAULTS = {
     "despike_enabled": True, "despike_threshold": 7.0,
     "subtract_blank": False, "scale_traces_to_ch": False,
     "display_from": 400.0, "display_to": 3100.0,
-    "trace_spacing": 0.62, "trace_linewidth": 1.1, "distance_label_pt": 9,
+    "trace_spacing_mode": "uniform", "trace_spacing": 0.62,
+    "trace_linewidth": 1.1, "distance_label_pt": 9,
     "trace_colormap": "viridis", "show_intensity_scale": True, "detailed_notes": False,
     "show_outline": True, "outline_thickness": 1.4, "outline_color": "#FFB000",
     "show_circles": True, "circle_means": "fit_accuracy", "circle_thickness": 1.0,
@@ -2265,3 +2271,230 @@ def test_the_image_boxes_are_sized_even_when_a_second_one_is_asked_for():
     ylab = stack.yaxis.label.get_window_extent(rend)
     assert not _overlap(ylab, bar[0].get_window_extent(rend)), (
         "the colour bar is printed over the stack's y-axis label")
+
+
+# --------------------------------------------------------------------------------------------------
+# The stack's vertical spacing: no two traces may overlap
+# --------------------------------------------------------------------------------------------------
+def _colliding_cell(n_points=6, height=520.0, seed=5):
+    """``(wavenumbers, spectra)`` for a cell with ONE trace whose C-H peak is far taller than its bulk.
+
+    This is the shape of the real defect on cell 860 of the A5 bundle: a pooled percentile span is a
+    statistic of the BULK of the values, so a trace whose peak stands well above its own bulk punches
+    into the trace stacked above it while every summary of the spectra stays unremarkable.
+    """
+    wn, X = synthetic_cell(n_points, seed=seed)
+    X[1] = X[1] + _gauss(2934.0, 16.0, height)
+    return wn, X
+
+
+def _collide(settings=None, n_points=6):
+    wn, X = _colliding_cell(n_points)
+    mask, pts = _cell_geometry(n_points)
+    return csf.assemble(wavenumbers=wn, spectra=X, sub_indices=list(range(n_points)),
+                        settings=settings, positions=pts, mask=mask, cell_id=860, well="A5")
+
+
+def test_the_overlap_check_is_measured_on_the_traces_as_drawn():
+    """``stack_gaps`` is the definition the test, the figure and the panel all share.
+
+    Three things in one place, because the check is worthless if any of them is wrong: the control (a
+    stack whose gaps are known by construction), the identity that makes the automatic rule exact
+    (``gap = offset increment - pair_rises``), and that both are read AFTER the display crop — a peak
+    the operator cropped away cannot be an overlap, and one they cropped back in is.
+    """
+    flat = np.zeros((3, 40))
+    flat[1] += 5.0                       # DISTINCT per row, so a gap that ignored a row would show
+    flat[2] += 11.0
+    assert csf.stack_gaps(flat, [0.0, 10.0, 20.0]) == pytest.approx((15.0, 16.0))
+    assert csf.stack_gaps(flat, [0.0, 0.0, 0.0]) == pytest.approx((5.0, 6.0))
+    assert csf.stack_gaps(flat[:1], [0.0]) == ()
+
+    got = _collide({"trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": 0.62})
+    gaps = csf.stack_gaps(got.traces, got.offsets)
+    rises = csf.pair_rises(got.traces)
+    step = float(np.diff(got.offsets)[0])
+    assert gaps == pytest.approx(tuple(step - r for r in rises)), (
+        "gap = increment - rise is the identity the automatic step is solved from")
+    assert min(gaps) < 0.0, (
+        f"the fixture must reproduce the defect: tightest gap is {min(gaps):+.1f} counts")
+
+    # AS DRAWN: crop the punching peak away and the same spectra, at the same spacing, do not overlap.
+    cropped = _collide({"trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": 0.62,
+                        "display_to": 2500.0})
+    assert min(csf.stack_gaps(cropped.traces, cropped.offsets)) > 0.0, (
+        "with the peak outside the display window there is nothing left to collide")
+
+
+def test_the_automatic_spacing_clears_every_pair_and_never_tightens_the_stack():
+    """The DEFAULT rule: the typed multiple, raised only as far as the collisions require.
+
+    Control first — the same cell at the same typed multiple overlaps — then the automatic stack must
+    clear every pair by at least the stated clearance, keep its offsets equal, and leave a cell that
+    never collided at exactly the typed step (a rule that packed cells 550 and 1156 tighter would be a
+    different figure, not a fix).
+    """
+    typed = _collide({"trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": 0.62})
+    assert min(csf.stack_gaps(typed.traces, typed.offsets)) < 0.0
+
+    auto = _collide()
+    assert auto.settings["trace_spacing_mode"] == csf.SPACING_UNIFORM, "automatic is the default"
+    gaps = csf.stack_gaps(auto.traces, auto.offsets)
+    assert min(gaps) + 1e-9 >= auto.spacing.clearance > 0.0, (
+        f"tightest gap {min(gaps):.2f} against a clearance of {auto.spacing.clearance:.2f} counts")
+    steps = np.diff(auto.offsets)
+    assert steps == pytest.approx(steps[0]), "the uniform rule's offsets are equal"
+    assert steps[0] > 0.62 * auto.span, "this cell needed more room than the typed multiple"
+    assert auto.spacing.warning() == "", "nothing to warn about once the rule has cleared the stack"
+
+    calm = _assemble()                                    # the fixture that never collided
+    assert np.diff(calm.offsets) == pytest.approx(0.62 * calm.span), (
+        "a cell whose traces clear at the typed multiple is left at the typed multiple")
+
+
+def test_a_typed_spacing_that_overlaps_is_reported_and_never_silently_overridden():
+    """What the operator typed is what is drawn — and the figure says what that cost.
+
+    The sentence has to carry all three numbers Herb would need: how many pairs touch, by how much,
+    and the multiple that would fix it. The last one is then USED, which is what stops it being a
+    plausible-looking number nobody checked.
+    """
+    got = _collide({"trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": 0.20})
+    assert np.diff(got.offsets) == pytest.approx(0.20 * got.span), (
+        "the typed multiple was drawn exactly as typed")
+    said = got.spacing.warning()
+    assert said, "a typed spacing whose traces cross must say so"
+    bad = got.spacing.failing
+    assert f"{len(bad)} of {len(got.spacing.gaps)}" in said
+    assert f"{min(got.spacing.gaps):+.1f}" in said
+    fix = got.spacing.quoted_multiple
+    assert f"{fix:.2f}" in said, f"the multiple that would clear the stack is missing from: {said}"
+    assert fix >= got.spacing.needed_multiple, "the quoted multiple is rounded UP, never to nearest"
+    assert said in csf.figure_warnings(got), "the sentence must reach the page, not only the panel"
+    assert said in got.notes
+
+    # AND ON THE STACK, where the collision is: one mark per failing pair, at the wavenumber of that
+    # pair's closest approach. A grey sentence under the axes is not what a reader of a printed figure
+    # sees first, and the panel's own warning is not on the exported PNG at all.
+    fig = csf.render(got, panel=_panel(6))
+    ax = _axes(fig)[1]
+    marks = _lines(ax, "overlap ")
+    assert len(marks) == len(bad), f"{len(marks)} marks for {len(bad)} pairs below the clearance"
+    drawn = got.traces + got.offsets[:, None]
+    for mark, k in zip(marks, bad):
+        x, _y = mark.get_data()
+        want = float(got.wavenumbers[int(np.argmin(drawn[k + 1] - drawn[k]))])
+        assert x[0] == pytest.approx(want), "the mark is not where the pair actually touches"
+    assert not _lines(_axes(csf.render(_collide(), panel=_panel(6)))[1], "overlap "), (
+        "a stack that clears must carry no overlap marks at all")
+
+    # TYPED BACK IN, exactly as the sentence gives it: a quoted number that does not work when it is
+    # typed is worse than no number. (0.94 — the nearest rounding of cell 860's 0.9429 — does not.)
+    fixed = _collide({"trace_spacing_mode": csf.SPACING_TYPED, "trace_spacing": fix})
+    assert min(csf.stack_gaps(fixed.traces, fixed.offsets)) + 1e-9 >= fixed.spacing.clearance, (
+        "the multiple the sentence quotes does not actually clear the stack")
+
+
+def test_per_gap_spacing_packs_tighter_and_the_page_says_the_offsets_are_unequal():
+    """The non-uniform alternative, and the honesty it owes the reader.
+
+    A per-gap stack is shorter — each gap is sized to its own pair — and that is exactly why the page
+    must say the offsets are not equal: a reader comparing two vertical distances on an unequal stack
+    is comparing two different rulers.
+    """
+    uniform = _collide()
+    per_gap = _collide({"trace_spacing_mode": csf.SPACING_PER_GAP})
+    assert min(csf.stack_gaps(per_gap.traces, per_gap.offsets)) + 1e-9 >= per_gap.spacing.clearance
+    assert per_gap.offsets[-1] < uniform.offsets[-1], (
+        f"per-gap {per_gap.offsets[-1]:.0f} against uniform {uniform.offsets[-1]:.0f} counts of stack")
+    assert not per_gap.spacing.equal and uniform.spacing.equal
+    said = per_gap.spacing.unequal_words()
+    assert said and said in csf.figure_warnings(per_gap)
+    assert uniform.spacing.unequal_words() == ""
+    # ON THE PAGE, where a reader of the printed figure looks: the intensity axis names the rule.
+    fig = csf.render(per_gap, panel=_panel(6))
+    assert "UNEQUAL" in _axes(fig)[1].get_ylabel().upper()
+    assert "equal" in _axes(csf.render(uniform, panel=_panel(6)))[1].get_ylabel().lower()
+
+
+def test_the_clearance_is_measured_on_the_page_and_on_the_cell_not_chosen():
+    """How much white a gap needs: a tenth of a trace row, floored at the cell's own noise band.
+
+    Both halves are measurements and both are checked here. The noise band must MOVE with the data —
+    traces scaled by three carry three times the wiggle — and the clearance that is actually applied
+    must be the ROW fraction whenever the row is wide enough for the ink, which on every real cell it
+    is. A clearance of the noise band alone was the first build of this rule and it rendered two
+    traces kissing at the C-H peak: 5.6 counts is 1.5 pt of page there and 1.1 pt of it is ink.
+    """
+    got = _assemble()
+    wn, Y = got.wavenumbers, got.traces
+    m = (wn >= csf.SILENT_WINDOW[0]) & (wn <= csf.SILENT_WINDOW[1])
+    want = float(np.median(Y[:, m].max(axis=1) - Y[:, m].min(axis=1)))
+    assert csf.noise_band(wn, Y) == pytest.approx(want)
+    assert csf.noise_band(wn, 3.0 * Y) == pytest.approx(3.0 * want, rel=1e-6)
+    # A crop that excludes the silent window still measures a band ON THE CELL, from the quietest
+    # window of the same width that IS drawn — it does not fall back to zero and let traces touch.
+    narrow = (wn >= 2400.0) & (wn <= 3000.0)
+    assert csf.noise_band(wn[narrow], Y[:, narrow]) > 0.0
+
+    sp = got.spacing
+    assert sp.noise == pytest.approx(want)
+    assert sp.clearance == pytest.approx(csf.CLEARANCE_FRACTION * sp.step), (
+        "on a stack whose rows are far wider than the cell's wiggle, the row fraction is the rule")
+    assert sp.clearance > sp.noise, "the noise band is the floor, not the answer"
+
+
+def test_the_intensity_label_names_the_rule_without_running_into_anything():
+    """The label that gained the stacking rule is MEASURED on the page, not trusted to fit.
+
+    This whole branch exists because a caption was printed over the tick labels while an artist-level
+    suite passed, and the first draft of this very label reproduced it: one 84-character line is as
+    TALL as the figure when it is rotated, and on the four-trace cell (7.00 in) it printed "Intensity"
+    through the first line of the caption. So the label is two lines, the left margin is measured from
+    the rendered label rather than assumed, and this test reads the DISPLAY boxes of all three.
+
+    Checked at the two widths that matter — the 16.50 in export default and a 7 in single column — on
+    a ten-trace and a four-trace cell, because the trace count sets the figure's height.
+    """
+    def _boxes(got, width):
+        fig = csf.render(dataclasses.replace(got, settings=dict(got.settings, figure_width_in=width)),
+                         panel=_panel(got.n_traces))
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        ax = _axes(fig)[1]
+        label = ax.yaxis.label.get_window_extent(renderer=renderer)
+        caption = [t for t in fig.texts if t.get_label() == "caption"][0]
+        others = [caption.get_window_extent(renderer=renderer)]
+        # Only the ticks that are actually ON the page: ``get_xticklabels`` also hands back the ones
+        # outside the view (the "0" of a 400-3100 axis), and a box nothing draws is not a collision.
+        lo, hi = ax.get_xlim()
+        others += [t.get_window_extent(renderer=renderer) for t in ax.get_xticklabels()
+                   if t.get_text() and lo <= t.get_position()[0] <= hi]
+        others.append(ax.xaxis.label.get_window_extent(renderer=renderer))
+        return fig, label, others
+
+    for n_points in (10, 4):
+        got = _assemble(n_points=n_points)
+        assert "\n" in ax_label(got), "a one-line rotated label is as tall as the figure; keep it split"
+        for width in (16.50, 7.00):
+            fig, label, others = _boxes(got, width)
+            where = f"{n_points} traces at {width} in"
+            assert label.x0 >= 0.0 and label.y0 >= 0.0, f"{where}: the label starts off the canvas"
+            assert label.y1 <= fig.bbox.height and label.x1 <= fig.bbox.width, (
+                f"{where}: the label runs off the canvas")
+            for box in others:
+                clash = (label.x0 < box.x1 and label.x1 > box.x0
+                         and label.y0 < box.y1 and label.y1 > box.y0)
+                assert not clash, (
+                    f"{where}: the intensity label overlaps another label — "
+                    f"label {[round(v) for v in (label.x0, label.y0, label.x1, label.y1)]} against "
+                    f"{[round(v) for v in (box.x0, box.y0, box.x1, box.y1)]}")
+        # The rule itself is IN the label, at both widths, and it says which rule.
+        assert "equally offset by" in ax_label(got)
+        per_gap = _collide({"trace_spacing_mode": csf.SPACING_PER_GAP}, n_points=6)
+        assert "UNEQUALLY" in ax_label(per_gap)
+
+
+def ax_label(got):
+    """The intensity axis's name for this record, through the module's own one definition."""
+    return csf._stack_ylabel(got)
