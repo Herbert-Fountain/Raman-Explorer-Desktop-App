@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-467 entries across 4 months, newest first — the same order as the notebook itself.
+468 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 110 entries
+### 2026-09 — 111 entries
 
+- 2026-09-27 — [Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did](#2026-09-27--traces-that-cross-a-spacing-rule-that-could-not-see-the-peaks-and-a-figure-that-now-says-what-it-did)
 - 2026-09-27 — [The tie note that erased the traces, marks standing on bands that are not there, and warnings that a checkbox was holding back](#2026-09-27--the-tie-note-that-erased-the-traces-marks-standing-on-bands-that-are-not-there-and-warnings-that-a-checkbox-was-holding-back)
 - 2026-09-25 — [The Cell Spectra Figure's page: a caption printed through the axis, an empty half-page, no intensity scale, and the blank no longer subtracted by default](#2026-09-25--the-cell-spectra-figures-page-a-caption-printed-through-the-axis-an-empty-half-page-no-intensity-scale-and-the-blank-no-longer-subtracted-by-default)
 - 2026-09-25 — [What the Cell Spectra Figure's ordering coordinate throws away, and the trace whose baseline never converged](#2026-09-25--what-the-cell-spectra-figures-ordering-coordinate-throws-away-and-the-trace-whose-baseline-never-converged)
@@ -501,6 +502,185 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-27 — Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did
+
+**Motivation.** Herb: *"I dont want the different spectra to overlap how will we check and prevent/adjust
+that?"* On well A5 of the Doxo acquisition bundle the cell figure's stacked traces do cross. Measured on the
+shipped settings, through the app's own path (`build_art_from_merged` → `assemble` → `render`): **cell 860,
+2 of 9 adjacent pairs overlap**, the worst pair crossing by 37.1 counts; cells 550 and 1156 do not overlap
+(tightest gaps +18.5 and +116.0 counts). Both collisions on cell 860 are at the C-H stretch, where one
+trace's peak punches through the trace stacked above it.
+
+### The diagnosis, confirmed in part and corrected in part
+
+The hand-off diagnosis was that the stacking step is computed from a statistic that discards the top 1 % of
+the values — `_pooled_span` is the pooled 1st–99th percentile span of the plotted traces, and the step is
+`trace_spacing` (0.62) times it — so the very features that collide are invisible to the rule that spaces
+them. **That is true, and it is the largest single term:** on cell 860 the pooled 99th percentile is 158.4
+counts while *every one* of the ten traces peaks above it (159 to 196 counts), so the span the spacing is
+computed from, 162.3 counts, is 39.5 counts short of the traces' true extent, 201.8.
+
+**But it is not sufficient, and the fix that follows from it would have been the wrong fix.** Restoring the
+discarded tail — using the full pooled min–max span at the same 0.62 — gives a step of 125.1 counts against
+the 137.8 that cell 860's worst pair actually needs: the traces would still cross. The structural fault is
+deeper: *no* pooled amplitude statistic multiplied by a constant is a clearance guarantee, because clearance
+is a property of a PAIR, not of the block. Two traces of identical amplitude can nest perfectly (cell 1156's
+pairs need 9.6–22.5 counts) or collide badly (cell 860's need up to 137.8), and a statistic pooled over all
+ten traces cannot tell those apart.
+
+The second half of the hand-off — that this got worse when blank subtraction was turned off, because the
+coverslip bands came back and they are tall and variable — is consistent with what the traces show (the
+tallest mark on cell 860 is the 1097 cm⁻¹ glass band at a median 166 counts against 36 at the C-H stretch)
+but is **not** the mechanism of these two collisions: both are at 2933 cm⁻¹, the C-H stretch, not at a glass
+band.
+
+### What was implemented
+
+**1. The check is exact, is one function, and is computed on the traces AS DRAWN.**
+`cell_spectra_figure.stack_gaps(traces, offsets)` returns, per adjacent pair, the smallest vertical distance
+anywhere in the plotted window between that trace and the one above it. Positive means they never touch; the
+number is how much white is left at their closest point. It is handed the traces the renderer draws — after
+the display crop — because cropping changes which peaks are in view: the same spectra at the same spacing
+overlap when the C-H stretch is on the page and do not when it has been cropped away. The panel's warning,
+the automatic spacing, the figure's own marks and the tests all read this one definition.
+
+`pair_rises(traces)` is its companion: per pair, `max over the plotted channels of (lower − upper)` — how far
+the upper trace must be lifted for the two to exactly touch. This makes the whole rule solvable rather than
+searchable, because with an offset increment `d` the gap is `d − rise` identically. It is deliberately **not**
+`max(lower) − min(upper)`, the bound the hand-off proposed: that assumes the lower trace's tallest point and
+the upper trace's lowest land at the same wavenumber, and on cell 860 it asks for 200.5 counts where the pair
+needs 137.8 — a 46 % taller figure bought for nothing.
+
+**2. Automatic spacing is the new default, and it only ever RAISES what the operator typed.**
+`trace_spacing_mode` joins the settings with three values: `uniform` (the default), `per_gap`, and `typed`
+(the old behaviour). The automatic step is `max(typed step, worst rise / (1 − CLEARANCE_FRACTION), worst rise
++ noise band)`; the per-gap rule applies the same floor gap by gap. Because the typed multiple is a floor
+rather than a target, **a cell that never overlapped is drawn exactly as before** — the re-rendered cells 550
+and 1156 are byte-identical to the same cells drawn with the typed 0.62. Cell 860 goes from a step of 100.7
+counts to 153.1 (multiple 0.62 → 0.943).
+
+**3. The clearance is measured, on the page and on the cell, and it is two measurements.**
+A gap has to clear two different things, and the first build of this rule got only one of them right.
+
+* *The cell's own resolution.* `noise_band()` is the median per-trace peak-to-peak excursion over
+  `SILENT_WINDOW` (1900–2200 cm⁻¹, this project's clean null): **5.58, 5.63 and 5.94 counts** on cells 550,
+  860 and 1156, about 4× the per-trace standard deviation. A white gap narrower than the wiggle of the two
+  lines bounding it is not a gap a reader can see. When a display crop excludes the silent window the same
+  measure is taken over the quietest window of the same width that *is* drawn; on these cells that scan lands
+  on 1852–2152 cm⁻¹ and returns within 7 % of the silent-window number.
+* *The ink.* The first build used the noise band alone, and **the rendered figure showed two traces kissing
+  at the C-H peak** — because 5.6 counts is 1.49 pt of page at that geometry and 1.1 pt of it is the stroke
+  itself. So the clearance is `CLEARANCE_FRACTION = 0.10` of the stack's row spacing, floored at the noise
+  band. The tenth is measured, not chosen: across the four geometries this figure is drawn at (16.50 × 9.40
+  in shipped; 16.50 × 7.00 in, which a four-trace cell derives; 7 in single column; a squashed 6 in height)
+  the 1.1 pt stroke measures **2.5, 2.5, 3.8 and 5.9 % of a row**, so a tenth of a row is wider than the ink
+  at every geometry the panel can produce and leaves 4–7.5 % of a row of actual white — 2.7 pt on the shipped
+  page, 0.7 pt on the squashed one. On cell 860 the clearance comes out at 15.3 counts.
+
+The clearance is deliberately *not* a function of what was typed: the standard for "do these two traces
+overlap" is a property of the cell and of the page, so typing a smaller spacing cannot make a stack pass by
+lowering the bar it is judged against.
+
+**4. A typed spacing still does exactly what it says, and the figure says what that cost — in three
+places.** Nothing is silently corrected. When a typed multiple leaves a pair inside the clearance, the
+record carries a sentence naming how many pairs, how bad the worst one is and the multiple that would fix
+it; it reaches (a) the panel, in the warning colour, directly under the two spacing controls, (b) the page,
+through `figure_warnings`, which the short caption prints too, so no checkbox can hide it, and (c) the stack
+itself — each failing pair is marked with a bar in warning red at the wavenumber of its closest approach,
+labelled with the two trace numbers and the gap. On cell 860 at a typed 0.20 the page reads:
+
+> THE TRACES TOUCH: at the typed vertical spacing 0.20, 4 of 9 adjacent pairs of traces are closer than this
+> cell's 15.3-count clearance and 2 of them CROSS; the tightest pair is -105.3 counts apart. The typed
+> spacing was drawn exactly as typed and nothing was moved — a spacing of 0.95 or more clears every pair, and
+> the automatic rule sets it there for you.
+
+The quoted multiple is rounded **up** to the two decimals the spin box holds, not to nearest: cell 860's
+exact answer is 0.9429, and "0.94" typed back in leaves the tightest pair 0.5 counts inside the clearance. A
+number a figure quotes has to be a number that works when it is typed back in, and the test types it back in.
+
+**5. The figure cannot lie about whether the offsets are equal.** The intensity axis now names the rule —
+"Traces equally offset by 153 counts", or "Traces UNEQUALLY offset, see the note" — and an unequal stack
+carries a sentence listing every offset and saying that two vertical distances on the page are measured with
+two different rulers. The sidecar gained `stack_spacing_rule`, `stack_offsets_equal`, `stack_offsets_counts`,
+`stack_clearance_counts`, `stack_tightest_gap_counts`, `stack_pairs_below_clearance` and
+`stack_pairs_overlapping`, so a published figure can be audited without measuring the picture.
+
+### Uniform or per-gap: rendered both, looked at both, recommending uniform
+
+Per-gap packs real figures tighter — on cell 860 the stack is 997 counts tall against 1378, **28 % shorter**
+— and it does it by lifting only the two pairs that collide. On cells 550 and 1156, where nothing collides,
+the two rules produce the same figure. Looking at the two renders of cell 860 side by side, the per-gap page
+has two conspicuously wide bands (between traces 3/4 and 5/6) and seven tight ones, and the eye reads those
+wide bands as *something about the cell* — the stack looks like it has structure at exactly the place where
+the only thing that happened is that one trace has a tall C-H peak. The equal-offset page has no such
+invitation. Uniform is therefore the default and per-gap is offered for the cases where the page height
+matters more than the comparison; the lead's prior stands, and this says why rather than assuming it.
+
+### A defect this change introduced, found by looking rather than by the suite
+
+Putting the stacking rule on the intensity axis made that label 84 characters long, and **a rotated label is
+as tall as its longest line**. On the four-trace cell (7.00 in tall) it ran off the bottom of the axes and
+printed "Intensity" through the first line of the caption — measured, label y₀ = 276 px against a caption
+reaching 298. Every artist-level assertion still passed. The label is now two lines (longest 46 characters,
+shorter than the label it replaced), the left margin is **measured** from the rendered label rather than left
+at the constant 0.05 that a 7 in width cannot afford (the two-line label started 2.3 px off the canvas), and
+the label is shrunk to fit the axes height as the last step of `render`, after the caption, the shape block
+and the bright-field column have all taken their room. A new test reads all three boxes in display
+coordinates at both widths on both a ten-trace and a four-trace cell.
+
+### Verification
+
+*Measured on the real well*, not on the fixture: `data/targeting/sessions/Doxo Aquisition Test Attempt 2
+9_22_26.rexp/wells/A5.zip`, rebuilt through `build_recipe.recipe_from_explore_state` →
+`analysis_ingest.build_art_from_merged` so the numbers are the app's own.
+
+| cell | traces | before (typed 0.62) | after (automatic) |
+| --- | --- | --- | --- |
+| 550 | 10 | 0 of 9 overlap, tightest +18.5 | unchanged, step 89.5 counts (byte-identical render) |
+| 860 | 10 | **2 of 9 overlap**, worst −37.1 | 0 of 9, tightest +15.3, step 100.7 → 153.1 counts |
+| 1156 | 4 | 0 of 3 overlap, tightest +116.0 | unchanged, step 138.5 counts (byte-identical render) |
+
+Cell 1156 carries **four** traces here, not six: two of its measured points were dropped by the ingest's
+cosmic-spike exclusion (`n_spike_points_excluded = 83` over the well), which is why its numbers differ from
+the hand-off's.
+
+*Every render was opened and looked at*, at 4950 px wide and zoomed on the C-H region, because this branch
+exists on the principle that an artist-level suite passed while a caption was printed over the tick labels.
+The before/after/per-gap/bad-case renders are in
+`C:/Code/Raman Analysis Archive/2026-09-23 A5 Doxo Acquisition Test 2/cell_figure_review/`
+(`overlap_BEFORE_cell{550,860,1156}_*.png`, `overlap_AFTER_cell{550,860,1156}_automatic_uniform.png`,
+`overlap_AFTER_cell860_automatic_per_gap.png`, `overlap_BAD_cell860_typed_0.20.png`, and the two 7 in
+versions). The deliberately bad case — a typed 0.20 — was rendered and read off the page: the warning fires,
+its four numbers match an independent measurement of the same stack, and the two crossing pairs carry red
+bars at 2933 cm⁻¹.
+
+*Driven as an operator, on the real bundle:* `gui_flows --flow cell_spectra_figure --session <A5.zip>`,
+**19 of 19 steps passed**, including two new ones — the stacking rule is offered and defaults to the
+automatic one, and the panel states from the drawn traces that no two of them overlap (on cell 211: tightest
+gap +45.5 counts of 9 pairs, clearance 8.5).
+
+*Tests.* Six new tests in `test_cell_spectra_figure.py` (72 → 78) and one in `test_cell_spectra_panel.py`
+(65 → 66), **each seen RED before its implementation existed**, then mutation-proved: eighteen mutations,
+one statement at a time on a byte copy of the source, every one RED and every file restored byte-for-byte
+(`pair_rises` reverted to the max/min bound; `stack_gaps` to a block comparison; the automatic rule allowed
+to pack tighter than the typed multiple; the row-fraction term dropped from the clearance; `noise_band`
+replaced by a constant; the warning, the unequal-offsets sentence, the on-stack marks and the axis wording
+each silenced in turn; the per-gap rule collapsed to the uniform one; the default reverted to typed; the
+quoted multiple rounded to nearest; the panel's refresh removed and its warning colour muted; the left
+margin returned to the constant; the label returned to one line; the label's height fit removed). Two
+pre-existing tests were deliberately updated: `test_offsets_are_a_multiple_of_the_pooled_span` now names the
+typed rule it describes, and `FROZEN_DEFAULTS` gained the new field.
+
+Targeted modules green (**not** the full suite — the lead runs that): `test_cell_spectra_figure.py` (78),
+`test_cell_spectra_panel.py` (66), `test_gui_flows.py` (44), `test_codebase_metrics.py`,
+`test_ui_titlecase.py`, `test_self_attrs_exist.py`, `test_no_bare_prints.py`, `test_no_silent_duplicates.py`,
+`test_no_dangling_globals.py`. The two ceilings were measured after the commits and are unmoved: longest
+function **800** lines (`napari_explorer.py:_make_experiment_controller`, ceiling 803; the longest in the
+figure module is `assemble` at 141) and **448** stringly subscripts against a ceiling of 448 — this change
+adds none.
+
+---
 
 ## 2026-09-27 — The tie note that erased the traces, marks standing on bands that are not there, and warnings that a checkbox was holding back
 

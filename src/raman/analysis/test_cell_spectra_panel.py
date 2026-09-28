@@ -1724,3 +1724,50 @@ def test_detailed_notes_is_a_control_and_is_off(_app):
     assert panel._collect()["detailed_notes"] is False
     box.setChecked(True)
     assert panel._collect()["detailed_notes"] is True
+
+
+def _pick(combo, value):
+    """Choose a combo entry BY VALUE the way an operator does — through the signal, so the panel
+    stores it. ``_write_widget`` blocks signals on purpose and would leave the settings behind."""
+    index = combo.findData(value)
+    assert index >= 0, f"{value!r} is not offered by this combo"
+    combo.setCurrentIndex(index)
+
+
+def test_a_typed_spacing_whose_traces_overlap_is_named_beside_the_control(_app):
+    """The operator keeps the typed spacing — and is told, in the panel, exactly what it cost.
+
+    The whole point of the typed rule is that nothing is moved for the operator, so the only honest
+    way to keep it is to make the overlap impossible to miss: the line sits directly under the two
+    spacing controls, in the panel's warning colour, and carries the SAME sentence the exported figure
+    carries, because an exported PNG is read by people who never see this panel.
+
+    The control runs first: the stack this test reads really does overlap, measured with the shared
+    ``stack_gaps`` definition rather than assumed from the number typed.
+    """
+    explore, bridge = _sources()
+    ctx = SimpleNamespace(cell_listeners=[], app_state={})
+    panel = csp.build_cell_spectra_figure_widget(ctx, _explore_source=explore,
+                                                 _targeting_bridge=bridge, cfg={})
+    _pick(panel._w["trace_spacing_mode"], csf.SPACING_TYPED)
+    panel._w["trace_spacing"].setValue(0.05)
+    got = _drawn_traces(panel)
+    gaps = csf.stack_gaps(got.traces, got.offsets)
+    assert min(gaps) < 0.0, f"the fixture must overlap at 0.05; tightest gap {min(gaps):+.1f}"
+    assert np.diff(got.offsets) == pytest.approx(0.05 * got.span), (
+        "the typed multiple must reach the figure untouched")
+
+    said = panel._spacing_note.text()
+    assert said == got.spacing.warning() != "", (
+        "the panel and the figure must quote ONE sentence, not two descriptions of one stack")
+    assert f"{len(got.spacing.failing)} of {len(gaps)}" in said and "CROSS" in said
+    assert csp._WARN in panel._spacing_note.styleSheet(), "an overlap is not a muted aside"
+
+    # The same cell under the default rule: the line becomes a measurement, not a warning.
+    _pick(panel._w["trace_spacing_mode"], csf.SPACING_UNIFORM)
+    panel._last = None                   # so the wait below cannot pass on the PREVIOUS figure
+    fixed = _drawn_traces(panel)
+    assert fixed.spacing.mode == csf.SPACING_UNIFORM
+    assert min(csf.stack_gaps(fixed.traces, fixed.offsets)) + 1e-9 >= fixed.spacing.clearance
+    assert "No two traces overlap" in panel._spacing_note.text()
+    assert csp._WARN not in panel._spacing_note.styleSheet()

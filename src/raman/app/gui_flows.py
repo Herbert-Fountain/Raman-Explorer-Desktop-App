@@ -2273,6 +2273,18 @@ DEFAULT_FIGURE_SESSION = str(
     Path("data/targeting/sessions/Doxo Aquisition Test Attempt 2 9_22_26.rexp/wells/A5.zip"))
 
 
+def csf_spacing_default():
+    """The stacking rule a fresh panel offers — read from the model, never typed here twice."""
+    from raman.analysis import cell_spectra_figure as csf
+    return csf.default_settings()["trace_spacing_mode"]
+
+
+def csf_gaps(inputs):
+    """The drawn stack's per-pair clearance, through the model's own definition."""
+    from raman.analysis import cell_spectra_figure as csf
+    return csf.stack_gaps(inputs.traces, inputs.offsets)
+
+
 def flow_cell_spectra_figure(objs, workdir, session=None, shot=None, **_unused):
     """An operator who wants a paper figure of one cell: open a well, go to Results, pick the tab, turn
     the controls that matter, draw, and export the figure with its provenance table.
@@ -2356,6 +2368,10 @@ def flow_cell_spectra_figure(objs, workdir, session=None, shot=None, **_unused):
          isinstance(stiffness, QSpinBox) and lo >= 5 and hi <= 7 and stiffness.value() == 6,
          f"10^{lo}..10^{hi}, at 10^{stiffness.value()}")
 
+    rule = form_field(root, "Vertical Spacing Rule")
+    step("the stacking rule is offered, and the automatic one is the default",
+         isinstance(rule, QComboBox) and rule.currentData() == csf_spacing_default(),
+         f"{rule.currentText()!r} of {[rule.itemText(i) for i in range(rule.count())]}")
     spacing = form_field(root, "Vertical Spacing Between Traces")
     spacing.setValue(0.90)
     thickness = form_field(root, "Outline Thickness")
@@ -2407,6 +2423,15 @@ def flow_cell_spectra_figure(objs, workdir, session=None, shot=None, **_unused):
     flat = [lb.text() for lb in root.findChildren(QLabel) if "Silent region" in lb.text()]
     step("  ...and it REPORTS the baseline's flatness, which is the defect this figure exists to fix",
          bool(flat), f"{flat[:1]}")
+    # The overlap check, on the real cell: the drawn record and the panel's line must agree, and the
+    # figure must be one whose traces do not touch — that is the whole point of the automatic rule.
+    drawn = panel._last[0] if panel._last else None
+    said = [lb.text() for lb in root.findChildren(QLabel)
+            if lb.text().startswith(("No two traces overlap", "THE TRACES TOUCH"))]
+    gaps = csf_gaps(drawn) if drawn is not None else ()
+    step("  ...and it states, from the drawn traces, that no two of them overlap",
+         bool(said) and bool(gaps) and min(gaps) > 0.0 and said[0].startswith("No two traces"),
+         f"tightest gap {min(gaps):+.1f} of {len(gaps)} pairs; {said[:1]}" if gaps else f"{said[:1]}")
     if shot:
         gui_probe.save_grab(central, shot)
         step("a screenshot of the drawn figure was saved", _os.path.exists(shot), shot)

@@ -154,6 +154,15 @@ CIRCLE_CHOICES = (
 SECOND_CHOICES = (("Blue Fluorescence", "blue_fl"), ("Green Fluorescence", "green_fl"),
                   ("Red Fluorescence", "red_fl"), ("Within-Cell Gradient", "gradient"))
 STYLE_CHOICES = (("Solid", "solid"), ("Dashed", "dashed"))
+#: How the stack's vertical offsets are chosen. The default is the uniform automatic rule: equal
+#: offsets are what let a reader compare one pair of traces with another, and it only ever raises the
+#: operator's own multiple. "Exactly As Typed" is the pre-2026-09-27 behaviour, kept because a figure
+#: of deliberately overlaid traces is a legitimate thing to ask for — it now says when it overlaps.
+SPACING_CHOICES = (
+    ("Automatic — Equal Offsets, No Overlap", _csf.SPACING_UNIFORM),
+    ("Automatic — Per Gap, Shorter But Unequal", _csf.SPACING_PER_GAP),
+    ("Exactly As Typed Below", _csf.SPACING_TYPED),
+)
 #: The colormaps offered for the gradient box — the same list Explore's single-cell map offers.
 GRADIENT_COLORMAPS = ("magma", "inferno", "viridis", "plasma", "cividis", "turbo", "gray")
 
@@ -1180,12 +1189,27 @@ class CellSpectraFigurePanel(QWidget):
         self._row(form, "Show Wavenumbers To",
                   _dspin(lo, hi, hi, crop_tip, decimals=0, suffix=" cm⁻¹", step=10.0,
                          name="cell_figure_to_spin"), "display_to")
+        self._row(form, "Vertical Spacing Rule",
+                  _combo(SPACING_CHOICES,
+                         "How far apart the traces are stacked. Both automatic rules START from the "
+                         "typed multiple below and only ever RAISE it, pair by pair, until no two "
+                         "traces touch — so a cell that never overlapped is drawn exactly as before. "
+                         "Equal Offsets keeps one step for the whole stack, which is what lets the eye "
+                         "compare one pair of traces with another; Per Gap sizes each gap to its own "
+                         "pair and makes a shorter figure whose offsets are NOT comparable, and the "
+                         "figure says so on its intensity axis. Exactly As Typed draws the multiple "
+                         "you type even where traces cross, and reports the overlap below.",
+                         "cell_figure_spacingmode_combo"), "trace_spacing_mode")
         self._row(form, "Vertical Spacing Between Traces",
                   _dspin(0.0, 5.0, 0.62,
                          "Gap between stacked traces, as a multiple of the pooled 1st–99th percentile "
                          "span of this cell's traces — a multiple rather than a count of counts, so it "
-                         "stays sensible when the baseline or the crop changes. 0 overlays them.",
+                         "stays sensible when the baseline or the crop changes. 0 overlays them. Under "
+                         "either automatic rule this is the MINIMUM spacing, raised where traces would "
+                         "otherwise touch.",
                          decimals=2, step=0.02, name="cell_figure_spacing_spin"), "trace_spacing")
+        self._spacing_note = _muted("")
+        form.addRow(self._spacing_note)
         self._row(form, "Trace Line Thickness",
                   _dspin(0.1, 10.0, 1.1, "Width of each spectrum's line, in points.", suffix=" pt",
                          step=0.1, name="cell_figure_tracelw_spin"), "trace_linewidth")
@@ -1914,6 +1938,37 @@ class CellSpectraFigurePanel(QWidget):
     def _refresh_notes(self):
         self._refresh_export_note()
 
+    def _refresh_spacing_note(self, inputs=None):
+        """What the stacking actually achieved on the figure now on screen, beside the control that set it.
+
+        This is the line that stops a typed spacing overlapping silently. It cannot be written before a
+        draw, because whether two traces touch is a property of the PROCESSED, CROPPED traces and not of
+        the number in the spin box — so it is written from the drawn record, in the panel's warning
+        colour whenever a pair is closer than the clearance, and says the same sentence the figure
+        itself carries. The figure keeps its own copy: an exported PNG is read by people who never see
+        this panel.
+        """
+        spacing = getattr(inputs, "spacing", None)
+        if spacing is None:
+            self._spacing_note.setText("")
+            self._spacing_note.setStyleSheet(_MUTED)
+            return
+        said = spacing.warning()
+        if said:
+            self._spacing_note.setText(said)
+            self._spacing_note.setStyleSheet(_WARN)
+            return
+        tight = f"{min(spacing.gaps):.1f}" if spacing.gaps else "—"
+        self._spacing_note.setText(
+            f"No two traces overlap: the tightest of the {len(spacing.gaps)} adjacent pairs clears by "
+            f"{tight} counts against this cell's {spacing.clearance:.1f}-count clearance (a tenth of "
+            f"the row spacing, never less than the traces' own "
+            f"{spacing.noise:.1f}-count peak-to-peak noise over "
+            f"{_csf.SILENT_WINDOW[0]:g}–{_csf.SILENT_WINDOW[1]:g} cm⁻¹). "
+            + ("Offsets are equal, at " + f"{spacing.step:.0f} counts."
+               if spacing.equal else "Offsets are NOT equal; the figure says so on its intensity axis."))
+        self._spacing_note.setStyleSheet(_MUTED)
+
     def _refresh_export_note(self):
         """What the export will produce, or why it will not — the SAME predicate the handler reads."""
         n = self._traces_for_size()
@@ -2012,6 +2067,7 @@ class CellSpectraFigurePanel(QWidget):
             self._redraw_timer.stop()
             self._status.setText(job)
             self._status.setStyleSheet(_WARN)
+            self._refresh_spacing_note()          # the stack it described is gone with the figure
             self._export_btn.setEnabled(False)
             return
         self._preview_generation += 1
@@ -2106,6 +2162,7 @@ class CellSpectraFigurePanel(QWidget):
             return
         self._status.setText(f"The figure was not drawn: {exc}")
         self._status.setStyleSheet(_WARN)
+        self._refresh_spacing_note()
         self._export_btn.setEnabled(False)
 
     def _on_drawn(self, token, cell_id, boxes, payload, drawn_for=None):
@@ -2124,6 +2181,7 @@ class CellSpectraFigurePanel(QWidget):
         self._drawn = int(cell_id)
         self._show_pixmap(rgba)
         self._flatness.setText(got.flatness.note())
+        self._refresh_spacing_note(got)
         self._refresh_status()
         self._refresh_export_note()
 
