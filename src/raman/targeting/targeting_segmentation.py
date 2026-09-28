@@ -222,6 +222,11 @@ class SegmentationMixin(_Base):
         self._recompute_spatial_gates()
         self._show_mosaic_cells()
         self._refresh_readouts_indicator()   # new cells → readouts now stale
+        # ...and the Remove Debris group's line, for the same reason as everything else invalidated here:
+        # it is a statement about the LAST PRESS, and this run renumbers every cell from 1, so a sentence
+        # like "6 of 18 object(s) are already excluded as debris" now names cells that no longer exist.
+        # Measured in the real window on 2026-09-28 (scene T6).
+        self._set_debris_reason(None)
 
     def _apply_one_well_result(self, well, cells, for_well=None, seg_input=None):
         """Install a segmentation of ONE well ("Apply to"): that well's cells replaced, nothing else touched.

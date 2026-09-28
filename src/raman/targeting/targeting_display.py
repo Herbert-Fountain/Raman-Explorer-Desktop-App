@@ -1685,6 +1685,15 @@ class DisplayMixin(_Base):
         # converted at that image's scale, and the placeholder push would otherwise re-derive it — 83.8
         # µm became 231 px through 0.363 µm/px on a slide with no scale at all.
         self._state["mosaic_cells"] = []
+        # ...and the Remove Debris group's own line, which is part of this same stale-per-image set. Every
+        # sentence it can print is a statement about the image in hand -- "this image has no pixel size",
+        # "load the bright field and segment the cells first" -- so a NEW bright field falsifies all of
+        # them at once. Measured in the real offscreen window on 2026-09-28: after loading a second bright
+        # field the panel still read "load the bright field and segment the cells first.", telling the
+        # operator to load the image they had just loaded. Called directly, like every other sibling-mixin
+        # method here (`_show_mosaic_cells` below): the surface itself no-ops when the panel has no label,
+        # which is the state the gui_flows harness and the unit tests run in.
+        self._set_debris_reason(None)
         self._reset_well_lock()                         # a new image's outlines start unlocked
         _to_auto = getattr(self, "_return_well_slide_diameter_to_auto", None)
         if callable(_to_auto):

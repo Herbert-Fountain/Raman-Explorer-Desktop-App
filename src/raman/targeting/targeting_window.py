@@ -1629,12 +1629,39 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         re-creating the very bug this guards against. Test for None first, as the Slide Wells builder
         does.
         """
-        from qtpy.QtWidgets import QGroupBox, QLabel, QProgressBar, QPushButton, QVBoxLayout
+        from qtpy.QtWidgets import (QCheckBox, QGroupBox, QLabel, QProgressBar, QPushButton,
+                                    QVBoxLayout)
         grp = QGroupBox("Remove Debris")
         grp.setToolTip(
             "Remove the objects the segmentation found that are not cells — crumbs, wall marks and "
             "debris — using the rule validated on blind-labelled objects from this slide.")
         v = QVBoxLayout(grp)
+
+        # THE ONE ARM WHOSE COST IS NOT KNOWN, and the only control in this group. FIRST in
+        # the group, because it is an option for the press below it and because the reason line
+        # must stay directly under the buttons — which is the whole point of that line, and what
+        # `test_the_reason_line_sits_between_the_buttons_and_the_bar` pins. Everything else the
+        # rule is steered by stays unexposed for the reason above — but this is not a threshold knob, it is
+        # a whole half of the bright arm whose cutoff has NO out-of-sample evidence. Measured on Herb's own
+        # B5 capture, a 10% longer exposure puts four of his seventeen adjudicated real cells over it
+        # (debris_filter.REMOVE_SATURATED_DEFAULT carries the sweep), and the 88 blind double-labelled
+        # cells cannot speak for it at all because a 10x exposure clips nothing. So it ships OFF and the
+        # operator turns it on deliberately, told what it costs — the inverse of "knobs can follow when
+        # there is evidence for a second setting": the control exists BECAUSE the evidence is missing.
+        #
+        # Not saved in _state: it is a choice about one press, like the press itself, and the setting that
+        # judged each verdict is recorded in that verdict's own policy record (`remove_saturated`), which
+        # is where a re-derivation reads it from. Nothing else needs to remember it.
+        chk_sat = QCheckBox("Also Remove Objects The Camera Clipped")
+        chk_sat.setChecked(False)
+        chk_sat.setToolTip(
+            "Off by default, and off is the tested setting. With this on, an object of which 32% or more "
+            "sits exactly on the sensor's ceiling is removed as well. It catches more real debris on a "
+            "40x well — 20 of 33 hand-labelled debris objects instead of 6 — but its cutoff was measured "
+            "at ONE exposure, and at a 10% longer exposure it removed 4 of 17 hand-labelled real CELLS. "
+            "Turn it on only if you can see that it is taking debris, and check what it removed.")
+        self._chk_debris_saturated = chk_sat
+        v.addWidget(chk_sat)
 
         btn_remove = QPushButton("Remove Debris")
         btn_remove.setToolTip(

@@ -67,6 +67,22 @@ def _labels(labelled, **kw):
 
 
 # ------------------------------------------------- which detections the published counts describe
+
+def _record_for(img, **overrides):
+    """The record ``classify_cells`` must leave for a run over ``img``: :func:`policy` plus the two facts
+    only the driver can know -- WHICH FRAME it read the clip level from, and how much of that frame sat
+    on it. The frame is named because the level is a property of the array handed in and not of any
+    object, so a well crop and its parent capture judge the same object differently; see
+    ``debris_filter.policy``. Spelled out here rather than re-derived, so these tests PIN the driver's
+    measurement instead of restating its arithmetic."""
+    from raman.imaging.debris_filter import saturation_level
+    import numpy as _np
+    clip = saturation_level(img)
+    return policy(saturation_level=clip, saturation_frame_px=int(img.size),
+                  saturation_clipped_frac=(None if clip is None
+                                           else float(_np.count_nonzero(img == clip)) / img.size),
+                  **overrides)
+
 def test_every_row_of_the_fixture_names_the_cellpose_run_it_was_detected_in():
     """The counts below are a property of ONE population of detections, so the table has to say which.
     All 366 objects come from the run where Cellpose estimated the diameter itself; the app now starts a
@@ -798,13 +814,15 @@ def test_classify_cells_judges_every_detection_by_the_validated_rule():
     gate recompute re-runs on the stored record."""
     img, cells, shapes = _well_scene()
     res = dbf.classify_cells(cells, img, shapes=shapes)
-    assert res["policy"] == policy()
+    assert res["policy"] == _record_for(img)
     assert set(res["verdicts"]) == {2, 3}, (
         "the crumb is small, the black object far from the wall is dark; the ordinary cell and the black "
         "object inside the wall margin are kept")
     for cid, metrics in res["verdicts"].items():
-        assert set(metrics) == set(dbf.VERDICT_METRICS) | set(dbf.OPTIONAL_METRICS), (
+        assert set(metrics) == set(dbf.VERDICT_METRICS) | set(dbf.OPTIONAL_METRICS) | {"label"}, (
             f"cell {cid}: {sorted(metrics)}")
+        assert metrics["label"] in dbf.LABELS and metrics["label"] != "kept", (
+            f"cell {cid} was removed without naming the arm that removed it: {metrics['label']!r}")
         assert is_debris(metrics, res["policy"]) is True, f"cell {cid}'s stored verdict does not re-derive"
     small, dark = res["verdicts"][2], res["verdicts"][3]
     assert small["area_px"] == 256.0
@@ -932,7 +950,7 @@ def test_classify_cells_records_the_ring_it_measured_with():
     shapes = {"A1": _circle(130, 130, 5000)}         # a wall far away: only the ring decides
     shipped = dbf.classify_cells([crumb, *ring], img, shapes=shapes)
     narrow = dbf.classify_cells([crumb, *ring], img, shapes=shapes, pad_px=30)
-    assert shipped["policy"] == policy() and narrow["policy"] == policy(pad_px=30)
+    assert shipped["policy"] == _record_for(img) and narrow["policy"] == _record_for(img, pad_px=30)
     assert set(shipped["verdicts"]) == {1}, "through the shipped ring the crumb is measured and dark"
     assert set(narrow["verdicts"]) == set(), "through a 30 px ring it is unmeasured and, at 900 px, kept"
 
@@ -980,7 +998,7 @@ def test_classify_cells_refuses_a_detection_too_large_to_measure_and_names_it(mo
     loose = dbf.classify_cells([ordinary], img, shapes=shapes,
                                max_window_px=10 ** 9, max_object_px=10 ** 9)
     assert loose["refused"] == [], "control: nothing is refused when the ceilings are lifted"
-    assert loose["policy"] == policy(max_window_px=10 ** 9, max_object_px=10 ** 9)
+    assert loose["policy"] == _record_for(img, max_window_px=10 ** 9, max_object_px=10 ** 9)
     tight = dbf.classify_cells([ordinary], img, shapes=shapes, max_object_px=100)
     assert [r["id"] for r in tight["refused"]] == [1], "the object-pixel ceiling refuses too"
     assert tight["refused"][0]["object_px"] == 900, "counted from its own mask, not from area_px"
@@ -1150,7 +1168,7 @@ def test_classify_cells_passes_every_threshold_it_is_given_to_the_rule_and_the_r
     img, cells, shapes = _well_scene()
     res = dbf.classify_cells(cells, img, shapes=shapes, min_area_px=200, dark_p05=0.20,
                              um_per_px=0.933)
-    assert res["policy"] == policy(min_area_px=200, dark_p05=0.20, um_per_px=0.933)
+    assert res["policy"] == _record_for(img, min_area_px=200, dark_p05=0.20, um_per_px=0.933)
     assert set(res["verdicts"]) == set(), "256 px is above a 200 px cutoff and 0.30 is not below 0.20"
 
 

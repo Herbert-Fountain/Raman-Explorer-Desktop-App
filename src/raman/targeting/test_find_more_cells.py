@@ -301,7 +301,7 @@ def test_applying_a_result_is_what_records_the_parameters(_app):
     ns = _ns(flow=1.0, prob=-5.0)
     ns._state["active_well_id"] = None
     for name in ("_invalidate_sample_pts_cache", "_recompute_spatial_gates", "_show_mosaic_cells",
-                 "_refresh_readouts_indicator"):
+                 "_refresh_readouts_indicator", "_set_debris_reason"):
         setattr(ns, name, lambda *a, **k: None)
     ns._apply_segmentation_result = types.MethodType(
         SegmentationMixin._apply_segmentation_result, ns)

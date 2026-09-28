@@ -355,3 +355,18 @@ def test_resegmentation_with_no_band_plan_says_nothing_about_bands():
     assert "Compute Bands" not in _logged(ns), _logged(ns)
     assert not ns._lbl_fb_status.setText.called
     assert ns._state["mosaic_cells"] == [{"id": 1}, {"id": 2}], "control: the new cells were installed"
+
+
+def test_a_RESEGMENTATION_clears_the_debris_reason_the_last_press_left(monkeypatch):
+    """OP-1. The line beside Remove Debris is a statement about the LAST PRESS, and a re-segmentation
+    renumbers every cell from 1 -- so whatever it said about "6 of 18 object(s) are already excluded as
+    debris" names cells that no longer exist. Measured in the real window (scene T6): new cells put in
+    state and the canvas redrawn, and the panel still read "well B2 holds no cells".
+
+    Mutation-prove by deleting the ``_set_debris_reason(None)`` call in ``_apply_segmentation_result``."""
+    ns = _ns({"mosaic_cells": [{"id": i} for i in (1, 2, 3)]})
+    ns._apply_segmentation_result([{"id": 1}, {"id": 2}], for_well=None)
+
+    said = [c.args[0] if c.args else None for c in ns._set_debris_reason.call_args_list]
+    assert said, "a re-segmentation never touched the line, so it goes on naming cells that are gone"
+    assert not said[-1], f"the stale debris reason survived a re-segmentation: {said!r}"

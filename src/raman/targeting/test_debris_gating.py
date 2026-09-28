@@ -168,6 +168,10 @@ def _remove_ns(cells, **state):
     # that was never said. Its three sinks (`_set_debris_progress`, `_log`, `_set_debris_reason`) stay
     # mocks, which is what the assertions read.
     ns._debris_refused = types.MethodType(GatingMixin._debris_refused, ns)
+    # ...and the question that exit asks before it lowers the bar, for the same reason: left a MagicMock
+    # it answers a TRUTHY Mock to "is a pass still running?", so every refusal would decline to lower a
+    # bar that nothing was holding and Herb's stranded bar would pass these tests unnoticed.
+    ns._debris_pass_running = types.MethodType(GatingMixin._debris_pass_running, ns)
     return ns
 
 
@@ -655,8 +659,14 @@ def test_remove_debris_runs_the_real_driver_on_the_state_it_reads(monkeypatch):
     ns._on_remove_debris()
 
     assert crumb["excluded"] is True and crumb["excl_reason"] == "debris"
+    # ...including the FRAME the clip level was read from: the level is a property of the array handed
+    # in, not of any object, so a run over a well crop and a run over its parent capture must not leave
+    # the same record. `bf` here holds nothing at any ceiling, so no level was read and the clipped
+    # fraction is None -- while the frame size is measured either way.
     assert crumb["debris_policy"] == dbf.policy(**dbf.thresholds_for_scale(0.61), um_per_px=0.61,
-                                                um_per_px_source="landmark_fit")
+                                                um_per_px_source="landmark_fit",
+                                                saturation_frame_px=int(bf.size))
+    assert crumb["debris_policy"]["saturation_level"] is None, "premise: nothing here reached a ceiling"
     assert crumb["debris_policy"]["um_per_px"] == 0.61 and dbf.policy()["um_per_px"] is None, \
         "the scale in force at the decision, not the module's None"
     assert crumb["debris_metrics"]["area_px"] == 256.0
@@ -973,8 +983,13 @@ def test_a_bulk_audit_writes_its_rows_in_one_open_and_writes_the_SAME_rows(tmp_p
     assert written[0] == HEADER, written[0]
     assert len(written) == 6, "header + five rows"
     assert written[2] == ["2026-09-20T12:00:00", "2", "20.0", "20.0", "202", "excluded_debris",
-                          "debris", "true", "tester"], written[2]
-    assert written[1][-2] == "false", "cell 1 has no acquired Raman: this is a PRE-acquisition removal"
+                          "debris", "true", "tester", ""], written[2]
+    # The last column is WHICH ARM, and it is blank here because these fixtures' stored verdicts carry
+    # no label -- which is what a verdict written before 2026-09-28 looks like. The filled case is
+    # `test_the_audit_row_NAMES_THE_ARM_and_an_ordinary_click_leaves_it_blank`.
+    # By NAME, not by a negative index: `was_measured` was second-to-last until a tenth column was
+    # added, and an index counted from the end silently started reading `user` instead.
+    assert written[1][HEADER.index("was_measured")] == "false",         "cell 1 has no acquired Raman: this is a PRE-acquisition removal"
 
 
 def test_an_empty_bulk_audit_does_not_create_a_log_at_all(tmp_path, monkeypatch):
@@ -1026,9 +1041,14 @@ def test_remove_debris_does_not_quote_a_darkness_threshold_nothing_was_judged_by
 
 
 def _bright_policy(**kw):
-    """A ``debris/2`` record, the rule this build runs, for the result-line tests below."""
+    """A ``debris/2`` record, the rule this build runs, for the result-line tests below.
+
+    ``remove_saturated`` defaults to FALSE here as it does in the rule: the saturation clause is off by
+    default (it costs 4 of 17 real cells at 1.10x Herb's exposure), and a fixture that quietly turned it
+    on would test a line the app does not print. The tests that are ABOUT the clause pass it True."""
     return dict(_POLICY, **{"rule": "debris/2", "bright_p05": 1.4285714285714286, "sat_frac": 0.32,
-                            "remove_bright": True, "saturation_level": 65535.0, **kw})
+                            "remove_bright": True, "remove_saturated": False,
+                            "saturation_level": 65535.0, **kw})
 
 
 def test_the_result_line_names_the_BRIGHT_arm_and_the_level_it_called_clipped(monkeypatch):
@@ -1048,7 +1068,11 @@ def test_the_result_line_names_the_BRIGHT_arm_and_the_level_it_called_clipped(mo
 
     line = _press(_bright_policy())
     assert "brightness 1.43" in line, line
-    assert "32% clipped at 65535" in line, line
+    # The DEFAULT does not judge on clipping, so the clipped cutoff is not quoted: quoting it would name
+    # a test that was not applied, which is the defect the darkness clause below was fixed for.
+    assert "clipped at" not in line, f"a clause that did not vote was quoted: {line!r}"
+    on = _press(_bright_policy(remove_saturated=True))
+    assert "32% clipped at 65535" in on, f"the clause the operator turned ON went unsaid: {on!r}"
 
     # ...and it survives the case that switches the DARKNESS clause off, which is the point.
     blind = _press(_bright_policy(), unjudged_dark=2)
@@ -1058,6 +1082,9 @@ def test_the_result_line_names_the_BRIGHT_arm_and_the_level_it_called_clipped(mo
 
     off = _press(_bright_policy(remove_bright=False))
     assert "brightness" not in off, f"a threshold nothing was judged by was quoted: {off!r}"
+    # ...and the arm's switch beats the clause's: remove_bright off means BOTH halves silent.
+    both = _press(_bright_policy(remove_bright=False, remove_saturated=True))
+    assert "brightness" not in both and "clipped at" not in both, both
 
 
 def test_the_darkness_caveat_NAMES_the_arms_that_did_act_and_the_bright_one_is_one(monkeypatch):
@@ -1089,13 +1116,17 @@ def test_the_darkness_caveat_NAMES_the_arms_that_did_act_and_the_bright_one_is_o
 def test_an_image_that_cannot_say_where_it_clips_is_SAID_to_have_judged_none_on_it(monkeypatch):
     """With no clip level every object's clipped fraction is NaN and the saturation half abstained on
     all of them — which an operator cannot tell from "nothing on this image was clipped". The
-    brightness half still voted, and the line says which did which."""
+    brightness half still voted, and the line says which did which.
+
+    Driven with the clause turned ON, because that is the only setting under which "the saturation half
+    abstained" is news: with the clause off it abstained on purpose and the line above says so by not
+    quoting its cutoff at all."""
     ns = _remove_ns(_handler_cells())
     _patch_rule_and_worker(
         monkeypatch,
         lambda snap, img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw: {
-            "verdicts": {}, "policy": _bright_policy(saturation_level=None), "refused": [],
-            "unjudged_dark": 0, "unjudged_clipping": 2})
+            "verdicts": {}, "policy": _bright_policy(saturation_level=None, remove_saturated=True),
+            "refused": [], "unjudged_dark": 0, "unjudged_clipping": 2})
     ns._on_remove_debris()
     line = " ".join(str(c) for c in ns._log.call_args_list)
     assert "could not say where it clips" in line, line
@@ -1330,3 +1361,365 @@ def test_a_cancelled_run_says_beside_the_button_that_nothing_was_excluded(monkey
     beside = [c.args[0] for c in ns._set_debris_reason.call_args_list if c.args and c.args[0]]
     assert beside and "stopped" in beside[-1].lower(), \
         f"the swap took the bar away and said nothing under the button: {beside}"
+
+
+# ==== THE LINE BESIDE THE BUTTON HAS A LIFETIME (2026-09-28 settle pass) =============================
+# The reason line was cleared by exactly ONE event -- the start of an ACCEPTED press -- so every other
+# operator action left a stale and often now-FALSE sentence standing under the buttons. Measured in the
+# real offscreen window: after Restore Debris Exclusions had freed all six exclusions and logged
+# "Restored 6 debris exclusion(s).", the orange line still said six were excluded and still told the
+# operator to press the button they had just pressed.
+
+
+def _restore_ns(cells, **state):
+    """A namespace for ``_on_restore_debris``, with the real method and mocked surfaces."""
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": cells, "region_polys": [], "include_polys": [],
+                 "nucleus_cell_status": {}, **state}
+    ns._on_restore_debris = types.MethodType(GatingMixin._on_restore_debris, ns)
+    ns._seg_scope_combo = None
+    return ns
+
+
+def _said_beside(ns):
+    """Every sentence the handler put beside the button, in order; ``None``/"" is "put the line away"."""
+    return [c.args[0] if c.args else None for c in ns._set_debris_reason.call_args_list]
+
+
+def test_a_RESTORE_that_frees_exclusions_CLEARS_the_line_that_described_them():
+    """OP-1, the worst case. The refusal that sends the operator to Restore Debris Exclusions is the
+    refusal most likely to be on screen when they press it -- and after the press its every clause is
+    false: nothing is excluded any more and the button it names has just been used. Measured round trip
+    in the real window: surface_when_refused and surface_after_restore came back byte-identical with
+    excluded_after_restore = 0."""
+    cells = [_debris_cell(cid=7)]
+    ns = _restore_ns(cells)
+    ns._on_restore_debris()
+
+    said = _said_beside(ns)
+    assert said, "a restore never touched the line, so the refusal that sent the operator here stands"
+    assert not said[-1], f"the line still describes exclusions this press has just freed: {said!r}"
+    # ...and it is PUT AWAY, not merely changed: a restore that replaced one sentence with another would
+    # still leave something under the button for a state that no longer exists.
+    assert said[-1] in (None, ""), f"the line was rewritten rather than removed: {said[-1]!r}"
+    assert cells[0].get("excluded") is False, "premise: the restore really did free the exclusion"
+
+
+def test_a_RESTORE_with_NOTHING_to_restore_says_so_BESIDE_THE_BUTTON():
+    """OP-4. Restore Debris Exclusions is the other button in the same group, 20 px below the one PART
+    ONE fixed, and it had no reason surface of its own: pressed with nothing to restore it said
+    "Restored 0 debris exclusion(s)." to the status box only -- press, nothing visibly happens, and the
+    account is metres of scroll away. Driven as the FIRST press of a session, so nothing stale is
+    inherited: the group was visually identical before and after."""
+    ns = _restore_ns([{"id": 1, "x": 1.0, "y": 1.0, "area_px": 900}])
+    ns._on_restore_debris()
+
+    said = [s for s in _said_beside(ns) if s]
+    assert said, "a restore that freed nothing said nothing where the operator was looking"
+    assert "restore" in said[-1].lower(), f"the line does not say what happened: {said[-1]!r}"
+    logged = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "Restored 0" in logged, "premise: the status box keeps the line it always had"
+
+
+def test_a_pass_that_DELIVERS_clears_a_refusal_that_landed_while_it_RAN(monkeypatch):
+    """OP-2's durable half, and the contradiction ``_on_remove_debris``'s own comment says the
+    accepted-press clear exists to prevent -- arriving in the other order. A refused press that lands
+    WHILE an accepted pass is running leaves its red sentence standing, and the accepted-press clear has
+    already happened, so nothing takes it down: the bar climbs to 100 %, the run logs "Excluded N of
+    3200 object(s) ... press Restore Debris Exclusions to undo", and the panel still reads "well B2 holds
+    no cells". Measured in the real window, with the successful line and the red refusal on screen
+    together.
+
+    So the line is cleared when a pass DELIVERS, not only when one starts."""
+    ns = _remove_ns(_handler_cells())
+    # The operator's second press, refused, arriving between the numpy finishing and _apply running --
+    # which is exactly where the real one landed.
+    _patch_rule_and_worker(monkeypatch, _quiet_result,
+                           between=lambda: ns._set_debris_reason("well B2 holds no cells.",
+                                                                 color="red"))
+    ns._on_remove_debris()
+
+    said = _said_beside(ns)
+    assert "well B2 holds no cells." in said, "premise: the mid-run refusal really did say its line"
+    assert not said[-1], (
+        f"a pass that landed left a mid-run refusal standing beside the button: {said!r}")
+
+
+def test_a_refusal_does_NOT_take_down_the_bar_of_a_pass_THAT_IS_STILL_RUNNING(monkeypatch):
+    """OP-2's transient half. ``_debris_refused`` lowered the bar unconditionally, so a refused press
+    that arrives while an accepted pass is in flight blanks the RUNNING pass's bar -- measured in the
+    real window as 1 of 8 samples 120 ms apart, with the task still listed in flight, until the pass's
+    next progress report put it back up.
+
+    The bar belongs to whoever raised it. A refusal lowers it only when no pass of its own group is
+    still running -- the same question ``cancel_debris_run`` asks before it reports a stop."""
+    from raman.core import qt_worker as qw
+    ns = _remove_ns([])                        # "nothing segmented": refused before the bar goes up
+
+    class _Running:
+        def is_alive(self):
+            return True
+
+        cancelled = False
+
+    monkeypatch.setitem(qw._GROUPS, "debris_filter", _Running())
+    ns._on_remove_debris()
+
+    fracs = [c.args[0] for c in ns._set_debris_progress.call_args_list]
+    assert fracs == [], (
+        f"a refusal blanked the progress bar of a pass that is still running: {fracs}")
+    said = [s for s in _said_beside(ns) if s]
+    assert said, "premise: the refusal still says why beside the button"
+
+
+def test_a_refusal_with_NOTHING_running_still_takes_the_bar_down(monkeypatch):
+    """The control for the test above, and the finding PART ONE fixed. Run FIRST in spirit: if the
+    in-flight guard is written as "never lower the bar" every scene passes the test above and Herb's
+    original stranded bar comes straight back."""
+    from raman.core import qt_worker as qw
+    monkeypatch.setattr(qw, "_GROUPS", {}, raising=False)
+    ns = _remove_ns([])
+    ns._on_remove_debris()
+
+    fracs = [c.args[0] for c in ns._set_debris_progress.call_args_list]
+    assert fracs and fracs[-1] is None, f"the stranded bar is back: {fracs}"
+
+
+# ==== WHICH ARM REMOVED IT (OP-3) ====================================================================
+# Herb asked specifically for the BRIGHT pattern, and after a removal nothing anywhere told him the
+# bright arm is what removed it: the result line gave a total and quoted the thresholds, the stored
+# per-cell record kept the metrics and threw away the label ``classify`` had already computed, and
+# exclusions_log.csv had no arm column.
+
+
+def _debris_result(verdicts, policy_extra=None, kept_sat_max=None):
+    def _run(_snap, _img, shapes=None, progress=None, um_per_px=None, cancelled=None, **_kw):
+        if progress is not None:
+            progress(1.0)
+        return {"verdicts": verdicts, "policy": {**_POLICY, "rule": "debris/2", "remove_bright": True,
+                                                 "bright_p05": 1.4285714285714286, "sat_frac": 0.32,
+                                                 "remove_saturated": False,
+                                                 "saturation_level": 65535.0,
+                                                 **(policy_extra or {})},
+                "refused": [], "cancelled": False, "unjudged_dark": 0, "unjudged_clipping": 0,
+                # Derived from the verdicts' own labels, exactly as the real driver derives it from the
+                # label array -- so this stand-in cannot report a breakdown that does not add up.
+                "by_arm": {arm: sum(1 for m in verdicts.values() if m.get("label") == arm)
+                           for arm in ("small", "dark", "bright")},
+                "kept_sat_max": kept_sat_max}
+    return _run
+
+
+def test_the_stored_per_cell_record_KEEPS_the_arm_that_judged_it(monkeypatch):
+    """The whole way through: the REAL driver computes the label, and it must arrive on the cell.
+
+    ``classify`` already returns "small"/"dark"/"bright" and ``classify_cells`` threw it away, storing
+    the four verdict metrics plus ``sat_frac``. The label is not in ``VERDICT_METRICS``, so carrying it
+    changes no verdict and no re-derivation -- and it is the one fact that lets Herb confirm the arm he
+    asked for is the arm that fired on his specks."""
+    import numpy as np
+    from raman.imaging import debris_filter as dbf
+    # A specular blob on a mid-grey field: bright all the way through, and far above the area floor.
+    img = np.full((240, 240), 9000.0, dtype=np.float32)
+    img[90:150, 90:150] = 60000.0
+    snap = [{"id": 1, "x": 120.0, "y": 120.0, "area_px": 3600.0,
+             "outline": [[90.0, 90.0], [150.0, 90.0], [150.0, 150.0], [90.0, 150.0]]}]
+    res = dbf.classify_cells(snap, img, min_area_px=100, large_area_px=10 ** 9)
+    assert 1 in res["verdicts"], "premise: the bright arm really did flag the blob"
+    assert res["verdicts"][1].get("label") == "bright",         f"the driver dropped the arm it had already computed: {res['verdicts'][1]}"
+
+    cells = _handler_cells()
+    ns = _remove_ns(cells)
+    _patch_rule_and_worker(monkeypatch, _debris_result(
+        {2: {"area_px": 300.0, "p05_d": 1.9, "d_wall_px": float("nan"),
+             "dark_frac_d": float("nan"), "sat_frac": 0.1, "label": "bright"}}))
+    ns._on_remove_debris()
+    assert cells[1].get("excluded") is True, "premise: the verdict was applied"
+    assert cells[1]["debris_metrics"].get("label") == "bright",         f"the arm was dropped on the way to the cell: {cells[1].get('debris_metrics')}"
+
+
+def test_the_result_line_BREAKS_THE_TOTAL_DOWN_BY_ARM(monkeypatch):
+    """"Excluded 6 of 18 object(s) as debris (rule debris/2, minimum area 517 px^2 ..., brightness 1.43
+    ...)" is a total and two thresholds. Herb cannot tell from it whether his specks went for being
+    bright or for being small, and the counts fall straight out of the label array."""
+    cells = _handler_cells() + [{"id": 3, "x": 30.0, "y": 30.0, "area_px": 120, "outline": [[29.0, 29.0]]}]
+    ns = _remove_ns(cells)
+    _patch_rule_and_worker(monkeypatch, _debris_result({
+        2: {"area_px": 300.0, "p05_d": 1.9, "d_wall_px": float("nan"),
+            "dark_frac_d": float("nan"), "sat_frac": 0.1, "label": "bright"},
+        3: {"area_px": 120.0, "p05_d": 1.0, "d_wall_px": float("nan"),
+            "dark_frac_d": float("nan"), "sat_frac": 0.1, "label": "small"}}))
+    ns._on_remove_debris()
+
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "Excluded 2 of 3" in said, f"premise: the total is still reported: {said!r}"
+    assert "as debris (1 below the minimum area, 1 bright; rule" in said,         f"the result line does not break the total down beside the arm names: {said!r}"
+    # Folded into the parenthesis the thresholds already live in, so "object(s) as debris" stays one
+    # phrase -- four tests elsewhere match it, and so does anyone reading the log.
+    assert "object(s) as debris" in said, said
+    assert "1 below the minimum area" in said or "1 small" in said, \
+        f"the result line does not break the total down: {said!r}"
+
+
+def test_the_audit_row_NAMES_THE_ARM_and_an_ordinary_click_leaves_it_blank(tmp_path, monkeypatch):
+    """exclusions_log.csv is the record that goes with the session, and "which arm" was answerable
+    nowhere -- not in it, not on the canvas (a debris removal is drawn in the same grey bucket as a
+    region or no-nucleus exclusion), not in the per-cell record. One column, filled from the cell's own
+    stored verdict, so neither writer needs a new argument and a manual click writes an empty cell."""
+    import csv as _csv
+    import raman.targeting.targeting_gating as tg
+    from raman.core import exclusion_log as elog
+    assert "debris_arm" in elog.HEADER, "the audit schema cannot say which arm removed an object"
+    path = tmp_path / "exclusions_log.csv"
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(path))
+    ns = _log_ns()
+    bright = _debris_cell(cid=4)
+    bright["debris_metrics"] = {**bright["debris_metrics"], "label": "bright"}
+    ns._append_exclusion_logs([bright], "excluded_debris")
+    # A cell excluded BY HAND that still carries a debris verdict's records -- the stranded-record state
+    # `_toggle_cell_exclusion`'s own comment describes. Its arm column must be EMPTY: the rule did not
+    # remove it, and an audit row that said "bright" would describe a decision nobody made.
+    ns._append_exclusion_log({"id": 5, "x": 1.0, "y": 2.0, "area_px": 30, "excluded": True,
+                              "excl_reason": "manual",
+                              "debris_metrics": {"area_px": 30.0, "label": "bright"}}, "excluded")
+
+    written = list(_csv.reader(path.read_text(encoding="utf-8").splitlines()))
+    assert written[0] == elog.HEADER, written[0]
+    assert written[1][-1] == "bright", f"the debris row does not name the arm: {written[1]}"
+    assert written[2][-1] == "", f"a manual click invented an arm: {written[2]}"
+    assert all(len(r) == len(elog.HEADER) for r in written), "a row went ragged against the header"
+
+
+def test_a_NEW_BRIGHT_FIELD_clears_the_debris_reason_the_last_press_left():
+    """OP-1, and the sharpest case of it. Every refusal the Remove Debris group can print is a statement
+    about the image in hand -- "this image has no pixel size", "load the bright field and segment the
+    cells first" -- so a NEW bright field falsifies all of them at once. Measured in the real offscreen
+    window (scene S5): after loading bf2.tif the panel still read "load the bright field and segment the
+    cells first.", telling the operator to load the bright field they had just loaded.
+
+    ``_apply_bf_loaded`` is where the rest of this image's stale state is already cleared (mosaic_cells,
+    the label mask, the readouts), and the reason line belongs in that same set. Mutation-prove by
+    deleting its ``_set_debris_reason(None)`` call."""
+    import inspect
+    import ast
+    from raman.targeting.targeting_display import DisplayMixin
+    fn = ast.parse(inspect.getsource(DisplayMixin._apply_bf_loaded).lstrip()).body[0]
+    calls = [ast.unparse(n) for n in ast.walk(fn) if isinstance(n, ast.Call)]
+    assert any("_set_debris_reason" in c for c in calls), (
+        "a new bright field does not clear the debris reason, so every sentence about the OLD image "
+        "stays under the button")
+    assert any("_set_debris_reason(None)" in c.replace(" ", "") for c in calls), (
+        f"the reason is touched but not PUT AWAY: {[c for c in calls if '_set_debris_reason' in c]}")
+
+
+# ==== THE ONE CONTROL, AND WHAT IT WARNS ABOUT =======================================================
+
+
+def _driver_kwargs(monkeypatch):
+    """The keywords the handler actually hands ``classify_cells``, filled in when the press dispatches.
+
+    Read off the DRIVER's own call and not off ``run_task``'s: what the rule was asked to do is a fact
+    about the settings the handler built, and a test that inspected the task instead would pass for a
+    handler that built them and dropped them."""
+    seen: dict = {}
+
+    def _spy(_snap, _img, **kw):
+        seen.update(kw)
+        return _quiet_result(_snap, _img, **kw)
+    _patch_rule_and_worker(monkeypatch, _spy)
+    return seen
+
+
+def test_the_press_runs_the_SHIPPED_default_when_no_panel_states_otherwise(monkeypatch):
+    """The trap this is here for: ``bool(getattr(ns, "_chk_debris_saturated", None).isChecked())`` is
+    TRUE on a MagicMock namespace, which is what every test here and the gui_flows harness hand this
+    handler -- so an un-typed read turned the saturation clause ON for exactly the runs whose point is
+    that it is off. A control that cannot state a boolean has not stated one."""
+    from raman.imaging.debris_filter import REMOVE_SATURATED_DEFAULT
+    ns = _remove_ns(_handler_cells())
+    assert not isinstance(ns._chk_debris_saturated.isChecked(), bool), \
+        "premise: the namespace answers a Mock, not a bool, exactly as the app's tests do"
+    seen = _driver_kwargs(monkeypatch)
+    ns._on_remove_debris()
+    assert seen["remove_saturated"] is REMOVE_SATURATED_DEFAULT, (
+        f"the run did not use the rule's own default: {seen.get('remove_saturated')!r}")
+
+
+@pytest.mark.parametrize("checked", [False, True])          # the OFF control runs first
+def test_the_checkbox_is_what_decides_whether_CLIPPING_votes(monkeypatch, checked):
+    """Two DISTINCT values through one binding, because a test that only ever drove one would pass for a
+    handler that ignored the control and hard-coded the default."""
+    import types as _t
+    ns = _remove_ns(_handler_cells())
+    ns._chk_debris_saturated = _t.SimpleNamespace(isChecked=lambda: checked)
+    seen = _driver_kwargs(monkeypatch)
+    ns._on_remove_debris()
+    assert seen["remove_saturated"] is checked, (
+        f"the operator's choice did not reach the rule: {seen.get('remove_saturated')!r}")
+
+
+def test_a_saturation_run_with_LITTLE_ROOM_LEFT_warns_in_red(monkeypatch):
+    """CIC-1, made visible instead of silent. The clause's "0 real cells" is a property of ONE exposure:
+    Herb's brightest adjudicated cell sits at 0.2498 against a 0.32 cutoff, a 28% relative margin on a
+    quantity that rises with exposure, and at 1.10x of his own exposure four of his seventeen cells go.
+
+    So a run that DID judge on clipping reports how much room it had left on this image -- the gap between
+    the cutoff and the most-clipped object the rule KEPT -- and says so in red when that gap is under the
+    0.07 the one labelled well showed. Silence here is what let the failure be invisible."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch, _debris_result(
+        {2: {"area_px": 300.0, "p05_d": 1.0, "d_wall_px": float("nan"),
+             "dark_frac_d": float("nan"), "sat_frac": 0.9, "label": "bright"}},
+        policy_extra={"remove_saturated": True},
+        kept_sat_max=0.30))
+    ns._on_remove_debris()
+
+    red = [str(c) for c in ns._log.call_args_list if c.kwargs.get("color") == "red"]
+    said = " ".join(red)
+    assert "little room to spare" in said, f"a run with 2 points of headroom said nothing: {red!r}"
+    assert "30%" in said and "32%" in said, f"the warning does not state the gap it measured: {said!r}"
+    assert "4 of 17" in said, "the warning does not say what the exposure risk actually was"
+
+
+def test_a_saturation_run_with_ROOM_TO_SPARE_does_not_cry_wolf(monkeypatch):
+    """The control, and it must run: a warning on every press is a warning nobody reads, and this one has
+    to mean something the next time Herb changes exposure."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch, _debris_result(
+        {2: {"area_px": 300.0, "p05_d": 1.0, "d_wall_px": float("nan"),
+             "dark_frac_d": float("nan"), "sat_frac": 0.9, "label": "bright"}},
+        policy_extra={"remove_saturated": True},
+        kept_sat_max=0.05))
+    ns._on_remove_debris()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "little room to spare" not in said, f"warned on a 27-point gap: {said!r}"
+
+
+def test_the_DEFAULT_press_does_not_warn_about_a_clause_that_did_not_vote(monkeypatch):
+    """With the clause off there is no headroom to run out of, and a red line about exposure would send
+    the operator chasing a risk this press did not take."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch, _debris_result(
+        {2: {"area_px": 300.0, "p05_d": 1.9, "d_wall_px": float("nan"),
+             "dark_frac_d": float("nan"), "sat_frac": 0.9, "label": "bright"}},
+        kept_sat_max=0.31))                     # right up against the cutoff, and irrelevant
+    ns._on_remove_debris()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "little room to spare" not in said, f"warned about a clause that abstained: {said!r}"
+
+
+def test_a_frame_clipped_BEYOND_the_measured_range_is_said_so(monkeypatch):
+    """The other half of CIC-1: the clause's cost was measured on ONE frame, 29.2% of which was clipped.
+    A frame clipped far more than that is outside the range any labelled evidence covers, whatever
+    ``MAX_SATURATED_FRAC`` still allows -- and the operator is the only one who can decide what to do
+    about it, so they are told."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch, _debris_result(
+        {2: {"area_px": 300.0, "p05_d": 1.0, "d_wall_px": float("nan"),
+             "dark_frac_d": float("nan"), "sat_frac": 0.9, "label": "bright"}},
+        policy_extra={"remove_saturated": True, "saturation_clipped_frac": 0.45,
+                      "saturation_validated_clipped_frac": 0.2920},
+        kept_sat_max=0.05))                     # room to spare, so ONLY the range can be speaking
+    ns._on_remove_debris()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "45%" in said and "29%" in said, f"the frame's exposure went unremarked: {said!r}"

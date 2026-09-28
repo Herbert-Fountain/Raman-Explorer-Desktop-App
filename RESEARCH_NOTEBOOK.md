@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-471 entries across 4 months, newest first — the same order as the notebook itself.
+472 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 114 entries
+### 2026-09 — 115 entries
 
+- 2026-09-28 — [The saturation clause ships off: its "zero real cells" is a property of one exposure](#2026-09-28--the-saturation-clause-ships-off-its-zero-real-cells-is-a-property-of-one-exposure)
 - 2026-09-28 — [The bright arm: debris in DIC reads at both extremes, and a specular blob is bright all the way through](#2026-09-28--the-bright-arm-debris-in-dic-reads-at-both-extremes-and-a-specular-blob-is-bright-all-the-way-through)
 - 2026-09-28 — [A refusal and a hung pass looked identical: Remove Debris lowers its bar and says why beside the button](#2026-09-28--a-refusal-and-a-hung-pass-looked-identical-remove-debris-lowers-its-bar-and-says-why-beside-the-button)
 - 2026-09-27 — [The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back](#2026-09-27--the-clearance-was-in-counts-and-the-page-is-drawn-in-ink-capping-the-stroke-colouring-the-warning-and-giving-the-intensity-label-its-gutter-back)
@@ -506,6 +507,174 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-09-28 — The saturation clause ships off: its "zero real cells" is a property of one exposure
+
+### Motivation
+
+An adversarial review of the same day's two commits — the operator surfaces (`3a65e44`) and the bright arm
+(`8dcbba7`) — returned nine findings against them: two blockers, five majors, two minors. Both blockers were
+about one half of the new arm, and they agreed. Every finding was reproduced in the real offscreen window or
+on Herb's own capture before anything was touched.
+
+The blocking measurement is this. The bright arm shipped with two tests, and only one of them has evidence
+that is independent of how it was chosen. `BRIGHT_P05` is **derived** — `1 / DARK_P05`, the darkness cutoff
+mirrored, never fitted to any brightness observation — so its clearance over the labelled cells is an honest
+out-of-sample check. `SAT_FRAC = 0.32` is **fitted**, on the fifty non-blind objects of one 40x well, by one
+adjudicator who knew the arm being built, with no second labeller and no held-out split. The 366 blind
+double-labelled objects constrain it not at all: a 10x exposure sitting at 0.48 of full scale clips nothing,
+and all 88 of their real cells have `sat_frac` exactly 0.0000. So the only evidence below the cutoff was a
+single 40x cell at 0.2498 and the only evidence above it a single 40x debris object at 0.3869 — from the very
+table that chose the number.
+
+And `sat_frac` **rises with exposure**, which is a dial Herb is turning at the instrument right now. Emulating
+a longer exposure on his own B5 capture as `min(raw * g, 65535)` — the correct linear model, his frame having
+no pedestal (percentiles 0.01/0.1/1 of the raw uint16 are all 0.0) — and recomputing `object_features` for the
+seventeen objects labelled `cell`:
+
+| gain | frame clipped | cells at sat ≥ 0.32 | max cell sat | p05 half removes | max cell p05_d |
+|------|---------------|---------------------|--------------|------------------|----------------|
+| 0.50 | 0.0000 | 0 | 0.2498 | 0 of 17 | 1.0826 |
+| 1.00 | 0.2920 | 0 | 0.2498 | 0 of 17 | 1.0826 |
+| **1.10** | 0.3330 | **4 REAL CELLS** | 0.5864 | 0 of 17 | 1.0794 |
+| 1.25 | 0.3731 | 8 | 0.9150 | 0 of 17 | 1.0751 |
+| 1.60 | 0.4792 | 13 | 1.0000 | 0 of 17 | 1.0605 |
+| 3.00 | 0.8922 | 0 (abstains) | nan | 0 of 17 | 1.0042 |
+
+A **ten per cent** longer exposure on the well he is imaging destroys four of his seventeen cells. The p05 half
+destroys none of them across a sixfold range and never comes within 0.34 of its cutoff. Worse, the failure is
+non-monotonic: past about 1.85x the frame's clipped fraction exceeds `MAX_SATURATED_FRAC`, no clip level can be
+read, and the clause silently *abstains* rather than over-removing — so an operator sweeping exposure passes
+straight through the destructive band with nothing on screen changing.
+
+### What was implemented
+
+**The decision, first, because everything else follows from it.** The saturation clause now ships **off**, as
+`debris_filter.REMOVE_SATURATED_DEFAULT = False`, behind one checkbox in the Remove Debris group ("Also Remove
+Objects The Camera Clipped"). The p05 half stays on. The instruction was to fix the blockers or ship the arm
+off by default rather than weaken the bar — the bar being "zero real cells" — and this is the third option the
+evidence actually pointed at: the half that clears the bar keeps running, and the half that clears it only at
+one exposure becomes a control. `classify`, `classify_cells` and `policy` all carry `remove_saturated`, and it
+is in `_POLICY_TO_CLASSIFY`, so a verdict an operator made with the clause ON re-derives with it on under a
+build whose default is off. `remove_bright=False` still silences both halves: it is the arm's switch, and a
+caller asking for `debris/1`'s behaviour gets it whatever the clause says.
+
+**What that costs, measured on everything labelled.** Neither setting costs a labelled real cell anywhere. The
+clause is worth one extra object on the 366 (5 flagged instead of 4, all five wall-or-PDMS) and fourteen on
+Herb's fifty adjudicated 40x objects (20 of 33 debris instead of 6). That loss is taken deliberately, and it
+also cuts the arm's overlap with the adjudicated cells' own size range from eight-of-twenty to two-of-six.
+
+**A run now reports how much room the cutoff had left**, so the failure above is visible instead of silent.
+`classify_cells` returns `kept_sat_max` — the most-clipped object the rule KEPT — and `policy` records
+`saturation_clipped_frac`, `saturation_frame_px` and `saturation_validated_clipped_frac`. When the clause voted
+and the gap to the cutoff falls below the 0.07 the one labelled well showed, or the frame is clipped beyond the
+29.2 % that clause was ever measured at, the handler says so in red and names the control that turns it off.
+
+**`saturation_level` now applies its guards to an integer array too.** A display-stretched or autocontrast
+8-bit export whose *background* sits on the dtype ceiling was handed that ceiling unconditionally — no plateau
+test, no median test, no area cap — so every ordinary object on it read as fully clipped and was removed, which
+is the one outcome this arm may not produce, and the identical float frame had always been refused. An integer
+capture still answers from its dtype when nothing reached the ceiling, because "nothing clipped" is a
+measurement (`sat_frac` 0.0) and not an absence of one; that asymmetry with the float path is now written down.
+
+**Which arm removed each object is now answerable from the app.** `classify` already computed the label and
+`classify_cells` threw it away. It now travels into each verdict (`"label"`, deliberately not in
+`VERDICT_METRICS`, so no re-derivation changes), onto the cell, and into `exclusions_log.csv` through a new
+final column `debris_arm` — filled by each writer from the cell's own record, so neither writer needed a new
+argument and a manual click writes an empty cell. The result line breaks its total down: *"Excluded 6 of 18
+object(s) as debris (5 below the minimum area, 1 bright; rule debris/2, …)"*. Herb asked specifically about the
+bright pattern; he can now confirm from the app that it, and not the area floor, caught his specks.
+
+**The line beside the button now has a lifetime.** It was cleared by exactly one event — the start of an
+accepted press — so every other action left a stale and often now-false sentence standing. It is now cleared
+when a restore frees exclusions, when a pass *delivers*, when a new bright field loads and when a
+re-segmentation lands; and Restore Debris Exclusions got a surface of its own, so pressing it with nothing to
+restore says so beside the button instead of only in a status box metres of scroll away. A refusal also no
+longer blanks the progress bar of a pass that is **still running** — the bar belongs to whoever raised it, and
+`_debris_pass_running` is the read-only question `_debris_refused` asks before lowering it.
+
+**Two documentation corrections, both about how a threshold's provenance reads.** The evidence base was quoted
+as 2,764 labelled objects in three places; the labelled objects are 366 blind + 50 non-blind = **416**. And the
+written derivation of `SAT_FRAC` did not produce `SAT_FRAC`: it named "the first run of values … that no object
+occupies", which is (0.2498, 0.2560) with midpoint 0.2529. 0.32 is the midpoint of the **second** run, (0.2560,
+0.3869). The shipped number is the safer of the two and the choice is defensible — three thousandths of
+clearance over a real cell is clearance the next frame's noise decides — but the argument printed beside it was
+not the argument that produced it, and now it is.
+
+### Methodological decisions — read these before quoting any of the counts
+
+* **"0 of 17 real cells" is a property of one exposure, and that is now stated wherever the number appears.**
+  It is not a property of the rule. The same seventeen cells, the same well, the same adjudication, 10 % more
+  light: four of them go. Any future claim about a clipping-based rule has to name the exposure it holds at.
+* **The arm has NO labelled evidence about rounded cells at 40x, and the gap is structural rather than an
+  oversight.** `testdata/README.md` defines `cell` as "a spread or spindly fibroblast with textured cytoplasm
+  and visible organelles" and `debris` as "a blown-out white patch with no internal structure" — so a rounded,
+  refractile mitotic or apoptotic fibroblast is *debris by definition*, not by evidence. There is no
+  `rounded_cell` label in the 40x table at all, and the 366's 28 rounded cells cannot stand in: 10x, unclipped,
+  `p05_d` at most 0.9827, so they constrain nothing in the regime this arm acts in. Two of the six objects the
+  shipped default flags sit inside the adjudicated cells' own 7.3–25.5 µm size range. The fix is the next
+  labelling job, not a code change: add `rounded_cell` to the 40x vocabulary, re-adjudicate **blind** by a
+  labeller who does not know the arm, and sample below the 5 %-clipped selection so the cell population's upper
+  tail is measured and not only its clipped tail. That second labelling is the stated condition on which the
+  saturation clause goes back on by default.
+* **The clip level is a property of the frame handed in, not of the object, and the record now says which
+  frame.** The app crops a capture per well. A capture whose whole-frame clipped fraction exceeds
+  `MAX_SATURATED_FRAC` abstains entirely while a crop of it under the cap becomes active, judging the same
+  object differently — measured on Herb's B5 at gain 1.85: whole frame 0.5621 and no level, central 80 % crop
+  0.3931 with a level, central 40 % crop 0.0585 with a level. `saturation_clipped_frac` and
+  `saturation_frame_px` make that readable from a stored verdict instead of unknowable.
+* **`MIN_SATURATED_PX` is a deliberate pixel-count dependence inside an arm the header calls scale-free, and it
+  is kept.** A 4000x4000 frame with 400 pixels on its maximum reads a clip level; the same scene downsampled to
+  900x900 with 20 pixels on its maximum reads none — and the Keyence saver downsamples 4.5x on the way to disk.
+  It is kept because a plateau is a physical thing whose meaningful size is in pixels, not in fractions of
+  however much field was cropped, and because the failure direction is safe: a downsampled frame abstains
+  rather than over-removes. Written down beside the constant, which it was not.
+* **The scale lesson holds, and the shipped arm strengthens it.** `p05_d` is a ratio against the object's own
+  fitted background and nothing added here carries µm — the new record fields are a grey level, a fraction and
+  a pixel count of the *frame*, none of which enters a verdict. The arm gives the same answer at 0.189, 0.755,
+  0.933 and 1.518 µm/px, unlike the area arm whose 450 µm² floor was applied as 1,821 µm² on well A5 and called
+  231 real objects debris. Switching the clause off also removes the one metric that was *exposure*-dependent
+  from the default rule, which is the same class of mistake in a different unit.
+* **The prize could not be measured, and is reported as unmeasured.** On the two bundles reachable here the
+  default arm would remove 6 of Herb's 1,340 B5 objects and 0 of A5's 828 kept objects — and **none** of them
+  carries exported Raman points (`has_points` is false for every kept object of both wells), so no acquisition
+  time is demonstrably saved. Herb's screenshot shows 1,340 cells on a well that is not A5 and is not in the
+  repo. The saving is real in principle — his specks carried green target points — but it is not measured, and
+  it is not claimed.
+
+### How it was verified
+
+* **Every finding reproduced first.** The four operator findings were driven in the real offscreen Targeting
+  window and read only from what an operator can see (the bar, the line beside the button, the status box, the
+  audit CSV); the five rule findings were reproduced on the committed tables and on Herb's own capture. The
+  before/after state of each is recorded in the archive.
+* **Nineteen new tests, every one seen RED before the fix**, plus the pre-existing tests the decision changed,
+  restated to say which setting they measure rather than quietly re-pointed.
+* **Twenty-five guards mutation-proved**, each by reverting exactly ONE statement to the pre-fix behaviour and
+  requiring the named test to fail: 25 of 25 RED, control green. Five went green on the first pass — four weak
+  tests (a check that scanned the whole module for a word, a mutation the panel treats as equivalent, a fixture
+  that could not distinguish the case, a scene whose image never clipped) and one mutation swallowed by an
+  `except` — and both sides were fixed rather than the result accepted.
+* **A regression the build introduced and the review missed, found and fixed.** `test_well_swap`'s
+  `test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesced_it` was green at the base
+  commit `13c456b` and red from `3a65e44`: that commit routed the three discard branches through
+  `_debris_refused`, which the fixture left as a MagicMock, so a discarded pass logged nothing and the test's
+  own evidence vanished. Bisected across the three commits, then fixed by binding the real exit in the fixture.
+* **The MagicMock hazard, caught twice and guarded once.** `bool(getattr(ns, "_chk_debris_saturated", None)
+  .isChecked())` is TRUE on a MagicMock namespace — which is what every unit test and the gui_flows harness
+  hand this handler — so an un-typed read of the new checkbox silently turned the clause ON in tests, for the
+  one setting whose whole point is that it is off. The handler now requires an actual `bool` and falls back to
+  the rule's own default, and the two DISTINCT values are driven through the binding in a parametrized test
+  with the OFF control first.
+* **Suites and ceilings.** `src/raman/{imaging,core,targeting,session}` 3,778 passed / 8 skipped;
+  `src/raman/app` plus `test_codebase_metrics` and `test_no_silent_duplicates` 1,118 passed. `MAX_FN_LINES`
+  unmoved at 800 of 803 (the longest function is untouched) and `MAX_SUBSCRIPTS` unmoved at 448 of 448 — the
+  new control keeps its state on the widget, not in `_state`. The app boots offscreen and
+  `gui_flows --flow slide_regions` passes 16 of 16 after the panel gained a widget.
+* **Renders, tables and the reproducing scripts** are in
+  `C:/Code/Raman Analysis Archive/2026-09-23 A5 Doxo Acquisition Test 2/debris_bright/` (`SETTLE_README.md`,
+  `settle_prize.txt`, `settle_which_arm_flags_what.txt`, `settle_exposure_sweep_p05_half.txt`,
+  `settle_mutation_proof.txt`, with `prize.py`, `which.py`, `expo_p05.py` and `mutate.py`).
+
 ## 2026-09-28 — The bright arm: debris in DIC reads at both extremes, and a specular blob is bright all the way through
 
 ### Motivation
@@ -544,7 +713,10 @@ background ring is bright fits a surface that rides up with it: three of the 40x
 `p05_d` 0.88–1.03 while more than half of each is clipped, so the ratio test alone misses them. `SAT_FRAC`
 is 0.32, and it is a **run** that was measured rather than a number. Going up from the last labelled real
 cell (0.2498), the first stretch of values no labelled object occupies is (0.2560, 0.3869); every cutoff in
-it gives all 2,764 labelled objects identical verdicts, and 0.32 is its midpoint. Stated honestly, the run
+it gives all 416 labelled objects identical verdicts (366 blind + 50 adjudicated — this entry said 2,764,
+which is not a count of anything labelled; corrected 2026-09-28), and 0.32 is its midpoint. It is also the
+SECOND such stretch, not the first: (0.2498, 0.2560) is empty too, and was passed over because three
+thousandths of clearance over a real cell is clearance the next frame's noise decides. Stated honestly, the run
 is *not* empty over every object in hand: widening to all 13,729 measured objects of the three bundles puts
 two unlabelled ones inside it, both on the 18-well slide and both sitting **outside** their well circle
 (d_wall −15 and −61 px) where every labelled neighbour is wall-or-PDMS. One of the two is caught by the

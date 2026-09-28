@@ -158,5 +158,25 @@ which is why removing it does not remove the cell. The single most arguable obje
 notebook entry: the saturation cutoff was derived to sit above it, so a second labeller disagreeing about it
 would not move the threshold.
 
-The count the tests assert from this table is **0 of 17 cells removed**, which is the bar, alongside 20 of 33
-debris caught. The 0 is the claim that matters; the 20 is a yield, and a yield measured on a selected tail.
+* **and its vocabulary excludes the morphology a brightness rule would destroy.** By the definitions above, a
+  rounded, refractile mitotic or apoptotic fibroblast is `debris` — "a blown-out white patch with no internal
+  structure" — *by definition*, not by evidence. There is no `rounded_cell` label anywhere in this table, and
+  the 366's 28 rounded cells cannot stand in for one: they are 10x, unclipped (`sat_frac` 0.0000 for all 28)
+  and reach `p05_d` only 0.9827, so they constrain nothing in the regime a 40x brightness rule acts in. **So
+  "0 of 17 cells" does not speak for rounded cells at 40x.** Measured: of the six objects the SHIPPED default
+  arm flags here, two (ids 1044 and 868, equivalent diameter 12.0 and 8.5 µm at 0.188721 µm/px) sit inside
+  this table's own cells' 7.3–25.5 µm size range; with the saturation clause turned on it is 8 of 20.
+
+**What would fix that, and it is the next labelling job, not a code change:** add `rounded_cell` to this
+table's vocabulary and re-adjudicate the well BLIND, by a labeller who does not know the arm, with the explicit
+instruction that a round refractile cell IS a cell — and sample objects from BELOW the 5 %-clipped selection
+too, so the cell population's upper tail is measured rather than only its clipped tail. That second labelling
+is also the condition on which the saturation clause goes back on by default
+(`debris_filter.REMOVE_SATURATED_DEFAULT`).
+
+The count the tests assert from this table is **0 of 17 cells removed**, which is the bar, alongside **6 of 33
+debris caught by the shipped default** and 20 of 33 with the saturation clause turned on. The 0 is the claim
+that matters; the 6 and the 20 are yields, measured on a selected tail. The gap between them is entirely the
+saturation clause's, which ships OFF because **its** 0-of-17 is a property of ONE exposure: emulating a 10 %
+longer exposure on this same capture puts four of these seventeen cells over the 0.32 cutoff, while the p05
+half removes none of them across a sixfold exposure range.
