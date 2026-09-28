@@ -183,3 +183,59 @@ def test_the_progress_surface_is_this_groups_own_and_not_the_windows_shared_one(
         for forbidden in ("_show_loading", "_hide_loading", "_set_load_progress"):
             assert forbidden not in body, \
                 f"{fn.__name__} drives the window's SHARED indicator ({forbidden}); this group owns its own"
+
+
+# ---- the reason surface: why a press did nothing, where the operator is looking -------------------
+
+def _reason_label(f):
+    from qtpy.QtWidgets import QLabel
+    return f._grp_remove_debris.findChild(QLabel, "debris_reason")
+
+
+def test_the_group_can_say_why_a_press_did_NOTHING_beside_the_button(_app):
+    """Herb pressed Remove Debris on a freshly segmented 40x well and got a progress bar sitting at
+    0 %: the press had been REFUSED (his bright field carries no pixel size, so the rule's µm² cutoff
+    cannot be turned into pixels) and the only place that said so was the status box at the other end
+    of the column, which he was not watching. A refused press and a hung pass looked identical.
+
+    So the group owns a line of its own, next to the button that was pressed. Empty means nothing to
+    say and the line is put AWAY rather than left as a blank gap, and the colour is the log's colour for
+    the same sentence, so a refusal reads as a refusal."""
+    f, _left, _host = _panel()
+    lbl = _reason_label(f)
+    assert lbl is not None, "the group has nowhere to say why a press did nothing"
+    assert lbl.isHidden(), "an idle group must not show an empty reason line"
+    assert lbl.wordWrap(), "the refusals are sentences, not labels; an unwrapped line truncates them"
+
+    f._set_debris_reason("this image has no pixel size.", color="red")
+    assert not lbl.isHidden() and "no pixel size" in lbl.text()
+    assert "red" in lbl.styleSheet(), f"a refusal is not shown as one: {lbl.styleSheet()!r}"
+
+    f._set_debris_reason(None)
+    assert lbl.isHidden() and lbl.text() == "", "the line must be put away when there is nothing to say"
+    f._set_debris_reason("")
+    assert lbl.isHidden(), "an empty sentence is nothing to say, not a blank line to keep"
+
+
+def test_the_reason_line_sits_between_the_buttons_and_the_bar(_app):
+    """"Beside the button" is the whole point: a reason under the progress bar at the bottom of the
+    group is one more thing at the edge of vision, which is what the status box already was."""
+    from qtpy.QtWidgets import QProgressBar, QPushButton
+    f, _left, _host = _panel()
+    v = f._grp_remove_debris.layout()
+    order = [v.itemAt(i).widget() for i in range(v.count())]
+    kinds = [type(w).__name__ for w in order]
+    lbl, bar = _reason_label(f), f._grp_remove_debris.findChild(QProgressBar, "debris_progress")
+    buttons = [w for w in order if isinstance(w, QPushButton)]
+    assert len(buttons) == 2, f"the group no longer holds the two buttons: {kinds}"
+    assert order.index(lbl) == max(order.index(b) for b in buttons) + 1, \
+        f"the reason must sit directly under the buttons: {kinds}"
+    assert order.index(lbl) < order.index(bar), f"the reason must come before the bar: {kinds}"
+
+
+def test_a_reason_reported_before_the_group_exists_is_a_no_op(_app):
+    """Same tolerance as the bar, for the same reason: `_on_remove_debris` is driven headlessly by the
+    gui_flows harness and by the unit tests, where no panel was ever built."""
+    bare = _tw.TargetingWindow.__new__(_tw.TargetingWindow)
+    _tw.TargetingWindow._set_debris_reason(bare, "nothing to show this to")
+    _tw.TargetingWindow._set_debris_reason(bare, None)

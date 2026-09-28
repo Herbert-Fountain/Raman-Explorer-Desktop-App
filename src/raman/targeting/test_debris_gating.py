@@ -163,6 +163,11 @@ def _remove_ns(cells, **state):
     ns._state = {"mosaic_cells": cells, "bf_img": np.zeros((40, 40), np.uint16),
                  "slide_region_wells": {}, "um_per_px": 0.933, **state}
     ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
+    # The REAL exit, not the mock's: every refusal returns through `_debris_refused`, and a MagicMock
+    # standing in for it would answer every call and record a bar that was never lowered and a reason
+    # that was never said. Its three sinks (`_set_debris_progress`, `_log`, `_set_debris_reason`) stay
+    # mocks, which is what the assertions read.
+    ns._debris_refused = types.MethodType(GatingMixin._debris_refused, ns)
     return ns
 
 
@@ -370,6 +375,7 @@ def _cancel_ns():
     """A namespace carrying the REAL ``cancel_debris_run``; everything it touches is a MagicMock."""
     ns = MagicMock()
     ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+    ns._debris_refused = types.MethodType(GatingMixin._debris_refused, ns)   # see _remove_ns
     return ns
 
 
@@ -1017,3 +1023,229 @@ def test_remove_debris_does_not_quote_a_darkness_threshold_nothing_was_judged_by
     assert "minimum area 517 px²" in none_judged, "control: the arm that DID act is still named"
     assert "2 of 2 object(s) could not be judged on darkness" in none_judged, none_judged
     assert "whole rule" in none_judged, "the operator is told the rule degraded to a size filter"
+
+
+# ---- a press that does NOTHING: the bar comes down, and the reason is beside the button -----------
+#
+# Herb, at the instrument on 2026-09-28, on a freshly segmented 40x well (1340 cells, no landmarks
+# placed): "It appears the remove debris is not working for me right now", with the Remove Debris
+# progress bar sitting at 0 %. Driven on his own saved state in the real offscreen window, the press
+# was REFUSED -- his bright field carries no pixel size (a 72 dpi placeholder tag, which
+# image_scale.scale_from_tiff rightly rejects), so the rule's 450 um^2 cutoff cannot be turned into
+# pixels -- and the handler raised the bar BEFORE testing the scale and returned without lowering it.
+# The bar therefore sat at 0 % indefinitely, which is exactly what a hung pass looks like, and the
+# reason was in the status box at the other end of the column. Measured: the bar was still up at 0 %
+# 60 s after the press, with the worker long finished, and the next press's refusal was invisible
+# because the bar it would have raised was already up.
+
+def _refusal_scene(which):
+    """One namespace per way a Remove Debris press can end with nothing excluded, before the worker.
+
+    Each returns ``(ns, a phrase the refusal must contain)``. Built through the same ``_remove_ns`` the
+    rest of this file drives, so what is exercised is the real handler."""
+    import types as _t
+    if which == "nothing segmented":
+        return _remove_ns([]), "segment the cells first"
+    if which == "the chosen well holds none":
+        ns = _remove_ns(_handler_cells(), slide_regions=None)
+        ns._seg_scope_combo = _t.SimpleNamespace(currentData=lambda: "B2")
+        return ns, "holds no cells"
+    if which == "already excluded as debris":
+        return _remove_ns([_handler_cells()[0], _debris_cell()]), "already"
+    if which == "no pixel size at all":
+        return _remove_ns(_handler_cells(), um_per_px=None), "no pixel size"
+    if which == "a pixel size with no recorded origin":
+        return (_remove_ns(_handler_cells(), um_per_px=None, image_um_per_px=0.363,
+                           image_um_per_px_source=None),
+                "cannot say where it came from")
+    raise AssertionError(f"no such scene: {which}")
+
+
+_REFUSAL_SCENES = ["nothing segmented", "the chosen well holds none", "already excluded as debris",
+                   "no pixel size at all", "a pixel size with no recorded origin"]
+
+
+@pytest.mark.parametrize("scene", _REFUSAL_SCENES)
+def test_a_refused_press_puts_the_progress_bar_DOWN(monkeypatch, scene):
+    """Every press that ends before the worker starts must leave the bar PUT AWAY, whichever refusal
+    it was and whatever an earlier press left on screen.
+
+    Not only the two refusals that sit after the bar goes up. The three that sit BEFORE it compound the
+    same defect: they return without touching the bar, so a bar stranded at 0 % by a previous refused
+    press is still there, and the operator reads their perfectly good red line as a pass that is
+    running. Measured in the real window: press with no scale (bar up at 0 %), then press with the
+    cells cleared -- the second refusal logged its line under a bar that was still sitting at 0 %."""
+    ns, _phrase = _refusal_scene(scene)
+    ran = []
+    _patch_rule_and_worker(monkeypatch, lambda *a, **kw: ran.append(1) or _quiet_result(*a, **kw))
+    ns._on_remove_debris()
+
+    assert ran == [], "premise: this scene must be refused before the rule is dispatched"
+    fracs = [c.args[0] for c in ns._set_debris_progress.call_args_list]
+    assert fracs, f"the refusal never touched the bar at all, so a stranded one stays up: {fracs}"
+    assert fracs[-1] is None, f"a refused press left its progress bar on screen: {fracs}"
+
+
+@pytest.mark.parametrize("scene", _REFUSAL_SCENES)
+def test_a_refused_press_says_why_BESIDE_THE_BUTTON_and_not_only_in_the_log(monkeypatch, scene):
+    """The reason has to arrive where the operator is looking: the Remove Debris group's own line,
+    under the button just pressed. The status box is at the other end of a scrolling column and Herb
+    was not watching it -- which is why a refusal and a hung pass were the same thing on screen.
+
+    Both surfaces, and the SAME sentence on each: a label that said "refused" while the log said why
+    would send the operator back to the box this exists to replace."""
+    ns, phrase = _refusal_scene(scene)
+    _patch_rule_and_worker(monkeypatch, _quiet_result)
+    ns._on_remove_debris()
+
+    beside = [c.args[0] for c in ns._set_debris_reason.call_args_list if c.args and c.args[0]]
+    assert beside, "the refusal was never put beside the button"
+    assert phrase in beside[-1], f"the line beside the button does not say why: {beside[-1]!r}"
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert phrase in said, f"premise: the log still carries the reason too: {said!r}"
+    assert beside[-1] in said, \
+        f"the log and the line beside the button disagree: {beside[-1]!r} not in {said!r}"
+
+
+def test_a_press_that_STARTS_clears_the_reason_the_last_one_left(monkeypatch):
+    """A refusal's sentence must not sit under the button while a fresh pass runs: "this image has no
+    pixel size" beside a bar climbing to 100 % is a contradiction the operator has to resolve. Cleared
+    where the bar goes up, which is the one place a press is known to have been accepted."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch, _quiet_result)
+    ns._on_remove_debris()
+
+    calls = [c.args[0] if c.args else None for c in ns._set_debris_reason.call_args_list]
+    assert calls, "an accepted press never touched the reason line, so a stale refusal stays under it"
+    assert not calls[0], f"the stale reason was not cleared when the pass started: {calls}"
+    assert not any(calls), f"a pass that ran fine left a reason under the button: {calls}"
+
+
+def _bare_returns(fn):
+    """Every ``return`` with no value in ``fn``'s OWN body, each with the statements before it in its
+    block — and NOT those of a nested ``def``.
+
+    The two regions are counted apart on purpose: the handler's own returns are the refusals that end a
+    press before the worker starts, while the ones in its nested ``_apply`` are a finished pass whose
+    verdicts are discarded. Different moments, different fixes, and a guard that pooled them would let a
+    new refusal hide behind an already-guarded discard branch."""
+    import ast
+    found = []
+
+    def walk(stmts):
+        for i, stmt in enumerate(stmts):
+            if isinstance(stmt, ast.Return) and stmt.value is None:
+                found.append((stmt, stmts[:i]))
+            if isinstance(stmt, (ast.If, ast.Try, ast.For, ast.While, ast.With)):
+                for name in ("body", "orelse", "finalbody"):
+                    walk(getattr(stmt, name, None) or [])
+                for handler in getattr(stmt, "handlers", None) or []:
+                    walk(handler.body)
+
+    walk(fn.body)
+    return found
+
+
+def _unguarded(fn):
+    """``(how many returns go through the one exit, [the ones that do not])`` for one function."""
+    import ast
+    guarded, bare = 0, []
+    for stmt, before in _bare_returns(fn):
+        if any("_debris_refused" in ast.unparse(s) for s in before):
+            guarded += 1
+        else:
+            bare.append(f"return on line {stmt.lineno} of {fn.name}")
+    return guarded, bare
+
+
+def test_EVERY_early_return_between_the_bar_and_the_worker_goes_through_the_one_exit():
+    """Static, and the guard that survives the next refusal somebody adds.
+
+    The defect was structural, not local: the bar is raised in ONE place and there are five ways out of
+    this handler before ``run_task``, each written at a different time, and a sixth is one review away.
+    Two of the five sat after the bar went up and returned without lowering it (the scale refusals — one
+    of which is what Herb hit); the other three sit before it and return without touching it, which
+    leaves a bar an earlier refused press stranded. So every one of them must go through the ONE exit
+    that lowers the bar, logs, and says why beside the button.
+
+    The COUNT is asserted too, against the scenes driven above: a refusal added without a scene would
+    otherwise be guarded structurally and pressed by nothing.
+    """
+    import ast
+    import inspect
+    fn = ast.parse(inspect.getsource(GatingMixin._on_remove_debris).lstrip()).body[0]
+    guarded, bare = _unguarded(fn)
+    assert not bare, ("a Remove Debris press can return without lowering the bar or saying why beside "
+                      f"the button: {bare}")
+    assert guarded == len(_REFUSAL_SCENES), (
+        f"{guarded} refusals in the handler, {len(_REFUSAL_SCENES)} driven by a scene above — add the "
+        f"new one to _REFUSAL_SCENES so it is pressed, not only parsed")
+
+
+def test_EVERY_discarded_pass_in_apply_goes_through_the_same_exit():
+    """The other half, inside the nested ``_apply``: a pass that finished and excluded nothing anyway.
+
+    ``_apply`` lowers the bar itself, first thing, so the defect here is not a stranded bar — it is that
+    the bar simply VANISHES and the only account of why is a line in the status box. Three branches
+    (stopped part-way, another well opened, the cells changed), each driven by a case above."""
+    import ast
+    import inspect
+    src = inspect.getsource(GatingMixin._on_remove_debris).lstrip()
+    apply_fn = next(n for n in ast.walk(ast.parse(src))
+                    if isinstance(n, ast.FunctionDef) and n.name == "_apply")
+    guarded, bare = _unguarded(apply_fn)
+    assert not bare, f"a finished pass can discard its verdicts and say nothing under the button: {bare}"
+    assert guarded == 3, (f"{guarded} discard branches in _apply, 3 driven by a case in "
+                          f"test_a_pass_whose_VERDICTS_ARE_DISCARDED_says_so_beside_the_button")
+
+
+def test_a_debris_run_that_RAISES_also_says_why_beside_the_button(monkeypatch):
+    """The bar already came down on this path. What the operator could not see is WHY the press they
+    made produced no exclusions, which on a raise is the one thing the log line carries."""
+    ns = _remove_ns(_handler_cells())
+    _patch_rule_and_worker(monkeypatch, lambda *a, **kw: (_ for _ in ()).throw(ValueError("boom")))
+    ns._on_remove_debris()
+
+    beside = [c.args[0] for c in ns._set_debris_reason.call_args_list if c.args and c.args[0]]
+    assert beside and "boom" in beside[-1], f"a failed run said nothing beside the button: {beside}"
+
+
+@pytest.mark.parametrize("how,phrase", [("cancelled", "cancelled"),
+                                        ("stale_well", "discarded"),
+                                        ("resegmented", "no longer name the same cells")])
+def test_a_pass_whose_VERDICTS_ARE_DISCARDED_says_so_beside_the_button(monkeypatch, how, phrase):
+    """The three ways a finished pass excludes nothing anyway: it was stopped part-way, the operator
+    moved to another well, or the cells changed under it. Each already logs an orange line and takes
+    the bar down; each is also a press that visibly did nothing, so it belongs on the same line as the
+    refusals. Otherwise the operator's only evidence is a bar that vanished."""
+    cells = _handler_cells()
+    ns = _remove_ns(cells, active_well_id="A5")
+    between = None
+    if how == "stale_well":
+        def between():
+            ns._state["active_well_id"] = "B2"
+    elif how == "resegmented":
+        def between():
+            cells.append(dict(cells[0], id=99))
+    _patch_rule_and_worker(monkeypatch, lambda *a, **kw: {
+        "verdicts": {}, "policy": dict(_POLICY), "refused": [],
+        "cancelled": how == "cancelled"}, between=between)
+    ns._on_remove_debris()
+
+    beside = [c.args[0] for c in ns._set_debris_reason.call_args_list if c.args and c.args[0]]
+    assert beside, "a pass that excluded nothing said nothing beside the button"
+    assert phrase in beside[-1], f"the line beside the button does not say why: {beside[-1]!r}"
+
+
+def test_a_cancelled_run_says_beside_the_button_that_nothing_was_excluded(monkeypatch):
+    """``cancel_debris_run`` is the active-well swap's hook: it takes the bar down and logs. The bar
+    simply disappearing is indistinguishable from a pass that finished, so the same sentence goes on
+    the group's own line."""
+    from raman.core import qt_worker as qw
+    monkeypatch.setattr(qw, "cancel_group", lambda g: object())
+    ns = _cancel_ns()
+    ns.cancel_debris_run()
+
+    beside = [c.args[0] for c in ns._set_debris_reason.call_args_list if c.args and c.args[0]]
+    assert beside and "stopped" in beside[-1].lower(), \
+        f"the swap took the bar away and said nothing under the button: {beside}"

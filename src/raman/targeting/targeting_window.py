@@ -1629,7 +1629,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         re-creating the very bug this guards against. Test for None first, as the Slide Wells builder
         does.
         """
-        from qtpy.QtWidgets import QGroupBox, QProgressBar, QPushButton, QVBoxLayout
+        from qtpy.QtWidgets import QGroupBox, QLabel, QProgressBar, QPushButton, QVBoxLayout
         grp = QGroupBox("Remove Debris")
         grp.setToolTip(
             "Remove the objects the segmentation found that are not cells — crumbs, wall marks and "
@@ -1654,6 +1654,20 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_restore.clicked.connect(self._on_restore_debris)
         self._btn_restore_debris = btn_restore
         v.addWidget(btn_restore)
+
+        # WHY THE LAST PRESS DID NOTHING, where the operator is looking. Herb pressed Remove Debris on a
+        # freshly segmented 40x well and got a progress bar sitting at 0 %: the press had been REFUSED
+        # (his bright field carries no pixel size, so the rule's µm² cutoff cannot be turned into pixels)
+        # and the only place that said so was the status box at the other end of a scrolling column, which
+        # he was not watching. A refusal and a hung pass were the same thing on screen. This line is the
+        # group's own answer to "I pressed it and nothing happened", next to the button that was pressed.
+        # Word-wrapped because every one of those sentences names the control that fixes it.
+        lbl_why = QLabel("")
+        lbl_why.setObjectName("debris_reason")
+        lbl_why.setWordWrap(True)
+        lbl_why.setVisible(False)                # nothing has been refused yet
+        self._lbl_debris_why = lbl_why
+        v.addWidget(lbl_why)
 
         # This group's OWN progress surface. A whole-slide pass is 73 s of numpy (notebook 2026-09-20,
         # "The debris rule now runs over every detection of a slide") and used to show nothing at all.
@@ -1696,6 +1710,31 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             return
         bar.setVisible(True)
         bar.setValue(max(0, min(100, int(round(100.0 * float(frac))))))
+
+    def _set_debris_reason(self, text, color=None):
+        """Say BESIDE THE BUTTON why the last Remove Debris press did nothing; ``None``/``""`` = idle.
+
+        The reason surface ``GatingMixin`` reports through, a sibling of :meth:`_set_debris_progress` and
+        here for the same reason: the panel owns the widget, the handler owns the run. It exists because a
+        refused press and a hung pass were indistinguishable — the bar stayed up at 0 % and the sentence
+        went only to the status box, which is metres of scroll away from the button (measured on Herb's
+        own 40x well, 2026-09-28: the bar was still at 0 % sixty seconds after a refusal whose worker had
+        never started).
+
+        An empty sentence puts the line AWAY rather than leaving a blank gap under the buttons, so the
+        group looks idle when it is. The colour is the one the same sentence is logged in, so a refusal
+        reads as a refusal and a discarded pass as a caution; ``None`` falls back to grey rather than
+        asserting a severity the caller did not state.
+
+        A missing label is a no-op, not an AttributeError: this handler is also driven headlessly by the
+        gui_flows harness and by unit tests, where no panel was ever built."""
+        lbl = getattr(self, "_lbl_debris_why", None)
+        if lbl is None:
+            return
+        said = "" if text is None else str(text).strip()
+        lbl.setStyleSheet(f"color: {color or 'gray'}; font-size: 11px;")
+        lbl.setText(said)
+        lbl.setVisible(bool(said))
 
     def _build_nucleus_segmentation_section(self, left_layout, _targeting_shared):
         """Build the 'Segment nuclei (brightfield, aiSEGcell)' group: the segment button (disabled with an

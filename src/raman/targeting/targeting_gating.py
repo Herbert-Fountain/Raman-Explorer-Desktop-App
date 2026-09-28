@@ -550,6 +550,39 @@ class GatingMixin(_Base):
         self._log(f"Cell {target.get('id')} {action} — {_n} excluded "
              f"(purple; dropped from the point list and all analysis).")
 
+    def _debris_refused(self, why, *, log=None, color="red"):
+        """The ONE exit for a Remove Debris press that ends with NOTHING EXCLUDED: bar down, reason
+        beside the button, line in the log.
+
+        Every refusal in :meth:`_on_remove_debris` returns through here, and so do the paths where a
+        finished pass has its verdicts discarded, because to the operator all of them are the same event
+        — "I pressed it and nothing happened" — and each used to answer in a different place, or not at
+        all. Herb's 2026-09-28 report is what this is: he pressed the button on a freshly segmented 40x
+        well and watched a progress bar sit at 0 %. The press had been refused (his bright field carries
+        no pixel size, so the rule's 450 µm² cutoff cannot be turned into pixels), the handler had raised
+        the bar BEFORE it tested the scale, and the refusal returned without lowering it — so the one
+        state that means "working" was the state that meant "refused", indefinitely, while the reason sat
+        in the status box at the other end of a scrolling column. Measured in the real offscreen window on
+        his own saved well: the bar was still up at 0 % sixty seconds after the press, with no worker ever
+        started, and a second press's refusal was invisible because the bar it would have raised was
+        already up.
+
+        Three things, in one call, so a refusal added later cannot do two of them:
+
+        * ``_set_debris_progress(None)`` — the bar comes DOWN even for the refusals that sit BEFORE it
+          goes up, because those return without touching it and so leave a bar an earlier refused press
+          stranded. Idempotent: the paths in ``_apply`` have already lowered it.
+        * ``_set_debris_reason(why)`` — the sentence goes on the group's own line, under the button.
+        * ``_log`` — the status box keeps the line it always had, verbatim, because that box is the
+          record an operator scrolls back through and the audit that goes with a session.
+
+        ``why`` is the sentence, and the log gets ``"Remove debris: " + why`` unless ``log`` states the
+        line in full (the error path, which has always led with "The debris rule"). ``color`` is the log's
+        own colour and the line's: red for a refusal, orange for a caution."""
+        self._set_debris_progress(None)
+        self._log(log if log is not None else f"Remove debris: {why}", color=color)
+        self._set_debris_reason(why, color=color)
+
     def _on_remove_debris(self):
         """Run the debris rule over this image's cells and exclude what it flags — off the UI thread.
 
@@ -591,8 +624,10 @@ class GatingMixin(_Base):
         verdict that lands after the operator has moved to another well is a silent data change.
 
         NO WIDGET IS BUILT OR TOUCHED HERE, on purpose. The Remove Debris group of spec §3.3 now exists
-        (``TargetingWindow._build_remove_debris_section``) and owns a progress bar, so the 73 s pass is
-        reported through that group's one method, :meth:`TargetingWindow._set_debris_progress`, and
+        (``TargetingWindow._build_remove_debris_section``) and owns both of this pass's surfaces — a
+        progress bar and a line for saying why a press did nothing — so the 73 s pass is reported
+        through that group's two methods, :meth:`TargetingWindow._set_debris_progress` and
+        :meth:`TargetingWindow._set_debris_reason` (the latter always via :meth:`_debris_refused`), and
         through nothing else. Not the window's busy indicator: that is the ONE ``dialogs.Busy`` the whole
         Targeting window shares, an indicator a bright-field decode of a multi-gigabyte image may be the
         current owner of, and driving it from here is what the 2026-09-20 revert took out (notebook,
@@ -606,7 +641,7 @@ class GatingMixin(_Base):
         cells = self._state.get("mosaic_cells") or []
         bf = self._state.get("bf_img")
         if not cells or bf is None:
-            self._log("Remove debris: load the bright field and segment the cells first.", color="red")
+            self._debris_refused("load the bright field and segment the cells first.")
             return
         # "Apply to" (Segment Cells): ONE well's objects are judged, snapshotted, checked and marked, and no
         # other well's; so a well segmented again on its own can be judged again without restoring the
@@ -616,8 +651,8 @@ class GatingMixin(_Base):
         if well:
             cells = cells_of_well(self, well)
             if not cells:
-                self._log(f"Remove debris: well {well} holds no cells. Segment it first, or choose another "
-                          f"well under “Apply to”.", color="red")
+                self._debris_refused(f"well {well} holds no cells. Segment it first, or choose another "
+                                     f"well under “Apply to”.")
                 return
         # A second press on an image that already carries debris exclusions. `debris_exclusion.mark`
         # NEVER rewrites an existing debris record — deliberate, and tested, because that record is the
@@ -637,12 +672,17 @@ class GatingMixin(_Base):
         # handler's own unjudged-darkness line says to "run it again to bring the darkness arm in".
         _already = sum(1 for c in cells if c.get("excl_reason") == _pre_dbx.REASON)
         if _already:
-            self._log(f"Remove debris: {_already} of {len(cells)} object(s){where} are already "
-                      f"excluded as debris, and a verdict already on record is never re-judged. Press "
-                      f"Restore Debris Exclusions first, then Remove Debris again to run the rule over "
-                      f"every object{where}.", color="orange")
+            self._debris_refused(f"{_already} of {len(cells)} object(s){where} are already excluded as "
+                                 f"debris, and a verdict already on record is never re-judged. Press "
+                                 f"Restore Debris Exclusions first, then Remove Debris again to run the "
+                                 f"rule over every object{where}.", color="orange")
             return
         self._set_debris_progress(0.0)      # the panel's own bar, up for the whole pass
+        # ...and the last press's reason comes DOWN with it. This is the one line in the method that is
+        # only reached by a press that was ACCEPTED, so it is where "this image has no pixel size" stops
+        # being true; left standing it would sit under a bar climbing to 100 %, which is a contradiction
+        # the operator has to resolve on their own.
+        self._set_debris_reason(None)
         # Read on the GUI thread, before the worker starts — a widget must never be touched off it.
         snapshot = [{"id": c.get("id"), "x": c.get("x"), "y": c.get("y"),
                      "area_px": c.get("area_px"), "outline": c.get("outline")} for c in cells]
@@ -660,7 +700,7 @@ class GatingMixin(_Base):
         from raman.imaging.debris_filter import scale_provenance as _scale_prov
         _prov = _scale_prov(umpp, _src)
         if _prov["refusal"]:
-            self._log(f"Remove debris: {_prov['refusal']}", color="red")
+            self._debris_refused(_prov["refusal"])
             return
         if _prov["warning"]:
             self._log(f"Remove debris: {_prov['warning']}", color="orange")
@@ -676,7 +716,12 @@ class GatingMixin(_Base):
             from raman.imaging.debris_filter import thresholds_for_scale as _thr
             areas = _thr(umpp)
         except ValueError as exc:
-            self._log(f"Remove debris: {exc}", color="red")
+            # Defensive, and kept: `scale_provenance` above already refuses the only state that reaches
+            # this raise (no positive scale at all), so today this is unreachable — driven in the real
+            # window on 2026-09-28, a scale-less image is refused two blocks earlier. A future cutoff
+            # that cannot be converted for some other reason must not be the one refusal that strands
+            # the bar again.
+            self._debris_refused(str(exc))
             return
 
         def _identity(cs):
@@ -720,8 +765,8 @@ class GatingMixin(_Base):
                 # callback for a task whose flag is set — so a superseded press, and the well swap's
                 # quiesce, are both silent here. It stays because the cost of being wrong about that is
                 # a half-judged image reported as a finished one.
-                self._log("Remove debris: the run was cancelled before it had judged every object; "
-                          "nothing was excluded.", color="orange")
+                self._debris_refused("the run was cancelled before it had judged every object; "
+                                     "nothing was excluded.", color="orange")
                 return
             # Layer 2: these verdicts name one well's objects, so they are applied to that well or to
             # nowhere. Reached whenever the active well moved without this run being cancelled — a
@@ -733,18 +778,18 @@ class GatingMixin(_Base):
             # two WELLS' objects differ in those four numbers.
             active = self._state.get("active_well_id")
             if for_well and active and for_well != active:
-                self._log(f"Remove debris: discarded the verdicts computed for well {for_well} — "
-                          f"well {active} is open now. Nothing was excluded; press Remove Debris "
-                          f"again on {active} if you want them.", color="orange")
+                self._debris_refused(f"discarded the verdicts computed for well {for_well} — well "
+                                     f"{active} is open now. Nothing was excluded; press Remove Debris "
+                                     f"again on {active} if you want them.", color="orange")
                 _logger.warning("dropped stale debris verdicts: computed for %s, active is %s",
                                 for_well, active)
                 return
             current = cells_of_well(self, well) if well else (self._state.get("mosaic_cells") or [])
             if _identity(current) != judged:
-                self._log("Remove debris: the cells changed while the rule was running (a new "
-                          "segmentation, a cell edit or another image), so its verdicts no longer "
-                          "name the same cells. Nothing was excluded; press Remove Debris again.",
-                          color="orange")
+                self._debris_refused("the cells changed while the rule was running (a new "
+                                     "segmentation, a cell edit or another image), so its verdicts no "
+                                     "longer name the same cells. Nothing was excluded; press Remove "
+                                     "Debris again.", color="orange")
                 return
             marked = _dbx.mark(current, res["verdicts"], policy=res["policy"])
             # Audited like every manual click, but in ONE open: a press over a whole slide excludes
@@ -825,8 +870,10 @@ class GatingMixin(_Base):
                           f"{' …' if len(_refused) > 10 else ''}.", color="orange")
 
         def _err(exc):
-            self._set_debris_progress(None)
-            self._log(f"The debris rule could not be run: {exc}", color="red")
+            # `log=` keeps the status-box line exactly as it has always read; the group's own line gets
+            # the same sentence, because a press that raised is a press that excluded nothing.
+            self._debris_refused(f"The debris rule could not be run: {exc}",
+                                 log=f"The debris rule could not be run: {exc}")
             _logger.warning("debris classification failed", exc_info=exc)
 
         _qw.run_task(_compute, on_done=_apply, on_error=_err,
@@ -856,9 +903,11 @@ class GatingMixin(_Base):
         from raman.core import qt_worker as _qw
         if _qw.cancel_group(_DEBRIS_GROUP) is None:
             return
-        self._set_debris_progress(None)
-        self._log("Remove Debris was stopped because another well was opened; nothing was excluded. "
-                  "Press Remove Debris again on the well you want it for.", color="orange")
+        self._debris_refused("Remove Debris was stopped because another well was opened; nothing was "
+                             "excluded. Press Remove Debris again on the well you want it for.",
+                             log="Remove Debris was stopped because another well was opened; nothing "
+                                 "was excluded. Press Remove Debris again on the well you want it for.",
+                             color="orange")
 
     def _on_restore_debris(self):
         """Undo every debris exclusion, audited. Other reasons are untouched: a manual click and a

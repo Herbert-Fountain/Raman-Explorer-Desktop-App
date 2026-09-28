@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-469 entries across 4 months, newest first — the same order as the notebook itself.
+470 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 112 entries
+### 2026-09 — 113 entries
 
+- 2026-09-28 — [A refusal and a hung pass looked identical: Remove Debris lowers its bar and says why beside the button](#2026-09-28--a-refusal-and-a-hung-pass-looked-identical-remove-debris-lowers-its-bar-and-says-why-beside-the-button)
 - 2026-09-27 — [The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back](#2026-09-27--the-clearance-was-in-counts-and-the-page-is-drawn-in-ink-capping-the-stroke-colouring-the-warning-and-giving-the-intensity-label-its-gutter-back)
 - 2026-09-27 — [Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did](#2026-09-27--traces-that-cross-a-spacing-rule-that-could-not-see-the-peaks-and-a-figure-that-now-says-what-it-did)
 - 2026-09-27 — [The tie note that erased the traces, marks standing on bands that are not there, and warnings that a checkbox was holding back](#2026-09-27--the-tie-note-that-erased-the-traces-marks-standing-on-bands-that-are-not-there-and-warnings-that-a-checkbox-was-holding-back)
@@ -503,6 +504,140 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-28 — A refusal and a hung pass looked identical: Remove Debris lowers its bar and says why beside the button
+
+### Motivation
+
+Herb, at the instrument this afternoon: *"It appears the remove debris is not working for me right now."*
+His screenshot shows a well with 1340 cells segmented, blanks 0/10, and the Remove Debris progress bar
+reading **0 %**. Nothing was excluded, and nothing on screen said why.
+
+It was not hung. It had been **refused**, and the refusal looked exactly like a run that had started and
+stalled — because the handler raised the progress bar *before* it tested whether it could convert its
+cutoffs at all, and then returned without lowering it. The one visible state that means "working" was the
+state that meant "refused", and it persisted indefinitely: the reason went to the Targeting status box,
+which is metres of scroll away from the button that was pressed, and which Herb was not watching.
+
+### Which refusal he hit, measured rather than guessed
+
+His own saved state was copied out of `data/` and opened in the real offscreen Targeting window
+(`raman.app.gui_flows.boot`, PySide6, the binding the app actually runs):
+`Doxo 40x Well B5 9_28_26.rexp`, written 2026-09-28 14:57 — 1340 cells, 10 blanks, no landmarks placed,
+and **zero** debris verdicts on record, which is the screenshot in every detail.
+
+His bright field, `Well B5 BF 40xNA0.60.tif` (9342 × 10260), **carries no pixel size**. Its `XResolution`
+tag is the 72 dpi placeholder Keyence writes, and `image_scale.scale_from_tiff` rightly returns `None`
+for it, so after the load `image_um_per_px` is `None` and `measurement_scale` answers `(None, None)`.
+`debris_filter.scale_provenance` therefore refuses through its first branch — the rule's floor is stated
+as 450 µm² and there is nothing to turn that into pixels with — which is
+`thresholds_for_scale`'s sentence, the one that names the well-diameter entry and the landmark fit as the
+two controls that give a slide a scale.
+
+That is the refusal, and it is the **first** of the two candidates, not the second: the placeholder-origin
+refusal ("cannot say where it came from") is essentially unreachable from the live window, because the
+pixel-size spin box does not write `image_um_per_px`, and `_restore_image_scale` deliberately declines to
+put back a value whose origin was never recorded.
+
+Driven on his file, before the change: **the bar was still up at 0 % sixty seconds after the press**, with
+the worker never started, and a second press's refusal was invisible because the bar it would have raised
+was already up. Driven after: the bar is down in 0.3 s and the sentence is in red under the button.
+
+Two further facts came out of the same run and are recorded here because they change how the next person
+reads this panel, not because they are fixed by it:
+
+* Once the objective *is* picked — 0.188721 µm/px at 40x, which is what his manifest records — the pass
+  **runs**, finishes in 5.5 s, and excludes **1199 of his 1340 objects**. The rule's 450 µm² floor is
+  12,635 px² at that scale, and the median object on this well is 6,950 px². The `scale_provenance`
+  *warning* that precedes that run ("a trusted number, but not one measured on this image") is doing real
+  work, and it is worth reading before the button is pressed rather than after.
+* This well carries no well circle, so the darkness arm judged **0 of 1340** objects: the minimum-area arm
+  was the whole rule.
+
+### What was implemented
+
+**One exit for every press that ends with nothing excluded.** `GatingMixin._debris_refused(why, log=,
+color=)` does three things in one call, so a refusal added later cannot do two of them: it puts the bar
+down (`_set_debris_progress(None)`), it puts the sentence on the panel's own line
+(`_set_debris_reason`), and it writes the log line the status box has always had, verbatim.
+
+**Every early return between raising the bar and starting the worker now goes through it — all five.**
+Two of them sat *after* the bar went up and returned without lowering it: the scale refusal (the one Herb
+hit) and the defensive `thresholds_for_scale` `ValueError` beneath it. The other three sit *before* it —
+nothing segmented, the chosen well holds no cells, and a verdict already on record — and the lead's note
+had them as a second stranding, which they are not: they return without *touching* the bar, which is worse
+in one specific way. A bar stranded at 0 % by an earlier refused press is still there, so their perfectly
+good red line is read as a pass that is running. Measured in the real window: press with no scale (bar up
+at 0 %), then press with the cells cleared — the second refusal logged its line underneath a bar that was
+still sitting at 0 %. All five now lower it.
+
+The same exit is used by the three paths where a *finished* pass has its verdicts discarded (it was
+stopped part-way, another well was opened, the cells changed underneath it), by the error path, and by
+`cancel_debris_run`, which is the active-well swap's hook. Those already lowered the bar; what they did
+not do was account for it. A bar that simply vanishes is indistinguishable from a pass that finished and
+found nothing.
+
+**The reason line itself** is a wrapped `QLabel` the Remove Debris group owns, `objectName`
+`debris_reason`, sitting directly under the two buttons and above the progress bar — beside the button
+that was pressed, which is the whole point, and above the bar so the group does not reflow when a run
+starts. `TargetingWindow._set_debris_reason(text, color=None)` is its one writer, a sibling of
+`_set_debris_progress` and living in the same file for the same reason: the panel owns the widget, the
+handler owns the run. An empty sentence puts the line away rather than leaving a blank gap; a missing
+label is a no-op, because this handler is also driven headlessly by the gui_flows harness and by unit
+tests. An accepted press clears the line where the bar goes up, which is the one statement in the handler
+only an accepted press reaches — otherwise "this image has no pixel size" would sit under a bar climbing
+to 100 %.
+
+### Methodological decisions
+
+**Nothing about which objects are judged, or how, changed.** No threshold moved, no arm was added or
+removed, no verdict, record or audit row is written differently. This entry is entirely about what the
+operator is *told*, and the quantitative content of the panel is the same as it was this morning. The one
+thing that changes for the data is indirect and in the right direction: a press that was refused now says
+so, so it cannot be mistaken for a pass that ran and found nothing — which is a false belief about a
+dataset, and the kind that survives into a methods section.
+
+**The log line is preserved verbatim on every path.** The status box is the record an operator scrolls
+back through and the account that goes with a session; the new label is a second surface, not a
+replacement, and the two carry the same sentence by construction (a test asserts the label's text appears
+in the log). A label that said "refused" while only the log said why would send the operator back to the
+box this exists to replace.
+
+### Verification
+
+* **The real window, on Herb's real file**, before and after, at both scales — `drive_real_b5.py`. Before:
+  bar up at 0 % for the whole 60 s sampled, worker finished, nothing said beside the button. After: bar
+  down in 0.3 s, the refusal in red under the button. The renders of the group in both states are in the
+  archive beside this work.
+* **Five refusal scenes and a run, in the real window**, on a synthetic bright field — `drive_remove_debris.py`.
+  This is where the compounding was measured: a refusal *before* the bar leaving a stranded bar up.
+* **17 new tests**, all seen RED first: the bar comes down on each of the five refusals; each says the
+  same sentence beside the button as in the log; an accepted press clears the last refusal; each of the
+  three discard branches and the error path and the swap's cancel say why; and two static guards that
+  parse the handler and require every bare `return` — in its own body, and separately in its nested
+  `_apply` — to go through the one exit, with the *count* pinned to the number of scenes actually driven,
+  so a sixth refusal added without a scene fails rather than passing unpressed.
+* **Mutation-proved, one statement at a time** — `mutate.py`, nine reversions, each required to turn its
+  named tests RED and each restored: the exit stops lowering the bar; the exit stops saying why; an
+  accepted press stops clearing; the scale refusal reverts to log-and-return; the nothing-segmented
+  refusal reverts; a discard branch reverts; the line is left on screen when empty; the line stops
+  wrapping; the line moves below the bar. All nine were caught.
+* `MAX_FN_LINES` 800 (ceiling 803) and `MAX_SUBSCRIPTS` 448 (ceiling 448) — both unchanged by this work;
+  nothing here adds a `_state[` subscript.
+* 167 tests across the structural guards (`test_no_silent_duplicates`, `test_no_dangling_globals`,
+  `test_self_attrs_exist`, `test_targeting_surface`, `test_codebase_metrics`, `test_ui_titlecase`,
+  `test_no_bare_prints`) plus the two debris files and the left-panel layout test; and 337 in
+  `test_targeting_window` / `test_targeting_docks`. Green. The full suite was deliberately not run.
+
+### One thing found on the way, and not fixed here
+
+Reopening Herb's saved session **crashes**, and not in this code:
+`targeting_session._restore_seg_params` calls `widget.setValue(float(value))` on the *int* cell-diameter
+spin box, and PySide6 raises `TypeError: argument 1 has unexpected type 'float'`. Any session whose
+`seg_params` carries a `diameter_px` — his carries `0.0`, which every cpsam auto-diameter run writes —
+dies inside `_apply_session` before the window is restored. It is pre-existing on `feat/slide-wells`
+(the line is unchanged since `c47b57c`), it is out of this change's scope, and it is shimmed in the
+harness only, so the press under test could be reached at all. It wants its own fix.
 
 ## 2026-09-27 — The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back
 
