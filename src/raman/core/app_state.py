@@ -48,6 +48,11 @@ SAVABLE_KEYS = frozenset({
     "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",
+    "image_layout",    # ONE_WELL / SLIDE / UNANSWERED / None: what the OPERATOR said the bright field
+                       # is (raman.session.image_layout). Savable for two reasons — a reopened well
+                       # bundle has to know it IS one well without re-deriving that from four invisible
+                       # pieces of state (the 2026-09-28 report), and answering the question is an edit
+                       # to the session, so it must mark it dirty like any other.
     "slide_regions",   # {well_id: (x, y, w, h)} in PARENT px — the multi-coverslip split. Saved
                        # because Raman acquisition spans sittings: without it, reopening a session
                        # loses the coverslip boxes and re-locks per-coverslip segmentation.
@@ -417,6 +422,14 @@ class ImageState:
     image_um_per_px_source: object = None   # image_scale.SCALE_SOURCE_* naming that origin, or None
     bf_overview_ds: object = 1       # A4c-i: overview downsample factor; read as .get(..., 1) -> 1 default
     stitch: object = None            # A4c-i: stitch-montage config (overview_factor/plan/tiles); .get-read
+    # WHAT THIS IMAGE IS, as the operator ANSWERED it: raman.session.image_layout.ONE_WELL (one
+    # already-cropped well, filed under the open well) / SLIDE (a slide holding several coverslips,
+    # kept as a slide and cut by Find Wells) / UNANSWERED (the question was put and could not be
+    # answered) / None (never asked — every image in every experiment that predates the question, and
+    # the value that makes floppy_save.classify fall through to exactly what it did before).
+    # Read and written ONLY through raman.session.image_layout; savable, so a reopened bundle knows
+    # what it is without re-deriving it from pixels, and so answering marks the session dirty.
+    image_layout: object = None
 
 
 @dataclass
@@ -687,7 +700,12 @@ class AppState(MutableMapping):
             # to_dict, so stitch persists via the ad-hoc save's `.get` read, not here. Route-safe: reads are
             # `.get(k[, 1])`/`.get(k) or {}`, writes are `_state[k]=`, no del/pop; the "stitch not in _state"
             # test uses a plain-dict `_state` stand-in, so routing does not touch it.
-            "bf_overview_ds", "stitch")},
+            "bf_overview_ds", "stitch",
+            # What the operator SAID this image is (raman.session.image_layout). Routed under "image"
+            # for the same reason its neighbours are — it is a fact about ONE image — which also puts
+            # it on the well-reset surface for free, so a well swap cannot carry the previous image's
+            # answer into the next one and file a slide as a well.
+            "image_layout")},
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
             "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp",
