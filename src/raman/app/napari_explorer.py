@@ -1869,6 +1869,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     try:                                          # hand the Targeting window a way to reach the experiment
         targeting_window._targeting_shared["commit_slide_regions"] = commit_slide_regions
         targeting_window._targeting_shared["save_slide_wells"] = save_slide_wells
+        targeting_window._targeting_shared["get_experiment"] = _get_experiment
     except (AttributeError, TypeError):           # a test double without the shared bus
         _logger.debug("slide-regions callbacks not registered (no targeting_shared)", exc_info=True)
 

@@ -1845,12 +1845,150 @@ class DisplayMixin(_Base):
                 self._log("  This image carries no pixel scale of its own — µm/px is unset, so cell "
                           "areas stay in px². Pick the imaging objective, or fit landmarks, to set it.",
                           color="orange")
+            # ASK WHAT THIS IMAGE IS — one already-cropped well, or a slide holding several coverslips
+            # (raman.session.image_layout; the 2026-09-28 report). Here, and nowhere else, for the same
+            # reason the scale warning above is here: this is the INTERACTIVE path by construction. A
+            # well swap (well_swap._materialize_fresh_well) and a session restore
+            # (targeting_session._restore_bf) call _apply_bf_loaded DIRECTLY and never reach this
+            # function, so no question is asked on either — a well opened from the plate IS one well,
+            # and a restored session reads its own recorded answer back. The image is also already ON
+            # SCREEN by now, so the operator answers while looking at the thing.
+            self._ask_image_layout()
 
         # Read the (possibly multi-GB) file off the GUI thread; deliver the result / exception to
         # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.
         from raman.core import qt_worker as _qw
         self._state["_bf_load_sig"] = _qw.run_in_thread(
             lambda: self._read_bf_arrays(path), _on_done, name="bf-load")
+
+    # ---- what this image IS: one already-cropped well, or a slide (raman.session.image_layout) -----
+
+    def _experiment_on_the_bus(self):
+        """The open experiment, or None. Reached through the shared bus the controller registers
+        (``targeting_shared["get_experiment"]``, beside ``commit_slide_regions`` / ``save_slide_wells``),
+        so this window keeps knowing nothing about the Experiment page. None with no experiment open,
+        and None in a test double that has no bus."""
+        get = (self._targeting_shared or {}).get("get_experiment")
+        try:
+            exp = get() if callable(get) else None
+        except Exception:
+            _logger.debug("the experiment could not be read off the shared bus", exc_info=True)
+            return None
+        return exp if getattr(exp, "folder", None) else None
+
+    def _ask_image_layout(self):
+        """Ask — or apply what this experiment already said — what the bright field just added IS.
+
+        ONCE PER EXPERIMENT, which is Herb's own scoping ("when the user is in a new experiment upon
+        adding a tiff"): it is a property of the acquisition run, not of a file. An operator who crops
+        one well per image crops every well that way, and an 18-well PDMS experiment is a slide
+        experiment throughout. Asking per image would put a modal in front of the operator on every
+        tiff, which is the same complaint the 2026-09-22 floppy report made about the save button,
+        relocated to the load button.
+
+        A remembered answer is APPLIED, never silently: the status box says which way this image is
+        being filed and where to change it. A remembered answer applied without a word would be the
+        silent guess this whole build is against; applied with a word it is a stated assumption the
+        operator can see and undo in one press.
+
+        With no experiment open there is nothing to file under and nothing to ask: a standalone session
+        keeps working exactly as it always has."""
+        from raman.session import image_layout as _il
+        exp = self._experiment_on_the_bus()
+        if exp is None:
+            return
+        remembered = _il.default_for(exp)
+        if remembered:
+            self._apply_image_layout_answer(remembered, None, remember=False)
+            return
+        from raman.app import image_layout_dialog as _ild
+        try:
+            # The picker is withheld only when the save is already AIMED at a well, which is the very
+            # predicate the floppy applies to honour "one already-cropped well"
+            # (floppy_save.classify -> image_layout.aimed_at_a_well). Gating it on active_well_id
+            # instead — a WEAKER fact — let the two disagree: with a well selected but the session not
+            # aimed at its bundle, the dialog withheld the picker because "a well is open" and Save
+            # then refused because "no well is open", leaving the operator no way to name the well from
+            # either surface. Two places deciding one thing from different facts is the exact shape of
+            # bug this build exists to remove, so they ask the same question. The plate's selected well
+            # is still offered, pre-picked, as the answer most likely to be right.
+            answer, well_id = _ild.ask_layout(self, exp=exp,
+                                              active_well=_il.aimed_at_a_well(self._state, exp),
+                                              selected_well=getattr(exp, "active_well_id", None))
+        except Exception as exc:
+            # A dialog that could not be built or shown must leave the app REFUSING to file, never
+            # filing on a default (verify_the_diagnostic_itself: the refusal is the safe outcome).
+            _logger.exception("the image-layout question could not be put")
+            self._log(f"  The question about this image could not be shown ({exc}).", color="red")
+            answer, well_id = _il.UNANSWERED, None
+        self._apply_image_layout_answer(answer, well_id, remember=True)
+
+    def _apply_image_layout_answer(self, answer, well_id=None, *, remember=True):
+        """Record ``answer`` for the image on screen, act on it, say so, and show it in the control.
+
+        The ONE place an answer lands, whichever way it arrived — the dialog on a load, the experiment's
+        remembered answer, or the operator changing the radio buttons afterwards. ``remember`` is False
+        for an answer that CAME from the experiment's record, so re-applying it cannot rewrite it.
+
+        "One already-cropped well" with a well named aims the save at that well's bundle, which is
+        exactly what opening a well from the plate does. Nothing else about the session is touched: the
+        cells, the blanks, the landmarks and the scale in force stay where they are and the ordinary
+        session writer carries them, so changing the answer costs one press rather than an hour."""
+        from raman.session import image_layout as _il
+        exp = self._experiment_on_the_bus()
+        _il.record_answer(self._state, answer)
+        if answer in _il.ANSWERS and remember and exp is not None:
+            _il.remember_default(exp, answer)
+        aimed = _il.aimed_at_a_well(self._state, exp) if exp is not None else None
+        if answer == _il.ONE_WELL and exp is not None and well_id and well_id != aimed:
+            refused = _il.measured_well_refusal(exp, well_id)
+            question = None if refused else _il.replacing_image_question(exp, well_id)
+            from raman.app import dialogs as _dlg
+            if refused:
+                self._log(f"  {refused}", color="orange")
+                _dlg.warn(self, refused)
+                well_id = None
+            elif question and not _dlg.confirm(self, question, destructive=True):
+                well_id = None
+            if well_id:
+                _il.aim_at_well(self._state, exp, well_id)
+                aimed = _il.aimed_at_a_well(self._state, exp)
+        if answer is not None:
+            self._log(_il.applied_line(answer, aimed if answer == _il.ONE_WELL else None),
+                      color=None if answer in _il.ANSWERS else "orange")
+        self._sync_image_layout_row()
+
+    def _sync_image_layout_row(self):
+        """Show the answer in force in the permanent "This Image Is" control, without firing its own
+        handler (this is reporting what was recorded, not the operator choosing it again)."""
+        from raman.session import image_layout as _il
+        answer = _il.answer_in(self._state)
+        for key, rb in (getattr(self, "_image_layout_buttons", None) or {}).items():
+            rb.blockSignals(True)
+            try:
+                rb.setChecked(key == answer)
+            finally:
+                rb.blockSignals(False)
+
+    def _on_image_layout_chosen(self, answer):
+        """The permanent control: the operator changing their mind, with no dialog and no rework.
+
+        It re-records the image's answer AND the experiment's remembered answer, so the next tiff of
+        this experiment follows the corrected one. A wrong answer cost Herb an hour of rework once; it
+        must never cost that again, and because the work lives in the session on screen rather than in
+        the classification, the next Save simply files the same work the other way."""
+        from raman.session import image_layout as _il
+        if _il.answer_in(self._state) == answer:
+            return
+        exp = self._experiment_on_the_bus()
+        well_id = None
+        if answer == _il.ONE_WELL and exp is not None and not _il.aimed_at_a_well(self._state, exp):
+            from raman.app import image_layout_dialog as _ild
+            _, well_id = _ild.ask_layout(self, exp=exp, active_well=None,
+                                         selected_well=getattr(exp, "active_well_id", None),
+                                         preset=_il.ONE_WELL)
+        self._apply_image_layout_answer(answer, well_id, remember=True)
+        self._mark_dirty()
 
     def _on_scalebar_moved(self):
         from raman.core import scale_bar as _sb

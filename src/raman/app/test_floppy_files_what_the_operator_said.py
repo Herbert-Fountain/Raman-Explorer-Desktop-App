@@ -218,3 +218,86 @@ def test_no_answer_makes_the_floppy_ask_the_operator_anything(rig, tmp_path, ans
     _herbs_sequence(rig, tmp_path, answer)
     rig.floppy()
     _wait_for_session_save(rig.st)
+
+
+# --- the load and the floppy decide "which well" from the SAME fact ----------------------------
+#
+# The dialog withholds its well picker when a well is already open, and the floppy honours "one
+# already-cropped well" only when the save is AIMED at a well's bundle. Those were two different
+# predicates over two different facts, and a state where they disagree is a dead end with no exit:
+# the dialog says "a well is open, no need to ask which" and Save then says "no well is open".
+# Neither surface will take the one fact that is missing. These pin them to one predicate.
+
+def _picker(rig, monkeypatch, answer=_il.ONE_WELL, well=None):
+    """What the dialog REALLY offers when the app puts the question — driven through
+    ``_ask_image_layout`` so the facts it chooses to hand the dialog are what is under test.
+
+    Pinning ``_wells_to_offer`` directly would be a guard that does not guard: the defect was the
+    CALLER handing it ``active_well_id`` (a well is selected) where the floppy uses ``aimed_at_a_well``
+    (the save is aimed at that well's bundle). Only ``ask_layout``'s real arguments can catch that, so
+    they are captured here and the picker is computed from them exactly as the dialog would."""
+    from raman.app import image_layout_dialog as _ild
+    seen = {}
+
+    def _capture(owner, *, exp, active_well=None, selected_well=None, preset=None):
+        seen.update(exp=exp, active_well=active_well, selected_well=selected_well)
+        return answer, well
+    monkeypatch.setattr(_ild, "ask_layout", _capture)
+    rig.tw._ask_image_layout()
+    assert seen, "the app never put the question, so there is nothing to check"
+    return _ild._wells_to_offer(seen["exp"], seen["active_well"], seen["selected_well"])
+
+
+def test_a_well_selected_but_not_aimed_is_offered_the_picker_so_the_answer_has_an_exit(
+        rig, tmp_path, monkeypatch):
+    """A well is active, but the save is NOT aimed at its bundle — Herb's own state, in which today's
+    chain reaches UNFILED. The floppy cannot honour "one already-cropped well" here, so the dialog MUST
+    ask which well; withholding the picker because ``active_well_id`` happens to be set leaves the
+    operator no way to supply the only fact missing, from either surface."""
+    _open(rig, "B5")
+    rig.st["session_path"] = str(tmp_path / "somewhere else.zip")      # no longer aimed at B5
+    assert rig.exp.active_well_id == "B5", "the precondition is gone: no well is selected"
+    assert _il.aimed_at_a_well(rig.st, rig.exp) is None, "the precondition is gone: it is still aimed"
+    # The floppy will NOT file it, so the picker is the only exit...
+    rig.tw._apply_bf_loaded(rig.tw._read_bf_arrays(_cropped_well(tmp_path / "unaimed.tif")))
+    _il.record_answer(rig.st, _il.ONE_WELL)
+    assert floppy_save.classify(rig.st, rig.exp) == floppy_save.UNFILED_NO_WELL
+    # ...and it IS offered, pre-picked to the well the plate has selected.
+    wells, pre = _picker(rig, monkeypatch)
+    assert wells, "the dialog withheld the well picker in the one state that needs it"
+    assert "B5" in wells and pre == "B5", f"the plate's selected well is not pre-picked: {pre!r}"
+
+
+def test_the_picker_is_withheld_only_when_the_floppy_can_already_file_it(rig, tmp_path, monkeypatch):
+    """The other half, and what keeps the fix from being "always ask": with the save aimed at the well,
+    the well is not a missing fact, and asking again would invite an answer contradicting the plate."""
+    _herbs_sequence(rig, tmp_path, _il.ONE_WELL)
+    aimed = _il.aimed_at_a_well(rig.st, rig.exp)
+    assert aimed == "B5", f"the precondition is gone: {aimed!r}"
+    assert floppy_save.classify(rig.st, rig.exp) == floppy_save.WELL
+    wells, _pre = _picker(rig, monkeypatch)
+    assert wells == (), "the dialog asked which well while that well was already open"
+
+
+def test_whenever_the_picker_is_withheld_the_answer_can_actually_be_honoured(
+        rig, tmp_path, monkeypatch):
+    """The invariant behind both, stated once so a future change to either side trips it: the dialog
+    withholds the picker exactly when the floppy would file the image without one. If the picker is
+    withheld, ONE_WELL must NOT land on "no well open" — that pairing is the dead end."""
+    for aimed_state in ("aimed", "not aimed"):
+        # A fresh experiment's worth of memory per scenario: the question is asked ONCE per experiment,
+        # so without this the second pass is never asked at all (which is the feature, not a bug — and
+        # is itself pinned by test_the_experiment_remembers_the_answer... below).
+        record = os.path.join(rig.folder, _il.RECORD_NAME)
+        if os.path.isfile(record):
+            os.remove(record)
+        _open(rig, "B5")
+        rig.tw._apply_bf_loaded(rig.tw._read_bf_arrays(_cropped_well(tmp_path / f"{aimed_state}.tif")))
+        if aimed_state == "not aimed":
+            rig.st["session_path"] = str(tmp_path / "elsewhere.zip")
+        _il.record_answer(rig.st, _il.ONE_WELL)
+        wells, _pre = _picker(rig, monkeypatch)
+        dead_end = floppy_save.classify(rig.st, rig.exp) == floppy_save.UNFILED_NO_WELL
+        assert not (dead_end and not wells), (
+            f"{aimed_state}: the picker is withheld AND the answer cannot be honoured — the operator "
+            f"has no way to supply the missing well from either surface")
