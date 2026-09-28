@@ -1539,6 +1539,7 @@ class DisplayMixin(_Base):
         """Main-thread half of a BF load: push the arrays into the viewer and
         reset all dependent UI/state. MUST run on the GUI thread."""
         from qtpy.QtCore import QRectF as _QRectF
+        from raman.session import image_layout as _img_layout
         path = res["path"]; img = res["img"]
         self._state["bf_img"] = img
         self._state["bf_path"] = path
@@ -1638,6 +1639,15 @@ class DisplayMixin(_Base):
         # areas and hand cells to the wrong wells. Cleared unconditionally on every BF load; a
         # session restore re-adds only what it saved (_restore_slide_regions runs after this).
         self._state["slide_regions"] = {}
+        # ...and WHAT THE OPERATOR SAID THIS IMAGE IS, for the same reason and in the same breath: the
+        # answer is a fact about ONE image, so a new bright field is a new question and a stale answer
+        # from the previous image is exactly the class of bug this block of clears exists for — carried
+        # over, it would file the next tiff as the previous one's well, or as a slide. The interactive
+        # load asks again immediately after this apply returns (_ask_image_layout); a session restore
+        # puts the saved answer back three steps later (_restore_image_layout), like every other
+        # manifest field. Through the accessor, never as a raw state subscript: the codebase-metrics
+        # ceiling on those is at its limit with no headroom.
+        _img_layout.forget_for_new_image(self._state)
         # ...and their SHAPES, for the same reason and in the same breath: a circle is fitted in this
         # slide's parent pixels, so a circle left over from another slide would judge these cells
         # against wells that are not on this image.

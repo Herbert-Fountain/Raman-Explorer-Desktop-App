@@ -23,6 +23,23 @@ What it saves, decided from what is loaded (:func:`classify`):
                    filed under a well yet and how to file it. No well is ever chosen by guess. One
                    well's window of a larger slide is not a slide: it is not saved, and the line says so.
 
+OPERATOR REPORT 2026-09-28: Herb loaded ONE already-cropped well image with well B5 selected, segmented
+it, placed ten blanks and pressed Save. It was filed as an ``unfiled`` slide and B5 was released, so B5
+showed no bright field when he came back. Today's five cases are decided from four pieces of state an
+operator cannot see, which is why the same gesture files correctly on one route and as a slide on
+another. So the app now ASKS, once per experiment, when a bright field is added in Targeting Setup
+(:mod:`raman.session.image_layout`), and this module reads the ANSWER first:
+
+``unfiled: no well open``   the answer is one already-cropped well, but no well is open to file it
+                            under. The index lands; nothing is filed and nothing is written as a slide.
+``unanswered``              the question was put and could not be answered. Same: the index, and a line
+                            saying the app will not guess. It never picks one quietly.
+``refused: the well holds Raman``  the answer names a well that already holds measurements. Refused out
+                            loud; a measured well is never overwritten.
+
+An image with NO answer recorded — every image in every experiment that existed before that build —
+classifies exactly as it did before, so nothing already saved is reinterpreted.
+
 The title reads Saved only once everything the press saved has landed (the wells, the index, and the
 slide session, which is written off the UI thread).
 
@@ -38,6 +55,27 @@ from raman.core.app_logging import get_logger as _get_logger
 _logger = _get_logger("raman.app")
 
 NO_EXPERIMENT, NO_IMAGE, SLIDE, WELL, UNFILED = "no experiment", "no image", "slide", "well", "unfiled"
+#: The operator said the image is one already-cropped well, but no well is open to file it under. The
+#: missing thing is a FACT, not a preference, so nothing is filed and the status box says which fact.
+UNFILED_NO_WELL = "unfiled: no well open"
+#: The question was put and could not be answered (a headless run, a scripted flow, a declined dialog).
+#: Nothing is filed under a well and nothing is written as a slide — see :mod:`raman.session.image_layout`
+#: for why "asked and unanswered" is a different value from "never asked".
+UNANSWERED = "unanswered"
+#: The answer would file the image under a well that already holds Raman. Refused out loud: a measured
+#: well is never overwritten, which is this build's standing law (``recheck_before_cut``).
+WELL_HOLDS_RAMAN = "refused: the well holds Raman"
+
+#: What the operator reads when their answer names no well to file under.
+NO_WELL_TO_FILE_UNDER = (
+    "This image is not filed. You said it is one already-cropped well, but no well of the experiment is "
+    "open, so there is no well to file it under. Choose the well in Load Bright Field Image ▸ This "
+    "Image Is, or open the well from the Experiment page, then press Save again.")
+#: What the operator reads when the question could not be put or was declined.
+WILL_NOT_GUESS = (
+    "This image is not filed. The app does not know whether it is one already-cropped well or a slide "
+    "holding several coverslips, and it will not guess. Choose in Load Bright Field Image ▸ This "
+    "Image Is, then press Save again.")
 
 
 
@@ -73,17 +111,66 @@ def _is_the_open_well(state, exp, bf) -> bool:
 
 
 def classify(state, exp) -> str:
-    """Which of the five cases the floppy is in. Pure: reads, never writes."""
+    """Which case the floppy is in. Pure: reads, never writes.
+
+    **The operator's answer is consulted BEFORE :func:`_is_the_open_well`, and that ordering is the
+    whole correctness argument of the 2026-09-28 build.** With the answer "a slide holding several
+    coverslips", an 18-well slide loaded into an opened EMPTY well satisfies that function's last
+    branch — no crop roi, no bundle on disk, and no ``slide_regions`` because Find Wells has not run
+    yet — so consulting the answer afterwards would file a whole slide as one well. That is the exact
+    mirror of the bug being fixed, and replacing an inference with a question is only an improvement if
+    the answer wins. ``test_a_slide_said_to_be_a_slide_is_not_filed_as_the_empty_well_it_was_opened_in``
+    pins it, and it is mutation-proved with the two tests swapped.
+
+    The **no answer recorded** branch is byte-for-byte what shipped before the question existed, because
+    that is the state of every image in every experiment that exists today: nothing already saved is
+    reinterpreted (:mod:`raman.session.image_layout` says why the answer is never inferred from which
+    folder a session file sits in)."""
     if exp is None or getattr(exp, "folder", None) is None:
         return NO_EXPERIMENT
     bf = (state or {}).get("bf_img")
     if bf is None:
         return NO_IMAGE
+    from raman.session import image_layout as _il
+    answer = _il.answer_in(state)
+    if answer == _il.SLIDE:
+        # Today's slide behaviour verbatim, and reached without asking _is_the_open_well: a slide whose
+        # wells are not found yet is saved as a slide of the experiment, exactly as UNFILED already does.
+        return SLIDE if state.get("slide_regions") else UNFILED
+    if answer == _il.ONE_WELL:
+        return WELL if _il.aimed_at_a_well(state, exp) else UNFILED_NO_WELL
+    if answer == _il.UNANSWERED:
+        return UNANSWERED
     if _is_the_open_well(state, exp, bf):
         return WELL
     if state.get("slide_regions"):
         return SLIDE
     return UNFILED
+
+
+def _nothing_filed(controller, window, log, msg):
+    """A press that could not file the image: the index still lands (a refusal to file is not a refusal
+    to save, so nothing done outside the image is lost while the operator answers), NOTHING is written
+    under a well, NOTHING is written as a slide, and the fact is said in orange, warned once, and left
+    in the window title as Unsaved changes. Nothing a later answer would have to undo is written, which
+    is the actual cost of a wrong guess and the reason a refusal beats one here."""
+    from raman.app import slide_files as _slide_files
+    _flush_index(controller, log)
+    _slide_files.say_unsaved(window, log, msg, "orange")
+
+
+def _one_well_refusal(state, exp, bf):
+    """Why the operator's "one already-cropped well" may not be filed under the well it names, or None.
+
+    Asked only when the ANSWER is what put this press on the well path — when ``_is_the_open_well``
+    already holds, this is an operator re-saving the well they opened, which has always been allowed.
+    The answer deliberately bypasses that function's shape and image tests (see
+    ``image_layout.aimed_at_a_well``), so the one thing those tests were also protecting is re-asserted
+    here out loud instead: a well holding Raman is never overwritten."""
+    from raman.session import image_layout as _il
+    if _il.answer_in(state) != _il.ONE_WELL or _is_the_open_well(state, exp, bf):
+        return None
+    return _il.measured_well_refusal(exp, _il.aimed_at_a_well(state, exp))
 
 
 def _flush_index(controller, log):
@@ -114,7 +201,19 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
             _flush_index(controller, log)
             return NO_IMAGE
         return NO_EXPERIMENT
-    kind = classify(state, controller.get_experiment() if has_experiment else None)
+    exp = controller.get_experiment() if has_experiment else None
+    kind = classify(state, exp)
+    if kind == UNFILED_NO_WELL:
+        _nothing_filed(controller, window, log, NO_WELL_TO_FILE_UNDER)
+        return kind
+    if kind == UNANSWERED:
+        _nothing_filed(controller, window, log, WILL_NOT_GUESS)
+        return kind
+    if kind == WELL:
+        refused = _one_well_refusal(state, exp, state.get("bf_img"))
+        if refused:
+            _nothing_filed(controller, window, log, refused)
+            return WELL_HOLDS_RAMAN
     if kind in (SLIDE, UNFILED) and state.get("_saving"):
         log("A save is still being written — press Save again when it finishes.", "orange")
         return kind
