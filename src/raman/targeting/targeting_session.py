@@ -104,16 +104,47 @@ class SessionMixin(_Base):
     # bookkeeping (rebuilds, refreshes, navigation) too and would flicker "unsaved" when nothing the
     # operator did actually changed the saved data.
     def _mark_dirty(self):
-        """Record that the session has unsaved changes and refresh the title bar."""
+        """Record that the session has unsaved changes, count the edit, and refresh the title bar.
+
+        The title is refreshed on EVERY dirtying edit, not only the first one. It used to be refreshed
+        only when the flag was not already set, and ``_load_bf_async`` marks dirty BEFORE ``bf_img``
+        exists — so that single refresh computed the title for a state with no image, the branch
+        written for "an image in no file yet" was never reached, and the title went on reading "Saved"
+        over an experiment folder holding nothing but its index while 25 cells and 3 blanks sat in
+        memory (measured 2026-09-28). ``_update_window_title`` only touches the viewer when the text
+        actually changes, so the unconditional call costs a few dict reads.
+        """
+        _note = getattr(self._state, "note_savable_edit", None)
+        if callable(_note):                  # a plain-dict state stand-in has no counter
+            _note()
         if not self._state.get("_dirty"):
             self._state["_dirty"] = True
-            self._update_window_title()
+        self._update_window_title()
 
     def _mark_clean(self):
         """Clear the unsaved-changes flag (successful save / fresh load) and refresh the title."""
         if self._state.get("_dirty") or self._state.get("_title_shown") is None:
             self._state["_dirty"] = False
             self._update_window_title()
+
+    def _savable_revision(self):
+        """:meth:`raman.core.app_state.AppState.savable_revision`, or ``None`` for a dict stand-in."""
+        _rev = getattr(self._state, "savable_revision", None)
+        return _rev() if callable(_rev) else None
+
+    def _mark_clean_if_unedited(self, since) -> bool:
+        """Clear the unsaved-changes flag ONLY if nothing savable was written since ``since``.
+
+        ``since`` is what :meth:`_savable_revision` read when a save gathered its data. A save writes
+        what it gathered, so an edit that arrived afterwards is NOT in that file: clearing the flag for
+        it would be the app saying "Saved" about work on disk nowhere, and the next well swap would
+        then discard it without asking (measured 2026-09-28: a 4th blank placed during the write
+        existed in no file and was gone with no warning). Returns True when the flag was cleared.
+        """
+        if self._savable_revision() != since:
+            return False
+        self._mark_clean()
+        return True
 
     def _settle_launch_state(self):
         """Clear the dirty flag left by construction-time defaulting, so a freshly launched app does
@@ -168,9 +199,16 @@ class SessionMixin(_Base):
                 _parts.append("Unsaved changes" if _dirty else "Saved")
             elif self._state.get("experiment_saved") is False:
                 _parts.append("NOT SAVED")
-            elif self._state.get("bf_img") is not None and _dirty:
+            elif (self._state.get("bf_img") is not None
+                  and (_dirty or not self._state.get("_slide_session_path"))):
                 # An image with no well open (a slide, or one not filed yet) is in NO file until Save
                 # As — saving its wells does not store the slide itself — so "Saved" would be false.
+                # It is in a file of THIS experiment only once a slide session of it holds it, which is
+                # what ``_slide_session_path`` records (set by the floppy's save and by Open Slide,
+                # cleared by every fresh bright-field load). Without that second half the title read
+                # "Saved" for a folder holding only its index whenever some OTHER save — a standalone
+                # session zip written beside the experiment — had cleaned the flag (measured
+                # 2026-09-28, the `mid` scenario).
                 _parts.append("Unsaved changes")
             elif self._state.get("experiment_saved") is True:
                 _parts.append("Saved")
@@ -182,6 +220,8 @@ class SessionMixin(_Base):
             _title = "Raman Cell Explorer — Untitled session — Unsaved changes"
         else:
             _title = "Raman Cell Explorer"
+        if self._state.get("_title_shown") == _title:
+            return              # unchanged: _mark_dirty refreshes on every edit, so this is the norm
         self._state["_title_shown"] = _title
         try:
             _v.title = _title
@@ -198,7 +238,9 @@ class SessionMixin(_Base):
         names the file from the image's content, refuses an overwrite that would lose work, keeps the
         images once in the experiment and turns them into references (``data["zip_path"]`` is set
         there). ``done`` runs on the UI thread afterwards and decides whether the title may read Saved
-        (only once everything the floppy saved has landed). One writer of the session format either way.
+        (only once everything the floppy saved has landed, and only if nothing was edited while the
+        write ran — ``into.gathered_revision``, stamped below). One writer of the session format either
+        way.
         """
         from raman.app import dialogs
         import json as _json, os as _os, io as _io, datetime as _dt
@@ -610,6 +652,13 @@ class SessionMixin(_Base):
         }
 
         # ---- Write the zip on a worker thread behind the busy dialog ------
+        # Everything above gathered what goes in the file. Remember the edit count as of NOW: the
+        # write runs on a worker (minutes, on a real session), the operator goes on working, and only
+        # this number can tell afterwards whether the file holds what is on screen. Carried on the
+        # ``into`` job so the floppy's own ``done`` can ask the same question (slide_files).
+        _gathered_revision = self._savable_revision()
+        if into is not None:
+            into.gathered_revision = _gathered_revision
         self._state["_saving"] = True
         _saved_bf = self._state.get("bf_path")
         self._show_loading(into.busy_label if into is not None
@@ -640,9 +689,12 @@ class SessionMixin(_Base):
             if into is not None:
                 into.done(res)                  # the title waits for everything the floppy saved
                 return
-            self._mark_clean()
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
+            if not self._mark_clean_if_unedited(_gathered_revision):
+                self._log(f"{_os.path.basename(path)} holds the session as it was when the save "
+                          f"started; what you changed while it was being written is not in it — save "
+                          f"again to put it in the file.", color="orange")
 
         def _write():
             if into is not None:

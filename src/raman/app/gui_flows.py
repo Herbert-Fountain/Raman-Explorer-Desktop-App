@@ -2482,8 +2482,214 @@ def flow_cell_spectra_figure(objs, workdir, session=None, shot=None, **_unused):
     return True
 
 
+def make_bright_field(path, shape=(512, 512)):
+    """A small bright field with bright round blobs on a dark ground, written as a tiff.
+
+    Not ``make_slide``: this is one image of one field of cells, which is what an operator loads at the
+    microscope, and what ``flow_new_experiment`` saves into a new experiment.
+    """
+    import numpy as np
+    import tifffile
+    h, w = shape
+    img = np.full((h, w), 20, np.uint16)
+    yy, xx = np.mgrid[0:h, 0:w]
+    for cy in range(64, h, 96):
+        for cx in range(64, w, 96):
+            img[(yy - cy) ** 2 + (xx - cx) ** 2 <= 22 * 22] = 3000
+    rng = np.random.default_rng(0)
+    img = (img + rng.integers(0, 40, img.shape)).astype(np.uint16)
+    tifffile.imwrite(str(path), img)
+    return str(path)
+
+
+def canvas_click(tw, x, y):
+    """One left click at image coordinates ``(x, y)``, through the window's REAL click dispatcher.
+
+    Placing a blank by writing ``blank_px`` would skip the dispatcher, the cell-overlap check, the id
+    bookkeeping and the dirty hook — that is, everything a click does besides moving the list.
+    """
+    from qtpy.QtCore import QPointF, Qt
+    from raman.app import gui_probe
+
+    class _Click:
+        def __init__(self, ex, ey):
+            self._p = tw._plot.plotItem.vb.mapViewToScene(QPointF(float(ex), float(ey)))
+
+        def button(self):
+            return Qt.LeftButton
+
+        def double(self):
+            return False
+
+        def scenePos(self):
+            return self._p
+
+        def accept(self):
+            pass
+
+    tw._on_plot_mouse_clicked(_Click(x, y))
+    gui_probe.settle(120)
+
+
+def file_save_as_action(objs):
+    """The real File ▸ Save As ``QAction`` off the real menubar, or ``None``."""
+    from qtpy.QtGui import QAction
+    win = objs["viewer"].window._qt_window
+    found = []
+    for top in win.menuBar().actions():
+        menu = top.menu()
+        if menu is not None:
+            found += [a for a in menu.actions() if a.text() == "Save As"]
+    found += [a for a in win.findChildren(QAction) if a.text() == "Save As"]
+    return next(iter(found), None)
+
+
+def the_plate(objs):
+    """The Experiment page's real plate panel (the thing a well click lands on)."""
+    from raman.app import gui_probe
+    objs["mode_router"].switch("Experiment")
+    gui_probe.settle(800)
+    widget = objs["experiment_controller"].build_widget()
+    gui_probe.settle(200)
+    return getattr(widget, "_experiment_panel", None)
+
+
+def _bundle_counts(folder):
+    """``(bundles, cells, blanks)`` read out of every session zip under ``folder``."""
+    import json
+    import zipfile
+    out, cells, blanks = [], 0, 0
+    for root, _d, files in os.walk(folder):
+        for f in sorted(files):
+            if not f.endswith(".zip"):
+                continue
+            full = os.path.join(root, f)
+            out.append(os.path.relpath(full, folder).replace("\\", "/"))
+            try:
+                with zipfile.ZipFile(full) as z:
+                    names = z.namelist()
+                    if "mosaic_cells.csv" in names:
+                        rows = z.read("mosaic_cells.csv").decode("utf-8", "replace").strip().splitlines()
+                        cells += max(0, len(rows) - 1)
+                    if "blank_px.json" in names:
+                        blanks += len(json.loads(z.read("blank_px.json").decode("utf-8")))
+            except Exception as exc:
+                step(f"the bundle {f} is readable", False, f"{type(exc).__name__}: {exc}")
+    return out, cells, blanks
+
+
+def flow_new_experiment(objs, workdir, shot=None, **_unused):
+    """Herb's own sequence, 2026-09-28: work first, then "save a new experiment", then switch wells.
+
+    Load a bright field ▸ segment ▸ place blanks ▸ **File ▸ Save As** (the app's only
+    experiment-creation route) ▸ click another well ▸ Save As again to a second folder.
+
+    What it is here to catch, all of it measured on this sequence:
+
+    * the folder the operator names holds the WORK, not only ``experiment.json``;
+    * once the write lands, the dirty flag and the title bar agree with the disk;
+    * the well click that follows asks NOTHING, because there is nothing unsaved — the prompt he
+      reported ("The current well has unsaved changes") must not appear over work already on disk;
+    * a SECOND Save As, to a new folder, succeeds and the app follows the operator into it (the copy's
+      progress dialog used to be handed a non-widget parent and the whole Save As reported failure over
+      a destination it had written in full);
+    * and every dialog raised along the way could really be shown, with a real widget as its owner.
+
+    Cells stand in for a Cellpose pass (``stand_in_cells``), as the other flows do: this validates the
+    save/guard path, not segmentation.
+    """
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+
+    tw = objs["targeting_window"]
+    ctrl = objs["experiment_controller"]
+    st = tw._state
+    work = Path(workdir)
+    first, second = work / "Doxo 40x Well B5 9_28_26.rexp", work / "Doxo 40x second 9_28_26.rexp"
+
+    # --- the work, before any experiment exists -------------------------------------------------
+    central = objs["open_targeting_setup_window"]()
+    objs["mode_router"].switch("Targeting Setup")
+    gui_probe.settle(400)
+    step("Targeting Setup opens", central is not None)
+    tw._load_bf_async(make_bright_field(work / "bf.tif"))
+    step("the bright field loads", wait_for(lambda: bool(st.get("bf_path")), timeout_s=300),
+         f"bf_path={st.get('bf_path')!r}")
+    tw._apply_segmentation_result(stand_in_cells(512, 512, rows=5, cols=5))
+    gui_probe.settle(200)
+    if getattr(tw, "_blank_spin", None) is not None:
+        tw._blank_spin.setValue(3)
+    if getattr(tw, "_chk_blank_mode", None) is not None:
+        tw._chk_blank_mode.setChecked(True)
+    gui_probe.settle(200)
+    for xy in ((10, 10), (500, 10), (10, 500)):
+        canvas_click(tw, *xy)
+    made = (len(st.get("mosaic_cells") or []), len(st.get("blank_px") or []))
+    step("the work is on screen: cells segmented and three blanks placed",
+         made[0] > 0 and made[1] == 3, f"{made[0]} cells, {made[1]} blanks")
+    step("  ...and the app knows it is unsaved", bool(st.get("_dirty")),
+         f"dirty={bool(st.get('_dirty'))} title={st.get('_title_shown')!r}")
+
+    # --- File ▸ Save As: the app's only way to create an experiment ------------------------------
+    act = file_save_as_action(objs)
+    if not step("File ▸ Save As is on the menubar", act is not None):
+        return
+    with DialogRecorder() as rec, FileDialogAnswer(save_paths=[str(first)]) as picker:
+        act.trigger()
+        gui_probe.settle(600)
+        wait_for(lambda: not st.get("_saving"), timeout_s=300)
+        gui_probe.settle(600)
+    bundles, cells, blanks = _bundle_counts(first)
+    step("Save As writes the WORK into the folder it just named", bool(bundles) and blanks == 3,
+         f"bundles={bundles} cells={cells} blanks={blanks} "
+         f"files={sorted(os.listdir(first)) if first.exists() else None}")
+    step("  ...and says nothing went wrong", not rec.texts and not rec.errors,
+         f"{rec.texts} {rec.errors}")
+    step("  ...having asked only where to put it", not picker.unexpected, f"{picker.unexpected}")
+    step("  ...and the title bar now agrees with the disk",
+         st.get("_dirty") is False and str(st.get("_title_shown") or "").endswith("Saved"),
+         f"dirty={st.get('_dirty')} title={st.get('_title_shown')!r}")
+
+    # --- the click that produced Herb's report ---------------------------------------------------
+    panel = the_plate(objs)
+    if not step("the Experiment plate is showing", panel is not None):
+        return
+    with DialogRecorder() as rec2, MessageBoxDriver() as boxes:
+        panel._on_well_selected("B5")
+        panel._maybe_open("B5")
+        gui_probe.settle(1200)
+        wait_for(lambda: not st.get("_saving"), timeout_s=300)
+    step("opening another well asks NOTHING about unsaved changes",
+         not boxes.texts and not rec2.texts,
+         f"boxes={boxes.texts} warnings={rec2.texts}")
+    step("  ...and the well really opened", ctrl.get_experiment().active_well_id == "B5",
+         f"active={ctrl.get_experiment().active_well_id!r}")
+    step("  ...and every dialog it could have raised had a real window to hang from",
+         not rec2.errors and not boxes.messages, f"{rec2.errors}")
+
+    # --- Save As a second time, to a new folder --------------------------------------------------
+    with DialogRecorder() as rec3, FileDialogAnswer(save_paths=[str(second)]) as picker2:
+        act.trigger()
+        gui_probe.settle(800)
+        wait_for(lambda: not st.get("_saving"), timeout_s=300)
+        gui_probe.settle(400)
+    copied, cells2, blanks2 = _bundle_counts(second)
+    step("a SECOND Save As copies the experiment to the new folder",
+         bool(copied) and blanks2 == 3, f"bundles={copied} cells={cells2} blanks={blanks2}")
+    step("  ...without reporting a failure it did not have", not rec3.errors and not rec3.texts,
+         f"{rec3.texts} {rec3.errors}")
+    step("  ...and the app follows the operator into it",
+         os.path.normcase(str(ctrl.experiment_folder() or "")) == os.path.normcase(str(second)),
+         f"folder={ctrl.experiment_folder()!r}")
+    step("  ...and no dialog anywhere was parented to a non-widget", not picker2.bad_parents,
+         f"{picker2.bad_parents}")
+    if shot:
+        gui_probe.save_grab(central, shot)
+        step("a screenshot of the window was saved", os.path.exists(shot), shot)
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
-         "fl_channels": flow_fl_channels,
+         "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure}
 
 

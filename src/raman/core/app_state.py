@@ -28,8 +28,14 @@ SAVABLE_KEYS = frozenset({
     "bf_img", "bf_path", "bf_orig_name", "fl", "landmarks", "avg_cell_diam_px", "mosaic_cells",
     "seg_params",   # the Cellpose settings that produced mosaic_cells; part of the method
     "labels", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status", "region_polys",
-    "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
-    "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
+    "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar",
+    "stitch",      # persisted only when it carries a "plan" (session_io.write_session_zip), so a
+                   # plan-less stitch dict marks the session unsaved and is then not stored. Recorded
+                   # here rather than changed: the 2026-09-28 review's probe value was synthetic, so
+                   # whether an operator edit can ever produce one is a question for the stitch path.
+    "scan_path",   # persisted only while the file it names still exists (targeting_session), and
+                   # re-applied on load only if it still parses as a scan.
+    "point_list_path", "band_results_npz", "band_results", "bands_exported",
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its
                                                  # segmentation identity (see targeting_session)
@@ -660,6 +666,10 @@ class AppState(MutableMapping):
     # their handlers; Explore-side edits that never touch state use a bridge callback.
     _dirty_cb: object = None
     _dirty_depth: int = 0
+    # How many edits to saved work this state has seen (see :meth:`savable_revision`). A save
+    # compares it against what it held when the data was gathered, because "the operator pressed
+    # Save" is not evidence that what is on screen NOW is in the file.
+    _savable_edits: int = 0
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
     # (DisplayState scalars are a follow-on). Today: AnalysisState + the image/segmentation concerns.
@@ -778,11 +788,32 @@ class AppState(MutableMapping):
         # Mark the session unsaved when a persisted input changes. Guarded to a WHOLE-VALUE write of a
         # savable key; navigation/refresh writes derived/transient keys (not in SAVABLE_KEYS), and
         # load/save suppress themselves via _dirty_depth, so this does not false-fire.
-        if self._dirty_cb is not None and self._dirty_depth == 0 and key in SAVABLE_KEYS:
-            try:
-                self._dirty_cb(key)
-            except Exception:
-                pass
+        if self._dirty_depth == 0 and key in SAVABLE_KEYS:
+            self.note_savable_edit()
+            if self._dirty_cb is not None:
+                try:
+                    self._dirty_cb(key)
+                except Exception:
+                    pass
+
+    def note_savable_edit(self) -> None:
+        """Count one edit to saved work. Called from :meth:`__setitem__` for a whole-value write of a
+        savable key, and from the window's ``_mark_dirty`` for the nested in-place mutations
+        (``landmarks.append`` and friends) that never reach ``__setitem__`` at all."""
+        self._savable_edits += 1
+
+    def savable_revision(self) -> int:
+        """A counter that changes whenever saved work is edited — the evidence a save needs.
+
+        A save gathers its data on the main thread and writes it on a worker; on Herb's ~1.5 GB
+        sessions that write takes minutes, during which the operator goes on working. Everything the
+        save is about to report — the dirty flag, the title bar — describes the state as it is when
+        the write LANDS, not as it was when the data was read. Comparing this number across the two
+        moments is what tells the difference, so a save can clear the unsaved-changes flag only when
+        the file really does hold what is on screen. Monotonic and never reset: only equality is ever
+        asked of it.
+        """
+        return self._savable_edits
 
     @contextmanager
     def suspend_dirty(self):

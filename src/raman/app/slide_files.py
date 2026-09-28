@@ -134,6 +134,10 @@ class SlideSave:
     def __init__(self, *, exp, bf_path, current, on_done):
         self._exp, self._bf_path, self._current, self._on_done = exp, bf_path, current, on_done
         self.result = None
+        # Stamped by ``_save_session`` when it finishes gathering the data: the edit count the file it
+        # is about to write corresponds to. ``_on_done`` clears the unsaved-changes flag only if the
+        # state is still at that count, so work done during the write is not called saved.
+        self.gathered_revision = None
 
     def prepare(self, data):
         """ON THE WORKER, before the write: name the file from the image, refuse a replacement that
@@ -257,7 +261,13 @@ def save_slide(*, controller, window, state, log, landed, done_line):
                 "Unsaved changes.", "orange")
             return None
         log(done_line)
-        window._mark_clean()
+        if not window._mark_clean_if_unedited(getattr(job, "gathered_revision", None)):
+            # The write held what was on screen when ``_save_session`` gathered it. Anything the
+            # operator did while it ran is in no file, so the session stays UNSAVED and says so: the
+            # alternative is the title reading Saved over work the next well swap will discard without
+            # asking (measured 2026-09-28, a blank placed during the write).
+            log("The slide is saved as it was when the save started, but what you changed while it "
+                "was being written is not in it — save again to put it in the file.", "orange")
         return None
 
     job = SlideSave(exp=exp, bf_path=state.get("bf_path"),

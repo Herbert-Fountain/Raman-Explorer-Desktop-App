@@ -119,6 +119,44 @@ def test_discard_proceeds_and_saves_nothing():
     assert d.confirm() is True and pressed == []
 
 
+class _CleanableTW(_BusTW):
+    """``_BusTW`` plus the window's own ``_mark_clean`` — what a discard has to reach."""
+
+    def _mark_clean(self):
+        self._state["_dirty"] = False
+
+
+def test_discarding_the_work_also_stops_it_being_reported_as_unsaved():
+    """The discarded work must not follow the operator into the next well.
+
+    Measured before the fix (``drive_operator.py --scenario guard_discard``): after a Discard the title
+    read "Well B5 — Unsaved changes" over a well holding nothing at all, and the NEXT swap asked the
+    same question again about work that no longer existed — an endless loop whose only exits were
+    another Discard or saving an empty well.
+    """
+    tw = _CleanableTW({"_dirty": True}, saver=lambda: "unfiled")
+    d = _driver(tw, choose=lambda *a, **k: "discard")
+    assert d.confirm() is True
+    assert tw._state["_dirty"] is False, "the flag followed the operator into the new well"
+
+
+def test_the_two_way_yes_also_stops_the_work_being_reported_as_unsaved():
+    """Same for the no-saver box, whose Yes has always meant discard."""
+    tw = _CleanableTW({"_dirty": True})
+    assert _new_exp.session_saver(tw) is None, "control: the two-way box"
+    d = _driver(tw, confirm=lambda *a, **k: True)
+    assert d.confirm() is True and tw._state["_dirty"] is False
+
+
+def test_cancel_and_a_failed_save_leave_the_flag_exactly_where_it_was():
+    """The control: only the two answers that mean "lose it" may clear the flag."""
+    for answer, saver in (("cancel", lambda: "unfiled"), ("save", lambda: None)):
+        tw = _CleanableTW({"_dirty": True}, saver=saver)
+        d = _driver(tw, choose=lambda *a, **k: answer)
+        assert d.confirm() is False
+        assert tw._state["_dirty"] is True, f"{answer} must not clear the unsaved-changes flag"
+
+
 def test_save_first_presses_the_saver_and_then_proceeds():
     tw = _BusTW({"_dirty": True})
     pressed = []
@@ -238,3 +276,27 @@ def test_choosing_cancel_keeps_the_work_and_the_well(rig, monkeypatch):
     rig.ctrl.on_open_well("B5")
     assert rig.ctrl.get_experiment().active_well_id != "B5"
     assert len(rig.st.get("mosaic_cells") or []) == 9, "the work is still on screen"
+
+def test_a_second_swap_after_a_discard_asks_nothing(rig, monkeypatch):
+    """End to end through the real windows: the phantom loop Herb reported is gone.
+
+    A discard, then a second well click. The second click must ask NOTHING — the empty well it landed
+    on holds no work, so there is nothing to warn about.
+    """
+    from raman.app import dialogs
+    rig.ctrl.new_experiment(rig.dest, name="Doxo")
+    rig.tw._targeting_shared[_new_exp.SAVE_SESSION] = rig.floppy
+    rig.st["mosaic_cells"] = _cells()
+    assert rig.st.get("_dirty"), "control: there really is unsaved work"
+    monkeypatch.setattr(dialogs, "save_discard_cancel", lambda *a, **k: "discard")
+    rig.ctrl.on_open_well("B5")
+    assert rig.ctrl.get_experiment().active_well_id == "B5"
+    assert rig.st.get("_dirty") is False, "the discarded work is still reported as unsaved"
+    assert str(rig.st.get("_title_shown") or "").endswith("Saved"), rig.st.get("_title_shown")
+    asked = []
+    monkeypatch.setattr(dialogs, "save_discard_cancel",
+                        lambda owner, text, **k: (asked.append(text), "cancel")[1])
+    monkeypatch.setattr(dialogs, "confirm", lambda owner, text, **k: (asked.append(text), False)[1])
+    rig.ctrl.on_open_well("B6")
+    assert asked == [], f"asked about work that does not exist: {asked}"
+    assert rig.ctrl.get_experiment().active_well_id == "B6"

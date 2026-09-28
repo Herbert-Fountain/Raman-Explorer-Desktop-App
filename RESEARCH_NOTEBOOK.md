@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-470 entries across 4 months, newest first — the same order as the notebook itself.
+471 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 113 entries
+### 2026-09 — 114 entries
 
+- 2026-09-28 — [A save may only say "Saved" about what is in the file: the five ways the new Save As still lied](#2026-09-28--a-save-may-only-say-saved-about-what-is-in-the-file-the-five-ways-the-new-save-as-still-lied)
 - 2026-09-28 — ["Save a new experiment" wrote the folder and not the work: the well-swap warning was telling the truth](#2026-09-28--save-a-new-experiment-wrote-the-folder-and-not-the-work-the-well-swap-warning-was-telling-the-truth)
 - 2026-09-27 — [The clearance was in counts and the page is drawn in ink: capping the stroke, colouring the warning, and giving the intensity label its gutter back](#2026-09-27--the-clearance-was-in-counts-and-the-page-is-drawn-in-ink-capping-the-stroke-colouring-the-warning-and-giving-the-intensity-label-its-gutter-back)
 - 2026-09-27 — [Traces that cross, a spacing rule that could not see the peaks, and a figure that now says what it did](#2026-09-27--traces-that-cross-a-spacing-rule-that-could-not-see-the-peaks-and-a-figure-that-now-says-what-it-did)
@@ -504,6 +505,166 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-28 — A save may only say "Saved" about what is in the file: the five ways the new Save As still lied
+
+### Motivation
+
+The two commits earlier today fixed the route and the dialog behind Herb's report — creating an
+experiment now writes the session, and the unsaved-work warning now offers a way out that keeps the
+work. Reviewing those two commits through an operator lens and a data-loss lens found that the
+*reporting* was still wrong, and in one case wrong in the direction that loses data. Every finding
+below was reproduced before it was touched, offscreen through the real windows, by driving Herb's own
+sequence — bright field, segmentation, blanks, **File ▸ Save As**, then a well click — and recording
+three things side by side at every step: what the title bar says, what the dirty flag believes, and
+what is actually inside the files on disk.
+
+The blocker is worth stating plainly, because it is new exposure created by this morning's fix. Before
+it, Save As started no session write, so there was no window during which an operator could keep
+working on a save in flight. Now there is, and on a 512×512 test image it lasts well under a second —
+but a real 1.5 GB session writes for **minutes**, so at the instrument this window is the normal case,
+not a race.
+
+### What was measured, before any change
+
+Each line is one scenario of the operator harness (`drive_operator.py --scenario …`), run against the
+code as the two commits left it.
+
+**`edit_during_save` — the blocker.** Herb's sequence, then one more real canvas click while the write
+was in flight: a 4th blank. The instrumented event order is decisive — the blank's `DIRTY` event, then
+the save's `CLEAN` event *afterwards*. Step 4 reported `dirty=False`, title *"— Saved"*, 4 blanks in
+memory and `cells=25 blanks=3` in the bundle. Switching to well B5 then asked **nothing** and took the
+state to 0 cells and 0 blanks. The 4th blank existed in no file and was gone with no warning. The cause
+is one line: the save's `_on_done` called `_mark_clean()` unconditionally, and `_save_session` had
+gathered its data before the worker ran, so the flag it cleared belonged to an edit the file does not
+hold.
+
+**`fast` — Herb's exact prompt, one route over.** Save As, then a well click with no wait: *"The
+current well has unsaved changes. Save them before switching wells?"* while `saving=True` and the
+folder still held only `experiment.json`; the bundle landed intact seconds later. `swap_active` asked
+`is_dirty()` in step 1 and waited for the in-flight save only in step 2 — and the flag is cleared by
+that save's own callback, so between the two steps it was guaranteed stale.
+
+**`guard_discard` — the phantom loop.** After answering *Discard It And Switch* the title read *"Well
+B5 — Unsaved changes"* over a well holding nothing, `dirty=True`, and the next swap asked the same
+question again with no new dirty event in the drain: purely the stale flag carried over from work that
+had been deliberately thrown away. The only exits were another Discard or saving an empty well.
+
+**`mid` — a title that said Saved over an empty folder.** With a session save already in flight, File ▸
+Save As reported `saved=True` and the title went to *"— Saved"* for a folder holding only
+`experiment.json`; the work went to a standalone session zip outside the experiment. The note that
+existed to say exactly this was returned alongside `saved=True`, and the menu handler only ever showed
+a note when `saved` was `False`, so all three "the session did NOT go in" notes were unreachable — in
+all 13 runs of the review, none of them ever appeared in the status box.
+
+**`second` — a copy that worked and reported failure.** Save As to a *second* folder logged
+`TypeError: QProgressDialog.__init__ called with wrong argument types … (str, str, int, int,
+TargetingWindow)` and told the operator "Could not save the experiment" while the destination folder
+had been written in full; the app stayed pointed at the old one. `TargetingWindow` is a plain
+controller, not a `QWidget`, so PySide6 refuses it as a dialog parent. Pre-existing (last changed in
+a0f2cff), but it sits directly on the Save As path.
+
+### What was implemented
+
+**One number decides whether a save may say "Saved".** `AppState` now counts edits to saved work —
+`savable_revision()`, incremented by `note_savable_edit()` from the `__setitem__` hook for whole-value
+writes of a `SAVABLE_KEYS` key, and from the window's `_mark_dirty` for the nested in-place mutations
+(`landmarks.append` and friends) that never reach `__setitem__`. `_save_session` reads it at the moment
+it finishes gathering the data, carries it on the `into` job, and the two places that used to clear the
+flag now go through `_mark_clean_if_unedited(since)`, which clears it **only** if the number has not
+moved. When it has moved, the flag stays dirty, the title stays at *Unsaved changes*, and an orange
+line says the file holds the session as it was when the save started and to save again. Monotonic and
+never reset: only equality is ever asked of it.
+
+**The swap waits for the save before it asks about unsaved work.** `swap_active` and `open_slide` now
+do step 2 first: `is_saving()` → `wait_for_save()` → `is_dirty()` → `confirm()`. No new machinery — the
+pumped wait already existed and already aborts the swap on a timeout — and the guard keeps exactly the
+sensitivity it had; it is simply asked once the answer is the truth rather than a value the in-flight
+save has not had the chance to clear.
+
+**Discarding the work stops it being reported as unsaved.** Both answers that mean "lose it" — the
+three-way *Discard It And Switch* and the two-way Yes — now clear the flag through the window's own
+`_mark_clean`. The work is intentionally gone, so by definition nothing is unsaved; Cancel and a failed
+save still leave the flag exactly where it was, which is what the new control test pins.
+
+**`keep_the_session` says what became of the session, and the handler shows it.** It returns
+`(saved, note, session)` where `session` is `"written"` / `"refused"` / `"none"` / `"unwired"`;
+`_publish_save_state` passes it through into the status dict, and File ▸ Save As raises a warning with
+the note whenever it is `"refused"`. `"none"` (nothing on screen) and `"unwired"` (no floppy on the bus
+— a test double, or before `main()` wires the toolbar) deliberately do **not** warn: their notes claim
+nothing about a session, and the second is a developer condition that is already logged.
+
+**And the outcome is no longer inferred from the floppy's return value.** `guarded_save` returns the
+*case* it was in, not whether it wrote; `None` only escapes an exception. A save it declined — the
+reachable one being an image that is a window onto a larger file, which `save_slide` refuses in orange
+— returns a truthy case, and reading that as success produced the sentence "the session on screen is
+being written into it" one line under the refusal saying it was not. `_a_write_started` asks the state
+instead: a write in flight sets `_saving`, a write that finished within the press leaves the session no
+longer unsaved, and only when nothing was unsaved before the press is the floppy's own answer all there
+is to go on.
+
+**Two title-bar corrections.** `_mark_dirty` now refreshes the title on every dirtying edit, not only
+the first: `_load_bf_async` marks dirty *before* `bf_img` exists, so the single refresh computed the
+title for a state with no image, the branch written for "an image in no file yet" was never reached,
+and the title went on reading *Saved* over a folder holding only its index. `_update_window_title` now
+returns without touching the viewer when the text has not changed, so refreshing on every edit costs a
+few dict reads. And with no well open, *Saved* additionally requires `_slide_session_path` — the record
+of a slide session of **this** experiment holding the image on screen, set by the floppy's save and by
+Open Slide, cleared by every fresh bright-field load — so another save cleaning the flag can no longer
+make an empty experiment folder read Saved.
+
+**The copy's progress dialog is resolved to a real widget** through `dialogs.main_parent`, the module
+that already answers this question for every popup in the app, rather than trusting the caller's owner
+to be one.
+
+### Methodological decisions
+
+- **The guard was not softened anywhere.** `is_dirty` is untouched; `test_the_warning_still_appears_on_genuinely_unsaved_work` and
+  `test_the_swap_still_warns_when_the_work_was_never_saved` are unchanged and green. Everything here
+  makes the *report* honest; nothing makes the warning quieter about work that really is unwritten. The
+  one place a flag is now cleared without a save is the discard branch, where the operator has just
+  been told the work will be lost and said yes.
+- **"Saved" is a claim about a file, not about an intention.** The revision counter exists because
+  "the operator pressed Save" and "the file holds what is on screen" are different facts separated, on
+  Herb's data, by minutes. Where they disagree the app now says the pessimistic thing, because the
+  optimistic one is what the next well swap acts on.
+- **Four call-order tests were rewritten, on purpose.** `swap_active`'s protocol order is a contract
+  with its own unit tests; the reorder changes that contract, so the four tests asserting
+  `["is_dirty", "is_saving", …]` now assert `["is_saving", "is_dirty", …]`, with the reason in the
+  test. A fifth test was added for the case the reorder exists for: a swap during a save that lands
+  clean must ask nothing.
+- **DL-3 and DL-4 were left as measured, not fixed.** "Save It First, Then Switch" with no well active
+  files the work as a *slide* of the experiment rather than under a well; the work is intact and
+  reloadable (verified: 25 cells, 3 blanks, 8 landmarks, 4 stage coords, 1 exclusion came back), the
+  status box names the destination, and the behaviour is correct — the work genuinely is not that
+  well's. `state["stitch"]` and `state["scan_path"]` mark the session dirty but are persisted only
+  conditionally (a `stitch` dict with no `"plan"`, a `scan_path` whose file has moved); the review's
+  probe values were synthetic, so the asymmetry is recorded in the code and left for whoever owns the
+  stitch path rather than changed on a synthetic measurement.
+
+### Verification
+
+Every finding was reproduced first as a failing test in the repository — 8 RED out of 10 in the new
+`test_saved_work_is_not_unsaved.py`, with the other 2 green as controls (a quiet save still reports
+Saved; a Save As whose session did go in stays silent), so the fix could not pass by simply never
+reporting success.
+
+Each guard was then **mutation-proved one statement at a time**: reverting the slide-save clean, the
+plain-save clean, the `__setitem__` edit count, the unconditional title refresh, the
+`_slide_session_path` half of the title rule, the guard/save-wait order, the discard's `_mark_clean` (in
+both boxes), the `session == "refused"` branch, `_a_write_started`, and `dialogs.main_parent` each turns
+its own test RED and nothing else. Twelve mutations, twelve reds.
+
+At the application level the five scenarios above were re-run after the fix, offscreen through the real
+windows, and compared against the "before" logs recorded the same way. A `gui_flows` flow
+(`--flow new_experiment`) now drives Herb's whole sequence end to end — create the experiment, load the
+bright field, segment, place blanks, save, click another well, then Save As to a second folder — so the
+sequence he reported cannot regress unseen.
+
+`test_codebase_metrics` was measured after the change, not inferred: the longest function is unchanged
+at 801 lines (ceiling 803) and the stringly-keyed subscript count is unchanged at 448 (ceiling 448) —
+every new state read goes through an accessor (`savable_revision`, `_mark_clean_if_unedited`,
+`.get(...)`), so not one raw `_state[...]` was added.
 
 ## 2026-09-28 — "Save a new experiment" wrote the folder and not the work: the well-swap warning was telling the truth
 

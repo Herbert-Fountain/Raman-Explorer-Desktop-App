@@ -455,11 +455,12 @@ def swap_active(exp: "Experiment", well_id: str, driver, *,
     :class:`raman.app.well_swap.WellSwapDriver`).
 
     Ordered protocol contract:
-      1. ``is_dirty()`` — if the current well has unsaved edits, ``confirm()``; a decline ABORTS
-         (returns ``None``, active well unchanged).
-      2. ``is_saving()`` — if a save is mid-flight, ``wait_for_save(timeout)`` PUMPS the event loop
+      1. ``is_saving()`` — if a save is mid-flight, ``wait_for_save(timeout)`` PUMPS the event loop
          until it settles; a timeout ABORTS (returns ``None``, active unchanged) — never swap into a
-         half-written well (C7).
+         half-written well (C7). This comes FIRST so the dirty flag read next is the truth rather than
+         a value the in-flight save has not had the chance to clear yet.
+      2. ``is_dirty()`` — if the current well has unsaved edits, ``confirm()``; a decline ABORTS
+         (returns ``None``, active well unchanged).
       3. ``quiesce_workers()`` — cancel in-flight compute so a stale worker can't apply well-A's
          result onto well-B (C3).
       4. ``capture()`` — snapshot the OUTGOING well's transient Explore state; stored on its
@@ -486,12 +487,16 @@ def swap_active(exp: "Experiment", well_id: str, driver, *,
     # well, switching to Targeting Setup, and seeing the PREVIOUS well's images with no way to build the
     # new one. The driver decides what "materialize" means for each case (bundle / images / clean).
 
-    # 1. Dirty guard — a decline leaves the active well untouched.
-    if driver.is_dirty() and not driver.confirm():
+    # 1. Block on an in-flight save (pumped, non-blocking); a timeout aborts the swap. FIRST, because
+    #    the dirty flag is only cleared when that save's own callback lands: asked before the wait, it
+    #    reports work the app is at that moment writing to disk as unsaved, and the operator is warned
+    #    about a save they just asked for (measured 2026-09-28 — the symptom Herb reported, reproduced
+    #    by clicking a well the instant Save As returned). After the wait the flag is the truth.
+    if driver.is_saving() and not driver.wait_for_save(save_timeout_s):
         return None
 
-    # 2. Block on an in-flight save (pumped, non-blocking); a timeout aborts the swap.
-    if driver.is_saving() and not driver.wait_for_save(save_timeout_s):
+    # 2. Dirty guard — a decline leaves the active well untouched.
+    if driver.is_dirty() and not driver.confirm():
         return None
 
     # 3+4. SWAP-OUT: quiesce workers, then snapshot the outgoing well onto its own handle.
@@ -525,9 +530,9 @@ def open_slide(exp: "Experiment", slide_path: str, driver, *,
     ``SharedCaptureError`` with nothing changed). Returns ``{"out_ms", "in_ms", "slide"}``, or ``None``
     if a guard aborted (the active well is then unchanged)."""
     from types import SimpleNamespace
-    if driver.is_dirty() and not driver.confirm():
-        return None
     if driver.is_saving() and not driver.wait_for_save(save_timeout_s):
+        return None                # the save first, then the guard — see swap_active's step 1
+    if driver.is_dirty() and not driver.confirm():
         return None
     _t_out = _time.perf_counter()
     driver.quiesce_workers()

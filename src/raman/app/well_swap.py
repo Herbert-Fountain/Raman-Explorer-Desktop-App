@@ -139,17 +139,37 @@ class WellSwapDriver:
         from raman.app import new_experiment as _new_exp
         save = _new_exp.session_saver(self._tw)
         if save is None:
-            return bool(self._confirm_fn(self._owner, f"{UNSAVED} Switch wells and discard them?",
-                                         destructive=True))
+            if not self._confirm_fn(self._owner, f"{UNSAVED} Switch wells and discard them?",
+                                    destructive=True):
+                return False
+            self._forget_the_discarded_work()
+            return True
         choice = self._choose_fn(self._owner, f"{UNSAVED} Save them before switching wells?")
         if choice != "save":
-            return choice == "discard"
+            if choice == "discard":
+                self._forget_the_discarded_work()
+                return True
+            return False
         save()
         if self.wait_for_save(SAVE_BEFORE_SWAP_TIMEOUT_S) and not self.is_dirty():
             return True
         self._say("The save did not finish, so the well was not switched and nothing was discarded — "
                   "see above. Switch again to choose Discard if you meant to lose it.", "orange")
         return False
+
+    def _forget_the_discarded_work(self) -> None:
+        """Clear the unsaved-changes flag when the operator chose to discard the work.
+
+        The work is intentionally gone, so by definition there is nothing unsaved left — but nothing on
+        the discard path used to say so, and the flag followed the operator into the new well. Measured
+        2026-09-28: after a Discard the title read "Well B5 — Unsaved changes" over a well holding
+        nothing, and every later swap asked the same question again about work that did not exist, with
+        no way out but another Discard or a Save of an empty well. This is not a loosening of the guard:
+        it is set only where the operator has just been told the work will be lost and said yes.
+        """
+        clean = getattr(self._tw, "_mark_clean", None)
+        if callable(clean):
+            clean()
 
     def is_saving(self) -> bool:
         """True while a session save is writing to disk (the ``_saving`` flag)."""

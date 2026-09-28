@@ -196,8 +196,10 @@ def test_swap_active_call_order_capture_store_and_timing():
     e = _AB_experiment()
     d = _FakeDriver()                                   # clean, not saving
     out = swap_active(e, "B1", d)
-    # Exact protocol order: guard → save-check → quiesce → snapshot-out → load-in → restore-in.
-    assert _names(d) == ["is_dirty", "is_saving", "quiesce_workers",
+    # Exact protocol order: save-check → guard → quiesce → snapshot-out → load-in → restore-in. The
+    # save-check comes first because the dirty flag is cleared by the save's own callback, so asked
+    # before the wait it reports work the app is at that moment writing to disk as unsaved.
+    assert _names(d) == ["is_saving", "is_dirty", "quiesce_workers",
                          "capture", "materialize", "restore"]
     assert [h.well_id for h in d.materialized] == ["B1"]   # the DESTINATION HANDLE was materialized
     assert d.materialized[0].bundle_path == "/b.zip"
@@ -213,7 +215,7 @@ def test_swap_active_dirty_decline_does_not_load_or_change_active():
     d = _FakeDriver(dirty=True, confirm=False)          # user declines the unsaved-changes prompt
     out = swap_active(e, "B1", d)
     assert out is None
-    assert _names(d) == ["is_dirty", "confirm"]         # stopped at the decline — nothing after
+    assert _names(d) == ["is_saving", "is_dirty", "confirm"]   # stopped at the decline — nothing after
     assert d.materialized == [] and "quiesce_workers" not in _names(d)
     assert e.active_well_id == "A1"                     # UNCHANGED
     assert e.well("A1").handle_transient is None        # nothing captured
@@ -223,7 +225,7 @@ def test_swap_active_dirty_accept_proceeds():
     e = _AB_experiment()
     d = _FakeDriver(dirty=True, confirm=True)           # user accepts → swap proceeds
     out = swap_active(e, "B1", d)
-    assert _names(d) == ["is_dirty", "confirm", "is_saving", "quiesce_workers",
+    assert _names(d) == ["is_saving", "is_dirty", "confirm", "quiesce_workers",
                          "capture", "materialize", "restore"]
     assert e.active_well_id == "B1" and out is not None
 
@@ -232,12 +234,34 @@ def test_swap_active_waits_for_an_in_flight_save_then_swaps():
     e = _AB_experiment()
     d = _FakeDriver(saving=True, save_ok=True)          # a save is mid-flight; the wait completes
     out = swap_active(e, "B1", d)
-    # is_saving() reported True, so wait_for_save was invoked (with a positive timeout) BEFORE quiesce.
-    assert _names(d) == ["is_dirty", "is_saving", "wait_for_save", "quiesce_workers",
+    # is_saving() reported True, so wait_for_save was invoked (with a positive timeout) BEFORE the
+    # dirty guard, and therefore before quiesce.
+    assert _names(d) == ["is_saving", "wait_for_save", "is_dirty", "quiesce_workers",
                          "capture", "materialize", "restore"]
     wait_call = next(c for c in d.calls if not isinstance(c, str) and c[0] == "wait_for_save")
     assert wait_call[1] > 0                              # a bounded timeout was passed
     assert e.active_well_id == "B1" and out is not None
+
+
+def test_a_swap_during_a_save_that_lands_clean_asks_nothing():
+    """The whole point of waiting BEFORE the guard: a save that lands leaves nothing unsaved to warn
+    about, so the operator who clicked a well the instant Save As returned is not asked to choose
+    between discarding and cancelling work the app was in the middle of writing.
+
+    Measured before the reorder (``drive_operator.py --scenario fast``): the dialog appeared — "The
+    current well has unsaved changes" — while ``_saving`` was True and the bundle landed intact
+    seconds later. That is Herb's reported prompt, one route over.
+    """
+    e = _AB_experiment()
+
+    class _LandsClean(_FakeDriver):
+        def wait_for_save(self, timeout):
+            self._dirty = False                 # what the save's own callback does when it lands
+            return super().wait_for_save(timeout)
+    d = _LandsClean(dirty=True, saving=True, confirm=False)
+    out = swap_active(e, "B1", d)
+    assert "confirm" not in _names(d), f"warned about work it had just written: {_names(d)}"
+    assert out is not None and e.active_well_id == "B1"
 
 
 def test_swap_active_save_timeout_aborts_and_leaves_active_unchanged():

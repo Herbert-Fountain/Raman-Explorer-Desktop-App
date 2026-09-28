@@ -1058,8 +1058,15 @@ def _wait_for_copy(task, outcome, ui, src, dest, parent):
     import os as _os
     from qtpy.QtCore import QEventLoop, Qt
     from qtpy.QtWidgets import QProgressDialog
+    from raman.app import dialogs
+    # RESOLVED to a real widget, never trusted as one: every caller passes the TargetingWindow, which
+    # is a plain controller (not a QWidget), and PySide6 refuses it — "QProgressDialog.__init__ called
+    # with wrong argument types" raised inside the Save As handler, which then reported "Could not save
+    # the experiment" over a destination folder that had been written in full (measured 2026-09-28).
+    # dialogs.main_parent is the module that already answers this question for every popup in the app.
     dlg = QProgressDialog(f"Copying {_os.path.basename(str(src))} to "
-                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000, parent)
+                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000,
+                          dialogs.main_parent(parent))
     dlg.setWindowTitle("Saving the experiment")
     dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
     dlg.setMinimumDuration(0)
@@ -1337,13 +1344,13 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _publish_save_state(None, "Held in the session only — File ▸ Save As to store these "
                                          "parameters on disk.")
 
-    def _publish_save_state(saved, note):
-        """Record the outcome for the window title, and hand it back for the panel."""
+    def _publish_save_state(saved, note, session=None):
+        """Outcome for the window title + the panel; ``session``: ``new_experiment.keep_the_session``."""
         st = _state()
         if st is not None:
             st["experiment_saved"] = saved
         _refresh_title()
-        return {"saved": saved, "note": note}
+        return {"saved": saved, "note": note, "session": session}
 
     def _refresh_title():
         refresh = getattr(targeting_window, "_update_window_title", None)
@@ -2078,6 +2085,12 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             if status.get("saved") is False:
                 dialogs.error(owner, str(status.get("note")
                                          or "The experiment could not be saved."))
+            elif status.get("session") == "refused":
+                # The folder was made, the session on screen was NOT put in it. Said here, in front of
+                # the operator: returned as a note under saved=True it reached nobody, and the title
+                # then read Saved for a folder holding only its index (measured 2026-09-28).
+                dialogs.warn(owner, str(status.get("note")
+                                        or "The image on screen was not saved into the experiment."))
 
     def _open_experiment():
         folder = dialogs.get_directory(owner, "Open experiment folder", start_dir=_start_dir())

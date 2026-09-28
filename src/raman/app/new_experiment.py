@@ -65,29 +65,62 @@ def session_saver(window):
 def keep_the_session(window, folder):
     """Save the session on screen into the experiment just created at ``folder``.
 
-    Returns ``(saved, note)`` for ``_publish_save_state`` — ``saved`` describes the EXPERIMENT, which
-    the caller has already written (the folder and its index), so it is ``True`` here in every case;
-    the note says what became of the session, and the status box carries the floppy's own per-well
-    report. The write itself is asynchronous, so the note says the session is *being* written rather
-    than claiming it has landed: the title goes to Saved when the floppy's own ``_on_done`` says so,
-    and stays at Unsaved changes — loudly, with a warning — if the write was refused or failed.
+    Returns ``(saved, note, session)`` for ``_publish_save_state``.
+
+    ``saved`` describes the EXPERIMENT, which the caller has already written (the folder and its
+    index), so it is ``True`` here in every case. That is exactly why there is a third field: three of
+    the four notes exist to say the SESSION did not go in, and returned under ``saved=True`` they were
+    dropped by the menu handler, which only showed a note when ``saved`` was ``False`` — so the app
+    could report "Saved" for an experiment folder holding nothing but its index and never say
+    otherwise (measured 2026-09-28). ``session`` is what became of the session on screen:
+
+    * ``"written"`` — a write really started (or finished); the note says it is *being* written,
+      because it is asynchronous. The title goes to Saved when the floppy's own ``_on_done`` says so,
+      and stays at Unsaved changes — loudly — if that write is refused or fails.
+    * ``"refused"`` — the floppy would not write it, and the note says so. The caller SHOWS this one.
+    * ``"none"`` — nothing was on screen to keep, so no session is missing.
+    * ``"unwired"`` — no saver on the bus (before ``main()`` wires the toolbar, or a test double);
+      logged for the developer, and not a refusal an operator can act on.
     """
     name = os.path.basename(str(folder))
     state = _bus(window).get("state") or {}
     if state.get("bf_img") is None:
-        return True, f"Saved to {name}."           # nothing is on screen to keep
+        return True, f"Saved to {name}.", "none"   # nothing is on screen to keep
     save = session_saver(window)
     if save is None:
         _logger.warning("no session saver on the bus: %s holds its index, not the session on screen",
                         name)
-        return True, f"Saved to {name}."
+        return True, f"Saved to {name}.", "unwired"
     if state.get("_saving"):
         # The one case the floppy itself declines (it will not write two sessions at once), reported
         # here rather than left to a line in the log the operator did not ask for.
         return True, (f"Saved to {name}. A session save was already being written, so the image on "
-                      f"screen is not in it yet — press Save once that one finishes.")
-    if save() is None:                             # guarded_save already warned and logged in red
+                      f"screen is not in it yet — press Save once that one finishes."), "refused"
+    was_dirty = bool(state.get("_dirty"))
+    case = save()
+    if not _a_write_started(state, was_dirty, case):
         return True, (f"Created {name}, but the image on screen was not saved into it — the log says "
-                      f"why.")
+                      f"why."), "refused"
     return True, (f"Saved to {name}, and the session on screen is being written into it — the log "
-                  f"says when it lands.")
+                  f"says when it lands."), "written"
+
+
+def _a_write_started(state, was_dirty, case) -> bool:
+    """Did pressing the floppy actually start (or complete) a write of the session?
+
+    Not answerable from the floppy's return value, which is the CASE it was in
+    (``"well"``/``"unfiled"``/…) and is ``None`` only when an exception escaped it. A save it DECLINED
+    — the reachable one being an image that is a window onto a larger file, which ``save_slide``
+    refuses in orange — also returns a truthy case, and reading that as success produced the sentence
+    "the session on screen is being written into it" one line under the refusal that said it was not.
+
+    So ask the state, which the floppy's own save path writes: a write in flight sets ``_saving``, and
+    a write that finished within the press (synchronous mode) leaves the session no longer unsaved.
+    With nothing unsaved before the press neither can be observed, and the floppy's own answer is all
+    there is to go on.
+    """
+    if state.get("_saving"):
+        return True
+    if was_dirty:
+        return not state.get("_dirty")
+    return case is not None
