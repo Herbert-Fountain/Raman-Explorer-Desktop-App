@@ -365,12 +365,20 @@ def _runner_with(monkeypatch, **kw):
 
 
 def test_unset_knobs_are_not_forwarded_so_cellpose_defaults_apply(monkeypatch):
-    """The no-argument call must stay byte-identical to today's, or every existing segmentation
-    silently changes the moment the knobs are added."""
+    """An unset KNOB is still not forwarded, so cellpose's own default applies to each of them.
+
+    ``niter`` is the ONE deliberate exception, added 2026-09-28: on an auto-diameter cellpose-SAM run
+    cellpose uses a flat 200, which is a hard ceiling on cell EXTENT and was measured truncating every
+    cell in Herb's 40x well at 348.4 px max-Feret. See
+    :data:`~raman.imaging.segment_mosaic.AUTO_DIAMETER_NITER` for the measurement and for what it
+    costs. This test previously asserted the no-argument call was byte-identical to cellpose's own, so
+    it is the test that had to be changed to make that change — which is the point of it. Everything
+    else about the call is still asserted exactly, so a SECOND silent addition fails here."""
     import numpy as np
+    from raman.imaging import segment_mosaic as _sm
     run_seg, model = _runner_with(monkeypatch)
     run_seg(np.zeros((8, 8), dtype=np.float32))
-    assert model.calls == [{"diameter": None}]
+    assert model.calls == [{"diameter": None, "niter": _sm.AUTO_DIAMETER_NITER}], model.calls
 
 
 def test_each_knob_is_forwarded_when_set(monkeypatch):

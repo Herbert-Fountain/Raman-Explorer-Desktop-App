@@ -1298,8 +1298,9 @@ def test_EVERY_discarded_pass_in_apply_goes_through_the_same_exit():
     """The other half, inside the nested ``_apply``: a pass that finished and excluded nothing anyway.
 
     ``_apply`` lowers the bar itself, first thing, so the defect here is not a stranded bar — it is that
-    the bar simply VANISHES and the only account of why is a line in the status box. Three branches
-    (stopped part-way, another well opened, the cells changed), each driven by a case above."""
+    the bar simply VANISHES and the only account of why is a line in the status box. Four branches
+    (stopped part-way, another well opened, the cells changed, the verdicts would take most of the
+    run), each driven by a case above."""
     import ast
     import inspect
     src = inspect.getsource(GatingMixin._on_remove_debris).lstrip()
@@ -1307,7 +1308,7 @@ def test_EVERY_discarded_pass_in_apply_goes_through_the_same_exit():
                     if isinstance(n, ast.FunctionDef) and n.name == "_apply")
     guarded, bare = _unguarded(apply_fn)
     assert not bare, f"a finished pass can discard its verdicts and say nothing under the button: {bare}"
-    assert guarded == 3, (f"{guarded} discard branches in _apply, 3 driven by a case in "
+    assert guarded == 4, (f"{guarded} discard branches in _apply, 4 driven by a case in "
                           f"test_a_pass_whose_VERDICTS_ARE_DISCARDED_says_so_beside_the_button")
 
 
@@ -1324,13 +1325,28 @@ def test_a_debris_run_that_RAISES_also_says_why_beside_the_button(monkeypatch):
 
 @pytest.mark.parametrize("how,phrase", [("cancelled", "cancelled"),
                                         ("stale_well", "discarded"),
-                                        ("resegmented", "no longer name the same cells")])
+                                        ("resegmented", "no longer name the same cells"),
+                                        ("removes_too_much", "would exclude")])
 def test_a_pass_whose_VERDICTS_ARE_DISCARDED_says_so_beside_the_button(monkeypatch, how, phrase):
-    """The three ways a finished pass excludes nothing anyway: it was stopped part-way, the operator
-    moved to another well, or the cells changed under it. Each already logs an orange line and takes
-    the bar down; each is also a press that visibly did nothing, so it belongs on the same line as the
-    refusals. Otherwise the operator's only evidence is a bar that vanished."""
+    """The four ways a finished pass excludes nothing anyway: it was stopped part-way, the operator
+    moved to another well, the cells changed under it, or its verdicts would have taken most of the run.
+
+    The first three are about whether the verdicts still NAME these cells. The fourth (2026-09-28,
+    Herb's "the debris detector seems to perform worse now") is about whether they can be RIGHT: with a
+    µm² cutoff converted at a pixel size that does not match the image, the rule does not fail — it
+    succeeds at removing nearly everything and reports it as the answer. On his well B5 that was 1,199
+    of 1,340 objects. All four already take the bar down; each is also a press that visibly did nothing,
+    so it belongs on the same line as the refusals. Otherwise the operator's only evidence is a bar that
+    vanished."""
     cells = _handler_cells()
+    verdicts = {}
+    if how == "removes_too_much":
+        # Over debris_filter.MIN_JUDGED_FOR_FRACTION objects, because below it the fraction is not
+        # judged at all: a proportion over the two-cell fixture above is counting noise, which is
+        # exactly why that floor exists and why this case has to build its own run.
+        cells = [{"id": i, "x": float(i), "y": float(i), "area_px": 900,
+                  "outline": [[float(i), float(i)]]} for i in range(1, 81)]
+        verdicts = {c["id"]: {"area_px": 900} for c in cells[:40]}      # 50% of the run
     ns = _remove_ns(cells, active_well_id="A5")
     between = None
     if how == "stale_well":
@@ -1340,9 +1356,11 @@ def test_a_pass_whose_VERDICTS_ARE_DISCARDED_says_so_beside_the_button(monkeypat
         def between():
             cells.append(dict(cells[0], id=99))
     _patch_rule_and_worker(monkeypatch, lambda *a, **kw: {
-        "verdicts": {}, "policy": dict(_POLICY), "refused": [],
+        "verdicts": verdicts, "policy": dict(_POLICY), "refused": [],
         "cancelled": how == "cancelled"}, between=between)
     ns._on_remove_debris()
+    if how == "removes_too_much":
+        assert not any(c.get("excluded") for c in cells),             "the refusal must exclude NOTHING, not exclude them and then complain"
 
     beside = [c.args[0] for c in ns._set_debris_reason.call_args_list if c.args and c.args[0]]
     assert beside, "a pass that excluded nothing said nothing beside the button"

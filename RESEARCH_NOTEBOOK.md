@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-477 entries across 4 months, newest first — the same order as the notebook itself.
+478 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 120 entries
+### 2026-09 — 121 entries
 
+- 2026-09-29 — [Missing large cells is a ceiling inside Cellpose; the debris rule gains a guard, not a new floor](#2026-09-29--missing-large-cells-is-a-ceiling-inside-cellpose-the-debris-rule-gains-a-guard-not-a-new-floor)
 - 2026-09-28 — [The blanks-on-a-new-image clear ships guarded: three tests, and the control that had to come first](#2026-09-28--the-blanks-on-a-new-image-clear-ships-guarded-three-tests-and-the-control-that-had-to-come-first)
 - 2026-09-28 — [A save may only say "Saved" about what is in the file: the five ways the new Save As still lied](#2026-09-28--a-save-may-only-say-saved-about-what-is-in-the-file-the-five-ways-the-new-save-as-still-lied)
 - 2026-09-28 — ["Save a new experiment" wrote the folder and not the work: the well-swap warning was telling the truth](#2026-09-28--save-a-new-experiment-wrote-the-folder-and-not-the-work-the-well-swap-warning-was-telling-the-truth)
@@ -511,6 +512,143 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-29 — Missing large cells is a ceiling inside Cellpose; the debris rule gains a guard, not a new floor
+
+### Motivation
+
+Two operator reports on the same 40x well (`Doxo 40x Well B5 9_28_26.rexp`, near-confluent pHDFs,
+10260 × 9342, `image_um_per_px = 0.188721` from the objective): **"we are missing large cells"** and
+**"the debris detector seems to perform worse now"**. Four investigations ran on the real image, each
+challenged by three adversarial reviewers with different lenses (reproduce / regression / confound).
+**Five headline claims were refuted, including the first diagnosis offered to Herb and one piece of
+advice given to him.** The corrections are the most useful part of this entry and are stated first.
+
+### What was refuted, before what was built
+
+**1. "The tiling halo is dropping cells longer than itself."** This was the first diagnosis, and it was
+wrong. It rested on a true but non-load-bearing statistic — 80.1% of found cells are longer than the
+128 px halo — without testing whether the loss actually happens. Measured directly, varying the margin
+and holding everything else fixed: **margins 128 / 256 / 512 give 1340 / 1300 / 1339 cells.** No
+size-biased loss. A cell only vanishes if it *also* straddles a seam, and at the block size this card
+uses that was not happening.
+
+**2. "Re-acquire B5 with the highlights unclipped."** Also wrong, and worse, because it asked Herb for
+something he does not have. It came from a whole-frame statistic — 29.20% of pixels sit at 65535 —
+without asking *where*. Using the bundle's stored full-resolution label mask: saturation is **0.43%
+inside segmented cells** and **32.71% outside**, and **99.84% of all clipped pixels are background**.
+The median cell is 0.0% clipped; 3.7% of cells exceed 5%. An independent check on a 2500² window in the
+cell-dense centre puts saturation there at **0.2%**. The exposure is set the ordinary way — exposed for
+the specimen, empty field allowed to blow out — and the cells keep their dynamic range. The one place
+it still matters is narrow and worth remembering: the debris rule fits its local background surface to
+the *empty* pixels around each object, which are exactly the clipped ones.
+
+**3. The proposed run-relative debris floor.** Refuted twice under review — anchored on a median no code
+path computes, and a 1.31% safety margin at 40x that change 2 below spends. Not shipped.
+
+**4. The proposed nucleus normalisation fix.** Refuted: the sweep normalised each 1536 px crop while the
+app normalises the whole mosaic, and at app scope the shipped normalisation is already within 1 DN of a
+plain 16→8-bit shift. Not shipped; see the nuclei note at the end.
+
+### What was implemented
+
+**Change 1 — the debris rule refuses a verdict set that would delete the run**
+(`debris_filter.removal_refusal`, `MAX_REMOVED_FRACTION = 0.10`, wired at the single
+`_debris_refused` exit in `targeting_gating`). `MIN_AREA_UM2 = 450` is a physical floor converted at
+the image's scale; at 0.933 µm/px it returns the shipped `MIN_AREA_PX = 517` *exactly*, so the 10x
+slide it was validated on could not show the problem. At B5's 0.188721 µm/px it is **12,635 px²**
+against a median detection of 6,949.5 px²: **1,199 of 1,340 objects (89.5%)**, and **16 of Herb's 17
+adjudicated real cells**. The old fixed floor removed 40 (3.0%) and none of the 17 — a 30x regression,
+introduced by this project on 2026-09-28.
+
+**Change 2 — the large-cell ceiling** (`segment_mosaic.AUTO_DIAMETER_NITER = 800`). Cellpose assembles a
+mask by following its flow field for `niter` steps, and with the diameter on auto it uses a flat 200
+(cellpose 4.1.1 `models.py:326-328`, read at the source). That caps cell *extent*: **0 of 1340** recorded
+objects exceed 348.4 px max-Feret, and **0 of 2066** detections over six independent crops exceed 346 px.
+A size distribution does not stop dead at the same number twice. At 800 the maximum reaches 524.1 px and
+cells over 350 px go from **0 to 35**, for +1.1% runtime; it saturates by 800–1600.
+
+**Change 3 — the margin floor** (`targeting_segmentation.MIN_SEGMENTATION_MARGIN_PX = 256`, was 128).
+**Required by change 2 and not independent of it.** At niter 200 nothing reached the halo — that is
+refutation 1 above. Once cells can reach 524 px it becomes a real cause: at block 1024, which
+`choose_block_size` returns with 2–4 GiB free, margin 128 drops **11 of 2061** cells, Feret median 323,
+while margin 256 drops **0** at every block size for both populations.
+
+### Methodological decisions
+
+**The niter lift changes the cell set, and it is a trade rather than a gain.** This must travel with any
+figure made from a run that uses it. Tolerance-free containment scoring over six real crops (a cell
+counts as lost only when the other run has *nothing* inside its outline): genuine loss **44 / 2066
+(2.13%)**, Feret median 160; genuine gain **38 / 2061 (1.84%)**, Feret median 251. Whole image at 25 px
+centroid tolerance: 61 lost, 65 new — **net +4 of 1340**, roughly 15 detections churning per net cell
+gained. What improves unambiguously is completeness: total segmented area **+6.09%** (10,443,711 →
+11,079,418 px²). It is not fusing cells: objects containing ≥2 prior centroids are **3 / 2061 (0.15%)**
+against **0 / 2066** for the control.
+
+**Applied on the AUTO diameter only, and on cellpose-SAM only.** With a diameter set, cellpose derives
+`niter` from it (200·d/30), so a fixed 800 would *cap* rather than lift: `well_slide_diameter_px`
+returns 445 px at 0.188721 µm/px, whose cellpose-chosen niter is 2,966. Measured both ways — at
+diameter 180 the capped and uncapped runs are identical, at 445 they are not. The v3 (cyto3) path is
+untouched; it was not measured here and has its own size model.
+
+**The debris fix is a GUARD and deliberately not a re-tuned floor.** The reason the floor looks absurd
+at 40x is that B5's median detection is 248 µm² (17.8 µm equivalent diameter) against the validated 10x
+run's 2,717 µm² (58.8 µm) — an **11x physical-area gap for the same cell type and the same segmenter**,
+while the ratio in *pixels* is only 1.49x against a scale ratio of 4.94x. **Whether cpsam at 40x returns
+cell fragments rather than cells is NOT measured.** Until it is, any new floor is fitted to a symptom.
+So the cutoffs are unchanged and the rule gains the ability to say "this would delete most of your run".
+
+**The threshold is measured; its companion floor is a judgement, and they are labelled differently.**
+`MAX_REMOVED_FRACTION = 0.10` comes from four real run/scale combinations — 0.0185 and 0.0066 for good
+runs, 0.2172 (the 2026-09-23 A5 defect) and 0.8948 (this one) for defects — so any value in
+(0.0185, 0.2172) separates them, and 0.10 sits near the geometric middle, 5.4x above the worst good run
+and 2.2x below the A5 defect. **That is a margin over four runs, not over the space of images.**
+`MIN_JUDGED_FOR_FRACTION = 50`, below which the fraction is not applied at all, is **a judgement call and
+says so in its own docstring**: every measured run holds 1,059–9,547 objects, so the evidence is silent
+about small ones. The argument for it is that a proportion over a handful of objects is counting noise,
+and that the harm scales with the run — nobody can eyeball which 1,199 of 1,340 objects went, while a
+run small enough to read off the screen defends itself.
+
+### Verification
+
+Three new test files, all written RED first, plus the `imaging` and `targeting` packages and the two
+codebase guards run in full.
+
+**Mutation-proved:** disabling the removed-fraction guard in `_apply` reddens
+`test_a_pass_whose_VERDICTS_ARE_DISCARDED_says_so_beside_the_button[removes_too_much]` and nothing else.
+
+Two existing tests had to be changed, and both changes are the point rather than collateral:
+
+* `test_EVERY_discarded_pass_in_apply_goes_through_the_same_exit` counts discard branches in `_apply`
+  and requires each to be driven by a real pressed case. Adding a fourth branch failed it until a
+  fourth scene was added — a structural guard doing exactly its job.
+* `test_unset_knobs_are_not_forwarded_so_cellpose_defaults_apply` asserted the no-argument call was
+  byte-identical to cellpose's own. `niter` is now a deliberate exception, so that test is the one that
+  had to change in order to make the change. Everything else about the call is still asserted exactly,
+  so a *second* silent addition still fails there.
+
+### Nuclei: not implemented, and why
+
+Verified at source: **aiSEGcell is brightfield-only, 20x, murine hematopoietic**, with nuclei often under
+100 px in area; "DIC" appears zero times in the paper and "phase contrast" once, in a reviewer comment
+flagging it as a failure case. Separately, **this capture is probably not DIC**. Two independent tests
+agree: opposite-sector edge profiles correlate +0.983 / +0.988 over 9.0 M boundary pixels where a shear
+derivative would give ≈ −1; and fitting a first harmonic to each cell's boundary intensity with clipped
+samples excluded gives a phase concentration of **R = 0.242 over 94 cells** (chance ≈ 0.103, so a weak
+real preferred direction near 37° on top of a dominant symmetric halo, not one shared shear axis).
+
+The strongest result is a **negative control nobody asked for**: a blind geometric disc, using no image
+information at all, beats every one of the 30 variants on every plausibility column. Only *position*
+beats chance (3.10 µm vs 7.34 µm random). That does not rank the variants — it invalidates the ranking,
+and any sweep scored on those metrics was measuring how disc-like the output was. A downscale of f=1.25
+is a strict Pareto improvement on all eight columns and is still not worth shipping: median object 2.99
+µm against a real pHDF nucleus at ~15.8 µm, and `MIN_NUCLEUS_AREA_FRACTION = 0.10` correctly refuses it.
+A 0.363 µm/px well with a stored nucleus mask is broken the same way, so **this is not a 40x problem**.
+Nucleus segmentation on these images still does not work, and the honest position is that it needs a
+DNA stain.
+
+Full report, every script and 33 figures: `C:/Code/Raman Analysis Archive/2026-09-28 B5 40x seg debris
+nuclei/FINDINGS.md`.
 
 ## 2026-09-28 — The blanks-on-a-new-image clear ships guarded: three tests, and the control that had to come first
 

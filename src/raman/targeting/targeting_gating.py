@@ -869,6 +869,26 @@ class GatingMixin(_Base):
                                      "longer name the same cells. Nothing was excluded; press Remove "
                                      "Debris again.", color="orange", bar_down=True)
                 return
+            # THE LAST CHECK BEFORE ANYTHING IS EXCLUDED, and the one that answers Herb's
+            # 2026-09-28 "the debris detector seems to perform worse now". Every refusal above is
+            # about whether these verdicts still NAME these cells; this one is about whether they can
+            # be RIGHT. A rule whose µm² cutoffs are converted at a pixel size that does not match the
+            # image does not fail — it succeeds at removing nearly everything, and the only visible
+            # sign is the proportion. On his well B5 it would have excluded 1,199 of 1,340 objects,
+            # 16 of his 17 adjudicated real cells among them, and reported "Excluded 1199 of 1340
+            # object(s) as debris" as though that were the answer.
+            # Through the same one exit as every other refusal, so the bar comes down and the reason
+            # lands beside the button rather than only in a scrolling log. `bar_down=True` because
+            # `_apply` owns the bar by delivering. See debris_filter.MAX_REMOVED_FRACTION for the four
+            # real runs the threshold is set from, and for why this is a guard and NOT a re-tuned floor.
+            from raman.imaging.debris_filter import removal_refusal as _refuse_removal
+            _too_much = _refuse_removal(len(res["verdicts"] or {}), len(current))
+            if _too_much:
+                self._debris_refused(_too_much, color="red", bar_down=True)
+                _logger.warning("debris verdicts refused: %d of %d objects (%.1f%%)",
+                                len(res["verdicts"] or {}), len(current),
+                                100.0 * len(res["verdicts"] or {}) / max(1, len(current)))
+                return
             marked = _dbx.mark(current, res["verdicts"], policy=res["policy"])
             # Audited like every manual click, but in ONE open: a press over a whole slide excludes
             # thousands of cells, and the per-row helper re-reads the whole log to check its header. The

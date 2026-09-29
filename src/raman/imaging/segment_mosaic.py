@@ -402,6 +402,30 @@ MODEL_DEFAULTS = {
     "cyto3": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
 }
 
+#: Flow-following iterations for an AUTO-diameter cellpose-SAM run, replacing cellpose's own 200.
+#:
+#: MEASURED 2026-09-28 on Herb's 40x well B5, after "we are missing large cells". Cellpose assembles a
+#: mask by following its flow field for ``niter`` steps, so no pixel may travel further than that toward
+#: its own cell's centre; with the diameter on auto, ``image_scaling`` is None and cellpose sets
+#: ``niter = int(200/1) = 200`` (4.1.1 ``models.py:326-328``). That is a hard ceiling on cell EXTENT, and
+#: the fingerprint is unmistakable: 0 of 1340 recorded objects exceed 348.4 px max-Feret, and 0 of 2066
+#: detections over six independent crops exceed 346 px. A size distribution does not stop dead at the
+#: same number twice.
+#:
+#: At 800 the maximum reaches 524.1 px and cells over 350 px go from 0 to 35, for +1.1% runtime; it
+#: saturates by 800-1600. **It is a trade, not a free win**: tolerance-free containment scoring over six
+#: real crops puts genuine loss at 44/2066 (2.13%, Feret median 160) against genuine gain at 38/2061
+#: (1.84%, Feret median 251) — net +4 of 1340 whole-image, about 15 detections churning per net cell
+#: gained. What improves unambiguously is completeness: segmented area +6.09%. It is not fusing cells
+#: (objects holding >=2 prior centroids: 3/2061 = 0.15%, control 0/2066).
+#:
+#: AUTO DIAMETER ONLY, and cellpose-SAM only: with a diameter set, cellpose derives niter from it
+#: (200*d/30), so a fixed 800 would CAP rather than lift — :func:`well_slide_diameter_px` returns 445 px
+#: at 0.188721 µm/px, whose cellpose-chosen niter is 2,966. The v3 (cyto3) path is untouched; it was not
+#: measured here and has its own size model. Raising this REQUIRES the margin floor to rise with it
+#: (``targeting_segmentation.MIN_SEGMENTATION_MARGIN_PX``) — see that constant.
+AUTO_DIAMETER_NITER = 800
+
 #: Cellpose diameter, in PIXELS, for a slide of circular PDMS wells. MEASURED 2026-09-17 on the real
 #: 18-well slide, against Cellpose's own auto estimate: 59% of 69 blind-verified missed cells were
 #: captured whole (auto: 9%), cells already captured went 85% -> 90%, 18 wells took 7.5 min instead
@@ -727,7 +751,7 @@ def _capture_auto_diameter(out, prev):
 
 
 def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
-                         cellprob_threshold=None, normalize=None, min_size=None):
+                         cellprob_threshold=None, normalize=None, min_size=None, niter=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).
     Mirrors the app's v3/v4 API handling (cyto3 vs cellpose-SAM).
 
@@ -783,6 +807,13 @@ def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
             # Cellpose-SAM is channel-generic; it just needs to be told which axis holds the channels,
             # or it reads a (H,W,C) image as a Z stack.
             extra = {"channel_axis": 2} if multichannel else {}
+            # THE LARGE-CELL CEILING (2026-09-28). Only on the AUTO diameter, where cellpose would use
+            # a flat 200 and truncate anything whose half-length exceeds ~200 px; with a diameter set it
+            # derives niter from that diameter and a fixed value here would CAP it. `niter=0` is this
+            # app's established "let the library decide" sentinel, as it is for the diameter.
+            _n = niter if niter is not None else (AUTO_DIAMETER_NITER if d is None else None)
+            if _n:
+                extra["niter"] = int(_n)
             out = model.eval(img, diameter=d, **extra, **_tuned)
         # (A) Estimate the auto diameter ONCE: reuse the value cyto3 estimated on the first cell-bearing
         # tile for the rest, so the size model does not re-run on every block.

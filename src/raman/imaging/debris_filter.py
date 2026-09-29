@@ -310,6 +310,47 @@ _MEDIAN_SAMPLE_PX = 1_000_000
 #: The scale the thresholds above were validated at (µm per pixel).
 VALIDATED_UM_PER_PX = 0.933
 
+#: The share of a run's judged objects the rule may call debris before :func:`removal_refusal` refuses
+#: the whole verdict set rather than apply it. NOT a tuning knob on the rule — the cutoffs above are
+#: unchanged — but the answer to "what does this rule do when its cutoffs are wrong for the image?",
+#: which before 2026-09-28 was "delete most of the run and say it excluded them".
+#:
+#: WHY A GUARD AND NOT A BETTER FLOOR. :data:`MIN_AREA_UM2` is stated in µm² so a scale change cannot
+#: silently re-label anything, and at :data:`VALIDATED_UM_PER_PX` it returns :data:`MIN_AREA_PX`
+#: exactly — so the 10x slide it was validated on cannot show the problem. What the µm² statement
+#: quietly assumes is that the size distribution of what the SEGMENTER returns is scale-invariant too,
+#: and it is not: the validated 10x run's median detection is 2,717 µm² (58.8 µm equivalent diameter)
+#: against well B5's 248 µm² (17.8 µm) at 40x — an 11x physical-area gap for the same cell type and the
+#: same segmenter. Why is NOT measured. Until it is, a re-tuned floor would be fitted to a symptom, and
+#: a run-relative floor proposed on 2026-09-28 was refuted twice under review. So the rule keeps its
+#: cutoffs and gains the ability to say so.
+#:
+#: MEASURED, on four real run/scale combinations (removed / judged):
+#:
+#:     18-well slide 10x, in-well, floor 517 px²      177 / 9547   0.0185   good
+#:     A5 10x at its measured 1.5182 µm/px, floor 196   7 / 1059   0.0066   good
+#:     A5 10x at the objective's 0.754884, floor 790  230 / 1059   0.2172   the 2026-09-23 defect
+#:     B5 40x at 0.188721, floor 12,635              1199 / 1340   0.8948   the 2026-09-28 defect
+#:
+#: Any value in (0.0185, 0.2172) separates the two defects from the two good runs; 0.10 is near the
+#: geometric middle, 5.4x above the worst good run and 2.2x below the A5 defect. **That is a margin
+#: over four runs, not over the space of images** — an image whose objects really are mostly junk is
+#: refused here and the operator has to look, which is the intended trade: the cost of refusing a
+#: genuinely dirty run is one sentence, and the cost of not refusing is 1,199 real cells.
+MAX_REMOVED_FRACTION = 0.10
+
+#: Below this many judged objects :func:`removal_refusal` does not apply the fraction at all.
+#:
+#: **A JUDGEMENT CALL, NOT A MEASUREMENT**, and it is recorded as one: every run behind
+#: :data:`MAX_REMOVED_FRACTION` has between 1,059 and 9,547 objects, so the evidence says nothing about
+#: small ones. Two things argue for a floor. A proportion over a handful of objects is counting noise —
+#: one debris crumb in a sparse eight-cell well is 12.5% and means nothing. And the harm the guard
+#: exists to prevent SCALES WITH THE RUN: nobody can eyeball which 1,199 of 1,340 objects went, while a
+#: run small enough to read off the screen defends itself. So the guard is aimed where the operator
+#: cannot check by hand, and 50 is where that was judged to begin. Anything in the low tens would serve;
+#: this is not a threshold to fit.
+MIN_JUDGED_FOR_FRACTION = 50
+
 #: Background ring around an object's bounding box, in pixels.
 BACKGROUND_PAD_PX = 40
 #: Cap on the background pixels the surface is fitted to (the fit is over-determined long before this).
@@ -446,6 +487,40 @@ def scale_provenance(um_per_px, um_per_px_source):
             f"~0.93). The verdicts are judged and stored in PIXELS at that scale and the record says so, "
             f"so they can be re-derived if a measured scale turns up.")
     return out
+
+
+def removal_refusal(n_removed, n_judged, *, max_fraction=MAX_REMOVED_FRACTION):
+    """A sentence to REFUSE this verdict set with, or ``None`` to apply it.
+
+    The last check before anything is excluded: a rule whose cutoffs are wrong for the image at hand
+    does not fail, it succeeds at removing nearly everything, and the difference is only visible in the
+    proportion. See :data:`MAX_REMOVED_FRACTION` for the four runs the threshold is set from and for
+    why this is a guard rather than a re-tuned floor.
+
+    A FRACTION AND NOT A COUNT, because the failure is proportional: the same wrong floor removes 177
+    objects on a 9,547-object slide and 1,199 on a 1,340-object well, so a count that caught the second
+    would refuse the first, which is a good run.
+
+    The boundary is inclusive on the safe side — exactly ``max_fraction`` is applied, not refused. 0.10
+    is a round number chosen from a wide measured gap, not a cliff anything was fitted to, so the tie
+    goes to doing the work the operator asked for. An empty run is never refused: no objects to judge
+    is not a defect of the rule, and dividing by zero here would strand the progress bar.
+
+    A run below :data:`MIN_JUDGED_FOR_FRACTION` objects is never refused either — see that constant for
+    why, and note that it is a judgement and not one of the four measurements.
+    """
+    n_removed, n_judged = int(n_removed), int(n_judged)
+    if n_judged < MIN_JUDGED_FOR_FRACTION or n_removed <= 0:
+        return None
+    frac = n_removed / n_judged
+    if frac <= float(max_fraction):
+        return None
+    return (f"it would exclude {n_removed:,} of {n_judged:,} object(s) — {frac:.0%} of this run — and a "
+            f"rule that removes more than {float(max_fraction):.0%} is far more likely to be wrong about "
+            f"this image than to be right about its cells. Nothing was excluded. The cutoffs are stated "
+            f"in µm² ({MIN_AREA_UM2:g} µm² and {LARGE_AREA_UM2:g} µm²) and converted at the pixel size "
+            f"in force, so the usual cause is a pixel size that does not match this image: check the "
+            f"objective, the well diameter, or the calibration landmarks, then run it again.")
 
 
 def wall_distance_px(x, y, *, cx, cy, r):

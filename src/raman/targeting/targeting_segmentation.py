@@ -22,6 +22,25 @@ else:
 #: a second press, and the log could not tell a second run from a first — so the count is recorded.
 _SEG_RUN_COUNT = 0
 
+#: Smallest halo, in pixels, around a segmentation block — the overlap that lets a cell straddling two
+#: blocks still be measured whole.
+#:
+#: ``segment_mosaic_iter`` keeps a cell only when its centroid falls in its block's CORE, and a cell
+#: clipped in every block that sees it is dropped from the table with nothing but a log line. So the
+#: halo has to clear the longest cell the segmenter can produce.
+#:
+#: RAISED FROM 128 TO 256 ON 2026-09-28, and **only because the niter lift made it necessary** — the
+#: order matters, because "the halo is why large cells go missing" was measured and REFUTED first: at
+#: cellpose's own niter 200 nothing reached the halo, and margins 128 / 256 / 512 gave 1340 / 1300 /
+#: 1339 cells on the real well, which is no size-biased loss. Once
+#: :data:`~raman.imaging.segment_mosaic.AUTO_DIAMETER_NITER` lets cells reach 524 px it becomes a real
+#: cause: at block 1024 — what ``choose_block_size`` returns with 2-4 GiB free — margin 128 drops 11 of
+#: 2061 cells, Feret median 323, while margin 256 drops 0 at every block size for both populations.
+#:
+#: These two constants are ONE change. Lifting the iteration count without this would trade a ceiling
+#: for a silent, hardware-dependent loss that appears only on a busy GPU.
+MIN_SEGMENTATION_MARGIN_PX = 256
+
 
 def _seg_run_note(knobs, diam, W, H):
     """Write the "a segmentation is starting" breadcrumb, from the worker thread, before any heavy
@@ -1371,7 +1390,8 @@ class SegmentationMixin(_Base):
         # gpu / free-VRAM aren't known until the worker reports them via the
         # sentinel yield. Block size is chosen dynamically and verified by a
         # measured probe that backs off on GPU out-of-memory.
-        margin = max(128, int(round(diam))) if diam else 128
+        margin = (max(MIN_SEGMENTATION_MARGIN_PX, int(round(diam))) if diam
+                  else MIN_SEGMENTATION_MARGIN_PX)
         _unit = "well" if _shapes else "coverslip"       # a slide of circles holds wells, not coverslips
         self._lock_well_outlines_for_segmentation()     # a drag inside a well must not move it from here on
         _own = sorted(((self._state.get("seg_params") or {}).get("per_well") or {}))
