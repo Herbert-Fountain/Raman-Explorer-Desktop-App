@@ -557,11 +557,22 @@ restored **nothing**: cells came back 0, `bf_img` was None, `blank_seq` was 0. T
 the swap's bundle read is dispatched through `qt_worker.run_in_thread` and the assertions ran before it
 landed; and once that was made synchronous, `Experiment.well("D4")` still reported
 `status='empty'`, `bundle_path=None` although `wells/D4.zip` was on disk and `session_path` pointed at
-it. **That in-memory-handle question is recorded here and deliberately not chased in this commit** — it
-is not what these tests are for, and it is a different bug from the one under test. The restore claim is
-therefore proven on `test_slide_wells_keep_one_capture`'s `slide` fixture, where a well is cut from a
-real slide and the module's own tests already demonstrate that a swap restores (they compare
-before/after snapshots across one).
+it.
+
+**The second cause is not a defect, and chasing it is how that was established.** A well filed by
+loading an image into it is written to `experiment.json` as a bare `"D4": {}` — the save does not hook
+the index — and the handle learns about its bundle from `experiment_store.sync_wells`, which adopts any
+`wells/<id>.zip` it finds in the folder. The rig never calls it; the app does, on the Experiment page
+(`napari_explorer.py:1542`), which is the only route by which an operator can reopen a well. Measured:
+`sync_wells` takes D4 from `empty`/`None` to `imaged`/`D4.zip`, a fresh `load_experiment` + `sync_wells`
+agrees, and the reopen then restores the cells. So there is **no data-loss path here** — the earlier
+reading of this paragraph, that a saved well reads as empty, was an artefact of a probe that skipped the
+reconciliation the app performs. Recorded because the reasoning is the useful part: the index's fact is
+allowed to lag the file, and `sync_wells` is what makes the folder authoritative.
+
+The restore claim is therefore proven on `test_slide_wells_keep_one_capture`'s `slide` fixture, where a
+well is cut from a real slide and the module's own tests already demonstrate that a swap restores (they
+compare before/after snapshots across one).
 
 **Every test carries a control, because of the above.** Test 3 makes a cell edit before saving and
 asserts it returns *before* asserting anything about blanks. Without it, a swap that restores nothing
