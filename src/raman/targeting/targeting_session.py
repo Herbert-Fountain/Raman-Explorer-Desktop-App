@@ -444,6 +444,7 @@ class SessionMixin(_Base):
         # no scale at all. Since the diameter travels into every cut well (slide_bundle), the radius is
         # the only part of the test that tells a slide from a well cut out of it.
         from raman.imaging import image_scale as _iscale_save
+        from raman.session import image_layout as _img_layout_save
         from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC
         _img_src = self._state.get("image_um_per_px_source")
         _img_upp = self._state.get("image_um_per_px")
@@ -482,6 +483,13 @@ class SessionMixin(_Base):
             # discarded 231 real objects (measured 2026-09-23). Written from the STATE and never from a
             # widget, so a placeholder can never land in a field that means "measured".
             "fit_um_per_px": _iscale_save.fit_scale(self._state),
+            # WHAT THE OPERATOR SAID THIS IMAGE IS: one already-cropped well, or a slide holding several
+            # coverslips (raman.session.image_layout). One string, and the reason a reopened well bundle
+            # knows it IS one well without re-deriving that from four pieces of state nobody can see —
+            # the 2026-09-28 report, where the same gesture filed correctly on one route and as an
+            # unfiled slide on another. Additive: a bundle written before the question existed carries
+            # no key, restores to "never answered", and classifies exactly as it always did.
+            "image_layout": _img_layout_save.answer_in(self._state),
             # Blanks, points per cell, the per-well sample size and the acquisition provenance, named
             # once for this save and for Save Slide Wells (see acquisition_settings).
             **acquisition_settings(self),
@@ -1581,6 +1589,7 @@ class SessionMixin(_Base):
         if manifest.get("pixel_size_um") is not None:
             self._pxsz_spin.setValue(float(manifest["pixel_size_um"]))
         self._restore_fit_scale(manifest, path)
+        self._restore_image_layout(manifest)
         if manifest.get("blanks") is not None:
             self._blank_spin.setValue(int(manifest["blanks"]))
         if manifest.get("points_per_cell") is not None:
@@ -1696,6 +1705,33 @@ class SessionMixin(_Base):
         self._show_image_scale(upp, said, push_widget=False)
         self._log(f"  restored the pixel size in force when this was saved: {upp:.4f} µm/px, {said}.")
         return source == _WELL_SRC
+
+    def _restore_image_layout(self, manifest):
+        """Put back WHAT THE OPERATOR SAID this image is — one already-cropped well, or a slide holding
+        several coverslips (:mod:`raman.session.image_layout`).
+
+        UNCONDITIONAL, for the reason its neighbours here are: ``_state`` is one AppState reused for the
+        whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN
+        session's answer", and the cost of that is filing this session the way the last one was filed.
+        ``_apply_bf_loaded`` has already cleared it a few steps above, so a bundle written before the
+        question existed reopens as "never answered" — which classifies exactly as it always did, and is
+        the whole of requirement 7. Nothing is inferred here: a session is never read as one well or a
+        slide because of which folder its file sits in (see that module's closing note).
+
+        The answer is restored INSIDE the load's suspend-dirty bracket like every other manifest field,
+        so reopening a bundle does not report unsaved changes for a value it just read back."""
+        from raman.session import image_layout as _img_layout
+        _img_layout.record_answer(self._state, manifest.get("image_layout"))
+        # SHOW IT. Without this, reopening a well filed as One Already-Cropped Well left the permanent
+        # "This Image Is" control reading whatever was ticked last — measured 2026-09-28: the control
+        # said A Slide Holding Several Coverslips while the restored state said one_well and the floppy
+        # would have filed it as a well. The control is the designated recovery surface for a wrong
+        # answer, so a control that can disagree with the save is worse than no control. Guarded: the
+        # restore must never abort over a widget, and a test double has no radio buttons to sync.
+        try:
+            self._sync_image_layout_row()
+        except Exception:
+            _logger.debug("could not re-state the image-layout control after a restore", exc_info=True)
 
     def _restore_fit_scale(self, manifest, path=None):
         """Put the saved LANDMARK-FIT SCALE back into ``state["fit_um_per_px"]``.
