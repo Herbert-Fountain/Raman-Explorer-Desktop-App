@@ -1,7 +1,8 @@
 """Tests for blank_ids — the stable per-blank id bookkeeping that keeps per-band exports
 from colliding on a blank number when blanks are added/removed between exports. The
 invariant under test: ids never renumber a surviving blank and never reuse a retired id."""
-from raman.core.blank_ids import assign_fresh, add_one, remove_at, synced
+from raman.core.blank_ids import (add_one, assign_fresh, clear_for_new_image, remove_at,
+                                  synced)
 
 
 def test_assign_fresh_monotonic():
@@ -40,3 +41,26 @@ def test_remove_then_add_does_not_collide():
     ids, seq = add_one(ids, seq)     # -> [1, 3, 4]
     assert ids == [1, 3, 4] and seq == 4
     assert 2 not in ids              # retired id never comes back
+
+
+def test_clear_for_new_image_drops_the_spots_and_ids_but_keeps_the_counter():
+    """The accessor `_apply_bf_loaded` calls when a NEW bright field lands.
+
+    Two halves that pull opposite ways, which is why they are asserted together: the POSITIONS and
+    their parallel IDS are facts about one image and go (a spot carried over measures background at a
+    coordinate that means nothing on the new image), while the monotonic COUNTER is a session-wide
+    high-water mark and stays (resetting it lets the next blank reuse a `blank_NNN` already exported,
+    and the per-band merge dedups first-wins on `(kind, id)`, silently dropping one of the two).
+    """
+    state = {"blank_px": [[1.0, 2.0], [3.0, 4.0]], "blank_ids": [7, 8], "blank_seq": 8}
+    clear_for_new_image(state)
+    assert state["blank_px"] == [] and state["blank_ids"] == []
+    assert state["blank_seq"] == 8, "the high-water mark is not an image fact"
+    assert add_one(state["blank_ids"], state["blank_seq"]) == ([9], 9)
+
+
+def test_clear_for_new_image_is_idempotent_on_an_image_that_had_none():
+    """Every bright-field load calls it, including the first. It must not invent keys or raise."""
+    state = {"blank_px": [], "blank_ids": [], "blank_seq": 0}
+    clear_for_new_image(state)
+    assert state == {"blank_px": [], "blank_ids": [], "blank_seq": 0}

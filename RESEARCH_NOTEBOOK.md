@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-476 entries across 4 months, newest first — the same order as the notebook itself.
+477 entries across 4 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 119 entries
+### 2026-09 — 120 entries
 
+- 2026-09-28 — [The blanks-on-a-new-image clear ships guarded: three tests, and the control that had to come first](#2026-09-28--the-blanks-on-a-new-image-clear-ships-guarded-three-tests-and-the-control-that-had-to-come-first)
 - 2026-09-28 — [A save may only say "Saved" about what is in the file: the five ways the new Save As still lied](#2026-09-28--a-save-may-only-say-saved-about-what-is-in-the-file-the-five-ways-the-new-save-as-still-lied)
 - 2026-09-28 — ["Save a new experiment" wrote the folder and not the work: the well-swap warning was telling the truth](#2026-09-28--save-a-new-experiment-wrote-the-folder-and-not-the-work-the-well-swap-warning-was-telling-the-truth)
 - 2026-09-28 — [The saturation clause ships off: its "zero real cells" is a property of one exposure](#2026-09-28--the-saturation-clause-ships-off-its-zero-real-cells-is-a-property-of-one-exposure)
@@ -510,6 +511,80 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-09-28 — The blanks-on-a-new-image clear ships guarded: three tests, and the control that had to come first
+
+### Motivation
+
+`raman.core.blank_ids.clear_for_new_image` landed earlier today in answer to Herb's report — a
+640×640 image loaded after a 700×700 one arrived carrying the first image's ten blank ids at the
+first image's pixels — and it landed with **no test of its own**. Neither `test_blank_ids.py` nor any
+GUI-level test referenced it, so the ordering argument it depends on was resting on a comment. This
+entry adds the guards and records what writing them turned up.
+
+Why this one is quantitative rather than cosmetic. A blank is where a **background** spectrum is
+acquired, and the mean blank is the subtrahend of the RAW arm this project treats as co-primary with
+the preprocessed one. A spot carried over from another image names a coordinate that means nothing on
+the new one — plausibly a cell, plausibly debris — and the exported WITec point list carries it to the
+instrument. The operator gets a background measured on a cell, and every RAW-arm number downstream is
+quietly wrong rather than obviously broken.
+
+### What was implemented
+
+`src/raman/app/test_blanks_belong_to_one_image.py` (new) and two unit tests appended to
+`src/raman/core/test_blank_ids.py`. Three claims, and they deliberately pull in different directions:
+
+1. **A second bright field inherits no blanks** — positions *and* the parallel id list. An id list left
+   standing beside an empty position list is the same defect one step later, because the two are
+   consumed in parallel.
+2. **The monotonic counter survives** — `blank_seq` is a session-wide high-water mark, not an image
+   fact. Resetting it lets a blank placed after the load reuse a `blank_NNN` already exported, and the
+   per-band merge dedups first-wins on `(kind, id)`, so one physical blank's spectrum is silently
+   dropped at merge. This test asserts the *opposite* of test 1 on purpose: a fix that cleared all
+   three keys together passes test 1 and fails this one.
+3. **A saved well's own blanks come back when it is reopened** — the half that makes the clear safe
+   rather than merely tidy. A session restore *begins* with `_apply_bf_loaded`, so the clear runs first
+   and the bundle's blanks are written back behind it; a clear that ran after the restore, or a restore
+   that did not overwrite, would trade a stale coordinate for lost work.
+
+### Methodological decisions
+
+**The restore test is driven on the slide harness, not the experiment rig, and that is a finding in
+itself.** It was written first on the `rig` fixture (`test_floppy_saves_the_experiment`): open D4, load
+an image, place blanks, save, swap away, swap back. It failed. The natural reading was "the clear eats
+the restore" — the exact bug test 3 exists to catch. It was not. Probing the rig showed the reopen
+restored **nothing**: cells came back 0, `bf_img` was None, `blank_seq` was 0. Two causes, in order:
+the swap's bundle read is dispatched through `qt_worker.run_in_thread` and the assertions ran before it
+landed; and once that was made synchronous, `Experiment.well("D4")` still reported
+`status='empty'`, `bundle_path=None` although `wells/D4.zip` was on disk and `session_path` pointed at
+it. **That in-memory-handle question is recorded here and deliberately not chased in this commit** — it
+is not what these tests are for, and it is a different bug from the one under test. The restore claim is
+therefore proven on `test_slide_wells_keep_one_capture`'s `slide` fixture, where a well is cut from a
+real slide and the module's own tests already demonstrate that a swap restores (they compare
+before/after snapshots across one).
+
+**Every test carries a control, because of the above.** Test 3 makes a cell edit before saving and
+asserts it returns *before* asserting anything about blanks. Without it, a swap that restores nothing
+reads exactly like a blanks failure and gets diagnosed as one — which is what happened here, and cost
+the time it took to notice.
+
+### Verification
+
+`77 passed` across the new file, `test_blank_ids`, both floppy suites, `test_slide_wells_keep_one_capture`,
+`test_codebase_metrics` and `test_no_silent_duplicates`.
+
+**Mutation-proved, one statement reverted at a time**, which is what says each guard is load-bearing
+rather than merely green:
+
+| mutation | tests reddened |
+|---|---|
+| delete `_blank_ids.clear_for_new_image(self._state)` from `_apply_bf_loaded` | tests 1 and 2 |
+| make `clear_for_new_image` also reset `blank_seq` to 0 | test 2 only |
+| make the restore stop writing `blank_px` back | test 3 only |
+
+Test 3 survives the first mutation, and that is correct rather than a gap: its middle assertion is
+satisfied by the destination well's own restore, so it isolates the restore half exactly as intended.
+No mutation reddened a test it should not have.
 
 ## 2026-09-28 — A save may only say "Saved" about what is in the file: the five ways the new Save As still lied
 
