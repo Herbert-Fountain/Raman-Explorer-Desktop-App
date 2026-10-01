@@ -91,6 +91,24 @@ def slide_wells_report_lines(report) -> list:
     return lines
 
 
+#: What Save Slide Wells asks before it files the wells of a slide on which no Raman has been collected
+#: (:func:`raman.session.experiment_store.slide_has_raman`). The floppy simply does not cut such a slide
+#: (2026-09-22); this button stays the operator's deliberate escape hatch, so it states the consequence
+#: in plain words and defaults to No. It says what a cut CARRIES (the slide's landmarks, shifted into
+#: each well's frame) and what it does not (the slide's band results, which stay in the slide's own
+#: session), because promising per-well spectra here would be false.
+CUT_BEFORE_RAMAN_QUESTION = (
+    "No Raman has been collected on this slide yet.\n\n"
+    "Filing its {n} well(s) now makes each well a session of its own, with its own stage calibration. "
+    "The landmarks placed on the slide so far are carried into every well as they stand, but any "
+    "calibration from here on has to be done in each well separately instead of once on this single "
+    "image. Any Raman you collect later stays in the slide's own session; it is not copied into the "
+    "wells.\n\n"
+    "If you have not calibrated the stage yet, press No: the floppy saves this slide whole, and files "
+    "its wells for you once Raman has been collected.\n\n"
+    "File the wells now?")
+
+
 def nothing_cut_message(left) -> str:
     """The refusal when EVERY named well was left as it was (``{well: reason}``): one sentence per
     reason, naming its wells, and — when a well belongs to another slide — how to save this one."""
@@ -1900,12 +1918,27 @@ class SlideRegionsMixin(_Base):
 
     def _on_save_slide_wells(self):
         """Distribute this slide's segmentation across the coverslips and save each as a well, via the
-        controller callback (which holds the experiment). Reports the per-well counts."""
+        controller callback (which holds the experiment). Reports the per-well counts.
+
+        Before any Raman has been collected this asks first (:data:`CUT_BEFORE_RAMAN_QUESTION`, No by
+        default): the floppy no longer cuts such a slide, so this button is the operator's deliberate
+        escape hatch and must say what it costs. The question lives HERE and not inside
+        ``save_slide_wells``, which the floppy also calls and which must never raise a dialog — and
+        which raises its own busy dialog, behind which a modal would be the classic freeze.
+        """
         from raman.app import dialogs
+        from raman.session import experiment_store as _store
         save = (self._targeting_shared or {}).get("save_slide_wells")
         if save is None:
             dialogs.warn(self, "Saving slide wells is unavailable here — no experiment is open.")
             return
+        state = self._state or {}
+        if not _store.slide_has_raman(state):
+            n = len(state.get("slide_regions") or {})
+            if not dialogs.confirm(self, CUT_BEFORE_RAMAN_QUESTION.format(n=n)):
+                self._log("The slide's wells were not filed, so nothing changed. Calibrate the stage "
+                          "on this one image; the floppy saves the slide as it is.")
+                return
         # Guarded for the same reason the draw slot is: an unhandled exception in a Qt slot makes the
         # button do NOTHING VISIBLE, which is the single failure mode this workflow keeps producing.
         try:

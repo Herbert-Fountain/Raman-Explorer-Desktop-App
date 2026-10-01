@@ -65,6 +65,19 @@ def _load_named_slide(tw, bf_path):
     st["mosaic_cells"] = _K._cells()
 
 
+def _raman_on_the_slide(rig, ids=(1, 2)):
+    """Record Raman collected on the WHOLE slide, which is what lets the floppy file its wells.
+
+    Since 2026-09-22 the floppy files a named slide's wells only once Raman has been collected on it;
+    before that it saves the slide whole and cuts nothing, so the stage is calibrated ONCE on the single
+    image (Herb's report, and ``test_wells_are_cut_after_raman``, which covers that gate and the Save
+    Slide Wells question that overrides it). Every test here that is about the CUT therefore says so
+    first, which is also the state the operator's slide is in by the time its wells are to be filed.
+    """
+    rig.st["measured_ids"] = set(ids)
+    return rig
+
+
 @pytest.fixture
 def rig(_app, tmp_path, monkeypatch):
     """A real window holding a named well slide, a real experiment folder, and the real floppy."""
@@ -167,6 +180,7 @@ def _measure_well(rig, well, ids=(1, 2)):
 
 def test_a_named_slide_saves_every_well_and_asks_nothing(rig):
     assert not any(os.path.exists(_bundle(rig, w)) for w in _K._WELLS), "control: no well saved yet"
+    _raman_on_the_slide(rig)
     rig.st["experiment_saved"] = None
     rig.floppy()
     assert rig.st["experiment_saved"] is True, "the experiment's save was not published"
@@ -180,6 +194,7 @@ def test_a_named_slide_saves_every_well_and_asks_nothing(rig):
 
 
 def test_the_floppy_logs_the_same_report_as_the_save_slide_wells_button(rig):
+    _raman_on_the_slide(rig)                          # ...and so the button asks nothing either
     rig.floppy()
     floppy_line = [m for m, _c in rig.logs if m.startswith("Saved slide wells")]
     rig.logs.clear()
@@ -190,6 +205,7 @@ def test_the_floppy_logs_the_same_report_as_the_save_slide_wells_button(rig):
 
 def test_the_floppy_writes_the_index_with_every_saved_well(rig):
     from raman.session import experiment_store as _store
+    _raman_on_the_slide(rig)
     rig.floppy()
     reread = _store.load_experiment(rig.folder)
     assert sorted(w for w, h in reread.wells.items() if h.bundle_path) == sorted(_K._WELLS)
@@ -209,6 +225,7 @@ def test_the_slide_save_shows_that_it_is_working(rig):
 # --------------------------------------------------------------------------------------------------
 
 def test_a_well_opened_from_the_plate_is_saved_silently_into_its_bundle(rig):
+    _raman_on_the_slide(rig)
     rig.floppy()
     _open(rig, _K._OPENED)
     rig.session_saves.clear()
@@ -228,6 +245,7 @@ def test_a_well_saved_with_measurements_reads_as_acquired(rig):
     ``manifest["display"]``, and the store only ever looked at the top level — so no well measured in
     this build could ever read as acquired, and nothing protected it from a re-cut."""
     from raman.session import experiment_store as _store
+    _raman_on_the_slide(rig)
     rig.floppy()
     assert _store.bundle_has_spectra(_bundle(rig, _K._OPENED)) is False, "control: cut, not measured"
     _measure_well(rig, _K._OPENED)
@@ -259,6 +277,7 @@ def test_an_unfiled_image_is_not_guessed_into_a_well(rig):
 def test_a_whole_slide_dropped_into_an_opened_well_is_not_saved_as_that_well(rig):
     """session_path and the active well survive a new bright field, so "aimed at a well" alone is not
     proof that the image IS that well: a whole slide dropped into opened B3 must not become B3."""
+    _raman_on_the_slide(rig)
     rig.floppy()
     _open(rig, _K._OPENED)
     before = _sha(_bundle(rig, _K._OPENED))
@@ -294,6 +313,7 @@ def test_with_no_image_the_experiment_is_saved(rig):
 # --------------------------------------------------------------------------------------------------
 
 def test_a_measured_well_is_left_as_it_was_and_the_others_are_saved(rig):
+    _raman_on_the_slide(rig)
     rig.floppy()
     _measure_well(rig, _K._OPENED)
     measured = _sha(_bundle(rig, _K._OPENED))
@@ -320,6 +340,7 @@ def test_a_stale_index_cannot_make_a_measured_well_look_unmeasured(rig):
     whose fact predates the bundle's last save, it paired the OLD fact with the NEW stamp, and a
     reopened experiment then trusted "no spectra" for a measured well."""
     from raman.session import experiment_store as _store
+    _raman_on_the_slide(rig)
     rig.floppy()
     _measure_well(rig, _K._OPENED)
     rig.exp.well(_K._OPENED).has_spectra = False      # the fact from the cut, never refreshed
@@ -335,6 +356,7 @@ def test_a_stale_index_cannot_make_a_measured_well_look_unmeasured(rig):
 
 def test_a_refused_slide_save_is_visible(rig):
     from raman.imaging import fl_slots
+    _raman_on_the_slide(rig)                          # ...so the press reaches the cut and its refusal
     blue = _K._blue_file(os.path.join(os.path.dirname(rig.bf_path), "Blue.tif"))
     res = rig.tw._read_fl_channel(blue, rig.st["bf_img"].shape[:2], 0, "blue")
     rig.tw._apply_fl_channel_loaded(res, "0", orig_name="Blue.tif")
@@ -349,6 +371,7 @@ def test_an_error_inside_the_floppy_is_shown_not_swallowed(rig, monkeypatch):
     def _boom():
         raise RuntimeError("disk on fire")
     monkeypatch.setattr(rig.ctrl, "save_slide_wells", _boom)
+    _raman_on_the_slide(rig)
     rig.floppy()                                      # must not raise into the Qt slot
     assert any("disk on fire" in w for w in rig.warned), rig.warned
     assert any("disk on fire" in m for m, c in rig.logs if c in ("red", "orange")), rig.logs
@@ -364,6 +387,7 @@ def test_a_well_whose_bundle_could_not_be_written_is_reported_not_counted(rig, m
             raise OSError("no space left on device")
         return real(path, **kw)
     monkeypatch.setattr(slide_bundle, "write_well_bundle", _flaky)
+    _raman_on_the_slide(rig)
     rig.floppy()
     saved = [m for m, _c in rig.logs if m.startswith("Saved slide wells")]
     assert saved and "A2" not in saved[0], saved
@@ -376,6 +400,7 @@ def test_an_index_that_could_not_be_written_is_reported(rig, monkeypatch):
     def _no(*_a, **_k):
         raise OSError("read-only folder")
     monkeypatch.setattr(_store, "write_index", _no)
+    _raman_on_the_slide(rig)
     rig.floppy()
     assert any("read-only folder" in m for m, c in rig.logs if c == "red"), rig.logs
     assert rig.st["_title_shown"].endswith("NOT SAVED"), rig.st["_title_shown"]
@@ -438,6 +463,7 @@ def test_a_bundle_with_empty_measurement_records_is_not_measured(tmp_path):
 def test_a_well_saved_elsewhere_with_save_as_is_not_written_by_the_floppy(rig):
     """A well forked out with Save As is aimed at THAT file, not at the well's bundle: the floppy does
     not treat it as the open well (and so does not silently write a file the experiment never sees)."""
+    _raman_on_the_slide(rig)
     rig.floppy()
     _open(rig, _K._OPENED)
     before = _sha(_bundle(rig, _K._OPENED))
@@ -456,6 +482,7 @@ def test_the_button_reports_an_index_that_could_not_be_written(rig, monkeypatch)
     def _no(*_a, **_k):
         raise OSError("read-only folder")
     monkeypatch.setattr(_store, "write_index", _no)
+    _raman_on_the_slide(rig)                          # ...so the button files the wells without asking
     rig.tw._on_save_slide_wells()
     assert any("index could not be written" in m and "read-only folder" in m
                for m, c in rig.logs if c == "red"), rig.logs
@@ -465,6 +492,7 @@ def test_a_cut_wells_fact_is_cached_so_reopening_opens_no_bundle(rig, monkeypatc
     """The cut records has_spectra=False against the bundle it just wrote, so painting the reopened
     plate trusts the index instead of opening every bundle."""
     from raman.session import experiment_store as _store
+    _raman_on_the_slide(rig)
     rig.floppy()
 
     def _opened(_path):
@@ -490,6 +518,7 @@ def _excluded(path):
 def test_a_well_saved_on_its_own_since_the_cut_is_left_as_it_was(rig):
     """Opened from the plate, edited (an exclusion, bands exported to the WITec, no spectra back yet)
     and saved into its bundle: going back to the slide and pressing the floppy must not re-cut it."""
+    _raman_on_the_slide(rig)
     rig.floppy()
     _open(rig, "B2")
     cell = rig.st["mosaic_cells"][0]
@@ -515,11 +544,13 @@ def test_a_second_slide_does_not_take_over_the_first_slides_wells(rig):
     wells already have. The floppy must not re-point those wells at the second slide."""
     import numpy as np
     import tifffile
+    _raman_on_the_slide(rig)
     rig.floppy()
     first = {w: (_sha(_bundle(rig, w)), rig.exp.well(w).source["capture"]) for w in _K._WELLS}
     slide2 = os.path.join(os.path.dirname(rig.bf_path), "Second Slide 10x.tif")
     tifffile.imwrite(slide2, np.ascontiguousarray(tifffile.imread(rig.bf_path)[:, ::-1]))
     _load_named_slide(rig.tw, slide2)
+    _raman_on_the_slide(rig)                          # a new bright field clears the slide's record
     rig.logs.clear()
     rig.floppy()
     after = {w: (_sha(_bundle(rig, w)), rig.exp.well(w).source["capture"]) for w in _K._WELLS}

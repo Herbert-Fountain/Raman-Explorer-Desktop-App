@@ -11,11 +11,19 @@ What it saves, decided from what is loaded (:func:`classify`):
 ``no experiment``  the standalone session save, unchanged: re-saves to the session's own file, and
                    asks for a name only the first time (that is naming a file, not filing data).
 ``no image``       the experiment's index.
-``slide``          a slide whose wells are named: exactly what Save Slide Wells saves, for every well,
-                   with the same per-well report in the status box; then the index; then the SLIDE
-                   itself — its whole session, into ``slides/<capture id>.zip`` of the experiment,
-                   referencing the images kept once (:mod:`raman.app.slide_files`). A well that holds
-                   Raman measurements is left as it was, and the report says so.
+``slide``          a slide whose wells are named. Once Raman has been collected on it
+                   (:func:`raman.session.experiment_store.slide_has_raman`): exactly what Save Slide
+                   Wells saves, for every well, with the same per-well report in the status box; then
+                   the index; then the SLIDE itself — its whole session, into
+                   ``slides/<capture id>.zip`` of the experiment, referencing the images kept once
+                   (:mod:`raman.app.slide_files`). A well that holds Raman measurements is left as it
+                   was, and the report says so.
+                   BEFORE any Raman it saves the index and the slide and cuts NOTHING (2026-09-22,
+                   Herb: a floppy press filed his not-yet-calibrated culture array as 15 separate
+                   wells, and the stage calibration is one landmark fit over the whole slide — a well
+                   cut from it is its own session with its own calibration, so cutting first would
+                   have turned one registration into fifteen). One plain line says so and names the
+                   escape hatch, which is the Save Slide Wells button; that button asks first.
 ``well``           a well opened from the plate, whose image IS that well: its bundle, silently; then
                    the index.
 ``unfiled``        an image that is neither: the index, and the image's whole session as a SLIDE of the
@@ -260,6 +268,17 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
     if refused:
         _flush_index(controller, log)
         _slide_files.say_unsaved(window, log, refused, "orange")
+        return kind
+    from raman.session import experiment_store as _store
+    if not _store.slide_has_raman(state):
+        # Herb, 2026-09-22: the wells are not cut until Raman has been collected ON THIS IMAGE, so the
+        # stage is calibrated ONCE on the single image. The slide and the index are still saved; the
+        # wells are one press of Save Slide Wells away. No report to render — there is no cut — so the
+        # line is written from the state instead (and says so differently when wells are already filed).
+        landed = _flush_index(controller, log).get("saved") is not False
+        _slide_files.save_slide(controller=controller, window=window, state=state, log=log,
+                                landed=landed,
+                                done_line=_slide_files.not_cut_line(controller.get_experiment(), state))
         return kind
     report = controller.save_slide_wells()        # refusals are shown AND logged in there
     for msg, colour in slide_wells_report_lines(report or {}):
