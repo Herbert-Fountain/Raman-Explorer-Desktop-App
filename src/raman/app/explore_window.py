@@ -28,6 +28,7 @@ from raman.analysis import round_filter as _rf
 from typing import TYPE_CHECKING, Any, Callable
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.core.rgba_overlay import RGBA_LEVELS as _RGBA_LEVELS
 
 if TYPE_CHECKING:  # PEP 563: every annotation below is a string, so none of this runs at runtime
     import napari
@@ -47,6 +48,51 @@ if TYPE_CHECKING:  # PEP 563: every annotation below is a string, so none of thi
     from raman.session.raman_dataset import RamanDataset
 
 _logger = _get_logger("explore")
+
+
+#: The three readings of the SAME Band A numbers the heat map offers, ``(key, the label the operator
+#: sees)``. "One Colour per Cell" is first, hence the default, so nothing changes for anyone who does
+#: not ask for more. Which INTERPOLATOR the gradient uses is a separate, visible control
+#: (``cell_field_map.SPARSE_INTERPOLATORS``), shown only in gradient mode — the assumption belongs in
+#: front of the operator, not in a config file.
+HEAT_MODES = (
+    ("cell", "One Colour per Cell"),
+    ("points", "Measured Points"),
+    ("gradient", "Within-Cell Gradient"),
+)
+#: Diameter, in DEVICE pixels, of the constant-size ring that marks a measured point. It is a LOCATOR:
+#: at a whole-well view it covers ~70 image px (~66 µm at 0.93 µm/px), which is 51x the laser spot's
+#: diameter, so it is drawn hollow — no filled area ever carries a measurement's colour — and it is
+#: hidden altogether where it would be wider than the gaps it marks (:func:`locator_ring_fits`).
+POINT_LOCATOR_RING_PX = 7
+#: How wide a locator ring may be, as a fraction of the spacing between the points it locates. At the
+#: planner's own spacing (8.4 px on a 32 x 26 px cell) a whole-well ring is 8x too wide: seven opaque
+#: rings then cover the cell completely and the field underneath is invisible — measured in the real
+#: app, the gradient and Measured Points rendered to a mean |dRGB| of 0.15/255 over the same canvas.
+MAX_RING_SPACING_FRACTION = 0.5
+#: The percentile of the drawn values that becomes the TOP of the colour scale in the per-point modes.
+#: A per-point value is a single acquisition, not a seven-point mean, so its maximum is ~6x more
+#: outlier-sensitive than the per-cell maximum was: measured on the real Band A values of
+#: docs/reference-data, one point at 10x the bulk left the bulk of the data in the bottom 10 % of the
+#: colorbar, against 63 % for the per-cell means. Everything above the percentile is drawn at the top
+#: colour and COUNTED in the standing note — the same robust stretch ``cell_field_map._levels`` uses.
+HEAT_VMAX_PERCENTILE = 99.0
+#: The levels EVERY RGBA overlay is drawn with — the byte range, because an RGBA array is already in
+#: display bytes and pyqtgraph otherwise stretches it by 255/brightest-byte-present. Imported rather
+#: than defined here: the identical defect was live in the Results window's own overlay (auto-levelled
+#: to [0, 190] by whichever group colours happened to be named), so the constant and the static guard
+#: that holds every module to it now live in :mod:`raman.core.rgba_overlay`, which keeps the measured
+#: numbers for both windows.
+RGBA_LEVELS = _RGBA_LEVELS
+
+
+def locator_ring_fits(ring_image_px, spacing_px, fraction=MAX_RING_SPACING_FRACTION):
+    """Is a constant-size locator ring of ``ring_image_px`` (its diameter in IMAGE pixels at the
+    current zoom) still locating the measurements spaced ``spacing_px`` apart, rather than swallowing
+    them? ``spacing_px`` of None (nothing drawn, or one point) means there is no claim to hide."""
+    if not spacing_px or not ring_image_px:
+        return True
+    return float(ring_image_px) <= float(fraction) * float(spacing_px)
 
 
 class ExploreWindow:
@@ -92,6 +138,12 @@ class ExploreWindow:
     _pos_tgt_w: "QCheckBox"
     _pos_excl_w: "QCheckBox"
     _cmap_combo: "QComboBox"
+    _heat_mode_combo: "QComboBox"              # HEAT_MODES chooser beside the heat-map toggle
+    _interp_combo: "QComboBox"                 # which interpolator the within-cell gradient uses
+    _lbl_interp: "QLabel"
+    _interp_row: "QWidget"                     # the interpolation chooser's own row, off the header
+    _lbl_field: "QLabel"                       # standing within-cell-map provenance note
+    _cbar_widget: "object"                     # the colorbar's own GraphicsLayoutWidget (tooltip host)
     _fl_combo: "QComboBox"
     _sA_c: "QDoubleSpinBox"
     _sA_w: "QDoubleSpinBox"
@@ -107,6 +159,10 @@ class ExploreWindow:
     _row_gate: "QWidget"                        # _row(...) -> QWidget
     _row_grp: "QWidget"                         # _row(...) -> QWidget
     _row_grp2: "QWidget"                        # _row(...) -> QWidget
+    _well_row: "QWidget"                        # "Well" chooser row; hidden on an image with no wells
+    _well_combo: "QComboBox"                    # All wells + each named well of the slide (itemData = id)
+    _well_count_lbl: "QLabel"                   # "312 cells in B5" (+ a downsample note when one applies)
+    _sat_lbl: "QLabel"                          # camera-saturation note under the dot plot
 
     # ── pyqtgraph plot widgets + scene items (open()) ───────────────────────────
     _bf_plot: "pg.PlotWidget"
@@ -134,6 +190,8 @@ class ExploreWindow:
     _hist: "pg.BarGraphItem"
     _hist_h: "pg.BarGraphItem"
     _thr_line: "pg.InfiniteLine"
+    _thr_drag_cancelled: bool                  # the line's next "finished" signal is a right-click cancel
+    _thr_preview: dict | None                  # cid -> group the dragged line's release would write
     # NOTE: ``_brush`` is intentionally NOT declared here — it is a METHOD name
     # (``def _brush(self, rgba)``) that the code also overwrites with an attribute
     # (``self._brush = pg.mkBrush(...)``). Declaring it would collide with the method
@@ -155,6 +213,21 @@ class ExploreWindow:
     _hist_fit: dict[str, Any]                  # histogram view-fit hints
     _build_busy: dict[str, Any]                # async band-build busy state
     _AXIS_MENU: list[tuple[str, str]]          # (key, label) scatter-axis menu
+    _well_sel: dict[str, Any]                  # {"well": id | None (All wells), "img": weakref to its BF,
+                                               #  "drawn": the (x0, y0, w, h, ds) window last drawn}
+    _bf_levels: Any                            # (lo, hi) the last build drew the bright field with
+    _outline_ids: set[Any]                     # cids the selection outline currently traces
+    _view_memo: dict[str, Any]                 # name -> (value key, value): per-cell well / saturation
+
+    #: Longest side, in drawn pixels, of the bright field / fills / outline Explore draws. The whole slide
+    #: is strided down to it (a gigapixel RGBA re-downsampled per zoom frame was the old hang); one well
+    #: fits inside it and is drawn at full resolution.
+    _VIEW_LONG_SIDE_PX = 5000
+    #: A pixel of the FL plane at least this fraction of its integer ceiling is at the camera's saturation
+    #: limit -- the same 98 % cut estimate_flatfield uses to drop saturated pixels from its background.
+    _SATURATION_FRACTION = 0.98
+    #: The saturation note also counts the cells with at least this share of their readout pixels saturated.
+    _HEAVILY_SATURATED_SHARE = 0.25
 
     def __init__(self, *, cfg, viewer, cluster_palette, explore_ops,
                  precompute_embeddings, targeting_bridge, targeting_shared):
@@ -167,6 +240,11 @@ class ExploreWindow:
         self._targeting_shared = targeting_shared
         # Singleton registry — was a main() local; nothing outside the builder referenced it.
         self._explore_windows = []
+        # One well at a time: the chosen well (None = All wells) and the image it was chosen on.
+        self._well_sel = {"well": None, "img": None, "drawn": None}
+        self._bf_levels = None
+        self._outline_ids = set()
+        self._view_memo = {}
 
     def _get_cmap(self, name):
         import matplotlib
@@ -231,21 +309,15 @@ class ExploreWindow:
 
 
     def _fl_cid_to_name_expl(self):
-        """``{cid: current display name}`` for FL channels, read from the bridged targeting
-        state (widgets if present, else the persisted channel_names). Used on the MAIN thread
-        to translate the id-keyed per-cell readouts into a name-keyed art['fl'] for display."""
-        from raman.imaging import fl_channels as _flc_e
+        """``{cid: current display name}`` for the three color slots, read from the bridged targeting
+        state's channel RECORDS (a present color's typed stain name, else its slot label) — never from
+        Targeting's row widgets, which a Remove may have deleted. Same map as
+        GatingMixin._fl_cid_to_name. Used on the MAIN thread to translate the cid-keyed per-cell
+        readouts into a name-keyed art['fl'] for display."""
+        from raman.imaging import fl_slots as _fls_e
         _fl = (self._targeting_bridge.state or {}).get("fl") or {}
-        out = {}
-        _chs = _fl.get("channels") or []
-        if _chs:
-            for _ch in _chs:
-                _nm = (_ch["name_w"].text().strip()
-                       if _ch.get("name_w") else "") or f"ch{_ch['index']}"
-                out[_flc_e.cid(_ch["index"])] = _nm
-        else:
-            for _i, _nm in enumerate(_fl.get("channel_names") or []):
-                out[_flc_e.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+        out = {s.cid: s.label for s in _fls_e.SLOTS}
+        out.update(_fls_e.cid_to_name(_fl))
         return out
 
 
@@ -316,11 +388,23 @@ class ExploreWindow:
 
 
     def _sync_fl_combo(self, names):
+        """Repopulate the Fluorescence Gate channel combo (itemData = cid), KEEPING the color that was
+        selected when it is still listed — a rebuild (new readouts, a well refresh) must not silently
+        move the gate line to another stain. With nothing selected yet, the color whose gate is used
+        for targeting is preferred; else the first color."""
+        _prev = self._current_fl_cid()
+        if _prev is None:
+            _gc = ((self._targeting_bridge.state or {}).get("fl") or {}).get("gate_channel")
+            _prev = str(_gc) if _gc is not None else None
         self._fl_combo.blockSignals(True)
         self._fl_combo.clear()
         _fc = self._art.get("fl_cid") or {}
         for n in names:
             self._fl_combo.addItem(n, _fc.get(n))     # itemData = stable channel id (cid)
+        if _prev is not None:
+            _i = self._fl_combo.findData(_prev)
+            if _i >= 0:
+                self._fl_combo.setCurrentIndex(_i)
         self._fl_combo.blockSignals(False)
 
 
@@ -335,16 +419,26 @@ class ExploreWindow:
             self._targeting_bridge.refresh_export_preview()
         except Exception:
             pass
+        from raman.imaging import fl_slots as _flse
         st = self._targeting_bridge.state or {}
         cells = [c for c in (st.get("mosaic_cells") or [])
                  if not c.get("excluded")]
-        gates = (st.get("fl") or {}).get("gates") or {}
-        if not cells or not gates:
-            self._lbl_export.setText("")
-            return
-        _, targets = _flce.resolve_gates(cells, gates)
+        fl = st.get("fl") or {}
         _tail = (" — Targeting Setup shows the final export (after the "
                  "landmark-hull clip) and the total point count.")
+        if not cells or not (fl.get("gates") or {}):
+            self._lbl_export.setText("")
+            return
+        # Only the gate chosen for targeting selects cells — describe THAT one, by color.
+        gates = _flse.gates_for_targeting(fl)
+        if not gates:
+            self._lbl_export.setText(
+                "No fluorescence gate is used for targeting — all eligible cells will be targeted. "
+                "Release the threshold line on a color, or choose a gate in Targeting Setup."
+                + _tail)
+            return
+        _head = f"Gate used for targeting: {_flse.channel_label(fl, next(iter(gates)))}. "
+        _, targets = _flce.resolve_gates(cells, gates)
         if targets:
             capped = _flce.cap_gate_targets(cells, gates, targets)
             parts = []
@@ -358,10 +452,10 @@ class ExploreWindow:
                     parts.append(f"{name} ({direction} {n_cap} of {n_all})")
                 else:
                     parts.append(f"{name} ({n_all})")
-            self._lbl_export.setText("Gated: " + ", ".join(parts) + _tail)
+            self._lbl_export.setText(_head + "Gated: " + ", ".join(parts) + _tail)
         else:
             self._lbl_export.setText(
-                f"No group marked 'target' — {len(cells)} gated-in cell(s)." + _tail)
+                _head + f"No group marked 'target' — {len(cells)} gated-in cell(s)." + _tail)
 
 
     def _on_export_targets(self):
@@ -573,13 +667,14 @@ class ExploreWindow:
         return a, b
 
 
-    def _group_color(self, name):
+    def _group_color(self, name, groups=None):
         """Stable RGB for a group NAME, shared by the scatter points and the
         BF fills so the two views always agree. Colors are assigned by the
         name's rank among the currently-defined group names (sorted), cycling
         through the cluster palette so an unlimited number of named groups
-        each get a distinct color."""
-        names = sorted(set(self._groups.values()))
+        each get a distinct color. ``groups`` ranks among another cid -> name
+        map instead (a threshold drag's preview, _point_brushes)."""
+        names = sorted(set((self._groups if groups is None else groups).values()))
         try:
             idx = names.index(name)
         except ValueError:
@@ -609,22 +704,300 @@ class ExploreWindow:
             self._cbar.setLevels((float(self._heat["vmin"]), float(self._heat["vmax"])))
         except Exception as _exc:
             _logger.debug(f"[Explore] colorbar level update failed: {_exc}")
+        # ... and WHAT the scale is of. The label is baked in at construction, so a mode that shows a
+        # different quantity (a single measurement, or an interpolation between measurements) has to
+        # rewrite it or the colorbar would keep claiming "mean per cell".
+        try:
+            self._cbar.setLabel("left", self._cbar_text())
+            self._cbar_widget.setToolTip(self._cbar_tooltip())
+        except Exception:
+            _logger.debug("colorbar label update failed", exc_info=True)
 
+    # ── One well at a time (2026-09-21) ───────────────────────────────────────────────────────────────
+    # A slide of wells is shown whole at an overview stride, or ONE well at full resolution with a dot
+    # plot of only its cells. The choice is a VIEW: the data, the gate and every export are unchanged.
+
+    def _memo(self, name, key, compute):
+        """``compute()``, cached under ``name`` for as long as ``key`` -- a VALUE (bytes, reprs), never an
+        id() -- is unchanged. Keeps per-cell lookups off the 60 fps threshold-line drag."""
+        hit = self._view_memo.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        val = compute()
+        self._view_memo[name] = (key, val)
+        return val
+
+    @staticmethod
+    def _mosaic_by_id(st):
+        """``{cell id: mosaic cell}`` over the segmentation, every cell (excluded ones too)."""
+        out = {}
+        for c in st.get("mosaic_cells") or []:
+            try:
+                out[int(c.get("id"))] = c
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    @staticmethod
+    def _well_sort_key(well):
+        """Natural order for the chooser: A2 before A10."""
+        import re
+        return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", str(well))]
+
+    def _cell_wells(self):
+        """Object array over ``art['ids']``: each cell's well id, or None for a cell in no well; None when
+        the image has no wells.
+
+        Membership is the app's ONE rule, not a second one: the cell's own ``well`` tag when it carries
+        one, else ``capture_split.stamp_wells`` -- its centre inside the well's box and, on a slide of
+        circles, its disc -- over the SAME segmentation cells the export stamps. A cell without a mosaic
+        record falls back to the art's centroid. Cached on the ids, centroids and well geometry by value,
+        so an edit to the wells in Targeting Setup is seen on the next redraw without any rebuild."""
+        import numpy as _np
+        st = self._targeting_bridge.state or {}
+        regions = st.get("slide_regions") or {}
+        ids = self._art.get("ids")
+        if ids is None or not regions:
+            return None
+        shapes = st.get("slide_region_wells") or None
+        n = len(ids)
+        xs, ys = self._art.get("xs"), self._art.get("ys")
+        xs = _np.full(n, _np.nan) if xs is None else _np.asarray(xs, dtype=float)
+        ys = _np.full(n, _np.nan) if ys is None else _np.asarray(ys, dtype=float)
+        key = (_np.asarray(ids).tobytes(), xs.tobytes(), ys.tobytes(),
+               repr(sorted(regions.items())), repr(sorted((shapes or {}).items())))
+
+        def _compute():
+            from raman.session.capture_split import stamp_wells as _stamp
+            by_id = self._mosaic_by_id(st)
+            rows = [by_id.get(int(cid)) or {"x": xs[k], "y": ys[k]} for k, cid in enumerate(ids)]
+            stamped = _stamp(rows, regions, shapes)
+            return _np.array([r.get("well") or s.get("well") for r, s in zip(rows, stamped)], dtype=object)
+        return self._memo("wells", key, _compute)
+
+    def _well_mask(self):
+        """Bool mask over ``art['ids']`` of the chosen well's cells, or None for All wells."""
+        import numpy as _np
+        well = self._well_sel["well"]
+        if well is None:
+            return None
+        wells = self._cell_wells()
+        return None if wells is None else _np.asarray(wells == well, dtype=bool)
+
+    def _view_window(self, H, W):
+        """``(x0, y0, w, h, ds)``: the window of the H x W image Explore draws, and its stride, in IMAGE px.
+
+        All wells: the whole image, strided so its long side is at most ``_VIEW_LONG_SIDE_PX`` -- exactly
+        the overview Explore has always drawn. A chosen well: its box clipped to the image (the crop rule
+        everywhere else, ``capture_split.clip_box``), at FULL resolution unless its own long side exceeds
+        the same budget, and then strided only as much as that needs."""
+        import math
+        box = None
+        well = self._well_sel["well"]
+        if well is not None:
+            roi = ((self._targeting_bridge.state or {}).get("slide_regions") or {}).get(well)
+            if roi is not None:
+                from raman.session.capture_split import clip_box as _clip
+                box = _clip(roi, W, H)
+        x0, y0, w, h = box if box is not None else (0, 0, int(W), int(H))
+        ds = max(1, int(math.ceil(max(h, w) / float(self._VIEW_LONG_SIDE_PX))))
+        return int(x0), int(y0), int(w), int(h), ds
+
+    def _draw_bf_view(self, bf, ov=None):
+        """Draw the bright field in the window ``_view_window`` picks. ``ov`` is the whole-slide overview
+        when a build already made it. The drawn array is mapped onto its box in IMAGE pixels on EVERY
+        draw -- ds == 1 included, because setImage never resets the item's transform -- so the view, the
+        fills, the selection outline and a click all share ONE frame, the full image's, whichever window
+        is on screen (a well's crop sits at its origin; nothing downstream subtracts it)."""
+        import numpy as _np
+        from qtpy.QtCore import QRectF as _QRectF
+        if bf is None or self._bf_levels is None:
+            return
+        x0, y0, w, h, ds = self._view_window(int(bf.shape[0]), int(bf.shape[1]))
+        if ov is None:
+            ov = _np.ascontiguousarray(bf[y0:y0 + h:ds, x0:x0 + w:ds])
+        self._ex_bf.setOpts(autoDownsample=False)
+        self._ex_bf.setImage(ov, levels=self._bf_levels, autoLevels=False)
+        self._ex_bf.setRect(_QRectF(float(x0), float(y0), float(w), float(h)))
+        self._bf_plot.getViewBox().setRange(xRange=(x0, x0 + w), yRange=(y0, y0 + h), padding=0.02)
+        self._well_sel["drawn"] = (x0, y0, w, h, ds)
+
+    def _sync_well_chooser(self):
+        """Refill the Well chooser from the slide's named wells (``slide_regions``) and hide it on an image
+        with none. A NEW bright field -- a different image object, held by weak reference so a replaced
+        slide is not kept alive -- resets the choice to All wells; the same image keeps it (a rebuild, a
+        return to this tab). A chosen well no longer on the slide falls back to All wells. Returns True
+        when the choice changed."""
+        import weakref
+        st = self._targeting_bridge.state or {}
+        bf = st.get("bf_img")
+        prev = self._well_sel["well"]
+        ref = self._well_sel.get("img")
+        if ref is None or ref() is not bf:
+            self._well_sel["well"] = None
+            try:
+                self._well_sel["img"] = weakref.ref(bf)
+            except TypeError:                  # no image, or a type without weak references
+                self._well_sel["img"] = None
+        wells = sorted(st.get("slide_regions") or {}, key=self._well_sort_key)
+        if self._well_sel["well"] not in wells:
+            self._well_sel["well"] = None
+        combo = self._well_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("All wells", None)
+        for w in wells:
+            combo.addItem(str(w), w)
+        combo.setCurrentIndex(0 if self._well_sel["well"] is None
+                              else max(0, combo.findData(self._well_sel["well"])))
+        combo.blockSignals(False)
+        self._well_row.setVisible(bool(wells))
+        return self._well_sel["well"] != prev
+
+    def _on_well_changed(self, _index=None):
+        """The operator chose a well, or All wells."""
+        self._well_sel["well"] = self._well_combo.currentData()
+        self._show_well_view()
+
+    def _show_well_view(self):
+        """Redraw everything the Well choice decides: the image window, the fills and selection outline in
+        it, the dot plot and the split readout. Never the gate -- the threshold line stays ONE line for the
+        whole slide -- and never the data."""
+        bf = (self._targeting_bridge.state or {}).get("bf_img")
+        if bf is not None:
+            self._draw_bf_view(bf)
+            self._apply_explore_orient()
+        self._redraw_bf_fills()
+        self._set_selection_outline(self._outline_ids)
+        self._recompute_scatter()
+        self._refresh_split_label()
+        self._fit_view_to_axes()
+
+    def _split_text(self, yv, t, nneg, npos):
+        """The threshold readout: the slide-wide split (``nneg`` / ``npos`` over every cell, under the ONE
+        line) and, with a well chosen, that well's own split under the SAME line beside it."""
+        import numpy as _np
+        from raman.analysis import gating as _gating
+        neg = self._neg_name_w.text().strip() or "negative"
+        pos = self._pos_name_w.text().strip() or "positive"
+        txt = f"{nneg} {neg}  /  {npos} {pos}   (line = {t:.1f})"
+        m = self._well_mask()
+        if m is not None:
+            _, _, wpos, wneg = _gating.threshold_split(_np.asarray(yv)[m], _np.asarray(self._art["ids"])[m], t)
+            txt += f"   ·   {self._well_sel['well']}: {wneg} {neg} / {wpos} {pos}"
+        return txt
+
+    def _refresh_split_label(self):
+        """Re-state the split for the line where it stands, WITHOUT re-gating: a change of well must not
+        move, re-apply or re-save the slide's one threshold."""
+        if not self._thr_line.isVisible() or self._art.get("ids") is None:
+            return
+        _, yv = self._axis_values(self._axis_state["y"])
+        if yv is None:
+            return
+        t = float(self._thr_line.value())
+        if self._fl_log_y():                              # line is in log10 units
+            t = 10.0 ** t
+        from raman.analysis import gating as _gating
+        _, _, npos, nneg = _gating.threshold_split(yv, self._art["ids"], t)
+        self._fl_count_lbl.setText(self._split_text(yv, t, nneg, npos))
+
+    def _saturated_shares(self):
+        """Float array over ``art['ids']``: the share of the pixels each cell's readout for the shown colour
+        averaged that are at the camera's saturation limit (at least ``_SATURATION_FRACTION`` of the FL
+        plane's integer ceiling -- 65,535 for a 16-bit capture). Any such pixel makes the cell's mean a
+        lower bound, whatever the mean itself is. The pixels are the readout's own: the cell's outline
+        shifted by the alignment offset the readouts were sampled at (their provenance; else the channel's
+        offset), rasterised by the same ``fl_channels.compute_cell_readouts``. NaN for a cell with no
+        readout or no outline. None when not knowable: no colour, no plane loaded, or a float plane,
+        which has no ceiling. DISPLAY only."""
+        import numpy as _np
+        from raman.imaging import fl_channels as _flc
+        from raman.imaging import fl_slots as _fls
+        ch, cid = self._current_fl_channel(), self._current_fl_cid()
+        ids = self._art.get("ids")
+        vals = (self._art.get("fl") or {}).get(ch) if ch else None
+        if ids is None or cid is None or vals is None:
+            return None
+        st = self._targeting_bridge.state or {}
+        fl = st.get("fl") or {}
+        try:
+            plane = _fls.plane(fl, cid)
+        except (TypeError, ValueError):                   # a cid that is not a colour slot
+            return None
+        dt = getattr(plane, "dtype", None)
+        if dt is None or not _np.issubdtype(dt, _np.integer):
+            return None
+        # An integer cut (64,225 for 16 bits) keeps the whole-plane comparison in the plane's own dtype.
+        cut = int(_np.ceil(self._SATURATION_FRACTION * float(_np.iinfo(dt).max)))
+        prov = (fl.get("readout_flatfield") or {}).get(cid)
+        off = prov.get("offset") if isinstance(prov, dict) else None
+        if off is None:
+            off = (_fls.channel(fl, cid) or {}).get("offset")
+        try:
+            off = (int(off[0]), int(off[1]))
+        except (TypeError, ValueError, IndexError):
+            off = (0, 0)
+        vals = _np.asarray(vals, dtype=float)
+        key = (cid, cut, tuple(plane.shape), off, _np.asarray(ids).tobytes(), vals.tobytes())
+
+        def _compute():
+            by_id = self._mosaic_by_id(st)
+            cells = [by_id[int(i)] for i in ids if int(i) in by_id]
+            share = {int(k): v for k, v in
+                     _flc.compute_cell_readouts(cells, plane >= cut, offset=off).items()}
+            out = _np.array([share.get(int(i), _np.nan) for i in ids], dtype=float)
+            return _np.where(_np.isfinite(vals), out, _np.nan)
+        return self._memo("saturation", key, _compute)
+
+    def _refresh_well_notes(self):
+        """The chooser's count line ("312 cells in B5", plus the stride when the well had to be strided)
+        and the saturation note under the dot plot, both for the cells the plot shows."""
+        import numpy as _np
+        m = self._well_mask()
+        txt = ""
+        if m is not None:
+            n = int(m.sum())
+            txt = f"{n} cell{'' if n == 1 else 's'} in {self._well_sel['well']}"
+            bf = (self._targeting_bridge.state or {}).get("bf_img")
+            ds = 1 if bf is None else self._view_window(int(bf.shape[0]), int(bf.shape[1]))[4]
+            if ds > 1:
+                txt += (f" — image shown at 1/{ds} resolution: the well is larger than "
+                        f"{self._VIEW_LONG_SIDE_PX:,} px")
+        self._well_count_lbl.setText(txt)
+        share = None
+        if "fluor" in (self._axis_state["x"], self._axis_state["y"]):
+            share = self._saturated_shares()
+        if share is not None and m is not None:
+            share = share[m]
+        n_sat = 0 if share is None else int(_np.sum(share > 0))            # NaN compares False
+        n_heavy = 0 if share is None else int(_np.sum(share >= self._HEAVILY_SATURATED_SHARE))
+        if n_sat == 1:
+            self._sat_lbl.setText("1 cell has pixels at the camera's saturation limit"
+                                  + (" (a quarter or more of it)" if n_heavy else "")
+                                  + " — its fluorescence is a lower bound.")
+        elif n_sat:
+            self._sat_lbl.setText(f"{n_sat:,} cells have pixels at the camera's saturation limit"
+                                  + (f" ({n_heavy:,} with a quarter or more of the cell)" if n_heavy else "")
+                                  + " — their fluorescence is a lower bound.")
+        self._sat_lbl.setVisible(bool(n_sat))
 
     def _set_selection_outline(self, ids):
         """Trace the membrane (label boundary) of the given cells over the
         BF; clears the overlay when nothing is selected. Built at OVERVIEW
         resolution and mapped onto the full-res box (like the fills) so a
-        selection never forces a full-res re-downsample on every zoom."""
+        selection never forces a full-res re-downsample on every zoom. Drawn in the Well choice's window
+        (``_view_window``): one well is traced at full resolution."""
         import numpy as _np
+        self._outline_ids = {int(i) for i in (ids or ())}   # redrawn as-is when the well changes
         labels = (self._targeting_bridge.state or {}).get("labels")
         if labels is None or not ids:
             self._ex_sel_cov.clear(); return
         from scipy import ndimage as _ndi
         from qtpy.QtCore import QRectF as _QRectF
         H, W = int(labels.shape[0]), int(labels.shape[1])
-        ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
-        lab = labels[::ds, ::ds] if ds > 1 else labels
+        x0, y0, w, h, ds = self._view_window(H, W)
+        lab = labels[y0:y0 + h:ds, x0:x0 + w:ds]
         sel = _np.isin(lab, [int(i) for i in ids])
         if not sel.any():
             self._ex_sel_cov.clear(); return
@@ -636,8 +1009,8 @@ class ExploreWindow:
                   & ~_ndi.binary_erosion(sel, iterations=1))
         rgba = _np.zeros(sel.shape + (4,), dtype=_np.uint8)
         rgba[border] = (255, 0, 0, 255)        # red selection outline
-        self._ex_sel_cov.setImage(rgba)
-        self._ex_sel_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+        self._ex_sel_cov.setImage(rgba, levels=RGBA_LEVELS)
+        self._ex_sel_cov.setRect(_QRectF(float(x0), float(y0), float(w), float(h)))
 
 
     def _apply_spins_to_regions(self):
@@ -822,26 +1195,646 @@ class ExploreWindow:
         base = (90, 90, 90, 170) if scatter else (0, 180, 0, 170)
         sel = self._gated if self._gated else (
             {int(self._sel["cid"])} if self._sel["cid"] is not None else set())
+        # While the threshold line is being dragged the dots preview the groups its release will write
+        # (_apply_threshold); any other time they show the named groups as they are.
+        _live, _line = getattr(self, "_thr_preview", None), getattr(self, "_thr_line", None)
+        groups = _live if (_live is not None and _line is not None and _line.moving) else self._groups
         out = []
         for cid in self._art["ids"]:
             ci = int(cid)
             if ci in sel:
                 out.append(self._brush((255, 0, 0, 255)))          # selected → red
             else:
-                g = self._groups.get(ci)
+                g = groups.get(ci)
                 if g:
-                    r, gg, bb = self._group_color(g)
+                    r, gg, bb = self._group_color(g, groups)
                     out.append(self._brush((int(r), int(gg), int(bb), 220)))
                 else:
                     out.append(self._brush(base))
         return out
 
 
+    # ── Heat-map MODE: one colour per cell, the measured points, or a within-cell field ───────────
+    #
+    # "Heatmap: Band A" has always coloured each cell with ONE value — the mean of its points. Herb
+    # collects about seven points per cell, so that mean throws away every bit of within-cell
+    # structure the acquisition paid for. These three methods add the other two readings of the SAME
+    # numbers, on the same colour scale and the same colorbar, and they are deliberately honest about
+    # the difference: the measured points are drawn ON TOP of an interpolated field, and the standing
+    # note under the plots says how much of the picture is measurement and how much is interpolation.
+
+    def _heat_mode(self):
+        """The heat-map mode key, defaulting to today's one-colour-per-cell.
+
+        Read through ``.get`` on purpose: ``restore_transient_state`` does ``_heat.clear()`` then
+        ``update(snapshot)``, so a snapshot taken by a session saved before this feature leaves
+        ``_heat`` with no ``"mode"`` key at all."""
+        m = str(self._heat.get("mode") or "cell")
+        return m if m in dict(HEAT_MODES) else "cell"
+
+    def _heat_interp(self):
+        """Which interpolator the within-cell gradient uses (``cell_field_map.SPARSE_INTERPOLATORS``).
+        Same ``.get`` reasoning as :meth:`_heat_mode` — an old snapshot carries no such key."""
+        from raman.analysis import cell_field_map as _cfm
+        k = str(self._heat.get("interp") or "krige")
+        return k if k in _cfm.SPARSE_INTERPOLATORS else "krige"
+
+    def _sync_heat_controls(self):
+        """Point the mode + interpolation choosers at ``_heat``, grey them out while the heat map is
+        off, and show the interpolation chooser only where it means something."""
+        combo = self._heat_mode_combo
+        combo.blockSignals(True)
+        combo.setCurrentIndex(max(0, combo.findData(self._heat_mode())))
+        combo.blockSignals(False)
+        icombo = self._interp_combo
+        icombo.blockSignals(True)
+        icombo.setCurrentIndex(max(0, icombo.findData(self._heat_interp())))
+        icombo.blockSignals(False)
+        on = bool(self._heat.get("on"))
+        combo.setEnabled(on)
+        gradient = self._heat_mode() == "gradient"
+        for w in (self._lbl_interp, icombo):
+            w.setEnabled(on)
+            w.setVisible(gradient)
+        self._interp_row.setVisible(gradient)
+
+    def _on_heat_mode_changed(self, _index=None):
+        self._heat["mode"] = self._heat_mode_combo.currentData() or "cell"
+        self._sync_heat_controls()
+        if self._heat.get("on"):
+            self._redraw_bf_fills()
+
+    def _on_interp_changed(self, _index=None):
+        self._heat["interp"] = self._interp_combo.currentData() or "krige"
+        if self._heat.get("on") and self._heat_mode() == "gradient":
+            self._redraw_bf_fills()
+
+    def _heat_scope_ids(self):
+        """The cell ids the current view colours — every built cell, or only the chosen well's."""
+        import numpy as _np
+        ids = _np.asarray(self._art["ids"], dtype=int)
+        _wm = self._well_mask()
+        return set(int(c) for c in (ids[_wm] if _wm is not None else ids))
+
+    def _heat_rgba_many(self, values, vmin, vmax, alpha=190):
+        """THE one colour rule, vectorised: ``(K, 4)`` uint8 for a 1-D array of intensities — the
+        chosen colormap over ``(vmin, vmax)``, clipped, truncated to bytes, at ``alpha``. Every heat
+        surface goes through this (the per-point spots, the field raster, and ``_heat_rgba`` for a
+        single value), so a pixel and a spot of the same intensity cannot be different colours."""
+        import numpy as _np
+        v = _np.asarray(values, dtype=float).reshape(-1)
+        span = (float(vmax) - float(vmin)) or 1.0
+        t = _np.clip((v - float(vmin)) / span, 0.0, 1.0)
+        out = (_np.asarray(self._get_cmap(self._heat["name"])(t)) * 255).astype(_np.uint8)
+        out[:, 3] = int(alpha)
+        # A non-finite value is NOT a measurement and must draw nothing. matplotlib already returns
+        # (0, 0, 0, 0) for NaN, but forcing the alpha back up would turn "no value" into opaque black —
+        # pixel-identical to the bottom of magma (0, 0, 4). Same rule as the single-value _heat_rgba.
+        bad = ~_np.isfinite(v)
+        if bad.any():
+            out[bad] = 0
+        return out
+
+    def _heat_rgba(self, v, vmin, vmax, alpha=190):
+        """``_heat_rgba_many`` for one value. A non-finite one is fully transparent — it must draw
+        NOTHING rather than read as the bottom of the colorbar."""
+        import numpy as _np
+        if v is None or not _np.isfinite(float(v)):
+            return (0, 0, 0, 0)
+        return tuple(int(c) for c in self._heat_rgba_many([v], vmin, vmax, alpha)[0])
+
+    def _rgba_heat_field(self, field, vmin, vmax, alpha=190):
+        """RGBA (H, W, 4) uint8 of a per-pixel scalar field. NaN (no measurement behind that pixel) is
+        fully transparent.
+
+        Only the FINITE pixels are colour-mapped. That is a performance decision with a measured
+        reason: the drawn window is ~6.8 M pixels of which only ~0.7 M are cell interior, and mapping
+        the whole window pushed a redraw over a second (a matplotlib colormap over 6.8 M values
+        materialises a 6.8 M x 4 float64 intermediate, ~216 MB)."""
+        import numpy as _np
+        f = _np.asarray(field, dtype=float)
+        rgba = _np.zeros(f.shape + (4,), dtype=_np.uint8)
+        fin = _np.isfinite(f)
+        if fin.any():
+            rgba[fin] = self._heat_rgba_many(f[fin], vmin, vmax, alpha)
+        return rgba
+
+    def _laser_spot_px(self, spot_um=1.3):
+        """The laser spot's TRUE diameter in image pixels, for the true-size point overlay. Falls back
+        to one pixel on an image with no micron scale (honest: no scale, no claim)."""
+        from raman.imaging.image_scale import measurement_scale as _ms
+        umpp = _ms(self._targeting_bridge.state or {})[0]
+        if not umpp:
+            return 1.0
+        return max(0.5, float(spot_um) / float(umpp))
+
+    def _heat_positions(self):
+        """The :class:`~raman.analysis.point_positions.ResolvedPositions` of this build's points.
+
+        Memoized on VALUES (the built-art fingerprint) — never on an object id — and DELIBERATELY not
+        on the band window: where a point is has nothing to do with which Raman shift is being shown,
+        and resolving ~2,100 positions walks the whole segmentation. Sharing one memo with the band
+        scalar made a single arrow-key step on the Band A centre cost 525 ms in the real app."""
+        from raman.analysis import point_positions as _pp
+        from raman.imaging.image_scale import measurement_scale as _ms
+
+        def _compute():
+            st = self._targeting_bridge.state or {}
+            return _pp.resolve_point_positions(
+                point_spectra=self._art.get("point_spectra") or {},
+                recorded=self._art.get("point_xy"),
+                mosaic_cells=st.get("mosaic_cells"), band_npts=st.get("band_npts"),
+                cell_band=(st.get("band_plan") or {}).get("cell_band"),
+                exported_seg_signature=st.get("exported_point_seg"),
+                # The scale the EXPORT placed with (see point_positions.resolve_point_positions).
+                um_per_px=_ms(st)[0])
+
+        return self._memo("heat_positions", (str(self._art.get("built_from")),), _compute)
+
+    def _heat_point_field(self):
+        """``(ResolvedPositions, {cid: (xy, scalar)})`` for the per-point heat modes.
+
+        The positions come from :meth:`_heat_positions`; only the band SCALAR is memoized on the Band A
+        window here. The scalar is ``cell_field_map.located_points``, i.e. the same
+        mean-over-the-band-window that ``_band_means`` gives the per-cell mode, so the two modes cannot
+        disagree about the chemistry."""
+        from raman.analysis import cell_field_map as _cfm
+        res = self._heat_positions()
+        key = (str(self._art.get("built_from")), float(self._sA_c.value()), float(self._sA_w.value()))
+
+        def _compute():
+            return _cfm.located_points(self._art.get("point_spectra") or {}, res.positions,
+                                       self._art["wn"], float(self._sA_c.value()),
+                                       float(self._sA_w.value()))
+
+        return res, self._memo("heat_point_scalar", key, _compute)
+
+    def _draw_heat_spots(self, pts, vmin, vmax):
+        """The measured points themselves, at their planned pixels, on the same colour scale.
+
+        TWO items, because one cannot do both jobs: ``_ex_pts_true`` is sized in DATA units to the
+        real ~1.3 µm laser spot (1.4 px at this project's scale — the honest footprint, which becomes
+        readable as the operator zooms in), and ``_ex_pts`` is a constant-on-screen ring that makes
+        the points findable at a whole-well view.
+
+        The ring is a LOCATOR and is drawn as one: its measurement's colour goes in its PEN and it has
+        NO brush, so the only filled mark on screen is the one sized to the spot that was actually
+        measured. A filled 7-device-pixel disc at a whole-well view spans ~70 image px (~66 µm), which
+        is 2,565x the area of the 1.3 µm spot whose value it would have been carrying — and the seven
+        discs of one cell would overlap into a single blob whose colour is whichever point was painted
+        last. :meth:`_sync_point_spot_scale` hides the ring entirely where it would be wider than the
+        gaps it marks, and the standing note then says to zoom in.
+
+        Pens are built directly rather than through ``_brush``: a continuous colour per point would
+        otherwise grow that cache without bound as the band window is dragged.
+        """
+        import numpy as _np
+        import pyqtgraph as _pg
+        xs, ys, vals = [], [], []
+        for _cid, (xy, scalar) in pts.items():
+            for (px, py), v in zip(xy, scalar):
+                xs.append(float(px))
+                ys.append(float(py))
+                vals.append(float(v))
+        # One colormap call for every point, then ONE QBrush per distinct colour. A fresh mkBrush per
+        # point cost ~7 ms per redraw at 2,100 points and grew the shared brush cache without bound as
+        # the band window was dragged; the local cache is bounded by the colormap's own 256 levels.
+        cols = self._heat_rgba_many(vals, vmin, vmax, 255) if vals else _np.zeros((0, 4), _np.uint8)
+        cache, brushes, pens = {}, [], []
+        for row in cols:
+            key = (int(row[0]), int(row[1]), int(row[2]), int(row[3]))
+            hit = cache.get(key)
+            if hit is None:
+                hit = cache[key] = (_pg.mkBrush(*key), _pg.mkPen(*key, width=1))
+            brushes.append(hit[0])
+            pens.append(hit[1])
+        self._ex_pts.setData(xs, ys, pen=pens)                 # hollow: no brush, colour in the pen
+        self._ex_pts_true.setData(xs, ys, brush=brushes, size=self._laser_spot_px())
+        # The median nearest-neighbour spacing of the points ON SCREEN is what decides whether the
+        # constant-size ring still locates them; recorded here because it is a property of the data,
+        # while the ring's size in image pixels is a property of the zoom (_sync_point_spot_scale).
+        self._heat_point_spacing = self._median_point_spacing(pts)
+        self._sync_point_spot_scale()
+
+    def _clear_heat_points(self):
+        """Leave no measured-point spots and no standing note behind when a mode stops drawing them."""
+        self._ex_pts.setData([], [])
+        self._ex_pts_true.setData([], [])
+        self._heat_point_spacing = None
+        self._field_note = ""
+        self._lbl_field.setText("")
+        # ... and its TOOLTIP, which is the position-accuracy note of the points that were drawn. The
+        # default reading now writes a note of its own into this label (the clipping line), so a tooltip
+        # left over from a per-point draw would explain the accuracy of measurements this picture does
+        # not show.
+        self._lbl_field.setToolTip("")
+        self._lbl_field.setVisible(False)
+
+    @staticmethod
+    def _median_point_spacing(pts):
+        """The median over cells of each cell's own median nearest-neighbour point spacing (px), or
+        None when nothing with two points is drawn. This is the length the locator ring is judged
+        against, and it is the same measure the kriging uses for its length scale."""
+        import numpy as _np
+        from raman.analysis.cell_field_map import point_spacing as _ps
+        sp = [float(_ps(xy)) for (xy, _sc) in (pts or {}).values() if _np.asarray(xy).shape[0] >= 2]
+        sp = [v for v in sp if _np.isfinite(v) and v > 0]
+        return float(_np.median(sp)) if sp else None
+
+    def _ring_image_px(self):
+        """The constant-size locator ring's diameter in IMAGE pixels at the current zoom, or None when
+        the view cannot say (no viewbox yet). ``viewPixelSize()`` is data units per device pixel."""
+        try:
+            sx, _sy = self._bf_plot.getViewBox().viewPixelSize()
+        except Exception:
+            _logger.debug("reading the BF view pixel size for the locator ring failed", exc_info=True)
+            return None
+        return float(POINT_LOCATOR_RING_PX) * float(sx)
+
+    def _sync_point_spot_scale(self, *_a):
+        """Show the locator rings only while they still LOCATE the measurements.
+
+        At a whole-well view a 7-device-pixel ring is several times wider than the gap between the
+        points it marks, so the rings cover the cell and the gradient they are meant to qualify cannot
+        be seen at all. Hiding them there claims nothing that was not measured: the true-size spot item
+        stays drawn at every zoom, and the standing note says to zoom in to see the measurements. Wired
+        to the view's own range changes, because a pyqtgraph zoom never redraws the fills."""
+        try:
+            fits = locator_ring_fits(self._ring_image_px(), self._heat_point_spacing)
+            self._ex_pts.setVisible(bool(fits))
+        except Exception:
+            _logger.debug("syncing the measured-point locator rings failed", exc_info=True)
+            return
+        self._apply_field_note()
+
+    def _band_means_by_id(self):
+        """``{cell_id: mean intensity in Band A}`` over EVERY built cell (not only a chosen well's) —
+        the per-cell numbers the default mode colours with, keyed so a mode can look one up."""
+        import numpy as _np
+        a, _ = self._band_means()
+        out = {}
+        if a is not None and a.size:
+            for cid, v in zip(self._art["ids"], a):
+                if _np.isfinite(v):
+                    out[int(cid)] = float(v)
+        return out
+
+    def _heat_scale(self, values):
+        """``(vmin, vmax)`` for the per-point modes: 0 to the ``HEAT_VMAX_PERCENTILE``-th percentile.
+
+        ``values`` is every per-point value and every per-cell mean of the WHOLE BUILD, not of the
+        chosen well. Two things follow, both deliberate. The scale does not move when a well is chosen,
+        so a picture of well A1 and a picture of well A5 are on the same colour scale and can be
+        compared — which is what a multi-well experiment is for, and what the per-cell mode has always
+        done. And the top of the scale is a high percentile rather than a maximum, so one hot single
+        acquisition cannot push every other cell into the bottom of the colormap; what lies above it is
+        drawn at the top colour and COUNTED in the standing note rather than hidden."""
+        import numpy as _np
+        v = _np.asarray([x for x in values if _np.isfinite(x)], dtype=float)
+        if not v.size:
+            return 0.0, 1.0
+        vmax = float(_np.percentile(v, HEAT_VMAX_PERCENTILE))
+        if not _np.isfinite(vmax) or vmax <= 0.0:
+            vmax = float(v.max())
+        return 0.0, (vmax if vmax > 0.0 else 1.0)
+
+    def _heat_scale_pool(self):
+        """The values the top of the colour scale is taken from, for ALL THREE readings: every located
+        per-point value and every per-cell mean of the WHOLE BUILD.
+
+        One pool, so ``vmax`` is bit-identical whichever reading is chosen and a cell filled flat at its
+        own unchanged mean keeps its colour across a mode switch. The per-point half costs 5.8 ms over a
+        real well (300 cells x 7 points x 668 wavenumbers) and is memoized on the band window, so the
+        default reading pays for the comparability in the noise."""
+        pool = list(self._band_means_by_id().values())
+        try:
+            _res, pts = self._heat_point_field()
+        except Exception:
+            _logger.debug("reading the per-point values for the colour scale failed", exc_info=True)
+            return pool
+        return [float(v) for (_xy, sc) in pts.values() for v in sc] + pool
+
+    def _draw_cell_heat(self, lab, maxL, rect, only_the_well):
+        """ONE colour per cell — the mean intensity in Band A — on the same colour scale as the two
+        per-point readings (:meth:`_heat_scale` over :meth:`_heat_scale_pool`).
+
+        It used to take the top of its scale from the MAXIMUM of the per-cell means while the per-point
+        readings took a robust percentile, so the same cell — filled flat at the same unchanged mean —
+        was painted two different colours depending on which reading was chosen. Switching reading must
+        not recolour a number that did not change, so the two rules are now one; the percentile is the
+        rule that won because a maximum lets a single outlier cell decide the colour of every other one.
+
+        That was right and it has a cost this reading did not have before: a percentile CAN be exceeded
+        where a maximum never is, so the default reading now clips — and it was clipping silently,
+        because ``_clear_heat_points`` blanks the standing note on every cell-mode draw. A cell painted
+        the top colour because its mean is above the top of the scale is indistinguishable from a cell
+        exactly at the top, which is precisely the plateau the per-point readings have always been made
+        to declare. :meth:`_clipped_cells_clause` declares it here too.
+        """
+        import numpy as _np
+        self._clear_heat_points()
+        a, _ = self._band_means()
+        lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
+        if a is not None and a.size:
+            # Ground the scale at 0 — negative means (baseline/L2 noise)
+            # aren't meaningful, so they map to the bottom color.
+            vmin, vmax = self._heat_scale(self._heat_scale_pool())
+            self._heat["vmin"], self._heat["vmax"] = vmin, vmax
+            cmap = self._get_cmap(self._heat["name"])
+            for cid, v in zip(self._art["ids"], a):
+                ci = int(cid)
+                if 0 < ci <= maxL and _np.isfinite(v):
+                    t = (v - vmin) / (vmax - vmin)
+                    r, g, b, _al = cmap(float(_np.clip(t, 0.0, 1.0)))
+                    lut[ci] = (int(r * 255), int(g * 255), int(b * 255), 190)
+        self._ex_cov.setImage(only_the_well(lut)[lab], levels=RGBA_LEVELS)
+        self._ex_cov.setRect(rect)
+        self._field_note = self._clipped_cells_clause(maxL)
+        self._apply_field_note()
+
+    def _clipped_cells_clause(self, maxL):
+        """The default reading's only standing note: how many of the cells it drew are AT OR ABOVE the
+        top of the shared colour scale and so painted the top colour, or "" when none is — a note is a
+        statement about this picture, and on most views there is nothing to state.
+
+        Counted over the cells this view actually fills: in the chosen well's scope
+        (:meth:`_heat_scope_ids`) and inside the drawn label window, which is the same population
+        ``_draw_cell_heat`` colours. Measured on the recheck's 60-cell geometry, where the top of the
+        scale is 124.0 and the per-cell means run to 124.25: one cell, drawn at the top colour, with
+        nothing on screen to say so before this."""
+        vmax = float(self._heat.get("vmax") or 0.0)
+        if vmax <= 0.0:
+            return ""
+        scope = self._heat_scope_ids()
+        drawn = [v for c, v in self._band_means_by_id().items() if c in scope and 0 < c <= int(maxL)]
+        n = sum(1 for v in drawn if float(v) >= vmax)
+        if not n:                       # nothing is clipped, so there is nothing to say
+            return ""
+        # The tail holds only when the percentile really cut below the largest per-cell mean. On a
+        # small or tight build it does not: the top IS that largest mean, and the only cell "at or
+        # above" it is the one that set it. Saying otherwise would print a false sentence in the one
+        # state this line exists to explain (review, 2026-09-23).
+        _top = max((float(v) for v in drawn), default=0.0)
+        _tail = ("which is not the largest per-cell mean" if _top > vmax
+                 else "which here equals the largest per-cell mean, so only that cell touches the top")
+        return (f"{n} of the {len(drawn)} cell(s) coloured here lie at or above the top of the colour "
+                f"scale and are drawn at the top colour: the scale runs 0 to {vmax:.3g}, the "
+                f"{HEAT_VMAX_PERCENTILE:g}th percentile of every per-point value and per-cell mean "
+                f"behind the three readings, {_tail}.")
+
+    def _draw_point_heat(self, lab, maxL, x0, y0, ds, rect):
+        """The measured points, or a within-cell field interpolated between them.
+
+        The colour scale is :meth:`_heat_scale` — grounded at 0 as it always has been, topped by a
+        robust percentile of every per-point value and per-cell mean in the BUILD (not in the chosen
+        well), so the three modes and the wells of one slide are all on one comparable scale. Per-point
+        intensities span a wider range than the per-cell means they average to (measured on a synthetic
+        300-cell well, the per-point maximum is 1.65x the per-cell-mean maximum), so this mode needs a
+        top of its own; what still lies above it — including an interpolated field, whose posterior
+        mean is NOT bounded by its data — is counted and reported rather than silently plateaued.
+        """
+        import numpy as _np
+        from raman.analysis import cell_field_map as _cfm
+        mode = self._heat_mode()
+        kind = self._heat_interp()
+        scope = self._heat_scope_ids()
+        res, pts_all = self._heat_point_field()
+        pts = {c: v for c, v in pts_all.items() if c in scope}
+        means = {c: v for c, v in self._band_means_by_id().items() if c in scope}
+        vmin, vmax = self._heat_scale(self._heat_scale_pool())
+        self._heat["vmin"], self._heat["vmax"] = vmin, vmax
+        if mode == "points":
+            # No colour is claimed BETWEEN the measurements, so the cells are shaded neutral grey and
+            # every coloured pixel on screen is a place the laser actually visited.
+            lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
+            for ci in scope:
+                if 0 < ci <= maxL:
+                    lut[ci] = (120, 120, 120, 55)
+            img = lut[lab]
+            self._ex_cov.setImage(img, levels=RGBA_LEVELS)
+            stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "over_px": 0,
+                     "mapped_px": int(_np.count_nonzero(img[..., 3])),
+                     "point_counts": sorted(int(_np.asarray(v[0]).shape[0]) for v in pts.values())}
+        else:
+            field, stats = _cfm.render_labelled_field(
+                lab, pts, x0=x0, y0=y0, stride=ds, kind=kind, means_by_cell=means, scope_ids=scope)
+            # Counted over the INTERPOLATED pixels only, which is the area ``mapped_px`` measures and
+            # the area the note states this as a fraction OF. Over the whole field it also counted the
+            # cells filled flat at their per-cell mean — a different population, in a different
+            # denominator: one hot flat cell printed "33 % of the mapped area lie above the top of the
+            # scale" on a view where nothing interpolated was above it at all.
+            stats["over_px"] = int(_np.count_nonzero((field > vmax) & stats["mapped_mask"]))
+            self._ex_cov.setImage(self._rgba_heat_field(field, vmin, vmax), levels=RGBA_LEVELS)
+        stats["over_points"] = int(sum(1 for (_xy, sc) in pts.values() for v in sc
+                                       if _np.isfinite(v) and float(v) > vmax))
+        self._ex_cov.setRect(rect)
+        self._draw_heat_spots(pts, vmin, vmax)
+        self._refresh_field_note(mode, kind, res.scoped(scope), stats, ds=ds)
+
+    def _refresh_field_note(self, mode, kind, res, stats, ds=1):
+        """The standing line under the plots: what was interpolated, from how many measurements, how
+        much of the coloured area was actually MEASURED, what fell back, what is drawn off the top of
+        the colour scale, and where the positions came from. It lives in its OWN label beside the cell
+        counts rather than in ``_lbl_status``, which any gate or group action overwrites.
+
+        ``res`` is already narrowed to the cells this view draws, so every count in the sentence is a
+        count of cells on screen — the halves of one sentence cannot describe two populations."""
+        from raman.analysis import cell_field_map as _cfm
+        from raman.analysis import point_positions as _pp
+        counts = list(stats.get("point_counts") or [])
+        span = ""
+        if counts:
+            med = counts[len(counts) // 2] if len(counts) % 2 else \
+                (counts[len(counts) // 2 - 1] + counts[len(counts) // 2]) / 2.0
+            span = (f"{counts[0]}" if counts[0] == counts[-1] else f"{counts[0]}–{counts[-1]}")
+            span = f" from {span} measured points each (median {med:g})"
+        if mode == "points":
+            head = (f"{len(counts)} cell(s) show their measured points{span}. "
+                    f"The grey shading is only the cell footprint — no colour is claimed between "
+                    f"the points, and the rings only locate the measurements: a ring is far wider "
+                    f"than the ~1.3 µm laser spot (the small filled dots).")
+        else:
+            head = (f"{_cfm.SPARSE_INTERPOLATORS[kind]}: {stats.get('mapped', 0)} cell(s) "
+                    f"interpolated{span}; {stats.get('fallback', 0)} shown flat at their cell mean "
+                    f"(fewer than {_cfm.MIN_FIELD_POINTS} located points)"
+                    f"{self._unmapped_clause(stats)}{self._unmeasured_clause(stats)}. "
+                    f"The measured points are drawn on top, and the "
+                    f"rings only locate them: a ring is far wider than the ~1.3 µm laser spot (the "
+                    f"small filled dots).")
+        bits = [head, self._coverage_clause(counts, stats, ds), self._scale_clause(stats),
+                res.note()]
+        umpp = None
+        try:
+            from raman.imaging.image_scale import measurement_scale as _ms
+            umpp = _ms(self._targeting_bridge.state or {})[0]
+        except Exception:
+            _logger.debug("reading the measurement scale for the field note failed", exc_info=True)
+        self._field_note = " ".join(b for b in bits if b)
+        self._lbl_field.setToolTip(_pp.position_accuracy_note(
+            fit_rms_um=self._landmark_fit_rms_um(), um_per_px=umpp))
+        self._apply_field_note()
+
+    def _apply_field_note(self):
+        """Put the standing note on screen, with the one clause that depends on the ZOOM rather than on
+        the data: where the locator rings are hidden, the note says to zoom in to see the individual
+        measurements — otherwise "the measured points are drawn on top" would not be true of what is
+        actually on the screen."""
+        note = getattr(self, "_field_note", "") or ""
+        if not note:
+            self._lbl_field.setText("")
+            self._lbl_field.setVisible(False)
+            return
+        if not locator_ring_fits(self._ring_image_px(), getattr(self, "_heat_point_spacing", None)):
+            note += (" At this zoom a marker would be wider than the gaps between the measurements, "
+                     "so the individual measurements are not marked — zoom in to see where they are.")
+        self._lbl_field.setText(note)
+        self._lbl_field.setVisible(True)
+
+    @staticmethod
+    def _unmapped_clause(stats):
+        """The MEASURED cells in view that got no colour at all — neither enough located points nor a
+        finite per-cell mean. Left uncoloured is right; leaving them uncounted is not."""
+        n = int(stats.get("unmapped") or 0)
+        return f"; {n} could not be coloured at all (no finite value)" if n else ""
+
+    def _unmeasured_clause(self, stats):
+        """The cells whose footprint is in view but which carry NO Raman at all — segmented and never
+        targeted, or targeted and absent from these band results.
+
+        They were counted in ``unmapped`` and so reported as cells that "could not be coloured at all
+        (no finite value)", which is a statement about a MEASUREMENT: that the Raman came back unusable.
+        On a well of Herb's that is ordinarily several cells whose spectra were never acquired, so the
+        note reported a failure that never happened. They are still not coloured — there is nothing to
+        colour them with — and they are still counted, as what they actually are.
+
+        Only the cells that are in NO round are named. A chosen well's crop box can also contain the
+        NEIGHBOURING well's cells, which are out of this view's scope and equally unfilled — but they
+        were measured, and calling them unmeasured would be the same kind of false claim in the other
+        direction. That they are not drawn is what choosing a well means."""
+        built = self._art["ids"]
+        built = set() if built is None else {int(c) for c in built}
+        n = sum(1 for c in (stats.get("out_of_scope_ids") or ()) if int(c) not in built)
+        return f"; {n} cell(s) in view have no Raman measurement at all and are left unfilled" \
+            if n else ""
+
+    def _coverage_clause(self, counts, stats, ds):
+        """How much of the area this figure covers was MEASURED, in words: the laser spots' own area
+        over that area. On a real cell this is 0.6–1.7 % at seven points — the single most load-bearing
+        fact about the picture, so it is on screen rather than in the notebook only.
+
+        BOTH HALVES ARE THE SAME POPULATION, AND THE SENTENCE SAYS WHICH. In the interpolated readings
+        the numerator is ``point_counts``, which ``render_labelled_field`` appends only in its MAPPED
+        branch, and the denominator is ``mapped_px``, the pixels of those same interpolated cells — so
+        the fraction is a statement about the interpolated cells and nothing else. It used to be
+        printed as a fraction "of the coloured area", which also holds every cell filled flat at its own
+        mean: on the recheck's 60-cell well (3 interpolated, 57 flat) it read 2.4 % where the same
+        fraction over the whole coloured area is 0.78 %, i.e. three times too measured-looking, and in
+        the direction that flatters the picture. The flat cells are not swept under the rug — the head
+        of the same note counts them, and the clause names them as left out — because the rest of this
+        sentence ("what the interpolation predicts there") is true of the interpolated cells only.
+
+        In Measured Points there is no interpolation and the two halves are the whole shaded footprint:
+        every measurement drawn, over every pixel shaded grey."""
+        area = float(stats.get("mapped_px") or 0.0) * float(ds) ** 2
+        n = int(sum(counts))
+        if not area or not n:
+            return ""
+        import math
+        spot = float(self._laser_spot_px())
+        frac = n * math.pi * (spot / 2.0) ** 2 / area
+        frac = min(frac, 1.0)
+        if stats.get("mapped"):
+            return (f"Inside the interpolated cells the measurements themselves cover "
+                    f"{frac * 100.0:.2g} % of the interpolated area (the cells shown flat at their mean "
+                    f"are in neither half of that fraction); the rest is what the interpolation "
+                    f"predicts there — and beyond the outermost points, towards the cell edge, "
+                    f"extrapolates.")
+        return (f"The measurements themselves cover {frac * 100.0:.2g} % of the shaded cell "
+                f"footprint.")
+
+    def _scale_clause(self, stats):
+        """What the colour scale is, and what is drawn off the top of it.
+
+        Both halves matter. The top is a percentile, so one hot single acquisition cannot flatten every
+        other cell — and a reader is entitled to know that the scale is not the maximum. And the
+        interpolated field is NOT bounded by the measurements it interpolates (measured on the real
+        7-point planner geometry: it left the measured envelope in 2000/2000 random draws, by up to
+        14.6 % of the measured span), so the hottest patch of a cell can be a CLIPPED PLATEAU that
+        would otherwise read as a chemical domain with a boundary."""
+        vmax = float(self._heat.get("vmax") or 0.0)
+        txt = (f"The colour scale runs 0 to {vmax:.3g} (the {HEAT_VMAX_PERCENTILE:g}th percentile of "
+               f"the values behind the picture, so one hot measurement cannot flatten the rest)")
+        over_p = int(stats.get("over_points") or 0)
+        over_px = int(stats.get("over_px") or 0)
+        area = int(stats.get("mapped_px") or 0)
+        bits = []
+        if over_p:
+            bits.append(f"{over_p} measured point(s)")
+        if over_px and area:
+            bits.append(f"{100.0 * over_px / area:.2g} % of the mapped area")
+        if not bits:
+            return txt + "."
+        return txt + "; " + " and ".join(bits) + " lie above it and are drawn at the top colour."
+
+    def _landmark_fit_rms_um(self):
+        """The session's own measured pixel→stage landmark RMS residual (µm), or None. Read from the
+        newest calibration record, which is where the export gate reads it from too."""
+        recs = (self._targeting_bridge.state or {}).get("calibration_records") or []
+        for rec in reversed(list(recs)):
+            try:
+                v = float((rec or {}).get("rms_residual_um"))
+            except (TypeError, ValueError):
+                continue
+            if v > 0:
+                return v
+        return None
+
+    def _cbar_text(self):
+        """What the colorbar is a scale OF, per mode — so the operator is never left guessing whether
+        a colour is one cell's mean, one measurement, or an interpolation between measurements.
+
+        Kept SHORT on purpose: the label is drawn along the colorbar's own axis, which is shorter than
+        the widget is tall, and a longer string is clipped — losing the units off the top, which is the
+        one part that must not be lost. The band window and the full sentence go in
+        :meth:`_cbar_tooltip` instead."""
+        mode = self._heat_mode()
+        if mode == "cell":
+            return "Mean Intensity in Band A (a.u.)"      # unchanged: the default mode's own label
+        if mode == "points":
+            return "Band A at measured points (a.u.)"
+        if self._heat_interp() == "nearest":
+            return "Band A, nearest point (a.u.)"
+        return "Band A, interpolated (a.u.)"
+
+    def _cbar_tooltip(self):
+        """The colorbar's label in full, with the band window and the scale rule — what does not fit
+        along the axis itself."""
+        band = f"{int(self._sA_c.value())} ± {int(self._sA_w.value())} cm⁻¹"
+        mode = self._heat_mode()
+        if mode == "cell":
+            what = f"the mean intensity in Band A ({band}) over each cell's points"
+        else:
+            from raman.analysis.cell_field_map import SPARSE_INTERPOLATORS as _SPI
+            what = (f"Band A ({band}) at each measured point"
+                    if mode == "points" else
+                    f"Band A ({band}) interpolated between the measured points — {_SPI[self._heat_interp()]}")
+        # ONE rule, stated the same way in every reading: a cell filled flat at its own unchanged mean
+        # must keep its colour when the reading is switched, so the scale cannot depend on the reading.
+        rule = (f"0 to the {HEAT_VMAX_PERCENTILE:g}th percentile of every per-point value and "
+                f"per-cell mean in this build (the same scale in every well and in every reading, so "
+                f"two wells — and two readings of one well — can be compared); values above it are "
+                f"drawn at the top colour")
+        if mode != "cell":
+            rule += " and counted in the note under the plots"
+        return f"Colour scale of {what}, in arbitrary units. The scale runs {rule}."
+
     def _redraw_bf_fills(self):
         """Fill each measured cell's footprint on the BF. Default: green;
         each named group gets a distinct color from the cluster palette
         (shared with the scatter via _group_color). Heatmap mode: color by
-        Band A intensity through the selected colormap, with a colorbar."""
+        Band A intensity through the selected colormap, with a colorbar — as one
+        colour per cell, as the measured points themselves, or as a within-cell
+        field interpolated between them (``HEAT_MODES`` / ``_draw_point_heat``)."""
         import numpy as _np
         labels = (self._targeting_bridge.state or {}).get("labels")
         if labels is None or self._art["ids"] is None or self._art["ids"].size == 0:
@@ -850,36 +1843,35 @@ class ExploreWindow:
         # Draw the fills at OVERVIEW resolution and map onto the full-res box
         # (same ds the BF overview uses), so zooming never re-downsamples a
         # gigapixel RGBA. Striding the label mask BEFORE the LUT lookup keeps
-        # every allocation overview-sized instead of full-resolution.
+        # every allocation overview-sized instead of full-resolution. With a well chosen the window is that
+        # well at full resolution (``_view_window``), and only ITS cells are filled -- the same cells its
+        # dot plot shows; a cell in the box corner outside the well's circle stays unfilled.
         from qtpy.QtCore import QRectF as _QRectF
         H, W = int(labels.shape[0]), int(labels.shape[1])
-        ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
-        lab = labels[::ds, ::ds] if ds > 1 else labels
+        x0, y0, w, h, ds = self._view_window(H, W)
+        lab = labels[y0:y0 + h:ds, x0:x0 + w:ds]
+        _wm = self._well_mask()
+        _rect = _QRectF(float(x0), float(y0), float(w), float(h))
+
+        def _only_the_well(lut):
+            if _wm is not None:
+                keep = _np.zeros(lut.shape[0], dtype=bool)
+                _in = _np.asarray(self._art["ids"], dtype=int)[_wm]
+                keep[_in[(_in > 0) & (_in <= maxL)]] = True
+                lut[~keep] = 0
+            return lut
 
         if self._heat["on"]:
-            a, _ = self._band_means()
-            lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
-            if a is not None and a.size:
-                finite = a[_np.isfinite(a)]
-                # Ground the scale at 0 — negative means (baseline/L2 noise)
-                # aren't meaningful, so they map to the bottom color.
-                vmin = 0.0
-                vmax = float(finite.max()) if finite.size else 1.0
-                if vmax <= vmin:
-                    vmax = vmin + 1.0
-                self._heat["vmin"], self._heat["vmax"] = vmin, vmax
-                cmap = self._get_cmap(self._heat["name"])
-                for cid, v in zip(self._art["ids"], a):
-                    ci = int(cid)
-                    if 0 < ci <= maxL and _np.isfinite(v):
-                        t = (v - vmin) / (vmax - vmin)
-                        r, g, b, _al = cmap(float(_np.clip(t, 0.0, 1.0)))
-                        lut[ci] = (int(r * 255), int(g * 255), int(b * 255), 190)
-            self._ex_cov.setImage(lut[lab])
-            self._ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+            # Three readings of the same Band A numbers (HEAT_MODES). Without per-point spectra there
+            # is only one reading available, so a cells-only view keeps the per-cell colouring.
+            if self._heat_mode() == "cell" or self._art.get("spectra") is None:
+                self._draw_cell_heat(lab, maxL, _rect, _only_the_well)
+            else:
+                self._draw_point_heat(lab, maxL, x0, y0, ds, _rect)
             self._update_colorbar()
             return
 
+        self._clear_heat_points()
         # Per-cell RGBA LUT: background transparent, measured cells green,
         # and each named group its own palette color (shared with the scatter
         # via _group_color) so an unlimited number of groups render distinctly.
@@ -901,8 +1893,8 @@ class ExploreWindow:
                 if 0 < ci <= maxL:
                     lut[ci] = (180, 30, 30, 160)    # positive → red
         lut[0] = (0, 0, 0, 0)                        # background transparent
-        self._ex_cov.setImage(lut[lab])
-        self._ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+        self._ex_cov.setImage(_only_the_well(lut)[lab], levels=RGBA_LEVELS)
+        self._ex_cov.setRect(_rect)
 
 
     @staticmethod
@@ -958,6 +1950,7 @@ class ExploreWindow:
     def _on_heatmap_toggle(self, _=None):
         self._heat["on"] = self._btn_heatmap.isChecked()
         self._cbar_container.setVisible(self._heat["on"])
+        self._sync_heat_controls()
         self._redraw_bf_fills()
 
 
@@ -973,6 +1966,10 @@ class ExploreWindow:
         xk, yk = self._axis_state["x"], self._axis_state["y"]
         xl, xv = self._axis_values(xk)
         yl, yv = self._axis_values(yk)
+        # One well at a time: with a well chosen the plot keeps ONLY its cells (_wm masks every per-cell
+        # array below); All wells (_wm None) is the whole slide, unchanged.
+        _wm = self._well_mask()
+        self._refresh_well_notes()
         # Blank/background squares are re-derived below in the normal-scatter branch; clear them here so
         # every early return (degenerate axes / histogram) leaves no stale orange squares behind.
         _sb = getattr(self, "_scat_blanks", None)
@@ -999,6 +1996,8 @@ class ExploreWindow:
         if x_count or y_count:                      # histogram of the metric
             metric_label, vals = (yl, yv) if x_count else (xl, xv)
             self._scat.setData([], []); self._scat_top.setData([], [])
+            if vals is not None and _wm is not None:
+                vals = _np.asarray(vals)[_wm]
             v = vals[_np.isfinite(vals)] if vals is not None else _np.array([])
             metric_is_x = y_count                   # vertical hist → metric on X
             mlog = self._fl_log_x() if metric_is_x else self._fl_log_y()
@@ -1071,13 +2070,17 @@ class ExploreWindow:
             return out
         xs_ = _axlog(xv) if _lx else xv
         ys_ = _axlog(yv) if _ly else yv
-        self._scat.setData(xs_, ys_, data=list(self._art["ids"]), brush=self._point_brushes(True))
+        _ids, _brushes = self._art["ids"], self._point_brushes(True)
+        if _wm is not None:
+            xs_, ys_, _ids = _np.asarray(xs_)[_wm], _np.asarray(ys_)[_wm], _np.asarray(_ids)[_wm]
+            _brushes = [b for b, k in zip(_brushes, _wm) if k]
+        self._scat.setData(xs_, ys_, data=list(_ids), brush=_brushes)
         # Draw the selected / gated point(s) again on the TOP layer so they
         # are never hidden behind other dots.
         sel = self._gated if self._gated else (
             {int(self._sel["cid"])} if self._sel["cid"] is not None else set())
         if sel:
-            m = _np.array([int(c) in sel for c in self._art["ids"]])
+            m = _np.array([int(c) in sel for c in _ids], dtype=bool)
             self._scat_top.setData(_np.asarray(xs_)[m], _np.asarray(ys_)[m])
         else:
             self._scat_top.setData([], [])
@@ -1202,9 +2205,16 @@ class ExploreWindow:
         self._targeting_bridge.mark_dirty()
 
 
-    def _write_fl_gate_config(self, t=None):
-        """Persist the slider into the SAME gate config the WITec export
-        reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
+    def _write_fl_gate_config(self, t=None, *, by_operator=False):
+        """Persist the slider into the SAME gate config the WITec export reads, for the DISPLAYED color
+        only: ``_state['fl']['gates'][cid] = {thresholds: [t], groups: [...]}``. Other colors' gates are
+        left exactly as they are (per-color channels, 2026-09-14 — this used to replace the whole dict,
+        wiping every other color's gate).
+
+        ``by_operator=True`` — ONLY the release of a dragged threshold line — also makes this color the
+        gate used for WITec targeting (``gate_channel``). Every other writer (the automatic median line
+        placed on a build / color switch, checkbox and cap edits, name edits) never sets or moves
+        ``gate_channel``, so opening Explore can't put a gate nobody set in charge of the laser."""
         if self._axis_state["y"] != "fluor":
             return
         _cid = self._current_fl_cid()
@@ -1217,11 +2227,12 @@ class ExploreWindow:
         if not isinstance(fl_state, dict):
             fl_state = {}
             st["fl"] = fl_state
-        # Single-stain workflow: keep exactly ONE active FL gate, so merely
-        # browsing the channel dropdown can't leave stale per-channel gates
-        # that the WITec export would all apply. (Revisit for multi-channel.)
-        # Keyed by the STABLE channel id (cid) so a rename never orphans it.
-        fl_state["gates"] = {_cid: {"thresholds": [float(t)], "groups": [
+        gates = fl_state.get("gates")
+        if not isinstance(gates, dict):
+            gates = {}
+            fl_state["gates"] = gates
+        # Keyed by the color's FIXED slot cid so a rename never orphans it.
+        gates[_cid] = {"thresholds": [float(t)], "groups": [
             {"name": self._neg_name_w.text().strip() or "negative",
              "exclude": self._neg_excl_w.isChecked(),
              "target": self._neg_tgt_w.isChecked(),
@@ -1230,7 +2241,9 @@ class ExploreWindow:
              "exclude": self._pos_excl_w.isChecked(),
              "target": self._pos_tgt_w.isChecked(),
              "limit": self._limit_val(self._pos_limit_w)},
-        ]}}
+        ]}
+        if by_operator:
+            fl_state["gate_channel"] = _cid
         self._targeting_bridge.mark_dirty()      # nested fl['gates'] write — hook can't see it
 
 
@@ -1245,6 +2258,16 @@ class ExploreWindow:
         st = self._targeting_bridge.state or {}
         g = ((st.get("fl") or {}).get("gates") or {}).get(_cid)
         if not g or not g.get("thresholds"):
+            # No saved gate for THIS color: reset the group widgets to their defaults, so the automatic
+            # gate written for it never inherits the previously shown color's names, target/exclude
+            # flags or top-N caps.
+            for _w, _txt in ((self._neg_name_w, "negative"), (self._pos_name_w, "positive")):
+                _w.blockSignals(True); _w.setText(_txt); _w.blockSignals(False)
+            for _w, _v in ((self._neg_excl_w, False), (self._neg_tgt_w, False),
+                           (self._pos_excl_w, False), (self._pos_tgt_w, True)):
+                _w.blockSignals(True); _w.setChecked(_v); _w.blockSignals(False)
+            for _w in (self._neg_limit_w, self._pos_limit_w):
+                self._set_limit(_w, 0)
             return None
         groups = g.get("groups") or []
         if len(groups) >= 2:
@@ -1282,9 +2305,10 @@ class ExploreWindow:
         self._chk_show_spec.setVisible(True)
         _sv = self._chk_show_spec.isChecked()
         self._spec_lbl.setVisible(_sv); self._spec_plot.setVisible(_sv)
-        for w in (self._bands_box, self._btn_heatmap, self._cmap_combo,
+        for w in (self._bands_box, self._btn_heatmap, self._heat_mode_combo, self._cmap_combo,
                   self._row_gate, self._row_grp, self._row_grp2):
             w.setVisible(True)
+        self._sync_heat_controls()      # the interpolation chooser: shown only in gradient mode
         self._fl_box.setVisible(False)
         self._thr_line.setVisible(False)
         self._chk_include_blanks.setVisible(True)   # blanks-vs-cells is a Raman-mode comparison
@@ -1296,8 +2320,9 @@ class ExploreWindow:
         self._hdr.setText("Explore — cells (Bright Field + Fluorescence, no Raman yet)")
         self._scat_lbl.setText("Cell dot plot  (area × fluorescence)")
         self._chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
-        for w in (self._spec_lbl, self._spec_plot, self._bands_box, self._btn_heatmap, self._cmap_combo,
-                  self._row_gate, self._row_grp, self._row_grp2):
+        for w in (self._spec_lbl, self._spec_plot, self._bands_box, self._btn_heatmap,
+                  self._heat_mode_combo, self._lbl_interp, self._interp_combo, self._interp_row,
+                  self._cmap_combo, self._row_gate, self._row_grp, self._row_grp2):
             w.setVisible(False)
         self._fl_box.setVisible(True)
         # No Raman spectra to compare a blank against → hide the Include Blanks control + its plot.
@@ -1311,12 +2336,20 @@ class ExploreWindow:
         labels = (self._targeting_bridge.state or {}).get("labels")
         if labels is None:
             return
+        # The view is in full-image pixels whichever window is drawn (a well's crop sits at its origin),
+        # so the label under the cursor is read straight off the full mask. Pixel (r, c) is drawn over
+        # [c, c+1) x [r, r+1): the pixel under the cursor is the FLOOR -- round() picked the neighbour
+        # for the far half of every pixel, which a well at full resolution makes visible.
+        import math
         p = self._bf_plot.getViewBox().mapSceneToView(ev.scenePos())
-        x = int(round(p.x())); y = int(round(p.y()))
+        x = int(math.floor(p.x())); y = int(math.floor(p.y()))
         H, W = labels.shape[0], labels.shape[1]
         if 0 <= y < H and 0 <= x < W:
             cid = int(labels[y, x])
-            if cid > 0 and cid in {int(c) for c in self._art["ids"]}:
+            _ids, _wm = self._art["ids"], self._well_mask()
+            if _wm is not None:                   # only the chosen well's cells are on screen
+                _ids = _ids[_wm]
+            if cid > 0 and cid in {int(c) for c in _ids}:
                 self._select_cell(cid)
         ev.accept()
 
@@ -1348,8 +2381,11 @@ class ExploreWindow:
         verts = _np.array([(h.pos().x() + rp.x(), h.pos().y() + rp.y())
                            for h in handles])
         from raman.analysis import gating as _gating
+        _ids, _wm = self._art["ids"], self._well_mask()
+        if _wm is not None:                       # a gate drawn on one well's plot gates only its cells
+            xv, yv, _ids = _np.asarray(xv)[_wm], _np.asarray(yv)[_wm], _np.asarray(_ids)[_wm]
         self._gated.clear()
-        self._gated.update(_gating.select_in_polygon(verts, xv, yv, self._art["ids"]))
+        self._gated.update(_gating.select_in_polygon(verts, xv, yv, _ids))
         self._sel["cid"] = None
         self._spec_curve.setData([], []); self._clear_pt_overlay()
         self._highlight_gated()
@@ -1357,10 +2393,12 @@ class ExploreWindow:
         self._lbl_status.setStyleSheet("color: black;")
 
 
-    def _apply_threshold(self, finalize=False):
+    def _apply_threshold(self, finalize=False, *, by_operator=False):
         """Split cells by the draggable line: > line = positive (gated red).
         During a drag only the dots recolor (cheap); the BF membrane outline
-        (an expensive full-image trace) catches up when the drag finishes."""
+        (an expensive full-image trace) catches up when the drag finishes.
+        ``by_operator`` is True only for the release of a dragged line (see _write_fl_gate_config), never
+        for a drag cancelled with a right-click (see _on_threshold_line_finished)."""
         if not self._thr_line.isVisible() or self._art.get("ids") is None:
             return
         _, yv = self._axis_values(self._axis_state["y"])
@@ -1371,32 +2409,36 @@ class ExploreWindow:
             t = 10.0 ** t
         from raman.analysis import gating as _gating
         positive_ids, negative_ids, npos, nneg = _gating.threshold_split(yv, self._art["ids"], t)
+        # The named groups this line makes, with the neg/pos names the user typed. Only finite-FL cells are
+        # labelled (threshold_split leaves non-finite FL cells out of both lists); they stay ungrouped.
+        _neg = (self._neg_name_w.text().strip() or "negative")
+        _pos = (self._pos_name_w.text().strip() or "positive")
+        split = {int(c): _neg for c in negative_ids}      # finite FL, at/below the line
+        split.update({int(c): _pos for c in positive_ids})  # above the line
         self._gated.clear()
         self._gated.update(positive_ids)
         self._sel["cid"] = None
+        if finalize:
+            # Persist the split as named groups so the BF fills / group tools reflect it -- BEFORE the dots
+            # are redrawn. Redrawn first, every dot the line had just crossed kept the color of its old group
+            # (Herb, 2026-09-22: moving the line up left the cells it passed "orange", the positive color).
+            self._groups.clear()
+            self._groups.update(split)
+        # A drag previews the split its release will write (_point_brushes shows it only while the line is
+        # moving), so a right-click cancel shows the named groups again: an abandoned drag writes no groups.
+        self._thr_preview = None if finalize else split
         self._recompute_scatter()                     # recolor dots (cheap)
-        self._fl_count_lbl.setText(
-            f"{nneg} {self._neg_name_w.text().strip() or 'negative'}  /  "
-            f"{npos} {self._pos_name_w.text().strip() or 'positive'}   "
-            f"(line = {t:.1f})")
+        # The split is over EVERY cell (one line for the whole slide); a chosen well's own split under that
+        # same line is added beside it (_split_text).
+        self._fl_count_lbl.setText(self._split_text(yv, t, nneg, npos))
         if finalize:                             # expensive BF recolor
             # Persist the gate config + refresh the export summary only on RELEASE.
             # During a drag these ran on EVERY pixel (dict rebuild + widget scans)
             # for no visible benefit — only the final threshold matters.
-            self._write_fl_gate_config(t)
+            self._write_fl_gate_config(t, by_operator=by_operator)
             self._refresh_export_summary()
             self._set_selection_outline(set())        # clear any single-cell outline
-            # Persist the split as named groups so the BF fills / group tools
-            # reflect the neg/pos names the user typed. Only finite-FL cells are
-            # labelled; non-finite FL cells are left ungrouped.
-            _neg = (self._neg_name_w.text().strip() or "negative")
-            _pos = (self._pos_name_w.text().strip() or "positive")
-            self._groups.clear()
-            for c in negative_ids:               # finite FL, at/below the line
-                self._groups[int(c)] = _neg
-            for c in positive_ids:               # above the line
-                self._groups[int(c)] = _pos
-            self._redraw_bf_fills()                   # positives → red fill on BF
+            self._redraw_bf_fills()                   # the groups set above; positives → red fill on BF
             # The '% stained' in the group summary is computed against this
             # threshold, so refresh it when the threshold is moved (else it goes
             # stale). Only when Raman groups exist; _write_fl_gate_config above
@@ -1406,6 +2448,38 @@ class ExploreWindow:
                 if _fls:
                     self._lbl_status.setText("Stain threshold → " + _fls)
                     self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _on_threshold_line_clicked(self, line, ev):
+        """sigClicked of the threshold line: note whether this click CANCELS a drag. pyqtgraph's InfiniteLine
+        answers a right-click during a drag by snapping back to where the drag started and emitting
+        sigPositionChangeFinished — the same signal a release emits. sigClicked fires first, while the line
+        is still ``moving``, which is the only moment the two can be told apart."""
+        from qtpy.QtCore import Qt as _Qt_c
+        self._thr_drag_cancelled = bool(line.moving) and ev.button() == _Qt_c.MouseButton.RightButton
+
+
+    def _on_threshold_line_dragged(self, line):
+        """sigDragged of the threshold line: while a drag is really in progress (``moving``), no earlier
+        cancel note applies, so a stale one can never swallow this drag's release. pyqtgraph's own cancel
+        emits sigDragged after clearing ``moving``, so it leaves its note in place."""
+        if line.moving:
+            self._thr_drag_cancelled = False
+
+
+    def _on_threshold_line_finished(self):
+        """sigPositionChangeFinished of the threshold line: a release or a right-click cancel.
+
+        A release is the operator's completed action: apply the split, save the gate and make the shown
+        color the gate used for targeting. A cancel only redraws the split at the restored line. Nothing
+        is written during a drag, so writing nothing leaves every gate and ``gate_channel`` exactly as they
+        were before it — an abandoned gesture must not choose the targeting gate (spec §5.6), least of all
+        a color showing only its automatic median gate, which nobody set."""
+        cancelled, self._thr_drag_cancelled = self._thr_drag_cancelled, False
+        if cancelled:
+            self._apply_threshold(False)
+        else:
+            self._apply_threshold(True, by_operator=True)
 
 
     def _set_external_selection(self, ids):
@@ -1531,9 +2605,8 @@ class ExploreWindow:
                       "the BF overlay.")
             except Exception as _re:
                 _logger.debug(f"[Explore] mask reconstruction skipped: {_re}")
-        from qtpy.QtCore import QRectF as _QRectF
         H, W = int(bf.shape[0]), int(bf.shape[1])
-        _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+        _ds = max(1, int(_np.ceil(max(H, W) / float(self._VIEW_LONG_SIDE_PX))))   # == _view_window, All wells
         _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
         _lv = (self._targeting_bridge.state or {}).get("bf_base_levels")
         if _lv:
@@ -1542,18 +2615,22 @@ class ExploreWindow:
             lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
             if hi <= lo:
                 hi = lo + 1.0
-        self._ex_bf.setOpts(autoDownsample=False)
-        self._ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
-        if _ds > 1:
-            self._ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
-        self._bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+        # The whole slide's levels, kept for a chosen well too so the wells stay comparable by eye. A new
+        # image resets the Well chooser to All wells; the same image keeps the chosen well's full-res view.
+        self._bf_levels = (lo, hi)
+        self._sync_well_chooser()
+        self._draw_bf_view(bf, _ov if self._well_sel["well"] is None else None)
         self._apply_explore_orient()      # match Targeting Setup's flip/rotate
 
         ids = _np.array([int(c["id"]) for c in cells], dtype=int)
         xs = _np.array([self._as_float(c.get("x")) for c in cells])
         ys = _np.array([self._as_float(c.get("y")) for c in cells])
         area_px = _np.array([self._as_float(c.get("area_px")) for c in cells])
-        umpp = st.get("um_per_px")
+        # The MEASUREMENT scale (landmark fit, else the image's own metadata / objective), so the
+        # axis matches what analysis_ingest reports rather than falling to px² on an unregistered
+        # image that knows its own micron scale. See raman.imaging.image_scale.
+        from raman.imaging.image_scale import measurement_scale as _ms_area
+        umpp = _ms_area(st)[0]
         if umpp:
             self._art["area"] = area_px * float(umpp) ** 2
             self._art["area_label"] = "Cell Area (µm²)"
@@ -1705,7 +2782,6 @@ class ExploreWindow:
         so callers that read `art` on the very next line — Results snapshot /
         Results-mode entry — get a fully-populated `art`. The band-load and
         Explore-entry paths use the default async build for responsiveness."""
-        from qtpy.QtCore import QRectF as _QRectF
         import numpy as _np
         from raman.session import raman_dataset as _rds
         from raman.analysis import analysis_ingest as _ai
@@ -1769,14 +2845,11 @@ class ExploreWindow:
             # _set_mode_raman preserves the user's chosen axis on a refresh and
             # clears art["fl"] (repopulated below from the FL join).
             self._set_mode_raman()
-            self._ex_bf.setOpts(autoDownsample=False)
-            self._ex_bf.setImage(payload["ov"], levels=(payload["lo"], payload["hi"]),
-                            autoLevels=False)
-            if payload["ds"] > 1:
-                self._ex_bf.setRect(_QRectF(0.0, 0.0, float(payload["W"]),
-                                       float(payload["H"])))
-            self._bf_plot.getViewBox().setRange(
-                xRange=(0, payload["W"]), yRange=(0, payload["H"]), padding=0.02)
+            # Same drawing as the cells build: the slide's levels kept, the chooser synced (a new image
+            # resets it), then the whole-slide overview -- or the chosen well at full resolution.
+            self._bf_levels = (payload["lo"], payload["hi"])
+            self._sync_well_chooser()
+            self._draw_bf_view(bf, payload["ov"] if self._well_sel["well"] is None else None)
             # ONE round selector, in Targeting Setup, decides which acquisition round's data is FED to
             # Explore and Results. Applied HERE, where the art is built, rather than at the bridge:
             # Explore's own plots read self._art directly while Results/Ask/Clustering pull through
@@ -1814,6 +2887,10 @@ class ExploreWindow:
             self._art["well_id"] = out.get("well_id")             # dataset-level identity scalar
             self._art["spectra_raw"] = out.get("spectra_raw")     # first-class RAW per-cell means (A19)
             self._art["point_spectra_raw"] = out.get("point_spectra_raw")  # first-class RAW per-point
+            # WHERE each surviving point was measured (its planned pixel, in the labels frame). Same
+            # cid-keyed shape as point_spectra and round-filtered by `out` with it, so the within-cell
+            # map cannot be drawn from one round's positions over another round's spectra.
+            self._art["point_xy"] = out.get("point_xy")
             self._art["wn_raw"] = out.get("wn_raw")               # native/uncropped axis for the raw spectra
             # Stash the mean-blank vector (or None) so the co-primary RAW path in
             # Group Stats / Ask subtracts the same background when the toggle is on.
@@ -1906,7 +2983,7 @@ class ExploreWindow:
                 # by `_recipe`, so the build's inputs are exactly those the signature hashed.
                 out = _ai.build_art_from_merged(_recipe)
                 H, W = int(bf.shape[0]), int(bf.shape[1])
-                ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+                ds = max(1, int(_np.ceil(max(H, W) / float(self._VIEW_LONG_SIDE_PX))))
                 ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
                 _lv = _base_levels
                 if _lv:
@@ -2030,6 +3107,9 @@ class ExploreWindow:
         self._axis_state.clear(); self._axis_state.update(_ax)
         self._view_mode.clear(); self._view_mode.update(snap.get("view_mode") or {"mode": None})
         self._heat.clear(); self._heat.update(snap.get("heat") or {})
+        self._heat.setdefault("mode", "cell")     # a snapshot from before this feature carries neither
+        self._heat.setdefault("interp", "krige")
+        self._sync_heat_controls()
         # Gate: reset the live items, restore the geometry, force idle. _clear_gate keeps the full key
         # structure (roi/line/dots→None) that _clear_gate/_finish_gate rely on.
         _gsnap = snap.get("gate") or {}
@@ -2082,6 +3162,8 @@ class ExploreWindow:
             _expect = _recipe_from_state(st, self._cfg).signature()
             if _expect != self._art.get("built_from"):
                 self._build_from_band_results(sync=sync)
+            else:
+                self._refresh_well_choice()
             self._update_counts()
             return
         # No banded Raman → the cell/FL dot plot. `scan_path` no longer drives an Explore build
@@ -2096,6 +3178,22 @@ class ExploreWindow:
         token = _recipe_from_state(st, self._cfg).signature()
         if cells and self._art.get("built_from") != token:
             self._build_cells()
+        else:
+            self._refresh_well_choice()
+
+    def _refresh_well_choice(self):
+        """Explore re-entered WITHOUT a rebuild: the wells may have been renamed, moved or removed in
+        Targeting Setup meanwhile (they are not a build input). Re-list them, and redraw only when the
+        choice fell back to All wells or the chosen well's window moved -- otherwise the operator's zoom
+        into the well survives the tab switch."""
+        if self._art.get("ids") is None:
+            return
+        changed = self._sync_well_chooser()
+        bf = (self._targeting_bridge.state or {}).get("bf_img")
+        moved = (bf is not None and self._well_sel["well"] is not None
+                 and self._view_window(int(bf.shape[0]), int(bf.shape[1])) != self._well_sel.get("drawn"))
+        if changed or moved:
+            self._show_well_view()
 
 
     @staticmethod
@@ -2222,9 +3320,36 @@ class ExploreWindow:
         self._ex_blanks = _ex_blanks   # Phase-B batch promotion
         _ex_blanks.setZValue(9)
         bf_plot.addItem(_ex_blanks)
+        # The MEASURED Raman points, in the per-point heat-map modes. TWO items, because pyqtgraph
+        # sizes one item one way only: _ex_pts_true is in DATA units (the real ~1.3 um laser spot,
+        # 1.4 px at this project's scale -- correct at every zoom, sub-pixel at a whole-well view),
+        # and _ex_pts is a constant-on-screen ring so the points can be FOUND at that view. The ring
+        # is a locator, not an area claim. Both stay empty outside those modes (_clear_heat_points).
+        _ex_pts_true = _pg.ScatterPlotItem(pen=None, size=1.4, symbol="o", pxMode=False)
+        self._ex_pts_true = _ex_pts_true
+        _ex_pts_true.setZValue(10)
+        bf_plot.addItem(_ex_pts_true)
+        # HOLLOW: brush=None, and each point's own colour goes in its PEN (_draw_heat_spots). A filled
+        # constant-size disc would paint one 1.3 um measurement's colour over ~2,565x the area it
+        # measured at a whole-well view, and the seven of one cell would merge into one blob.
+        _ex_pts = _pg.ScatterPlotItem(brush=None, size=POINT_LOCATOR_RING_PX,
+                                      symbol="o", pxMode=True)
+        self._ex_pts = _ex_pts
+        _ex_pts.setZValue(11)
+        bf_plot.addItem(_ex_pts)
+        self._heat_point_spacing = None
+        self._field_note = ""
+        # A pyqtgraph zoom never redraws the fills, so the one thing that depends on the zoom -- whether
+        # a constant-size locator ring still locates the measurements or swallows the cell -- has to
+        # follow the view's own range changes. The handler only toggles visibility and one label.
+        try:
+            bf_plot.getViewBox().sigRangeChanged.connect(self._sync_point_spot_scale)
+        except Exception:
+            _logger.debug("wiring the locator-ring zoom rule to the BF view failed", exc_info=True)
 
         # ---- COLORBAR (pyqtgraph ColorBarItem), shown only in heatmap mode --
         cbar_widget = _pg.GraphicsLayoutWidget()
+        self._cbar_widget = cbar_widget
         cbar_widget.setBackground('w')
         cbar_widget.setMinimumWidth(150); cbar_widget.setMaximumWidth(180)
         cbar_widget.setMaximumHeight(460)      # don't fill the whole window
@@ -2291,17 +3416,73 @@ class ExploreWindow:
         for _cn in ("magma", "inferno", "viridis", "plasma",
                     "cividis", "turbo", "gray"):
             cmap_combo.addItem(_cn)
+        # HOW the heat map reads the per-point data behind each cell. The label the operator picks IS
+        # the methodological statement, which is why the interpolator is named in the mode itself.
+        heat_mode_combo = QComboBox()
+        self._heat_mode_combo = heat_mode_combo
+        for _mk, _ml in HEAT_MODES:
+            heat_mode_combo.addItem(_ml, _mk)
+        heat_mode_combo.setToolTip(
+            "What the heat map colours. One Colour per Cell is the mean of that cell's points. "
+            "Measured Points draws each acquired point at its own position and claims nothing "
+            "between them. A Within-Cell Gradient interpolates between those points to show the "
+            "chemical gradient inside the cell, with the measured points kept drawn on top so it is "
+            "always visible how much of the picture is interpolation. The points are drawn at the "
+            "PLANNED pixels of the export, not where the stage actually landed \u2014 the note under "
+            "the plots says how far apart those can be.")
+        heat_mode_combo.setEnabled(False)
+        # WHICH interpolator the gradient uses, named in full. Shown only in gradient mode, and never
+        # a hidden default: at about seven points per cell the interpolator is a real methodological
+        # choice (see cell_field_map), so the operator reads it off the screen rather than the source.
+        lbl_interp = QLabel("Interpolation:")
+        self._lbl_interp = lbl_interp
+        interp_combo = QComboBox()
+        self._interp_combo = interp_combo
+        # SHORT names in the combo, the full statement in the tooltip and in the standing note: the
+        # full sentence as the combo's own text took this row's minimum width from 442 to 867 px, and
+        # the only elastic widget in it is the status label -- which collapsed to one word per line
+        # while the combo itself was clipped mid-word (so the assumption it exists to state was the
+        # first thing lost). cell_field_map.SPARSE_INTERPOLATORS still names it in full under the plots.
+        from raman.analysis.cell_field_map import SPARSE_INTERPOLATOR_SHORT as _SPI_SHORT
+        for _ik, _il in _SPI_SHORT.items():
+            interp_combo.addItem(_il, _ik)
+        interp_combo.setToolTip(
+            "How the colour BETWEEN two measured points is decided. Kriging is a Gaussian-process "
+            "posterior mean with the length scale fixed to this cell's own point spacing and the "
+            "nugget pinned, so it is deterministic and assumes no structure finer than the sampling. "
+            "Nearest Measured Point shows only values that were actually measured, which is the "
+            "honest lower bound on how much a map of seven points can claim.")
+        for _w in (lbl_interp, interp_combo):
+            _w.setVisible(False)
+            _w.setEnabled(False)
 
         btn_heatmap.toggled.connect(self._on_heatmap_toggle)
         cmap_combo.currentTextChanged.connect(self._on_cmap_changed)
+        heat_mode_combo.currentIndexChanged.connect(self._on_heat_mode_changed)
+        interp_combo.currentIndexChanged.connect(self._on_interp_changed)
 
         _hdr_row = QWidget()
         _hdr_row_l = QHBoxLayout(_hdr_row)
         _hdr_row_l.setContentsMargins(0, 0, 0, 0)
         _hdr_row_l.addWidget(lbl_status, 1)
         _hdr_row_l.addWidget(btn_heatmap)
+        _hdr_row_l.addWidget(heat_mode_combo)
         _hdr_row_l.addWidget(cmap_combo)
         right_l.addWidget(_hdr_row)
+        # The interpolation chooser gets its OWN row, under the cell counts and beside the standing note
+        # that names the interpolator in prose -- NOT the header row. On the header row it pushed the
+        # row's minimum width from 442 to 867 px in the real window, and the only elastic widget there is
+        # the status label: it collapsed to one word per line while the chooser itself was clipped
+        # mid-word, so the control that exists to put the assumption in front of the operator was the
+        # first thing the layout threw away.
+        _interp_row = QWidget()
+        self._interp_row = _interp_row
+        _interp_row_l = QHBoxLayout(_interp_row)
+        _interp_row_l.setContentsMargins(0, 0, 0, 0)
+        _interp_row_l.addWidget(lbl_interp)
+        _interp_row_l.addWidget(interp_combo)
+        _interp_row_l.addStretch(1)
+        _interp_row.setVisible(False)
 
         # Toggle for the spectral viewer. Default ON — it auto-opens whenever there
         # is Raman data (see _set_mode_raman); unticking collapses just the spectrum
@@ -2327,6 +3508,13 @@ class ExploreWindow:
         chk_include_blanks.setChecked(False)          # display state, not persisted (defaults off each session)
         lbl_counts = QLabel(""); lbl_counts.setStyleSheet("color:#555;")
         self._lbl_counts = lbl_counts   # Phase-B batch promotion
+        # The STANDING statement about a within-cell map: how many cells were mapped, from how many
+        # measurements, how many fell back, and where the positions came from. Deliberately NOT
+        # _lbl_status, which every gate / group / blanks action overwrites.
+        lbl_field = QLabel(""); lbl_field.setWordWrap(True)
+        lbl_field.setStyleSheet("color:#7a4b00;")
+        lbl_field.setVisible(False)
+        self._lbl_field = lbl_field
 
         chk_include_blanks.toggled.connect(self._on_toggle_include_blanks)
 
@@ -2336,6 +3524,8 @@ class ExploreWindow:
         _sv_l.addWidget(chk_show_spec); _sv_l.addWidget(chk_include_blanks)
         _sv_l.addStretch(1); _sv_l.addWidget(lbl_counts)
         right_l.addWidget(_sv_row)
+        right_l.addWidget(_interp_row)     # the gradient's interpolator, beside the note that names it
+        right_l.addWidget(lbl_field)       # directly UNDER the cell counts it qualifies
         self._update_counts()
         spec_lbl = QLabel("Selected-Cell Spectra")
         self._spec_lbl = spec_lbl   # Phase-B batch promotion
@@ -2414,6 +3604,24 @@ class ExploreWindow:
         scat_lbl = QLabel("Two-Band Scatter")
         self._scat_lbl = scat_lbl   # Phase-B wave promotion
         right_l.addWidget(scat_lbl)
+        # One well at a time: the chooser sits directly above the dot plot it filters. Hidden until an image
+        # with named wells is built (_sync_well_chooser); "All wells" is the whole slide.
+        well_combo = QComboBox()
+        self._well_combo = well_combo
+        well_combo.addItem("All wells", None)
+        well_combo.setToolTip(
+            "Show one well of the slide: the dot plot keeps only that well's cells and the image shows the "
+            "well at full resolution. The threshold line stays one line for the whole slide. All wells "
+            "shows the whole slide.")
+        well_count_lbl = QLabel("")
+        self._well_count_lbl = well_count_lbl
+        well_count_lbl.setStyleSheet("color:#555;")
+        well_row = self._row(QLabel("Well:"), well_combo, well_count_lbl)
+        well_row.layout().addStretch(1)
+        self._well_row = well_row
+        well_row.setVisible(False)
+        right_l.addWidget(well_row)
+        well_combo.currentIndexChanged.connect(self._on_well_changed)
         scat_plot = _pg.PlotWidget()
         self._scat_plot = scat_plot   # Phase-B batch promotion
         scat_plot.setBackground('w')
@@ -2482,6 +3690,20 @@ class ExploreWindow:
         _thr_line.setVisible(False)
         scat_plot.addItem(_thr_line)
         right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
+        # A visible note only (it changes no number, gate or export): cells with readout pixels at the
+        # camera's ceiling. See _saturated_shares.
+        sat_lbl = QLabel("")
+        self._sat_lbl = sat_lbl
+        sat_lbl.setToolTip(
+            "A cell's fluorescence readout averages the pixels inside its outline. A pixel at the camera's "
+            "saturation limit (98 % of the top of its range or more — 64,225 and up on a 16-bit capture) "
+            "recorded less light than reached it, so a cell with any such pixel reads low: its value is a "
+            "lower bound, and the more of the cell is saturated, the further below the truth it is. This "
+            "note changes no number, gate or export.")
+        sat_lbl.setWordWrap(True)
+        sat_lbl.setStyleSheet("color:#aa4400;")
+        sat_lbl.setVisible(False)
+        right_l.addWidget(sat_lbl)
 
         # Gating + grouping (NovoCyte-style polygon gate on the scatter). btn_gate / btn_name_group /
         # btn_reset_grp / grp_name_edit are promoted so the Include-Blanks lockout can disable them (with
@@ -2546,13 +3768,18 @@ class ExploreWindow:
         self._chk_combine = chk_combine   # Phase-B batch promotion
         chk_combine.setToolTip(
             "Write BOTH targeted gates into a SINGLE WITec point list — each point "
-            "name-prefixed by its group (e.g. ch0_positive_cell42) so you can "
+            "name-prefixed by its group (e.g. LaminB1_positive_cell42) so you can "
             "capture and label both populations in one run. Off = one file per "
             "group.")
         chk_combine.setChecked(True)   # default: one combined, labeled file
         fl_box_l.addWidget(chk_combine)
         fl_count_lbl = QLabel("—")
         self._fl_count_lbl = fl_count_lbl   # Phase-B wave promotion
+        fl_count_lbl.setWordWrap(True)
+        fl_count_lbl.setToolTip(
+            "The threshold is one line for the whole slide: every well has the same stain and the same "
+            "exposure, so a separate line per well would make the wells incomparable. With a well chosen, "
+            "that well's own split under the same line is shown after the slide-wide split.")
         fl_box_l.addWidget(fl_count_lbl)
         lbl_export = QLabel("")
         self._lbl_export = lbl_export   # Phase-B batch promotion
@@ -2626,7 +3853,10 @@ class ExploreWindow:
         # (from cells / first load) applies that default. See _set_mode_raman.
         _view_mode = {"mode": None}
         self._view_mode = _view_mode   # Phase-B wave promotion
-        _heat = {"on": False, "name": "magma", "vmin": 0.0, "vmax": 1.0}
+        # "mode" is one of HEAT_MODES; it round-trips through capture/restore_transient_state with the
+        # rest of _heat, and is always READ via _heat_mode() because an OLD snapshot has no such key.
+        _heat = {"on": False, "name": "magma", "vmin": 0.0, "vmax": 1.0,
+                 "mode": "cell", "interp": "krige"}
         self._heat = _heat   # Phase-B batch promotion
 
         # Reuse ONE QBrush object per distinct color across refreshes. Building a fresh
@@ -2688,8 +3918,14 @@ class ExploreWindow:
         _thr_throttle.timeout.connect(lambda: self._apply_threshold(False))
         _thr_line.sigPositionChanged.connect(
             lambda: None if _thr_throttle.isActive() else _thr_throttle.start())
-        _thr_line.sigPositionChangeFinished.connect(
-            lambda: (_thr_throttle.stop(), self._apply_threshold(True)))
+        # pyqtgraph emits sigPositionChangeFinished for a RIGHT-CLICK that cancels a drag as well as for a
+        # release; sigClicked runs first, while the line is still moving, so a cancel is noted there.
+        self._thr_drag_cancelled = False
+        self._thr_preview = None
+        _thr_line.sigClicked.connect(self._on_threshold_line_clicked)
+        _thr_line.sigDragged.connect(self._on_threshold_line_dragged)
+        _thr_line.sigPositionChangeFinished.connect(      # released (may set gate_channel) or cancelled
+            lambda: (_thr_throttle.stop(), self._on_threshold_line_finished()))
         fl_combo.currentTextChanged.connect(
             lambda _=None: (self._recompute_scatter(), self._position_threshold()))
 

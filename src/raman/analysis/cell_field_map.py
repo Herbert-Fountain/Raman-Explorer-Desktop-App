@@ -217,3 +217,248 @@ def render_cell_field(point_spectra_cell, sample_points_cell, wavenumbers, label
                        "levels": _levels(raster)})
     return {"bbox": bbox, "n_points": n_points, "fields": fields,
             "out_of_coverage": out_of_coverage, "wn_range": (wn_lo, wn_hi)}
+
+
+# ── A SPARSE acquisition (~7 points per cell) ──────────────────────────────────────────────────────
+#
+# Everything above was written for the Optimal Sensor Placement hex grid, which puts 18-110 points in
+# one cell. The ordinary focal-band acquisition puts about SEVEN, scattered over the cell, and at that
+# count the free-length-scale / free-nugget fit in ``_krige_over_interior`` does not degrade
+# gracefully -- it collapses. Measured on one realistic 32x26 px cell with 7 real planner points and a
+# true interior range of 827 counts: the marginal-likelihood fit drives the kernel amplitude to its
+# lower bound and lets the WhiteKernel absorb essentially the whole normalised variance, so the
+# returned field spans 0.6 counts and its RMSE against the truth (236.8) is bit-for-bit the RMSE of
+# the per-cell MEAN. It is also bimodal: over eight seeds the fitted length scale landed on the lower
+# bound seven times and on the OPPOSITE (upper) bound once. A "gradient" that reproduces the flat
+# per-cell colour it replaces -- differently, depending on a seed -- is worse than no feature.
+#
+# So the sparse path below does not fit anything. It is a closed-form Gaussian-process posterior mean
+# with the length scale FIXED at the cell's own median nearest-neighbour point spacing and the nugget
+# PINNED at a small fraction of the kernel amplitude. Because the nugget is expressed as that
+# fraction, the amplitude cancels out of the posterior mean entirely: there is no free parameter left,
+# hence no seed, no optimiser and no bound to pin to. On the same cell this gives RMSE 128 against the
+# truth (the per-cell mean: 237), corr 0.89, and it is insensitive to the nugget over the range a real
+# measurement noise would occupy (1e-3 -> 2.5e-3 moves RMSE by 0.1).
+#
+# It is still an INTERPOLATION of a handful of measurements. What a pixel's colour means is "what this
+# smoothness assumption predicts here", not "what was measured here" -- which is why the caller draws
+# the measured points on top of it and says so in the status line.
+
+#: The interpolators offered for a sparse cell, and the plain label the operator is shown. The label
+#: is the honesty surface: it names the assumption in the UI rather than burying it here.
+SPARSE_INTERPOLATORS = {
+    "krige": "Kriging (Matérn 3/2, length scale = point spacing)",
+    "nearest": "Nearest Measured Point",
+}
+#: The SHORT name of each interpolator, for a chooser that has to share a row with the status line: the
+#: full label above is what the standing note under the plots states, and what the chooser's tooltip
+#: spells out. Same keys, always — a short name that drifted from its label would be a lie by omission.
+SPARSE_INTERPOLATOR_SHORT = {
+    "krige": "Kriging",
+    "nearest": "Nearest Measured Point",
+}
+#: Fewest LOCATED points a cell needs before any interpolation is attempted. Three is the same floor
+#: ``per_cell_length_scale`` uses: below it there is no spatial information to interpolate, only a
+#: mean (two points would draw a straight ramp across the whole cell from one pair of measurements).
+MIN_FIELD_POINTS = 3
+#: The pinned nugget, as a fraction of the kernel amplitude. Small enough that the field passes
+#: essentially through the measurements, large enough to keep the linear solve well conditioned when
+#: two planner points land close together.
+DEFAULT_NUGGET_FRACTION = 1e-3
+
+
+def point_spacing(xy):
+    """The cell's own median nearest-neighbour point spacing, in pixels — the fixed kriging length
+    scale. Delegates to ``field_reconstruction._spatial_scale`` so the sparse path and the dense grid
+    path measure point geometry the same way. ``1.0`` for fewer than two points."""
+    from raman.analysis.field_reconstruction import _spatial_scale
+    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+    if xy.shape[0] < 2:
+        return 1.0
+    return float(_spatial_scale(xy)[0])
+
+
+def _matern32(dist, length_scale):
+    """Matérn 3/2 CORRELATION (unit amplitude) at ``dist``, in the same units as ``length_scale``."""
+    s = np.sqrt(3.0) * (np.asarray(dist, dtype=float) / float(length_scale))
+    return (1.0 + s) * np.exp(-s)
+
+
+def _pairwise(a, b):
+    """Euclidean distances between two (N, 2) / (M, 2) point sets → (N, M)."""
+    d = np.asarray(a, dtype=float)[:, None, :] - np.asarray(b, dtype=float)[None, :, :]
+    return np.sqrt((d ** 2).sum(-1))
+
+
+def interpolate_at(xy, scalar, query_xy, *, kind="krige",
+                   length_scale=None, nugget_fraction=DEFAULT_NUGGET_FRACTION):
+    """The measured ``scalar`` at ``xy`` interpolated onto ``query_xy``. Returns ``(Q,)`` float.
+
+    ``kind="krige"`` is the closed-form Matérn-3/2 posterior mean described above: the data are
+    centred on their own mean (the GP's prior mean, so an extrapolated pixel relaxes towards the
+    cell mean rather than towards zero), the length scale defaults to :func:`point_spacing`, and the
+    nugget is pinned. ``kind="nearest"`` is a Voronoi lookup — every returned value is one that was
+    actually measured, which is the honest lower bound on how much a map can claim.
+
+    Degenerate inputs return a constant rather than raising: no points → NaN, one point or a constant
+    measurement → that value everywhere. The caller decides (``MIN_FIELD_POINTS``) whether a cell had
+    enough located points to be worth interpolating at all.
+    """
+    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+    scalar = np.asarray(scalar, dtype=float).reshape(-1)
+    q = np.asarray(query_xy, dtype=float).reshape(-1, 2)
+    if xy.shape[0] == 0 or scalar.shape[0] == 0:
+        return np.full(q.shape[0], np.nan)
+    if q.shape[0] == 0:
+        return np.zeros(0, dtype=float)
+    if kind == "nearest":
+        return scalar[np.argmin(_pairwise(q, xy), axis=1)]
+    if kind != "krige":
+        raise ValueError(f"unknown interpolator {kind!r}; expected one of "
+                         f"{sorted(SPARSE_INTERPOLATORS)}")
+    if xy.shape[0] == 1 or float(np.ptp(scalar)) == 0.0:
+        return np.full(q.shape[0], float(scalar.mean()))
+    ls = float(length_scale) if length_scale else point_spacing(xy)
+    if not np.isfinite(ls) or ls <= 0:
+        ls = 1.0
+    k = _matern32(_pairwise(xy, xy), ls)
+    k[np.diag_indices_from(k)] += float(nugget_fraction)
+    mu = float(scalar.mean())
+    try:
+        w = np.linalg.solve(k, scalar - mu)
+    except np.linalg.LinAlgError:       # coincident points → singular; least squares is exact enough
+        w = np.linalg.lstsq(k, scalar - mu, rcond=None)[0]
+    return mu + _matern32(_pairwise(q, xy), ls) @ w
+
+
+def located_points(point_spectra, positions, wavenumbers, center, hw):
+    """``{cell_id: (xy (K, 2), scalar (K,))}`` for every cell with at least one LOCATED point.
+
+    ``point_spectra`` = ``{cid: {sub: spectrum}}`` (the art's per-point spectra layer), ``positions`` =
+    ``{cid: {sub: (x, y)}}``. One :func:`cell_scalar_at_points` per cell, so the band scalar is the
+    same mean-over-``[center-hw, center+hw]`` the per-cell heatmap uses. Cells with no position at
+    all are ABSENT from the result rather than present-and-empty."""
+    out = {}
+    for cid, subs in (point_spectra or {}).items():
+        xy, scalar = cell_scalar_at_points(subs, (positions or {}).get(int(cid)),
+                                           wavenumbers, center, hw)
+        if xy.shape[0]:
+            out[int(cid)] = (xy, scalar)
+    return out
+
+
+def _label_runs(lab):
+    """One foreground pass over ``lab`` → ``(flat_indices, cell_ids, starts, ends)``.
+
+    ``flat_indices[starts[i]:ends[i]]`` are the raster-order pixel indices of cell ``cell_ids[i]``.
+    The same trick ``analysis_ingest._foreground_pixels`` uses, for the same reason: a per-cell
+    ``labels == cid`` scan over 300 cells costs 1.2-4.9 s per redraw on a real well, and one
+    ``flatnonzero`` + one ``argsort`` costs milliseconds."""
+    flat = np.asarray(lab).ravel()
+    idx = np.flatnonzero(flat)
+    if idx.size == 0:
+        return idx, np.zeros(0, dtype=int), np.zeros(0, dtype=int), np.zeros(0, dtype=int)
+    vals = flat[idx]
+    order = np.argsort(vals, kind="stable")
+    idx, vals = idx[order], vals[order]
+    bnd = np.flatnonzero(np.diff(vals)) + 1
+    starts = np.concatenate(([0], bnd))
+    ends = np.concatenate((bnd, [vals.size]))
+    return idx, vals[starts].astype(int), starts, ends
+
+
+def _finite_points(entry):
+    """``(xy, scalar)`` of ``entry`` keeping only the points whose band value is FINITE — ``(0, 2)`` /
+    ``(0,)`` for no entry. A non-finite band value is not a measurement: keeping it would make the
+    centred posterior mean NaN over the whole cell (so nothing would be drawn) while the cell still
+    counted as mapped from all its points."""
+    if entry is None:
+        return np.zeros((0, 2), dtype=float), np.zeros(0, dtype=float)
+    xy = np.asarray(entry[0], dtype=float).reshape(-1, 2)
+    scalar = np.asarray(entry[1], dtype=float).reshape(-1)
+    keep = np.isfinite(scalar)
+    if xy.shape[0] != scalar.shape[0]:
+        n = min(xy.shape[0], scalar.shape[0])
+        xy, scalar, keep = xy[:n], scalar[:n], keep[:n]
+    return xy[keep], scalar[keep]
+
+
+def render_labelled_field(lab, points_by_cell, *, x0=0, y0=0, stride=1, kind="krige",
+                          means_by_cell=None, min_points=MIN_FIELD_POINTS,
+                          nugget_fraction=DEFAULT_NUGGET_FRACTION, scope_ids=None):
+    """Interpolate every cell's own measured points over its own pixels of the drawn window ``lab``.
+
+    ``lab`` is the (possibly strided) label mask Explore draws; ``(x0, y0, stride)`` place it back in
+    full-resolution image pixels, which is the frame ``points_by_cell`` positions live in. Returns
+    ``(field, stats)``:
+
+    * ``field`` — a float array the SHAPE OF ``lab``, NaN wherever nothing is claimed (background, a
+      cell out of scope, a cell with neither points nor a mean). NaN is the transparent value: a
+      pixel with no measurement behind it must draw NOTHING, never the bottom of the colour scale.
+    * ``stats`` — ``mapped`` / ``fallback`` / ``unmapped`` / ``out_of_scope`` cell counts
+      (``out_of_scope_ids`` names the last of those), the per-cell
+      located-point counts of the mapped cells (``point_counts``, sorted), ``fallback_ids``,
+      ``mapped_px``, the number of pixels of ``lab`` the interpolated cells actually cover, and
+      ``mapped_mask``, the boolean of WHICH pixels those are. This is what the status line reports: how
+      many cells were interpolated, from how many points, how many fell back to a single flat colour,
+      how many could not be coloured at all, and — with the laser spot's own area — what fraction of
+      the coloured area was MEASURED rather than interpolated.
+
+    ``mapped_mask`` is returned because ``mapped_px`` is the DENOMINATOR of the note's "x % of the
+    mapped area lies above the top of the colour scale", and a count of clipped pixels taken over the
+    whole field is not a count over that area: the cells filled flat at their per-cell mean are in the
+    field and not in ``mapped_px``, so one hot flat cell printed "33 % of the mapped area" where the
+    figure inside the mapped area was 0 %. Whoever states that fraction counts its numerator here.
+
+    ``scope_ids``, when given, is the set of cell ids the caller means to colour, and a label outside
+    it is SKIPPED: not drawn (as before) and not counted as ``unmapped`` (which it was). Explore hands
+    the full segmentation's label window, so a cell that was segmented and never targeted — the
+    ordinary state of a well — was being reported as a cell that "could not be coloured at all (no
+    finite value)", i.e. as a measurement failure it never was. Those cells are counted as
+    ``out_of_scope`` and LISTED in ``out_of_scope_ids``, so nothing is silently dropped and the caller
+    can tell a cell that carries no measurement from one that is simply another well's.
+
+    A cell with fewer than ``min_points`` located points is filled with its ``means_by_cell`` value —
+    today's one-colour-per-cell behaviour for exactly the cells that cannot support more. A point whose
+    band value is NOT FINITE is not a measurement and is dropped before that test: one NaN among seven
+    would otherwise poison the whole cell's posterior mean (the data are centred on their own mean) and
+    the cell would draw nothing at all while still being counted as mapped.
+    """
+    lab = np.asarray(lab)
+    field = np.full(lab.shape, np.nan, dtype=float)
+    stats = {"mapped": 0, "fallback": 0, "unmapped": 0, "out_of_scope": 0, "out_of_scope_ids": [],
+             "point_counts": [], "fallback_ids": [], "mapped_px": 0,
+             "mapped_mask": np.zeros(lab.shape, dtype=bool)}
+    idx, cids, starts, ends = _label_runs(lab)
+    if idx.size == 0:
+        return field, stats
+    width = int(lab.shape[1])
+    means = means_by_cell or {}
+    scope = None if scope_ids is None else {int(c) for c in scope_ids}
+    for cid, s, e in zip(cids, starts, ends):
+        if scope is not None and int(cid) not in scope:
+            stats["out_of_scope"] += 1
+            stats["out_of_scope_ids"].append(int(cid))
+            continue
+        sl = idx[s:e]
+        rows, cols = sl // width, sl % width
+        xy, scalar = _finite_points((points_by_cell or {}).get(int(cid)))
+        if xy.shape[0] >= int(min_points):
+            qx = float(x0) + cols.astype(float) * float(stride)
+            qy = float(y0) + rows.astype(float) * float(stride)
+            field[rows, cols] = interpolate_at(xy, scalar, np.column_stack([qx, qy]),
+                                               kind=kind, nugget_fraction=nugget_fraction)
+            stats["mapped"] += 1
+            stats["mapped_px"] += int(rows.size)
+            stats["mapped_mask"][rows, cols] = True
+            stats["point_counts"].append(int(xy.shape[0]))
+            continue
+        mean = means.get(int(cid))
+        if mean is not None and np.isfinite(float(mean)):
+            field[rows, cols] = float(mean)
+            stats["fallback"] += 1
+            stats["fallback_ids"].append(int(cid))
+            continue
+        stats["unmapped"] += 1
+    stats["point_counts"].sort()
+    return field, stats

@@ -22,19 +22,29 @@ def test_module_exposes_the_two_io_functions():
 
 def test_read_session_injects_the_four_helpers_as_kwonly():
     params = inspect.signature(session_io.read_session).parameters
-    assert set(params) == {"path", "read_bf_arrays", "read_fl_arrays",
+    assert set(params) == {"path", "read_bf_arrays", "read_fl_arrays", "read_fl_channel",
                            "exclusions_log_path", "results_embcache_path", "progress_cb"}
     for k in ("read_bf_arrays", "read_fl_arrays", "exclusions_log_path", "results_embcache_path"):
         assert params[k].kind == inspect.Parameter.KEYWORD_ONLY
+        assert params[k].default is inspect.Parameter.empty          # the four stay REQUIRED
+    # read_fl_channel (session schema v4, 2026-09-14) is the per-color reader for a color whose file
+    # became one plane by taking that color's own RGB plane (collapse "plane"); read_fl_arrays keeps
+    # its role as the per-file max-merge reader, now called once per "max" color (a v3 session's
+    # image). It is OPTIONAL so the helper stubs of sessions without fluorescence keep working — and
+    # when it is absent a "plane" color is NOT decoded (it stays metadata-only with an error) rather
+    # than re-read by the max-merge, which would silently change its pixel values
+    # (test_session_fl_v4.py::test_a_plane_color_is_never_decoded_by_the_max_merge_reader).
+    assert params["read_fl_channel"].kind == inspect.Parameter.KEYWORD_ONLY
+    assert params["read_fl_channel"].default is None
     # progress_cb is an OPTIONAL keyword-only load-progress hook (default None -> silent no-op).
     assert params["progress_cb"].kind == inspect.Parameter.KEYWORD_ONLY
     assert params["progress_cb"].default is None
 
 
-def _minimal_session_zip(path, labels=None):
+def _minimal_session_zip(path, labels=None, schema_version=3):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("manifest.json", json.dumps({
-            "schema_version": 3,
+            "schema_version": schema_version,
             "bright_field": {"stored_as": "bf.png", "shape": [2, 3]},
         }))
         z.writestr("bf.png", b"FAKE-BF-BYTES")          # decoded by the injected stub reader
@@ -258,10 +268,19 @@ def test_save_survives_a_point_list_path_that_was_never_written(tmp_path):
 
 def test_read_session_records_current_schema_without_warning(tmp_path):
     zp = tmp_path / "s.zip"
-    _minimal_session_zip(zp)
+    _minimal_session_zip(zp, schema_version=session_io._KNOWN_SCHEMA_VERSION)
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["schema_version"] == session_io._KNOWN_SCHEMA_VERSION == 5
+    assert bundle["warnings"] == []
+    assert bundle["fl_channels"] == [] and bundle["fl_gate_channel"] is None
+
+
+def test_read_session_reads_an_older_v3_session_without_a_newer_schema_warning(tmp_path):
+    zp = tmp_path / "v3.zip"
+    _minimal_session_zip(zp, schema_version=3)
     bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
     assert bundle["schema_version"] == 3
-    assert bundle["warnings"] == []
+    assert not any("newer than this app" in w for w in bundle["warnings"])
 
 
 def test_read_session_warns_on_newer_schema(tmp_path):
@@ -426,6 +445,71 @@ def test_read_session_without_tsne_animation_is_none(tmp_path):
                            [1, "1.0", "1.0", 1, "", "false", "", "", "auto"])
     bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
     assert bundle["tsne_animation"] is None            # absent -> None, no crash
+
+
+def test_read_session_parses_the_cell_spectra_figure_block(tmp_path):
+    """The Cell Spectra Figure tab's settings travel as their own JSON member, like every other
+    settings block. What comes back is what the file said; the sanitising (and the asPLS stiffness
+    floor) happens on the restore side, so a corrupt value cannot be laundered by the reader."""
+    import zipfile, json
+    zp = tmp_path / "s.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("cell_spectra_figure.json", json.dumps({"trace_spacing": 1.25,
+                                                           "baseline_method": "airpls"}))
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["cell_spectra_figure"]["trace_spacing"] == 1.25
+    assert bundle["cell_spectra_figure"]["baseline_method"] == "airpls"
+
+
+def test_read_session_without_a_cell_spectra_figure_block_is_none(tmp_path):
+    """Absence must read as absence — None, not {} and not a crash — so the restore can tell "this
+    session saved no figure settings" from "this session saved these"."""
+    zp = tmp_path / "s.zip"
+    _zip_with_mosaic_cells(zp, ["id", "x_px", "y_px", "area_px", "outline",
+                                "excluded", "excl_reason", "fl", "provenance"],
+                           [1, "1.0", "1.0", 1, "", "false", "", "", "auto"])
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["cell_spectra_figure"] is None
+
+
+def test_an_unparseable_cell_spectra_figure_block_is_skipped_and_named(tmp_path):
+    """A settings member that will not parse must be reported in ``skipped`` and leave the key None,
+    not take the whole session load down with it."""
+    import zipfile, json
+    zp = tmp_path / "s.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("cell_spectra_figure.json", "{not json at all")
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["cell_spectra_figure"] is None
+    assert any("cell_spectra_figure" in str(x) for x in bundle["skipped"])
+
+
+def test_write_session_zip_carries_the_cell_spectra_figure_block(tmp_path):
+    """The save side: the settings the panel stored have to end up IN the zip, or "persist into the
+    session" is only a claim about memory."""
+    import zipfile, json
+    from raman.analysis import cell_spectra_figure as csf
+    settings = csf.sanitize({"trace_spacing": 1.75, "outline_thickness": 4.5})
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
+    out = tmp_path / "saved.zip"
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3,
+                     "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}},
+        "bf_path": str(bf), "bf_stored": "bf.png",
+        "zip_path": str(out),
+        "cell_spectra_figure": settings,
+    })
+    with zipfile.ZipFile(out) as z:
+        assert "cell_spectra_figure.json" in z.namelist()
+        back = json.loads(z.read("cell_spectra_figure.json").decode())
+    assert back["trace_spacing"] == 1.75 and back["outline_thickness"] == 4.5
+    assert csf.from_json(json.dumps(back)) == settings
 
 
 def test_session_gif_store_roundtrips(tmp_path):
@@ -624,6 +708,35 @@ def test_labels_sha256_matches_the_inline_labels_npz_member_hash(tmp_path):
     expected = hashlib.sha256(lab.tobytes() + repr(lab.shape).encode()
                               + repr(lab.dtype).encode()).hexdigest()
     assert labels_sha256(labels) == expected
+
+
+def test_array_hashes_keep_the_historical_digest_without_copying_the_array():
+    """The label and nucleus-mask hashes are compared against hashes stored in sessions already on disk,
+    so the digest must stay byte-identical to ``sha256(a.tobytes() + repr(a.shape) + repr(a.dtype))``. That
+    spelling built two full copies of the array before hashing (``tobytes`` and the ``+``): 8 bytes per
+    pixel for an int32 mask, measured as a 2,075 MB transient on a 9569 x 27100 slide at every save and
+    every reopen (2026-09-15)."""
+    import hashlib
+    from raman.core.mem_probe import traced_peak
+    from raman.session.session_io import labels_sha256
+    cases = [np.array([[3, 0, 5], [5, 2, 0]], dtype=np.int32), np.zeros((0, 4), dtype=np.int32),
+             np.arange(24, dtype=np.uint16).reshape(4, 6)[:, ::2],          # not contiguous
+             np.array([[True, False], [False, True]]),                        # a nucleus mask
+             np.arange(6, dtype=">i4").reshape(2, 3)]                          # other byte order
+    for a in cases:
+        c = np.ascontiguousarray(a)
+        want = hashlib.sha256(c.tobytes() + repr(c.shape).encode() + repr(c.dtype).encode()).hexdigest()
+        assert labels_sha256(a) == want, (a.dtype, a.shape)
+    big = np.arange(10_000_000, dtype=np.int32).reshape(2000, 5000)          # 40 MB, contiguous
+    # Through ``traced_peak``, because tracemalloc's peak is per PROCESS. This test used to call
+    # ``reset_peak()`` and then read the ABSOLUTE peak, which LOOKS like it is already corrected and
+    # is not: reset_peak sets peak := current, and current already carries whatever another owner
+    # still holds. It reported "hashing a 40 MB mask allocated 115 MB" against this 10 MB bound
+    # whenever anything else in the process had tracing on. See raman.core.mem_probe.
+    with traced_peak() as probe:
+        labels_sha256(big)
+    assert probe.peak < big.nbytes // 4, (
+        f"hashing a {big.nbytes / 1e6:.0f} MB mask allocated {probe.peak / 1e6:.0f} MB")
 
 
 def test_legacy_session_without_new_members_loads_defaults(tmp_path):

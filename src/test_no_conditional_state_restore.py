@@ -255,6 +255,14 @@ _ALLOWED = {
     ("_restore_stitch", "stitch"):
         "_apply_bf_loaded sets stitch=None at step 1 and says so in place ('the stitch handler re-sets "
         "_state[\"stitch\"] AFTER the BF load'), so an unstitched session cannot inherit a montage.",
+    ("_restore_image_scale", "image_um_per_px"):
+        "_apply_bf_loaded assigns image_um_per_px UNCONDITIONALLY at step 1 (the decoded bright field's "
+        "own scale, or None — never the last image's; pinned by test_session_carryover), so a session "
+        "that saved no restorable scale lands on that, not the previous session's. The guard only asks "
+        "whether a scale with a recorded origin was saved.",
+    ("_restore_image_scale", "image_um_per_px_source"):
+        "written with image_um_per_px, under the same guard, and reset with it by _apply_bf_loaded at "
+        "step 1.",
 
     # -- deliberate, with the intent pinned by a test elsewhere ------------------------------------
     ("_restore_display_settings", "subtract_background"):
@@ -295,12 +303,6 @@ _ALLOWED = {
     # it to decode the newly-picked tiff, so a stale rotation would land the next overlay 90/180/270°
     # off the brightfield and sample every per-cell FL readout at the wrong pixels. It is now assigned
     # unconditionally — the one flagged FL field that was a real bug rather than an exception.)
-    ("_restore_fl", "fl.readout_flatfield"):
-        "Per-channel flat-field provenance for the per-cell FL readouts. _apply_bf_loaded pops it at "
-        "step 1 (it describes the now-stale readouts), so it cannot survive from another session.",
-    ("_restore_fl", "fl.orig_name"):
-        "The operator-facing FL filename shown in the status label. _apply_bf_loaded sets it to None "
-        "at step 1, and it is display text only.",
 }
 
 

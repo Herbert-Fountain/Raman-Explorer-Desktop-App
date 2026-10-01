@@ -13,6 +13,7 @@ import json
 
 import pytest
 
+from raman.session import experiment_store as _store_mod
 from raman.session.experiment import DEFAULT_GATE, WellHandle, well_status
 from raman.session.experiment_store import (
     INDEX_NAME,
@@ -132,6 +133,10 @@ def test_has_spectra_is_cached_so_painting_the_plate_opens_no_bundles(tmp_path):
     h.bundle_path = bundle_path_for(e, "A1")
     (folder / "wells" / "A1.zip").write_bytes(b"PK\x03\x04dummy")
     h.has_spectra = True
+    # The fact is cached against the stamp it was PROBED at, which every writer records. Since
+    # 2026-09-22 a fact with no probed stamp is written without one, so it is never paired with a file
+    # it was not read from (test_floppy_saves_the_experiment: the stale-index test).
+    h.bundle_stamp = _store_mod._stamp(h.bundle_path)
     write_index(e)
 
     back = load_experiment(str(folder))
@@ -150,6 +155,7 @@ def test_a_bundle_changed_underneath_invalidates_the_cached_fact(tmp_path):
     bundle = folder / "wells" / "A1.zip"
     bundle.write_bytes(b"PK\x03\x04")
     h.has_spectra = True
+    h.bundle_stamp = _store_mod._stamp(h.bundle_path)   # probed against THIS file
     write_index(e)
 
     bundle.write_bytes(b"PK\x03\x04 and then some more bytes")   # touched outside the app
@@ -555,3 +561,70 @@ def test_a_saved_gate_survives_a_folder_that_moved(tmp_path):
     dest = tmp_path / "moved.rexp"
     src.rename(dest)
     assert load_experiment(str(dest)).gate_settings() == _A_GATE
+
+
+def test_a_captures_colour_map_round_trips_and_an_older_reader_still_finds_one_file(tmp_path):
+    """Why the index schema did not move for per-colour captures: the colour map is ADDITIVE. This build
+    round-trips it exactly, and a reader that ignores the unknown key (any earlier build) still resolves
+    the legacy ``fl`` path to one real fluorescence file of the same capture."""
+    from raman.session.well_source import resolve_source
+    e = create_experiment(str(tmp_path / "e.rexp"), name="x")
+    e.captures["cap_rgb"] = {"bf": "/img/slide_BF.tif", "fl": "/img/slide_Blue.tif",
+                             "fl_channels": {"0": "/img/slide_Blue.tif",
+                                             "1": "/img/slide_Green.tif",
+                                             "2": "/img/slide_Red.tif"},
+                             "um_per_px": None, "acquired_at": None}
+    e.ensure_well("A1").source = {"kind": "crop", "capture": "cap_rgb", "roi": [0, 0, 50, 40]}
+    write_index(e)
+    raw = json.loads((tmp_path / "e.rexp" / INDEX_NAME).read_text(encoding="utf-8"))
+    assert raw["schema"] == SCHEMA_VERSION
+    back = load_experiment(str(tmp_path / "e.rexp"))
+    assert back.captures["cap_rgb"]["fl_channels"] == e.captures["cap_rgb"]["fl_channels"]
+    older = {"cap_rgb": {k: v for k, v in back.captures["cap_rgb"].items() if k != "fl_channels"}}
+    legacy = resolve_source(back.well("A1").source, older)
+    assert legacy.fl_path == "/img/slide_Blue.tif" and legacy.fl_channels == ()
+
+
+# ---- recheck_before_cut: which named wells a slide cut may replace (2026-09-22) ------------------
+
+def _bundle_with(path, manifest):
+    import zipfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+    return str(path)
+
+
+def _cut_manifest(capture):
+    return {"created": "", "slide_cut": {"capture": capture}, "display": {"bf_visible": True},
+            "bright_field": {"shared": {"capture": capture}}}
+
+
+def _session_manifest(capture):
+    return {"created": "2026-09-22T10:00:00", "display": {"measured_ids": [], "bands_collected": []},
+            "bright_field": {"shared": {"capture": capture}}}
+
+
+@pytest.mark.parametrize("source_cap, manifest, reason", [
+    (None, None, None),                                      # nothing saved yet: cut it
+    ("cap_this", "cut:cap_this", None),                      # still this slide's cut: cut it again
+    ("cap_other", None, "different slide"),                  # another slide's well, no bundle
+    (None, "cut:cap_other", "different slide"),              # another slide's cut bundle
+    ("cap_this", "session:cap_this", "saved on its own"),    # opened and saved since the cut
+    (None, "session:cap_this", "its own image"),             # a well with its own whole image
+])
+def test_recheck_before_cut_leaves_every_well_a_cut_would_take_work_from(
+        tmp_path, source_cap, manifest, reason):
+    e = create_experiment(str(tmp_path / "exp"), name="cut")
+    h = e.ensure_well("B2")
+    if source_cap:
+        h.source = {"kind": "crop", "capture": source_cap, "roi": [0, 0, 4, 4]}
+    if manifest:
+        kind, cap = manifest.split(":")
+        man = _cut_manifest(cap) if kind == "cut" else _session_manifest(cap)
+        h.bundle_path = _bundle_with(tmp_path / "exp" / "wells" / "B2.zip", man)
+    left = _store_mod.recheck_before_cut(e, ["B2"], "cap_this")
+    if reason is None:
+        assert left == {}, left
+    else:
+        assert reason in left["B2"], left

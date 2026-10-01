@@ -207,7 +207,25 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 438       # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
+MAX_SUBSCRIPTS = 448       # measured after the merge, not inferred by adding the two claims
+                           # 441→448 on 2026-09-23, two builds merged and MEASURED together rather
+                           #   than by adding their two claims:
+                           #   (a) the within-cell gradient needs the export to RECORD where each point
+                           #   went — `exported_point_px` + `exported_point_seg`, set by the band export
+                           #   (targeting_acquisition._export_one_band) and restored by the session load
+                           #   (targeting_session). Both are unrouted savable keys, so there is no typed
+                           #   accessor to migrate to yet; they join the band-lifecycle group
+                           #   (band_npts/bands_exported/...) and will move with it.
+                           #   (b) `fit_um_per_px`, the landmark fit's SCALE kept where no export
+                           #   interlock reads it — four writes, each beside the `_state["um_per_px"]`
+                           #   line it has to stay next to (the fit refresh, the export-time re-fit, the
+                           #   bright-field load that clears both, and the session restore) plus the
+                           #   "already said this" guard on the disagreement warning. The field is routed
+                           #   into ImageState, so these are the typed accessor; splitting them off would
+                           #   separate the registration and the measurement at exactly the sites where
+                           #   their being written together is the invariant.
+                           # 438→441 on 2026-09-17: merging the µm/px scale split (below).
+                           # 435→438 on 2026-09-07: the coverslip boxes moved ONTO the main image, so
                            # the mixin reads/writes `_state["slide_regions"]` where it previously
                            # handed the whole job to a modal dialog, and `_apply_bf_loaded` clears it
                            # (image-specific: parent-pixel boxes must never carry to another slide).
@@ -224,6 +242,14 @@ MAX_SUBSCRIPTS = 438       # 435→438 on 2026-09-07: the coverslip boxes moved 
                            # the established idiom for it (app_state.py notes ~50 such accesses), so there is
                            # no typed accessor to migrate to. Harness-only; no production path added one.
                            # 430→432 on 2026-08-05: the pixel size read from the objective / image metadata
+                           # 432→435 on 2026-09-07: splitting the µm/px SCALE off the REGISTRATION
+                           # scale. state["um_per_px"] is read by four export interlocks as "is this
+                           # mount registered", so a scale from file metadata or the objective picker
+                           # cannot live there — it would unblock the coordinate export on a
+                           # re-mounted slide. The image's own scale + its provenance therefore need
+                           # two more keys (image_um_per_px, image_um_per_px_source), written at the
+                           # two sites that know a scale without knowing a registration:
+                           # _apply_bf_loaded (+2) and _on_imaging_scale_changed (+1).
                            # is written into session state as `um_per_px`, from the TWO paths that can set it
                            # — the Keyence objective picker (_on_imaging_scale_changed) and the on-load
                            # metadata read (_apply_bf_loaded) — so the scale bar, segmentation cell diameter,

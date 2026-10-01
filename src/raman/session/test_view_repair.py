@@ -16,7 +16,7 @@ import pytest
 import tifffile
 
 from raman.session import view_repair
-from raman.session.well_view import read_view_record, write_view_record
+from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
 
 
 def _encode(array, member):
@@ -56,7 +56,7 @@ def _bundle(path, cells, shape=(40, 40), *, with_fl=True, flatfield=None, fl_ima
     for c in cells:
         lines.append(",".join([
             str(c["id"]), str(c["x"]), str(c["y"]), str(c["area_px"]), '"[]"',
-            "true" if c.get("excluded") else "false", "",
+            "true" if c.get("excluded") else "false", str(c.get("excl_reason") or ""),
             '"' + json.dumps(c["fl"]).replace('"', '""') + '"',
             '"' + json.dumps(c["fl"]).replace('"', '""') + '"', "auto"]))
     manifest = {"fluorescence": {"channel_names": [""], "rot": rot,
@@ -187,7 +187,7 @@ def _record_with_a_legacy_fl_image(path, cells, shape=_LEGACY_SHAPE, well_id="A1
     """A record exactly as the pre-2026-07-28 writer produced one: everything current except that
     ``fl_image`` is the stack strided with 2-D logic."""
     fl = np.zeros((1,) + shape, dtype=np.uint16)
-    write_view_record({"bf_img": np.zeros(shape, np.uint16), "fl": {"stack": fl},
+    write_view_record({"bf_img": np.zeros(shape, np.uint16), "fl": fl_state_from_planes({"0": fl[0]}),
                        "mosaic_cells": cells}, str(path), well_id=well_id)
     rec = read_view_record(str(path))
     step = int(np.ceil(max(shape) / 768.0))
@@ -208,7 +208,7 @@ def test_a_malformed_fluorescence_thumbnail_needs_repair(tmp_path):
 def test_a_well_formed_thumbnail_is_left_alone(tmp_path):
     """The control: an image that satisfies the contract must not be dragged through a rebuild."""
     write_view_record({"bf_img": np.zeros(_LEGACY_SHAPE, np.uint16),
-                       "fl": {"stack": np.zeros((1,) + _LEGACY_SHAPE, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.zeros(_LEGACY_SHAPE, np.uint16)}),
                        "mosaic_cells": _cells(3)}, str(tmp_path / "A1.npz"), well_id="A1")
     assert view_repair.record_needs_repair(str(tmp_path / "A1.npz")) is False
 
@@ -315,14 +315,17 @@ def test_a_bundled_fluorescence_that_does_not_fit_is_dropped_not_stored(tmp_path
 # image the content signature is hashed over. Every one of those came back blank.
 
 def _saved_record(path, *, well_id="A1", capture_id="cap_001", origin=(1380, 80),
-                  um_per_px=0.65, shape=(60, 40), cells=None, with_fl=True):
+                  um_per_px=0.65, shape=(60, 40), cells=None, with_fl=True,
+                  image_um_per_px=None, image_um_per_px_source=None):
     """A record exactly as ``_write_active_view`` writes one for a well cut from a shared capture."""
     state = {"bf_img": np.zeros(shape, np.uint16),
              "mosaic_cells": cells if cells is not None else _cells(3),
              "labels": np.ones(shape, np.int32),
-             "um_per_px": um_per_px}
+             "um_per_px": um_per_px,
+             "image_um_per_px": image_um_per_px,
+             "image_um_per_px_source": image_um_per_px_source}
     if with_fl:
-        state["fl"] = {"stack": np.zeros((1,) + shape, np.uint16)}
+        state["fl"] = fl_state_from_planes({"0": np.zeros(shape, np.uint16)})
     write_view_record(state, str(path), well_id=well_id, capture_id=capture_id, origin=origin)
     return str(path)
 
@@ -344,6 +347,58 @@ def test_a_repair_carries_the_shared_capture_and_the_scale_forward(tmp_path):
     assert str(rec["capture_id"]) == "cap_001"
     assert list(rec["origin"]) == [1380, 80]
     assert float(rec["um_per_px"]) == pytest.approx(0.65)
+
+
+def test_a_repair_carries_the_debris_reason_forward(tmp_path):
+    """A repaired record must still say WHICH rule removed a cell, not merely that one was removed.
+
+    The bundle stores ``excl_reason`` beside ``excluded``, so this is recoverable; a repair that read
+    only the flag wrote the column back all-empty, and "Debris Removed" then printed 0 — a measured
+    absence where the rule really had removed cells, which is the one reading the column's ``None``
+    case exists to prevent. The route is routine, not exotic: every record Save Slide Wells writes has
+    cells and no finite readout, which is exactly what ``record_needs_repair`` answers True to, so
+    File ▸ Open Experiment rebuilds them all.
+    """
+    from raman.session.well_gate import gate_wells
+    cells = [{"id": 1, "x": 1.0, "y": 2.0, "area_px": 300, "fl": {"0": 100.0}},
+             {"id": 2, "x": 2.0, "y": 2.0, "area_px": 40, "fl": {"0": 50.0},
+              "excluded": True, "excl_reason": "debris"},
+             {"id": 3, "x": 3.0, "y": 2.0, "area_px": 310, "fl": {"0": 70.0},
+              "excluded": True, "excl_reason": "manual"}]
+    view = _saved_record(tmp_path / "D1.npz", well_id="D1", cells=cells)
+    before = gate_wells([read_view_record(view)], threshold=0.0)["wells"][0]
+    assert (before["n_excluded"], before["n_debris"]) == (2, 1), "control: the record said so before"
+
+    bundle = _bundle(tmp_path / "D1.zip", cells, shape=(60, 40))
+    assert view_repair.rebuild_view_record(bundle, view, well_id="D1") == view
+    rec = read_view_record(view)
+    assert [str(v) for v in rec["excl_reason"]] == ["", "debris", "manual"]
+    after = gate_wells([rec], threshold=0.0)["wells"][0]
+    assert (after["n_excluded"], after["n_debris"]) == (2, 1)
+
+
+def test_a_repair_keeps_an_objective_derived_measurement_scale(tmp_path):
+    """A well with no landmark fit has no ``um_per_px``, and its cell areas are in µm² only because the
+    record carries the IMAGE's scale and names where it came from. Neither is in the bundle, so a
+    rebuild that does not carry them forward writes NaN over the operator's objective pick and every
+    area column in Gate and Counts goes blank for a well that had a scale a moment earlier.
+
+    Distinct probe values (the 10x Keyence scale, the source word) so the two fields cannot swap.
+    """
+    from raman.session.well_gate import gate_wells
+    view = _saved_record(tmp_path / "S1.npz", well_id="S1", um_per_px=None,
+                         image_um_per_px=0.75488, image_um_per_px_source="objective")
+    before = gate_wells([read_view_record(view)], threshold=0.0)["wells"][0]
+    assert before["area_median"] == pytest.approx(300 * 0.75488 ** 2), "control: areas had a scale"
+
+    bundle = _bundle(tmp_path / "S1.zip", _cells(3), shape=(60, 40))
+    assert view_repair.rebuild_view_record(bundle, view, well_id="S1") == view
+    rec = read_view_record(view)
+    assert float(rec["image_um_per_px"]) == pytest.approx(0.75488)
+    assert str(rec["um_per_px_source"]) == "objective"
+    after = gate_wells([rec], threshold=0.0)["wells"][0]
+    assert after["area_median"] == pytest.approx(300 * 0.75488 ** 2)
+    assert after["well_id"] not in gate_wells([rec], threshold=0.0)["wells_without_scale"]
 
 
 def test_the_comparability_verdict_survives_a_repair_pass(tmp_path):
@@ -494,7 +549,7 @@ def test_the_carried_forward_picture_is_the_records_own_not_the_bright_field(tmp
     that is a different constant from the bright field, so a rebuild that carried the wrong array
     forward (or re-derived one from the bright field) lands on different numbers."""
     state = {"bf_img": np.full((60, 40), 3, np.uint16),
-             "fl": {"stack": np.full((1, 60, 40), 77, np.uint16)},
+             "fl": fl_state_from_planes({"0": np.full((60, 40), 77, np.uint16)}),
              "mosaic_cells": _NAN_CELL}
     view = str(tmp_path / "A1.npz")
     write_view_record(state, view, well_id="A1")
@@ -518,7 +573,13 @@ def test_repairing_a_record_whose_picture_cannot_be_redrawn_is_idempotent(tmp_pa
     second = read_view_record(view)
     assert set(first) == set(second)
     for key in first:
-        assert np.array_equal(first[key], second[key]), f"{key} moved on the second pass"
+        # equal_nan for the float columns: "absent" is stored as NaN throughout a view record
+        # (`_as_float`), and NaN != NaN would report every absent scale and every unmeasured readout
+        # as having MOVED on a pass that did not touch it. A value that really changes still fails.
+        a, b = first[key], second[key]
+        same = (np.array_equal(a, b, equal_nan=True) if np.issubdtype(a.dtype, np.inexact)
+                else np.array_equal(a, b))
+        assert same, f"{key} moved on the second pass"
 
 
 # --- ...but only onto the SAME field of view -------------------------------------------------------
@@ -561,7 +622,7 @@ def _record_of_the_whole_capture(path, parent, origin, *, fl_fill):
     the capture's, and its fluorescence thumbnail is the capture's too. This is what a well saved
     before the crop was applied leaves on disk."""
     write_view_record({"bf_img": np.full(parent, 3, np.uint16),
-                       "fl": {"stack": np.full((1,) + parent, fl_fill, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.full(parent, fl_fill, np.uint16)}),
                        "mosaic_cells": _NAN_CELL},
                       str(path), well_id="A1", capture_id="cap_001", origin=origin)
     return str(path)
@@ -624,7 +685,7 @@ def test_a_window_slid_along_the_capture_is_also_refused(tmp_path):
     cells."""
     parent, well = (1536, 1536), (768, 768)
     write_view_record({"bf_img": np.full(well, 3, np.uint16),
-                       "fl": {"stack": np.full((1,) + well, 77, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.full(well, 77, np.uint16)}),
                        "mosaic_cells": _NAN_CELL},
                       str(tmp_path / "A1.npz"), well_id="A1", origin=(400, 300))
     view = str(tmp_path / "A1.npz")
@@ -641,7 +702,7 @@ def test_an_unchanged_frame_still_carries_its_picture(tmp_path):
     bundle shape, same origin — the picture stays, with its own distinct value."""
     parent, origin = (60, 40), (1380, 80)
     write_view_record({"bf_img": np.full(parent, 3, np.uint16),
-                       "fl": {"stack": np.full((1,) + parent, 77, np.uint16)},
+                       "fl": fl_state_from_planes({"0": np.full(parent, 77, np.uint16)}),
                        "mosaic_cells": _NAN_CELL},
                       str(tmp_path / "A1.npz"), well_id="A1", origin=origin)
     view = str(tmp_path / "A1.npz")
@@ -930,9 +991,45 @@ def _uncalibrated(px=0.363):
                           for i in range(1, 5)]}
 
 
-def test_a_scale_is_recovered_only_when_a_calibration_measured_it():
+def test_the_pixel_size_widgets_number_is_NEVER_recovered_as_a_measurement():
+    """REWRITTEN 2026-09-23. This used to assert that ``_manifest_um_per_px(_calibrated())`` returns
+    0.363 — the manifest's ``pixel_size_um`` — whenever two landmarks were paired. That is the 2026-07-28
+    mistake in a new costume: ``pixel_size_um`` is the hidden pixel-size WIDGET on an ordinary session
+    save, which the landmark fit never touches and which ships at exactly this 0.363, so the "recovered
+    measurement" was the placeholder. Measured on Herb's well A5, whose 20 paired landmarks fit at
+    1.5182 µm/px while that key held 0.363: a rebuilt record drew its 50 µm bar 137.7 px long where the
+    truth is 32.9 px, and reported its cell areas 17.5x too small.
+
+    The scale now comes from the key that means the fit, or from the landmarks themselves — never from
+    this one. Two pairs are not a fit either (they determine a similarity exactly, with no residual and
+    no way to notice a mistyped stage coordinate), so ``_calibrated()`` yields nothing at all."""
     from raman.session.view_repair import _manifest_um_per_px
-    assert _manifest_um_per_px(_calibrated()) == 0.363
+    assert _manifest_um_per_px(_calibrated()) is None
+    assert _manifest_um_per_px(_calibrated(px=0.9)) is None, "any number in that key, not just 0.363"
+
+
+def test_a_recorded_fitted_scale_IS_recovered():
+    """The key that means the fit is read, and it is what a bundle written today carries."""
+    from raman.session.view_repair import _manifest_um_per_px
+    m = dict(_calibrated(), fit_um_per_px=1.37)
+    assert _manifest_um_per_px(m) == 1.37
+    assert _manifest_um_per_px(dict(_uncalibrated(), fit_um_per_px=1.37)) == 1.37, (
+        "a committed well's landmarks are reduced to pixels-only on reopen; its measured scale is not")
+
+
+def test_a_scale_a_bundle_never_recorded_is_RE_DERIVED_from_its_own_landmarks():
+    """A repair must RECOVER a value, not merely avoid losing it (this module's own rule). Three or more
+    paired landmarks are a second, independent source for the fitted scale, which is how the wells
+    already on the operator's disk get their scale back without a retro-edit."""
+    from raman.session.view_repair import _manifest_um_per_px
+    upp = 1.37
+    m = {"pixel_size_um": 0.363,
+         "landmarks": [{"label": f"L{k}", "pixel": [float(x), float(y)],
+                        "stage": [100.0 + upp * x, -50.0 + upp * y]}
+                       for k, (x, y) in enumerate(((10, 10), (900, 20), (20, 700), (880, 690)))]}
+    got = _manifest_um_per_px(m)
+    assert got == pytest.approx(upp, rel=1e-9), got
+    assert got != 0.363
 
 
 def test_an_uncalibrated_well_yields_no_scale_even_though_the_file_holds_a_number():
@@ -982,3 +1079,244 @@ def test_a_manifest_without_a_scale_stays_none():
         m = _calibrated(); m["pixel_size_um"] = bad
         assert _manifest_um_per_px(m) is None, bad
     assert _manifest_um_per_px({}) is None
+
+
+# --- per-colour bundles (session schema 4) ----------------------------------------------------------
+#
+# A schema 4 bundle embeds one member per colour, each the operator's ORIGINAL per-colour export, with
+# its own rotation, collapse rule and flat-field provenance. The repair reads each with that colour's
+# rule, one colour at a time, and must land on exactly the plane the live per-colour loader holds.
+
+_RGB_INDEX = {"blue": 2, "green": 1, "red": 0}
+
+
+def _rgb_bytes(arr):
+    buf = io.BytesIO()
+    tifffile.imwrite(buf, arr, photometric="rgb")
+    return buf.getvalue()
+
+
+def _colour_export(shape, slot_key, level, dtype=np.uint16, leak=0):
+    """A per-colour RGB export: ``level`` over the LEFT half of the colour's own plane, zero on the
+    right. ``leak`` puts a constant into the next plane over everywhere, the way the real LaminB1 Red
+    export carries a few counts in G, so a max projection and a plane selection disagree on the right
+    half."""
+    arr = np.zeros(tuple(shape) + (3,), dtype=dtype)
+    arr[:, : shape[1] // 2, _RGB_INDEX[slot_key]] = level
+    if leak:
+        arr[..., (_RGB_INDEX[slot_key] + 1) % 3] = leak
+    return arr
+
+
+def _v4_bundle(path, cells, shape, colours, *, well_shape=None, bf_image=None):
+    """A schema 4 well bundle: the ``_bundle`` bright field and cells, a ``fluorescence_channels``
+    manifest, and one member per colour whose ``data`` is not ``None``."""
+    base = _bundle(path, cells, shape=shape, with_fl=False, well_shape=well_shape, bf_image=bf_image)
+    with zipfile.ZipFile(base) as zf:
+        members = {n: zf.read(n) for n in zf.namelist()}
+    manifest = json.loads(members["manifest.json"])
+    manifest.pop("fluorescence", None)
+    manifest["schema_version"] = 4
+    manifest["fl_gate_channel"] = None
+    manifest["fluorescence_channels"] = []
+    for c in colours:
+        member = c.get("member", f"fluorescence_{c['slot']}.tif")
+        if c.get("data") is not None:
+            members[member] = c["data"]
+        manifest["fluorescence_channels"].append({
+            "cid": c["cid"], "slot": c["slot"], "filename": f"LaminB1_{c['slot']}.tif",
+            "stored_as": member if c.get("data") is not None else None, "sha256": None,
+            "rot": c.get("rot", 0), "offset": [0, 0], "name": c.get("name", ""),
+            "mode": "intensity", "collapse": c.get("collapse", "plane"), "shape": list(shape),
+            "readout_flatfield": c.get("readout_flatfield")})
+    members["manifest.json"] = json.dumps(manifest).encode("utf-8")
+    with zipfile.ZipFile(base, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return base
+
+
+def test_each_colour_is_rebuilt_from_its_own_file_by_its_own_plane(tmp_path):
+    """Distinct level and dtype per colour; the Red export leaks 8 counts into G. A repair that took the
+    max over planes (or read one colour's member for another) lands on different numbers."""
+    shape = (60, 40)
+    colours = [
+        {"cid": "0", "slot": "blue", "data": _rgb_bytes(_colour_export(shape, "blue", 40000))},
+        {"cid": "1", "slot": "green", "data": _rgb_bytes(_colour_export(shape, "green", 2222))},
+        {"cid": "2", "slot": "red",
+         "data": _rgb_bytes(_colour_export(shape, "red", 131, dtype=np.uint8, leak=8))},
+    ]
+    bundle = _v4_bundle(tmp_path / "A1.zip", _cells(3), shape, colours)
+    view = str(tmp_path / "A1.npz")
+    assert view_repair.rebuild_view_record(bundle, view, well_id="A1") == view
+    rec = read_view_record(view)
+    assert rec["fl_image"].shape == (3,) + shape
+    assert list(rec["fl_image_cids"]) == ["0", "1", "2"]
+    for k, level in enumerate((40000.0, 2222.0, 131.0)):
+        assert float(rec["fl_image"][k][:, :20].min()) == level, k
+        assert float(rec["fl_image"][k][:, 20:].max()) == 0.0, (
+            f"plane {k}: the right half is not zero, so another plane was mixed in (a max "
+            f"projection reads the Red export's leak of 8 there)")
+
+
+_MIRROR_CASES = {
+    #             file (h, w)  bf (h, w)  rot  roi                parent (h, w)
+    "exact":     ((60, 40), (60, 40), 0, None, None),
+    "resampled": ((30, 20), (60, 40), 0, None, None),
+    "rotated":   ((40, 60), (60, 40), 1, None, None),
+    "crop":      ((60, 80), (20, 30), 0, (40, 30, 30, 20), (60, 80)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MIRROR_CASES))
+def test_the_repair_mirrors_the_live_per_colour_loader(tmp_path, case):
+    """"Repair mirrors the live loader", per colour: the bundle read lands bit for bit, in the same
+    dtype, on the plane ``DisplayMixin._read_fl_channel`` returns for the same file, for every colour and
+    every loader path (exact size, resampled, rotated, cut out of a capture). A texture per pixel and per
+    colour, so a transposed, mis-resampled or wrong-plane read cannot match by coincidence."""
+    from raman.imaging import fl_slots
+    from raman.targeting.targeting_display import DisplayMixin
+    file_hw, bf_hw, rot, roi, parent_hw = _MIRROR_CASES[case]
+    y, x = np.meshgrid(np.arange(file_hw[0]), np.arange(file_hw[1]), indexing="ij")
+    for k, slot in enumerate(fl_slots.SLOTS):
+        arr = np.zeros(file_hw + (3,), dtype=np.uint16)
+        arr[..., slot.rgb_index] = (1 + 97 * k + 31 * y + 7 * x).astype(np.uint16)
+        disk = tmp_path / f"{case}_{slot.key}.tif"
+        tifffile.imwrite(str(disk), arr, photometric="rgb")
+        live = DisplayMixin._read_fl_channel(None, str(disk), bf_hw, rot, slot.key,
+                                             roi=roi, parent_hw=parent_hw)
+        bundle = _v4_bundle(tmp_path / f"{case}_{slot.key}.zip", _cells(3), parent_hw or bf_hw,
+                            [{"cid": slot.cid, "slot": slot.key, "data": disk.read_bytes(),
+                              "rot": rot}], well_shape=bf_hw)
+        with zipfile.ZipFile(bundle) as zf:
+            got = view_repair._bundle_fl_planes(zf, bf_hw, view_repair._bundle_manifest(zf),
+                                                parent_hw=parent_hw, roi=roi)
+        want = np.asarray(live["plane"])
+        plane = got["planes"][slot.cid]
+        assert plane.dtype == want.dtype, (case, slot.label)
+        assert np.array_equal(plane, want), (case, slot.label)
+
+
+@pytest.mark.parametrize("case", sorted(_MIRROR_CASES))
+def test_a_colour_read_by_the_max_merge_is_repaired_by_the_max_merge(tmp_path, case):
+    """A never-saved well whose source names one legacy fluorescence file opens with that file in the Blue
+    row read by the per-pixel max (collapse ``"max"``, well_swap Task 4.3), and a save records exactly that
+    for cid ``"0"``. The repair of that bundle must land bit for bit, in the same dtype, on the plane
+    ``DisplayMixin._read_fl_channel_legacy`` holds, on every loader path. The stain is in the GREEN plane
+    and Red rises above it on the right half, so the Blue plane rule (which refuses this file) and any
+    single plane both land on different numbers."""
+    import types
+    from raman.targeting.targeting_display import DisplayMixin
+    file_hw, bf_hw, rot, roi, parent_hw = _MIRROR_CASES[case]
+    y, x = np.meshgrid(np.arange(file_hw[0]), np.arange(file_hw[1]), indexing="ij")
+    arr = np.zeros(file_hw + (3,), dtype=np.uint16)
+    arr[..., 1] = (3000 + 31 * y + 7 * x).astype(np.uint16)
+    right = slice(file_hw[1] // 2, None)
+    arr[:, right, 0] = (3500 + 13 * y[:, right]).astype(np.uint16)
+    assert not any(np.array_equal(arr.max(axis=2), arr[..., i]) for i in range(3)), \
+        "premise: the per-pixel max is not any single plane"
+    disk = tmp_path / f"{case}_legacy.tif"
+    tifffile.imwrite(str(disk), arr, photometric="rgb")
+    reader = types.SimpleNamespace(
+        _read_fl_arrays=lambda *a, **k: DisplayMixin._read_fl_arrays(None, *a, **k))
+    live = DisplayMixin._read_fl_channel_legacy(reader, str(disk), bf_hw, rot, roi=roi, parent_hw=parent_hw)
+    assert live["collapse"] == "max"
+    bundle = _v4_bundle(tmp_path / f"{case}_legacy.zip", _cells(3), parent_hw or bf_hw,
+                        [{"cid": "0", "slot": "blue", "data": disk.read_bytes(), "rot": rot,
+                          "collapse": "max"}], well_shape=bf_hw)
+    with zipfile.ZipFile(bundle) as zf:
+        got = view_repair._bundle_fl_planes(zf, bf_hw, view_repair._bundle_manifest(zf),
+                                            parent_hw=parent_hw, roi=roi)
+    assert list(got["planes"]) == ["0"], f"{case}: the max-merge colour was dropped from the rebuild"
+    want = np.asarray(live["plane"])
+    plane = got["planes"]["0"]
+    assert plane.dtype == want.dtype, case
+    assert np.array_equal(plane, want), case
+
+
+def test_a_colour_whose_file_is_missing_is_left_out_and_the_others_are_kept(tmp_path):
+    shape = (60, 40)
+    colours = [
+        {"cid": "0", "slot": "blue", "data": _rgb_bytes(_colour_export(shape, "blue", 500))},
+        {"cid": "1", "slot": "green", "data": None, "name": "LaminB1"},
+        {"cid": "2", "slot": "red", "data": _rgb_bytes(_colour_export(shape, "red", 90, np.uint8))},
+    ]
+    bundle = _v4_bundle(tmp_path / "A1.zip", _cells(3), shape, colours)
+    view = str(tmp_path / "A1.npz")
+    assert view_repair.rebuild_view_record(bundle, view, well_id="A1") == view
+    rec = read_view_record(view)
+    assert list(rec["fl_image_cids"]) == ["0", "2"]
+    assert [float(rec["fl_image"][k].max()) for k in range(2)] == [500.0, 90.0]
+
+
+def test_each_colours_flatfield_provenance_reaches_the_record_by_colour(tmp_path):
+    shape = (60, 40)
+    cells = [{"id": i, "x": float(i), "y": 2.0, "area_px": 300, "fl": {"0": 10.0 * i, "2": 99.0 * i}}
+             for i in (1, 2, 3)]
+    colours = [
+        {"cid": "0", "slot": "blue", "data": _rgb_bytes(_colour_export(shape, "blue", 500)),
+         "readout_flatfield": {"applied": True, "method": "poly", "scope": "capture"}},
+        {"cid": "2", "slot": "red", "data": _rgb_bytes(_colour_export(shape, "red", 90, np.uint8)),
+         "readout_flatfield": {"applied": False, "method": "poly", "scope": ""}},
+    ]
+    bundle = _v4_bundle(tmp_path / "A1.zip", cells, shape, colours)
+    view = str(tmp_path / "A1.npz")
+    view_repair.rebuild_view_record(bundle, view, well_id="A1")
+    rec = read_view_record(view)
+    assert str(rec["flatfield_scope"]) == "capture"
+    assert list(rec["fl_channels"]) == ["0", "2"]
+    assert list(rec["fl_flatfield_scopes"]) == ["capture", ""]
+
+
+def test_a_slide_cut_coverslip_bundle_is_cut_out_colour_by_colour(tmp_path):
+    """End to end through the real slide writer: the bundle embeds each colour's WHOLE slide file, the
+    manifest records the coverslip's shape, and the repair must cut every colour's own window. Each
+    colour fills this coverslip's window with its own value, so a wrong window, a wrong colour or a
+    whole-slide picture lands on a different number."""
+    from raman.imaging import fl_slots
+    from raman.session import slide_bundle
+    parent, well, x, y = (60, 80), (20, 30), 40, 30
+    tifffile.imwrite(str(tmp_path / "slide_BF.tif"), np.full(parent, 7, np.uint16))
+    fl = {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}
+    for k, slot in enumerate(fl_slots.SLOTS):
+        arr = np.zeros(parent + (3,), np.uint16)
+        arr[y:y + well[0], x:x + well[1], slot.rgb_index] = 1000 * (k + 1)
+        path = tmp_path / f"slide_{slot.key}.tif"
+        tifffile.imwrite(str(path), arr, photometric="rgb")
+        fl_slots.ensure_channel(fl, slot.cid).update(plane=arr[..., slot.rgb_index], path=str(path))
+    bundle = str(tmp_path / "A1.zip")
+    slide_bundle.write_well_bundle(bundle, bf_path=str(tmp_path / "slide_BF.tif"), crop_hw=well,
+                                   labels=None, cells=_cells(3), landmarks=[], um_per_px=None,
+                                   fl_channels=slide_bundle.slide_fl_channels(fl))
+    view = _saved_record(tmp_path / "A1.npz", origin=(x, y), shape=well, with_fl=False)
+    assert view_repair.rebuild_view_record(bundle, view, well_id="A1") == view
+    rec = read_view_record(view)
+    assert rec["fl_image"].shape == (3,) + well
+    for k in range(3):
+        plane = rec["fl_image"][k]
+        assert float(plane.min()) == float(plane.max()) == 1000.0 * (k + 1), k
+
+
+def test_a_legacy_bundle_is_recorded_under_its_own_channel_id(tmp_path):
+    """A schema 3 bundle's one channel stays ``"0"``: its cells table is keyed ``"0"``, and a repair
+    that filed the picture under another colour would put it beside numbers it does not describe."""
+    bundle = _bundle(tmp_path / "A1.zip", _cells(3), shape=(60, 40),
+                     fl_image=np.full((60, 40), 55, np.uint16))
+    view = str(tmp_path / "A1.npz")
+    view_repair.rebuild_view_record(bundle, view, well_id="A1")
+    rec = read_view_record(view)
+    assert list(rec["fl_image_cids"]) == ["0"] and str(rec["fl_flat_cid"]) == "0"
+
+
+def test_a_carried_picture_keeps_the_colour_of_each_plane(tmp_path):
+    parent, origin = (60, 40), (5, 6)
+    write_view_record({"bf_img": np.full(parent, 3, np.uint16),
+                       "fl": fl_state_from_planes({"1": np.full(parent, 77, np.uint16)}),
+                       "mosaic_cells": _NAN_CELL}, str(tmp_path / "A1.npz"), well_id="A1",
+                      origin=origin)
+    view = str(tmp_path / "A1.npz")
+    bundle = _bundle(tmp_path / "A1.zip", _cells(3), shape=parent, with_fl=False)
+    view_repair.rebuild_view_record(bundle, view, well_id="A1", origin=origin)
+    rec = read_view_record(view)
+    assert float(rec["fl_image"].max()) == 77.0
+    assert list(rec["fl_image_cids"]) == ["1"], "the carried plane lost the colour it is"

@@ -25,6 +25,7 @@ from raman.targeting.targeting_common import (  # noqa: F401 — re-exported for
     _exclusion_log_user,
     _exclusion_log_now,
     _sample_points_for_cell,
+    default_opacity,
 )
 from raman.targeting.targeting_segmentation import SegmentationMixin
 from raman.targeting.targeting_acquisition import AcquisitionMixin
@@ -263,26 +264,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # The image, the corner-click scatter, and the result scatters
         # all live in this single plot.
         self._build_bf_display_items(_pg_setup, plot)
-        # Fluorescence overlay: the single collapsed FL channel, colorized via a
-        # colour+alpha LUT (dark = transparent so the BF shows through; bright =
-        # the chosen colour) at an adjustable opacity. Sits above the BF, below
-        # the coverage / cell-marker overlays.
-        _fl_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
-        self._fl_item = _fl_item   # Phase-B: read by the display-restore methods
-        _fl_item.setZValue(2)
-        _fl_item.setVisible(False)
-        plot.addItem(_fl_item)
-        # Full-resolution FL detail overlay — mirrors _bf_detail for the bright field. The base
-        # _fl_item shows the downsampled overview; on zoom-in _lod_update_single composites native FL
-        # pixels for the visible region onto this so the fluorescence sharpens like the BF does. Above
-        # the FL overview (z=2) so it replaces it where drawn; the overview is hidden while it covers
-        # the viewport so the two semi-transparent overlays do not stack. Display only — the full-res
-        # FL stack still drives the readouts/gating.
-        _fl_detail = _pg_setup.ImageItem(axisOrder='row-major')
-        self._fl_detail = _fl_detail   # read by the _lod_update / FL-display methods
-        _fl_detail.setZValue(3)
-        _fl_detail.setVisible(False)
-        plot.addItem(_fl_detail)
+        # Fluorescence overlays: one overview + zoom-detail ImageItem pair per color (Blue, Green, Red),
+        # above the BF and below the coverage / cell-marker overlays.
+        self._build_fl_image_items(_pg_setup, plot)
         self._build_coverage_and_status_fill_items(_pg_setup, plot)
         self._build_plot_overlay_items(_pg_setup, plot)
         self._build_scalebar_and_laser_overlays(_pg_setup, plot)
@@ -349,7 +333,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_open_bf = QPushButton("Add Tiff File")
         grp1_layout.addWidget(btn_open_bf)
 
-        lbl_bf_filename = QLabel("(no file loaded)")
+        from raman.targeting.file_name_label import FileNameLabel   # a long name never widens the column
+        lbl_bf_filename = FileNameLabel("(no file loaded)")
         self._lbl_bf_filename = lbl_bf_filename   # Phase-B: read by _apply_bf_loaded / _restore_bf methods
         lbl_bf_filename.setWordWrap(True)
         lbl_bf_filename.setStyleSheet("color: gray;")
@@ -364,22 +349,15 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._btn_remove_bf = btn_remove_bf
         btn_remove_bf.clicked.connect(self._remove_bf)
         _bf_name_row.addWidget(btn_remove_bf, 0)
+        self._build_bf_show_checkbox(_bf_name_row)
         grp1_layout.addLayout(_bf_name_row)
 
-        # The operator loads the slide HERE, in the left column, but the multi-coverslip entry point
-        # is a panel in the RIGHT column — and nothing on this side said so, which is how an operator
-        # with a three-coverslip slide failed to find the feature at all. One always-visible line.
-        _lbl_multi = QLabel("Several coverslips on this slide? Say how many and press “Place Boxes” "
-                            "in the Slide Regions panel, on the right under Fit Accuracy.")
-        _lbl_multi.setWordWrap(True)
-        _lbl_multi.setStyleSheet("color: gray; font-size: 11px;")
-        grp1_layout.addWidget(_lbl_multi)
-
         self._build_imaging_scale_section(grp1_layout)
+        self._build_image_layout_row(grp1_layout)
 
         left_layout.addWidget(grp1)
 
-        self._build_display_brightness_contrast(_targeting_shared, _fl_item, left_layout, plot)
+        self._build_display_brightness_contrast(_targeting_shared, left_layout, plot)
 
         # ---- Section 2: Calibration landmarks ------------------------------
         # A landmark table (pixel ↔ WITec stage µm). Every complete landmark
@@ -444,7 +422,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # count. All arithmetic lives in the pure, unit-tested acquisition_time.py.
         from qtpy.QtWidgets import (QDoubleSpinBox as _QDSBa, QComboBox as _QCBa,
                                     QSpinBox as _QSBa, QFormLayout as _QFLa)
-        grp_acq = QGroupBox("Acquisition & Time Estimate")
+        grp_acq = QGroupBox("Acquisition && Time Estimate")   # "&&": Qt reads a lone "&" as a shortcut marker
         grp_acq_l = QVBoxLayout(grp_acq)
         lbl_acq_laser = QLabel("Laser: 532 nm")          # fixed excitation
         lbl_acq_laser.setStyleSheet("color: gray;")
@@ -488,6 +466,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Points/cell lives here (moved from the left "Pipeline parameters" group)
         # so the spot-count driver sits right beside the time it drives. Same
         # widget object → all its existing wiring (export, bands, preview) is intact.
+        # Cells to collect per well sits directly above Points/cell (Herb, 2026-09-22): cells per well
+        # times points per cell is the number of spectra, which is the time shown below. Same widget
+        # object as before, so its wiring (the export's per-well draw, the band-plan withdrawal, the
+        # session save) is intact — this row is naming and affordance, not mechanism.
+        _acq_form.addRow("Cells to collect per well:", self._max_per_well_spin)
+        _max_per_well_hint = QLabel("Type a number, for example 500. Wells with fewer cells give all "
+                                    "the cells they have.")
+        _max_per_well_hint.setWordWrap(True)
+        _max_per_well_hint.setStyleSheet("font-size: 10px; color: #777;")
+        self._max_per_well_hint = _max_per_well_hint
+        _acq_form.addRow(_max_per_well_hint)      # spans both columns, directly under the row
         _acq_form.addRow("Points/cell:", pts_per_cell_spin)
         _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
         grp_acq_l.addLayout(_acq_form)
@@ -503,6 +492,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                                ("_pxsz_spin", "valueChanged"),
                                ("_blank_spin", "valueChanged"),
                                ("_pts_per_cell_spin", "valueChanged"),
+                               ("_max_per_well_spin", "valueChanged"),
                                ("_focal_tile_spin", "valueChanged"),
                                ("_band_tol_spin", "valueChanged"),
                                ("_out_csv_edit", "textEdited"),
@@ -539,9 +529,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._tbl_acq_sens = tbl_acq_sens   # Phase-B: read by _update_acq_estimate method
         grp_acq_l.addWidget(tbl_acq_sens)
 
+        from raman.core import acquisition_time as _at_note
+        # The exclusions are worded ONCE (acquisition_time.EXCLUDES) — the export preview's own
+        # estimate line reads the same constant, and the two panels state the same number.
         lbl_acq_note = QLabel(
-            "Spectrometer integration time only — excludes stage/readout/refocus "
-            "overhead. Spots ≈ cells × points/cell.")
+            _at_note.EXCLUDES[:1].upper() + _at_note.EXCLUDES[1:] + ". Spectra are the points the "
+            "export will write — the same count as the export preview: planned cells (a small cell "
+            "can take fewer than Points/cell) plus blanks.")
         lbl_acq_note.setWordWrap(True)
         lbl_acq_note.setStyleSheet("color: gray; font-size: 11px;")
         grp_acq_l.addWidget(lbl_acq_note)
@@ -625,6 +619,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_seg_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
+
+        # Spec section 3.3: the debris rule's own group, anchored directly under Segment Cells — which
+        # is why grp_seg is handed over, and why this call comes AFTER it is in the column.
+        self._build_remove_debris_section(left_layout, grp_seg)
 
         chk_show_nuclei, chk_show_nuc_points = \
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
@@ -1097,7 +1095,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         pxsz_spin.setRange(0.001, 100.0)
         pxsz_spin.setDecimals(3)
         pxsz_spin.setSingleStep(0.1)
-        pxsz_spin.setValue(0.363)
+        from raman.imaging.image_scale import PIXEL_SIZE_DEFAULT_UM as _PXSZ_DEFAULT
+        pxsz_spin.setValue(_PXSZ_DEFAULT)   # a placeholder, not a measurement (see the constant)
         pxsz_spin.setParent(grp4)
         pxsz_spin.setVisible(False)
         self._pxsz_spin = pxsz_spin   # Phase-B: read by _default_cell_diam_px
@@ -1110,6 +1109,34 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         except Exception:
             blank_spin.setValue(10)
         grp4_layout.addRow("Blanks:", blank_spin)
+
+        # Cells to collect per well. Nothing else bounds a well-slide run: the only other cap in the
+        # planner is the fluorescence one, and a PDMS well slide has no fluorescence, so "every cell"
+        # was the only option — ~8,400 in-hull points on the real 18-well slide. 0 = every cell,
+        # which is the decided default; a lower number draws that many cells at random WITHIN each
+        # well (never the first N, which would select on segmentation order and so on size and
+        # position). The estimated run time beside the export preview follows this immediately.
+        max_per_well_spin = QSpinBox()
+        self._max_per_well_spin = max_per_well_spin
+        max_per_well_spin.setRange(0, 100000)
+        max_per_well_spin.setValue(0)
+        # The number, and the fact that it IS a number to type, have to be readable at a glance: the row
+        # read "Maximum cells per well" and showed the word "All cells", which Herb read as a status line
+        # rather than as the box to type 500 into (2026-09-22). The suffix makes a typed number read
+        # "500 cells"; Qt shows a suffix only for a real value, so 0 still reads as the default.
+        max_per_well_spin.setSuffix(" cells")
+        max_per_well_spin.setSpecialValueText("All cells in the well")
+        max_per_well_spin.setToolTip(
+            "How many cells to collect Raman for in EACH well. Type a number, for example 500. A well "
+            "with fewer cells than that gives all the cells it has. 0 collects every cell in every "
+            "well.\n\nA number lower than the well holds draws that many cells at random within the "
+            "well, so the sample is not biased by cell size or position, and reproducibly — exporting "
+            "again targets the same cells. The estimated acquisition time below follows this number.")
+        max_per_well_spin.valueChanged.connect(
+            lambda _=None: self._on_max_per_well_changed())
+        # Laid out in "Acquisition & Time Estimate", beside Points/cell and the time the two drive
+        # (Herb, 2026-09-22) — built here with the other sampling controls, placed there, where the row
+        # label and the hint line under it are written.
 
         # Sample points per cell: 1 = one target at the cell centre (classic);
         # >1 places deliberate points inside each cell (centre + shape-adaptive
@@ -1206,9 +1233,76 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _obj_form.addRow("Camera binning:", bin_spin)
         _obj_form.addRow("Zoom:", zoom_spin)
         grp1_layout.addLayout(_obj_form)
+        # Binning and Zoom rows are hidden while at 1 / 1.00 (the operator does not need them now); they
+        # still feed the µm/px formula, and _sync_imaging_scale_rows shows them whenever either holds
+        # another value, so a hidden field can never change the pixel size unseen.
+        self._imaging_scale_form = _obj_form
         obj_combo.currentIndexChanged.connect(self._on_imaging_scale_changed)
         bin_spin.valueChanged.connect(self._on_imaging_scale_changed)
         zoom_spin.valueChanged.connect(self._on_imaging_scale_changed)
+        bin_spin.valueChanged.connect(lambda _v: self._sync_imaging_scale_rows())
+        zoom_spin.valueChanged.connect(lambda _v: self._sync_imaging_scale_rows())
+        self._sync_imaging_scale_rows()
+
+    def _build_image_layout_row(self, grp1_layout):
+        """Section-1 "This Image Is" control: the permanent, always-visible home of the answer the load
+        asked for — one already-cropped well, or a slide holding several coverslips.
+
+        THIS IS THE RECOVERY SURFACE. A wrong answer cost Herb an hour of rework on 2026-09-28, so
+        recovering from one cannot mean starting again: the answer lives here, pre-set to whatever is in
+        force, and changing it re-files the SAME work the other way on the next Save. Neither button is
+        ticked until something has been answered, so "not chosen yet" is a visible state rather than a
+        default that looks like a choice.
+
+        The consequence is written under each option rather than left to a tooltip, for the same reason
+        the dialog writes it: an operator who has never seen this control should be able to choose
+        correctly from the words in front of them. A helper rather than inline in ``open()`` because
+        ``open()`` is 29 lines under the codebase-metrics ceiling and this is 40.
+        """
+        from qtpy.QtWidgets import QButtonGroup, QLabel, QRadioButton
+        from raman.app import image_layout_dialog as _ild
+
+        title = QLabel("This Image Is:")
+        title.setToolTip("What the image you loaded IS. It decides where your work is filed when you "
+                         "press Save. Asked once per experiment when a tiff is added; change it here "
+                         "whenever it was answered wrongly — nothing has to be done again.")
+        grp1_layout.addWidget(title)
+        # NOT EXCLUSIVE, and that is a correctness requirement rather than a style choice (measured
+        # 2026-09-28, the second operator report on this build). An exclusive QButtonGroup IGNORES
+        # setChecked(False) on the member that is ticked — it is the group's job to keep exactly one
+        # ticked — so once anything had been answered in the session, `_sync_image_layout_row` could
+        # never put the control back to "nothing chosen". After a cancelled question the control then
+        # read "One Already-Cropped Well" while the recorded answer was UNANSWERED and the save was
+        # refusing: the control CONTRADICTED the app, and the surface the refusal points at was the one
+        # surface that could not be trusted. Exactly one member ticked (or none) is enforced by
+        # `_sync_image_layout_row` instead, which is the only thing that ever writes the tick.
+        # No parent: TargetingWindow is not a QObject (measured — QButtonGroup(self) raises TypeError
+        # on PySide6), so the group is kept alive by this reference on the window instead.
+        self._image_layout_group = QButtonGroup()
+        self._image_layout_group.setExclusive(False)
+        self._image_layout_buttons = {}
+        for _answer, _label, _because in _ild.OPTIONS:
+            _rb = QRadioButton(_label)
+            _rb.setObjectName(f"rb_image_layout_{_answer}")
+            _rb.setAutoExclusive(False)          # the group owns exclusivity; see above
+            self._image_layout_group.addButton(_rb)
+            grp1_layout.addWidget(_rb)
+            _why = QLabel(_because)
+            _why.setWordWrap(True)
+            _why.setIndent(22)
+            _why.setStyleSheet("color: gray; font-size: 11px;")
+            grp1_layout.addWidget(_why)
+            self._image_layout_buttons[_answer] = _rb
+            # `clicked`, NOT `toggled`, and this is the second half of the same 2026-09-28 report.
+            # Qt emits no `toggled` at all when an option that is ALREADY ticked is pressed — so the
+            # one gesture the refusal asks for ("choose in Load Bright Field Image ▸ This Image Is",
+            # when the control already shows the option wanted and the missing fact is the WELL) sent
+            # no signal and did nothing. `clicked` fires on every press, ticked or not, which is what
+            # makes the answer re-assertable. It also fires for a press that Qt read as un-ticking:
+            # the handler re-asserts the answer either way and `_sync_image_layout_row` then puts the
+            # tick back, so the control cannot be left blank by a stray press.
+            _rb.clicked.connect(lambda _checked=False, a=_answer: self._on_image_layout_chosen(a))
+        self._sync_image_layout_row()
 
     def _build_acquisition_rounds_section(self, cov_layout):
         """Build the 'Acquisition rounds' group: the per-round "Show" table + "Append Acquisition".
@@ -1338,6 +1432,27 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "Bright field + Fluorescence hands the model both as one 2-channel image.")
         _seg_input_h.addWidget(seg_input_combo, 1)
         grp_seg_layout.addWidget(_seg_input_row)
+        # Which loaded COLOR "Fluorescence" / "Bright field + Fluorescence" segments on (per-color
+        # channels, 2026-09-14). Visible only for those two modes; lists the loaded colors. The chosen
+        # color's plane is shifted into the bright-field frame by its own alignment offset first.
+        _seg_fl_row = QWidget()
+        _seg_fl_h = QHBoxLayout(_seg_fl_row)
+        _seg_fl_h.setContentsMargins(0, 0, 0, 0)
+        _seg_fl_h.addWidget(QLabel("Fluorescence channel:"))
+        seg_fl_channel_combo = QComboBox()
+        seg_fl_channel_combo.setObjectName("cmb_seg_fl_channel")
+        seg_fl_channel_combo.setToolTip(
+            "Which fluorescence color Cellpose segments on. The image is shifted by that color's "
+            "horizontal/vertical alignment offset so the cells line up with the bright field.")
+        self._seg_fl_channel_combo = seg_fl_channel_combo
+        _seg_fl_h.addWidget(seg_fl_channel_combo, 1)
+        grp_seg_layout.addWidget(_seg_fl_row)
+        # The operator's color is kept apart from the list, which every well swap empties for a moment.
+        self._seg_fl_choice = None
+        seg_fl_channel_combo.currentIndexChanged.connect(lambda _i: self._on_seg_fl_channel_chosen())
+        seg_fl_channel_combo.activated.connect(lambda _i: self._on_seg_fl_channel_chosen())
+        seg_input_combo.currentIndexChanged.connect(lambda _i: self._refresh_seg_fl_channel_combo())
+        self._refresh_seg_fl_channel_combo()
         _seg_diam_row = QWidget()
         _seg_diam_h = QHBoxLayout(_seg_diam_row)
         _seg_diam_h.setContentsMargins(0, 0, 0, 0)
@@ -1374,8 +1489,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_seg_layout.addWidget(_seg_diam_um_row)
         seg_mosaic_diam.valueChanged.connect(self._on_seg_diam_px_changed)
         seg_mosaic_diam_um.valueChanged.connect(self._on_seg_diam_um_changed)
-        # A new pixel size (objective picked / metadata read) re-derives the pixel diameter from the µm
-        # anchor. _pxsz_spin is built by _build_pipeline_params_section, which open() runs before this.
+        # A new pixel size (objective picked / metadata read / well diameter entered) re-derives the
+        # pixel diameter from the µm anchor (_on_pixel_size_changed_for_diam). _pxsz_spin is built by
+        # _build_pipeline_params_section, which open() runs before this.
         if getattr(self, "_pxsz_spin", None) is not None:
             self._pxsz_spin.valueChanged.connect(self._on_pixel_size_changed_for_diam)
 
@@ -1447,20 +1563,37 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Per-coverslip segmentation. When the slide's coverslip regions are drawn, hand Cellpose one
         # coverslip's crop at a time instead of the whole slide, so its block seams and its
         # per-block contrast normalisation are bounded by a single coverslip rather than crossing the
-        # dark gaps between them. Off by default (the whole-slide pass is the norm). Enabled only once
-        # regions exist — kept in sync by _refresh_slide_regions_summary, with the initial state set
-        # here because this section is built AFTER the Slide Regions panel — and _on_segment_mosaic
-        # checks again before it runs. (This comment used to claim the gating existed when it did not:
-        # ticking it with no regions let Segment Cells abort with only a line in the status box.)
+        # dark gaps between them. Off by default on a coverslip slide (the whole-slide pass is the norm
+        # there); on a slide of circular wells it reads "Segment each well separately" and is ticked by
+        # default, once per image (spec §3.2). Enabled only once regions exist — kept in sync by
+        # _refresh_slide_regions_summary, with the initial state set here because this section is built
+        # AFTER the Slide Regions panel — and _on_segment_mosaic checks again before it runs. (This
+        # comment used to claim the gating existed when it did not: ticking it with no regions let
+        # Segment Cells abort with only a line in the status box.) Its label and tooltip belong to
+        # _sync_seg_by_region_enabled, which re-states both on every change to the regions.
         chk_seg_by_region = QCheckBox("Segment each coverslip separately")
         self._chk_seg_by_region = chk_seg_by_region
-        chk_seg_by_region.setToolTip(
-            "Segment each drawn coverslip region on its own — Cellpose only ever sees one coverslip's "
-            "area, and tiles within it, never the whole slide at once. Draw the coverslip regions "
-            "first. The per-coverslip cell counts are reported so you can compare it against the "
-            "whole-slide result.")
         grp_seg_layout.addWidget(chk_seg_by_region)
+        # "Apply to": one well, or every well (Herb, 2026-09-21: "an easy way to find more cells on a per well
+        # basis"). One choice, then the buttons below as always; listed and shown by _sync_seg_scope_combo,
+        # which every change to the wells runs, so it is built before the first sync reaches it.
+        _seg_scope_row = QWidget()
+        _seg_scope_h = QHBoxLayout(_seg_scope_row)
+        _seg_scope_h.setContentsMargins(0, 0, 0, 0)
+        _seg_scope_h.addWidget(QLabel("Apply to:"))
+        seg_scope_combo = QComboBox()
+        seg_scope_combo.setObjectName("cmb_seg_scope")
+        seg_scope_combo.addItem("All wells", "")
+        from raman.targeting.targeting_segmentation import SCOPE_TOOLTIP
+        seg_scope_combo.setToolTip(SCOPE_TOOLTIP)
+        seg_scope_combo.wheelEvent = lambda e: e.ignore()     # no accidental scroll onto another well
+        seg_scope_combo.currentIndexChanged.connect(self._on_seg_scope_chosen)
+        self._seg_scope_combo = seg_scope_combo
+        self._seg_scope_row = _seg_scope_row
+        _seg_scope_h.addWidget(seg_scope_combo, 1)
+        grp_seg_layout.addWidget(_seg_scope_row)
         self._sync_seg_by_region_enabled()
+        self._sync_seg_scope_combo()
 
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
@@ -1532,6 +1665,164 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         pts_per_cell_spin.valueChanged.connect(self._on_ppc_changed)
         return grp_seg, grp_seg_layout, chk_show_outlines, chk_preview_pts, btn_segment_mosaic
+
+    def _build_remove_debris_section(self, left_layout, anchor=None):
+        """Build the "Remove Debris" group (design spec section 3.3): the two buttons that reach the
+        debris rule, and the progress bar this group OWNS.
+
+        The rule itself shipped on 2026-09-18 and has been re-derivable, auditable and reversible ever
+        since — but nothing in the interface reached either handler, so it could not be run at all: the
+        operator's cell counts kept their junk and the Experiment window's "Debris removed" column read
+        0 for every well. Two buttons are what was missing.
+
+        The thresholds the rule is steered by (minimum area, darkness) are deliberately NOT exposed
+        here. They are the numbers the rule was validated on against blind-labelled objects, the stored
+        policy record already carries them so a verdict re-derives rather than being silently
+        re-labelled, and an operator who edits them is running an unvalidated rule. The buttons are what
+        Herb is blocked on; knobs can follow when there is evidence for a second setting.
+
+        Anchored to the Segment Cells group with insertWidget, never appended. The left column ends in a
+        trailing stretch (``open`` adds one after the status box), and a bare ``addWidget()`` lands
+        BEHIND that stretch and strands the panel at the very bottom of the scroll — which is exactly
+        how the Slide Wells panel went missing (notebook 2026-09-07, "The multi-coverslip Slide Regions
+        panel was rendering below the fold"). NEVER pass a None anchor to ``indexOf``: a spacer's
+        ``widget()`` is nullptr, so on PyQt5 ``None`` MATCHES the trailing stretch and returns its index,
+        re-creating the very bug this guards against. Test for None first, as the Slide Wells builder
+        does.
+        """
+        from qtpy.QtWidgets import (QCheckBox, QGroupBox, QLabel, QProgressBar, QPushButton,
+                                    QVBoxLayout)
+        grp = QGroupBox("Remove Debris")
+        grp.setToolTip(
+            "Remove the objects the segmentation found that are not cells — crumbs, wall marks and "
+            "debris — using the rule validated on blind-labelled objects from this slide.")
+        v = QVBoxLayout(grp)
+
+        # THE ONE ARM WHOSE COST IS NOT KNOWN, and the only control in this group. FIRST in
+        # the group, because it is an option for the press below it and because the reason line
+        # must stay directly under the buttons — which is the whole point of that line, and what
+        # `test_the_reason_line_sits_between_the_buttons_and_the_bar` pins. Everything else the
+        # rule is steered by stays unexposed for the reason above — but this is not a threshold knob, it is
+        # a whole half of the bright arm whose cutoff has NO out-of-sample evidence. Measured on Herb's own
+        # B5 capture, a 10% longer exposure puts four of his seventeen adjudicated real cells over it
+        # (debris_filter.REMOVE_SATURATED_DEFAULT carries the sweep), and the 88 blind double-labelled
+        # cells cannot speak for it at all because a 10x exposure clips nothing. So it ships OFF and the
+        # operator turns it on deliberately, told what it costs — the inverse of "knobs can follow when
+        # there is evidence for a second setting": the control exists BECAUSE the evidence is missing.
+        #
+        # Not saved in _state: it is a choice about one press, like the press itself, and the setting that
+        # judged each verdict is recorded in that verdict's own policy record (`remove_saturated`), which
+        # is where a re-derivation reads it from. Nothing else needs to remember it.
+        chk_sat = QCheckBox("Also Remove Objects The Camera Clipped")
+        chk_sat.setChecked(False)
+        chk_sat.setToolTip(
+            "Off by default, and off is the tested setting. With this on, an object of which 32% or more "
+            "sits exactly on the sensor's ceiling is removed as well. It catches more real debris on a "
+            "40x well — 20 of 33 hand-labelled debris objects instead of 6 — but its cutoff was measured "
+            "at ONE exposure, and at a 10% longer exposure it removed 4 of 17 hand-labelled real CELLS. "
+            "Turn it on only if you can see that it is taking debris, and check what it removed.")
+        self._chk_debris_saturated = chk_sat
+        v.addWidget(chk_sat)
+
+        btn_remove = QPushButton("Remove Debris")
+        btn_remove.setToolTip(
+            "Judge every detection on this image and exclude the ones the rule calls debris. Takes "
+            "minutes on a whole slide, and runs in the background — the bar below shows how far it "
+            "has got. An excluded object's Raman is dropped from the point list and from every "
+            "statistic, and every exclusion is written to exclusions_log.csv.")
+        btn_remove.clicked.connect(self._on_remove_debris)
+        self._btn_remove_debris = btn_remove
+        v.addWidget(btn_remove)
+
+        btn_restore = QPushButton("Restore Debris Exclusions")
+        btn_restore.setToolTip(
+            "Undo every exclusion this rule made, and only those: a cell you excluded by hand, or that "
+            "a region polygon keeps out, is left exactly as it is. Press this before running the rule "
+            "again, because a verdict already on record is never re-judged.")
+        btn_restore.clicked.connect(self._on_restore_debris)
+        self._btn_restore_debris = btn_restore
+        v.addWidget(btn_restore)
+
+        # WHY THE LAST PRESS DID NOTHING, where the operator is looking. Herb pressed Remove Debris on a
+        # freshly segmented 40x well and got a progress bar sitting at 0 %: the press had been REFUSED
+        # (his bright field carries no pixel size, so the rule's µm² cutoff cannot be turned into pixels)
+        # and the only place that said so was the status box at the other end of a scrolling column, which
+        # he was not watching. A refusal and a hung pass were the same thing on screen. This line is the
+        # group's own answer to "I pressed it and nothing happened", next to the button that was pressed.
+        # Word-wrapped because every one of those sentences names the control that fixes it.
+        lbl_why = QLabel("")
+        lbl_why.setObjectName("debris_reason")
+        lbl_why.setWordWrap(True)
+        lbl_why.setVisible(False)                # nothing has been refused yet
+        self._lbl_debris_why = lbl_why
+        v.addWidget(lbl_why)
+
+        # This group's OWN progress surface. A whole-slide pass is 73 s of numpy (notebook 2026-09-20,
+        # "The debris rule now runs over every detection of a slide") and used to show nothing at all.
+        # Its own bar, not the window's one cached dialogs.Busy: that indicator is SHARED, and a
+        # bright-field decode of a multi-gigabyte image may be its current owner — driving it from here
+        # is what the 2026-09-20 revert took back out.
+        bar = QProgressBar()
+        bar.setObjectName("debris_progress")
+        bar.setRange(0, 100)
+        bar.setVisible(False)               # nothing is running yet
+        self._debris_progress = bar
+        v.addWidget(bar)
+
+        _anchor = left_layout.indexOf(anchor) if anchor is not None else -1
+        if _anchor >= 0:
+            left_layout.insertWidget(_anchor + 1, grp)
+        else:                       # no anchor: land before the trailing stretch, never after it
+            _stretch = next((i for i in range(left_layout.count())
+                             if left_layout.itemAt(i).spacerItem() is not None), left_layout.count())
+            left_layout.insertWidget(_stretch, grp)
+        self._grp_remove_debris = grp
+
+    def _set_debris_progress(self, frac):
+        """Show this group's progress bar at ``frac`` (0..1); ``None`` means idle, so put it away.
+
+        The one surface ``GatingMixin._on_remove_debris`` reports through, which is why it lives here
+        and not there: the panel owns the widget, the handler owns the run. A missing bar is a no-op
+        rather than an AttributeError — the handler is also driven headlessly by the gui_flows harness
+        and by unit tests, and a raise on the final callback would lose a finished 73 s pass.
+
+        The fraction is CLAMPED. ``classify_cells`` promises ~100 calls ending at 1.0, but a driver that
+        over- or under-counted its objects would otherwise hand QProgressBar a value outside its range,
+        which Qt draws as an empty bar mid-run.
+        """
+        bar = getattr(self, "_debris_progress", None)
+        if bar is None:
+            return
+        if frac is None:
+            bar.setVisible(False)
+            return
+        bar.setVisible(True)
+        bar.setValue(max(0, min(100, int(round(100.0 * float(frac))))))
+
+    def _set_debris_reason(self, text, color=None):
+        """Say BESIDE THE BUTTON why the last Remove Debris press did nothing; ``None``/``""`` = idle.
+
+        The reason surface ``GatingMixin`` reports through, a sibling of :meth:`_set_debris_progress` and
+        here for the same reason: the panel owns the widget, the handler owns the run. It exists because a
+        refused press and a hung pass were indistinguishable — the bar stayed up at 0 % and the sentence
+        went only to the status box, which is metres of scroll away from the button (measured on Herb's
+        own 40x well, 2026-09-28: the bar was still at 0 % sixty seconds after a refusal whose worker had
+        never started).
+
+        An empty sentence puts the line AWAY rather than leaving a blank gap under the buttons, so the
+        group looks idle when it is. The colour is the one the same sentence is logged in, so a refusal
+        reads as a refusal and a discarded pass as a caution; ``None`` falls back to grey rather than
+        asserting a severity the caller did not state.
+
+        A missing label is a no-op, not an AttributeError: this handler is also driven headlessly by the
+        gui_flows harness and by unit tests, where no panel was ever built."""
+        lbl = getattr(self, "_lbl_debris_why", None)
+        if lbl is None:
+            return
+        said = "" if text is None else str(text).strip()
+        lbl.setStyleSheet(f"color: {color or 'gray'}; font-size: 11px;")
+        lbl.setText(said)
+        lbl.setVisible(bool(said))
 
     def _build_nucleus_segmentation_section(self, left_layout, _targeting_shared):
         """Build the 'Segment nuclei (brightfield, aiSEGcell)' group: the segment button (disabled with an
@@ -1774,6 +2065,39 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _lod_detail_region = {"box": None}
         self._lod_detail_region = _lod_detail_region   # Phase-B: the SAME dict the LOD methods mutate in place (never rebound), so the seam holds
 
+    def _build_fl_image_items(self, _pg_setup, plot):
+        """One overview + one full-resolution zoom-detail ImageItem PER COLOR (Blue, Green, Red), added
+        to the plot. Each color is its own pair, so its LUT, levels, offset and visibility never touch
+        another color's.
+
+        Default SourceOver compositing with the intensity-alpha LUT (dark → transparent so the bright
+        field shows through, bright → the color); additive modes are not used because they wash out on
+        the white plot background and on a bright bright field. Stacked Blue (bottom) → Green → Red at
+        fractional Z inside the fluorescence band: overviews 2.0 / 2.1 / 2.2, details 3.0 / 3.1 / 3.2 —
+        above the bright-field detail (1), below the band overlay (4) and the cell outlines (5). Where
+        two stains overlap, the upper color occludes the lower; the per-color toggles are the remedy.
+        A color's overview is hidden while its detail covers the view, so its two semi-transparent
+        layers never stack. Display only — the full-res planes drive readouts and gating.
+
+        Built here rather than inline in open(), which sits close to the function-length ceiling."""
+        from raman.imaging import fl_slots as _fls
+        self._fl_items = {}
+        self._fl_details = {}
+        for _slot in _fls.SLOTS:
+            _k = int(_slot.cid)
+            _lut = self._fl_lut(_slot.key)
+            _ov = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
+            _ov.setZValue(2.0 + 0.1 * _k)
+            _det = _pg_setup.ImageItem(axisOrder='row-major')
+            _det.setZValue(3.0 + 0.1 * _k)
+            for _it in (_ov, _det):
+                _it.setVisible(False)
+                _it.setLookupTable(_lut)
+                _it.setOpacity(default_opacity("fl" + _slot.cid) / 100.0)   # the color's Opacity default
+                plot.addItem(_it)
+            self._fl_items[_slot.cid] = _ov
+            self._fl_details[_slot.cid] = _det
+
     def _build_target_dot_and_error_items(self, _pg_setup, plot):
         """Build the acquisition target/blank scatter overlays (yellow zoom-scaled cell dots + orange
         zoom-scaled blank squares + the screen-px timeseries-blank squares) and the draggable targeting-
@@ -1907,7 +2231,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ---- Section 3: Fit accuracy & laser spot --------------------------
         # Stage µm are now typed per-landmark in the section-2 table; this
         # section just reports the aggregate fit + the laser-spot / error tools.
-        grp3 = QGroupBox("Fit Accuracy & Laser Spot")
+        grp3 = QGroupBox("Fit Accuracy && Laser Spot")   # "&&": Qt reads a lone "&" as a shortcut marker
         self._grp_fit_accuracy = grp3      # anchor: the rounds group inserts directly above this
         grp3_layout = QFormLayout(grp3)
         grp3_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -2010,16 +2334,68 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # _refresh_export_preview(); updates when you pick a band / gate / blank.
         _exp_grp = QGroupBox("Export WITec Coordinates")
         _exp_v = QVBoxLayout(_exp_grp)
+        # ONE color's fluorescence gate selects the targeted cells (per-color channels, 2026-09-14);
+        # the other colors' gates are remembered but never select or exclude cells.
+        from qtpy.QtWidgets import QComboBox as _QCB_gate, QFormLayout as _QFL_gate
+        _gate_form = _QFL_gate()
+        _gate_form.setContentsMargins(0, 0, 0, 0)
+        gate_channel_combo = _QCB_gate()
+        gate_channel_combo.setObjectName("cmb_gate_channel")
+        gate_channel_combo.setToolTip(
+            "Which color's fluorescence gate selects the cells to target. Only one gate is used at a "
+            "time; the other colors' gates are kept but do not select or exclude cells.")
+        self._gate_channel_combo = gate_channel_combo
+        _gate_form.addRow("Gate used for targeting", gate_channel_combo)
+        # "Wells to export": all wells in one file (as before), one file per well, or one well alone
+        # (Herb, 2026-09-22: "export the CSV that drives the WITec for either individual wells or all
+        # wells"). One spanning row so the whole thing can be hidden on an image with no wells, exactly
+        # as the segmentation panel's "Apply to" row is; listed and shown by _sync_export_scope_combo,
+        # which every change to the wells and every preview refresh runs.
+        _exp_scope_row = QWidget()
+        _exp_scope_h = QHBoxLayout(_exp_scope_row)
+        _exp_scope_h.setContentsMargins(0, 0, 0, 0)
+        _exp_scope_h.addWidget(QLabel("Wells to export:"))
+        export_scope_combo = _QCB_gate()
+        export_scope_combo.setObjectName("cmb_export_scope")
+        export_scope_combo.wheelEvent = lambda e: e.ignore()   # no accidental scroll onto another well
+        _exp_scope_h.addWidget(export_scope_combo, 1)
+        self._export_scope_combo = export_scope_combo
+        self._export_scope_row = _exp_scope_row
+        _gate_form.addRow(_exp_scope_row)
+        _exp_v.addLayout(_gate_form)
         export_preview_lbl = QLabel("")
         export_preview_lbl.setWordWrap(True)
         export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
         _exp_v.addWidget(export_preview_lbl)
+        # The points-per-cell shortfall gets its OWN label, styled like the gate warning beside it
+        # (added 2026-09-27). It used to be one more line inside export_preview_lbl above — 11 px, #333,
+        # among ~10 other preview lines — so the sentence naming the cells that will NOT get the
+        # operator's N points read exactly like the sentence counting the files. A broken promise is a
+        # warning, and the panel already has a house style for one. _refresh_export_preview writes this
+        # and drops the same sentence from the preview text, so it appears once.
+        export_shortfall_lbl = QLabel("")
+        export_shortfall_lbl.setObjectName("lbl_export_shortfall")
+        export_shortfall_lbl.setWordWrap(True)
+        export_shortfall_lbl.setStyleSheet("font-size: 11px; color: #c65d00; font-weight: bold;")
+        export_shortfall_lbl.setVisible(False)
+        self._export_shortfall_lbl = export_shortfall_lbl
+        _exp_v.addWidget(export_shortfall_lbl)
+        export_gate_warning_lbl = QLabel("")
+        export_gate_warning_lbl.setObjectName("lbl_export_gate_warning")
+        export_gate_warning_lbl.setWordWrap(True)
+        export_gate_warning_lbl.setStyleSheet("font-size: 11px; color: #c65d00; font-weight: bold;")
+        export_gate_warning_lbl.setVisible(False)
+        self._export_gate_warning_lbl = export_gate_warning_lbl
+        _exp_v.addWidget(export_gate_warning_lbl)
         btn_export = QPushButton("Export WITec Coordinates")
         btn_export.setStyleSheet("font-weight: bold; padding: 6px;")
         _exp_v.addWidget(btn_export)
         grp_fb_l.addWidget(_exp_grp)
         self._export_btn = btn_export
         self._export_preview_lbl = export_preview_lbl
+        gate_channel_combo.currentIndexChanged.connect(self._on_gate_channel_combo_changed)
+        export_scope_combo.currentIndexChanged.connect(self._on_export_scope_chosen)
+        self._sync_export_scope_combo()      # list it before the first preview reads a choice from it
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         btn_compute_bands.clicked.connect(self._on_compute_bands)
@@ -2053,31 +2429,49 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         splitter.setStretchFactor(2, 0)
         splitter.setSizes([_SIDE_PANEL_W, 1900, _SIDE_PANEL_W])
 
-    def _build_display_brightness_contrast(self, _targeting_shared, _fl_item, left_layout, plot):
-        """Build the Display brightness/contrast view controls (per-layer BC sliders, FL colour/opacity,
-        flatfield). Extracted VERBATIM from open() (Track B / B1.3); shared open()-locals are threaded as
-        SAME-NAMED params and open()'s main()-capture Qt classes are imported in-method."""
+    def _build_display_brightness_contrast(self, _targeting_shared, left_layout, plot):
+        """Build the Display group, top to bottom: the Channel picker (Bright Field or a loaded color),
+        view mirroring, view rotation, then that channel's Opacity, Brightness and Contrast and a Reset
+        for it. Layer visibility is the "Show" checkbox beside each image's file; the layer toggles that
+        back it are created here but never added to a layout. Extracted from open() (Track B / B1.3);
+        shared open()-locals are threaded as SAME-NAMED params and open()'s main()-capture Qt classes are
+        imported in-method."""
         from qtpy.QtCore import QTimer
         from qtpy.QtWidgets import QGroupBox, QLabel, QPushButton, QVBoxLayout
         # ---- Display: brightness / contrast (non-destructive view controls) --
         from qtpy.QtWidgets import QSlider as _QSlider, QComboBox as _QCombo
         from qtpy.QtCore import Qt as _QtBC
-
-        # Colorized fluorescence LUTs: dark → transparent (BF shows through),
-        # bright → the chosen colour. Default blue (Hoechst is usually blue).
-        # (_FL_COLORS lifted to module scope — a pure constant.)
+        from raman.imaging import fl_slots as _fls
 
         grp_bc = QGroupBox("Display")
         grp_bc_layout = QVBoxLayout(grp_bc)
 
-        # Layer visibility toggles: Bright Field / Fluorescence (both on = overlay).
+        # Layer visibility switches: Bright Field + one per fluorescence color (any combination overlays).
+        # They are the backing state of the "Show" checkbox beside each file (_on_layer_show_checkbox) and
+        # are read by save/restore, but — like _lbl_next_corner — intentionally NOT added to the panel:
+        # the operator asked for the checkboxes to be the one visible switch. A color's toggle stays
+        # disabled until that color is loaded.
         tgl_bf = QPushButton("Bright Field"); tgl_bf.setCheckable(True)
-        self._tgl_bf = tgl_bf   # Phase-B: read by the _save_session method
+        self._tgl_bf = tgl_bf   # Phase-B: read by the _save_session method; not shown
         tgl_bf.setChecked(True)
-        tgl_fl = QPushButton("Fluorescence 1"); tgl_fl.setCheckable(True)
-        self._tgl_fl = tgl_fl   # Phase-B: read by the _save_session method
-        tgl_fl.setEnabled(False)
-        grp_bc_layout.addWidget(self._hrow(tgl_bf, tgl_fl))
+        self._tgl_fl_channels = {}
+        for _slot in _fls.SLOTS:
+            _tgl = QPushButton(f"{_slot.label} Fluorescence"); _tgl.setCheckable(True)
+            _tgl.setObjectName(f"tgl_fl_{_slot.key}")
+            _tgl.setEnabled(False)
+            self._tgl_fl_channels[_slot.cid] = _tgl
+
+        # The channel the Opacity / Brightness / Contrast sliders and Reset act on. Each image — the
+        # bright field and each color — keeps its own values (_bc_vals, _opacity_vals; persisted per
+        # session). A color that is not loaded is listed but disabled.
+        bc_target_combo = _QCombo()
+        bc_target_combo.setObjectName("cmb_display_channel")
+        self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
+        bc_target_combo.addItem("Bright Field", "bf")
+        for _slot in _fls.SLOTS:
+            bc_target_combo.addItem(f"{_slot.label} Fluorescence", "fl" + _slot.cid)
+            bc_target_combo.model().item(bc_target_combo.count() - 1).setEnabled(False)
+        grp_bc_layout.addWidget(self._hrow(QLabel("Channel:"), bc_target_combo))
 
         # View mirroring — orientation aid ONLY. The Keyence images the slide from
         # below (inverted objective) while the Raman images it from above, so the
@@ -2140,27 +2534,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # un-rotated frame never flashes; _apply_view_orient re-enables paint once oriented.
         _targeting_shared["hold_targeting_paint"] = lambda: plot.setUpdatesEnabled(False)
 
-        # FL colour + overlay opacity (meaningful once an FL image is loaded).
-        fl_color_combo = _QCombo()
-        self._fl_color_combo = fl_color_combo   # Phase-B: read by the _save_session method
-        for _cn in _FL_COLORS:
-            # Display Title-Cased ("Blue"); the lowercase name stays as the item DATA so the LUT
-            # lookup + session round-trip read it via currentData()/findData() unchanged.
-            fl_color_combo.addItem(_cn.capitalize(), _cn)
-        sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
-        self._sld_fl_opacity = sld_fl_opacity   # Phase-B: read by the _save_session method
-        sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
-        grp_bc_layout.addWidget(self._hrow(QLabel("Fluorescence Color"), fl_color_combo))
-        grp_bc_layout.addWidget(QLabel("Fluorescence Opacity"))
-        grp_bc_layout.addWidget(sld_fl_opacity)
-
-        # Brightness / contrast, applied to whichever image is selected here. Each
-        # image keeps its own values (stored in _bc_vals, persisted per session).
-        bc_target_combo = _QCombo()
-        self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
-        bc_target_combo.addItem("Bright Field", "bf")
-        bc_target_combo.addItem("Fluorescence", "fl")
-        grp_bc_layout.addWidget(self._hrow(QLabel("Adjusting"), bc_target_combo))
+        # Opacity of the selected channel's image (overview AND zoom detail). Per image, display only.
+        sld_opacity = _QSlider(_QtBC.Orientation.Horizontal)
+        self._sld_opacity = sld_opacity   # Phase-B: shows/edits _opacity_vals[selected channel]
+        sld_opacity.setRange(0, 100); sld_opacity.setValue(default_opacity("bf"))
+        grp_bc_layout.addWidget(QLabel("Opacity"))
+        grp_bc_layout.addWidget(sld_opacity)
         sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
         self._sld_bright = sld_bright   # Phase-B: read by the display-restore methods
         sld_bright.setRange(-100, 100); sld_bright.setValue(0)
@@ -2172,63 +2551,78 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_bc_layout.addWidget(QLabel("Contrast"))
         grp_bc_layout.addWidget(sld_contrast)
         _btn_bc_reset = QPushButton("Reset")
+        _btn_bc_reset.setToolTip("Put the selected channel's opacity, brightness and contrast back to "
+                                 "their defaults. The other channels are not changed.")
         grp_bc_layout.addWidget(_btn_bc_reset)
         left_layout.addWidget(grp_bc)
 
-        # Per-image brightness/contrast slider values (persisted per session).
-        _bc_vals = {"bf": [0, 0], "fl": [0, 0]}
+        # Per-image brightness/contrast slider values (persisted per session): "bf" plus "fl<cid>" per color.
+        _bc_vals = {"bf": [0, 0], **{"fl" + _slot.cid: [0, 0] for _slot in _fls.SLOTS}}
         self._bc_vals = _bc_vals   # Phase-B: the SAME dict the slider callbacks mutate in place (never rebound), so the seam holds
+        # Per-image opacity in percent, same keys (persisted per session). Mutated in place, never rebound.
+        self._opacity_vals = {_k: default_opacity(_k) for _k in _bc_vals}
 
         sld_bright.valueChanged.connect(self._on_bc_slider)
         sld_contrast.valueChanged.connect(self._on_bc_slider)
         bc_target_combo.currentIndexChanged.connect(self._on_bc_target_changed)
         _btn_bc_reset.clicked.connect(self._reset_bc)
         tgl_bf.toggled.connect(self._on_toggle_layers)
-        tgl_fl.toggled.connect(self._on_toggle_layers)
-        fl_color_combo.currentTextChanged.connect(self._on_fl_color)
-        sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
-        _fl_item.setLookupTable(self._fl_lut("blue"))
-        _fl_item.setOpacity(0.70)
-        self._fl_detail.setLookupTable(self._fl_lut("blue"))
-        self._fl_detail.setOpacity(0.70)
+        for _tgl in self._tgl_fl_channels.values():
+            _tgl.toggled.connect(self._on_toggle_layers)
+        sld_opacity.valueChanged.connect(self._on_opacity_slider)
 
 
     def _build_fl_channels_panel(self, _state, grp1, left_layout):
-        """Build the Fluorescence-channels panel (Phase 0: load + config + per-cell readout). Extracted
-        VERBATIM from open() (Track B / B1.2); the shared locals _state/grp1/left_layout are threaded as
-        SAME-NAMED params (body byte-identical) and open()'s main()-capture Qt/app_state locals are imported
-        in-method."""
-        from qtpy.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
+        """Build the "Load Fluorescence Channel Images" panel: one row per color (Blue, Green, Red) with
+        its own Add / Replace Tiff File, filename + Remove and — once present — stain name, readout mode
+        and Gate; then Compute Per-Cell Readouts, the readout indicator (shown only when it needs the
+        operator), and "Show Advanced Options" over ONE hidden-by-default block holding the Aligning
+        channel with its rotate / offset / reset controls and the flat-field options — a block that is
+        forced open while any of them is away from its default (_sync_fl_advanced_options). Inserted
+        directly under the bright-field group (grp1), although open() builds it later."""
+        from qtpy.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout,
                                     QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
         from raman.core import app_state as _app_state
-        # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
-        from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
-        from raman.imaging import fl_channels as _flc
-        from raman.core import app_state as _app_state
+        from raman.imaging import fl_slots as _fls
         _state.setdefault("fl", _app_state.FLState.new_state_dict())
+        self._fl_load_gen = {}      # cid -> generation of that row's latest load; a Remove bumps it too
 
-        grp_fl = QGroupBox("Load Fluorescence Channel Image")
+        grp_fl = QGroupBox("Load Fluorescence Channel Images")
         grp_fl_layout = QVBoxLayout(grp_fl)
-        btn_load_fl = QPushButton("Add Tiff File")
-        btn_load_fl.setToolTip("Optional: load one fluorescence tiff acquired at the SAME field of "
-                               "view as the brightfield (it must match the BF size). Needed only if "
-                               "you want per-cell fluorescence intensities.")
-        grp_fl_layout.addWidget(btn_load_fl)
-        btn_rotate_fl = QPushButton("Rotate Fluorescence Image 90°")
-        self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
-        btn_rotate_fl.setEnabled(False)
-        grp_fl_layout.addWidget(btn_rotate_fl)
-        # Fine FL-to-BF alignment nudge (full-resolution pixels): the fluorescence and bright field are
-        # acquired separately and do not always register perfectly, so the operator can slide the FL
-        # overlay into place. The overlay moves live; per-cell readouts are sampled at this offset the
-        # next time they are computed.
+        _rows_form = QFormLayout()
+        _rows_form.setContentsMargins(0, 0, 0, 0)
+        self._fl_row_widgets = {}
+        for _slot in _fls.SLOTS:
+            self._fl_row_widgets[_slot.cid] = self._build_fl_channel_row(_slot, _rows_form)
+        grp_fl_layout.addLayout(_rows_form)
+        _sep = QFrame()
+        _sep.setFrameShape(QFrame.Shape.HLine)
+        _sep.setFrameShadow(QFrame.Shadow.Sunken)
+        grp_fl_layout.addWidget(_sep)
+        # Rotation and the FL-to-BF alignment nudge are PER COLOR (each color is its own file and may
+        # register differently). The block below acts on the Aligning channel; choosing a color shows its
+        # stored values without moving anything. The overlay moves live; per-cell readouts are sampled at
+        # a color's offset the next time they are computed.
         _fl_align_form = QFormLayout()
         _fl_align_form.setContentsMargins(0, 0, 0, 0)
+        fl_align_combo = QComboBox()
+        fl_align_combo.setObjectName("cmb_fl_align")
+        for _slot in _fls.SLOTS:
+            fl_align_combo.addItem(_slot.label, _slot.cid)
+        fl_align_combo.setEnabled(False)
+        fl_align_combo.setToolTip("The color the rotate, offset and reset controls below act on. Each color "
+                                  "keeps its own rotation and alignment offset.")
+        self._fl_align_combo = fl_align_combo
+        _fl_align_form.addRow("Aligning channel", fl_align_combo)
+        btn_rotate_fl = QPushButton("Rotate Fluorescence Image 90°")
+        self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _sync_fl_offset_controls method
+        btn_rotate_fl.setEnabled(False)
+        _fl_align_form.addRow(btn_rotate_fl)
         spn_fl_dx = QSpinBox()
         spn_fl_dx.setRange(-100000, 100000)
         spn_fl_dx.setSingleStep(1)
         spn_fl_dx.setEnabled(False)
-        spn_fl_dx.setToolTip("Shift the fluorescence overlay horizontally, in full-resolution pixels, to "
+        spn_fl_dx.setToolTip("Shift the aligning color's overlay horizontally, in full-resolution pixels, to "
                              "line it up with the bright field. Positive moves it right. Recompute per-cell "
                              "readouts after aligning.")
         self._spn_fl_dx = spn_fl_dx
@@ -2236,53 +2630,39 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         spn_fl_dy.setRange(-100000, 100000)
         spn_fl_dy.setSingleStep(1)
         spn_fl_dy.setEnabled(False)
-        spn_fl_dy.setToolTip("Shift the fluorescence overlay vertically, in full-resolution pixels, to "
+        spn_fl_dy.setToolTip("Shift the aligning color's overlay vertically, in full-resolution pixels, to "
                              "line it up with the bright field. Positive moves it down. Recompute per-cell "
                              "readouts after aligning.")
         self._spn_fl_dy = spn_fl_dy
         _fl_align_form.addRow("Horizontal alignment offset (pixels)", spn_fl_dx)
         _fl_align_form.addRow("Vertical alignment offset (pixels)", spn_fl_dy)
-        grp_fl_layout.addLayout(_fl_align_form)
         btn_reset_fl_align = QPushButton("Reset Fluorescence Alignment")
         btn_reset_fl_align.setEnabled(False)
         self._btn_reset_fl_align = btn_reset_fl_align
-        grp_fl_layout.addWidget(btn_reset_fl_align)
-        lbl_fl_status = QLabel("(no Fluorescence loaded)")
-        self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
-        lbl_fl_status.setStyleSheet("color: gray;")
-        lbl_fl_status.setWordWrap(True)
-        _fl_name_row = QHBoxLayout()
-        _fl_name_row.setContentsMargins(0, 0, 0, 0)
-        _fl_name_row.addWidget(lbl_fl_status, 1)
-        btn_remove_fl = QPushButton("Remove")
-        btn_remove_fl.setObjectName("btn_remove_fl")
-        btn_remove_fl.setToolTip("Unload the fluorescence image (and its channels + readouts) so you can "
-                                 "load a different one. Keeps the bright field and cells.")
-        self._btn_remove_fl = btn_remove_fl
-        btn_remove_fl.clicked.connect(self._remove_fl)
-        _fl_name_row.addWidget(btn_remove_fl, 0)
-        grp_fl_layout.addLayout(_fl_name_row)
-        # one row per channel: [name field] [mode combo]; rebuilt on load
-        _fl_rows_holder = QWidget()
-        _fl_rows_layout = QVBoxLayout(_fl_rows_holder)
-        self._fl_rows_layout = _fl_rows_layout   # Phase-B: read by the _rebuild_fl_rows method
-        _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
-        grp_fl_layout.addWidget(_fl_rows_holder)
+        _fl_align_form.addRow(btn_reset_fl_align)
+        # The alignment block and the flat-field block live in ONE advanced box, hidden behind "Show
+        # Advanced Options" — but never while it holds a non-default value (_sync_fl_advanced_options).
+        fl_advanced_box = QWidget()
+        fl_advanced_box.setObjectName("fl_advanced_box")
+        _adv_l = QVBoxLayout(fl_advanced_box)
+        _adv_l.setContentsMargins(0, 0, 0, 0)
+        _adv_l.addLayout(_fl_align_form)
+        self._fl_advanced_box = fl_advanced_box
         btn_compute_readouts = QPushButton("Compute Per-Cell Readouts")
-        self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _apply_fl_loaded method
+        self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _reset_fl_controls method
         btn_compute_readouts.setEnabled(False)
-        btn_compute_readouts.setToolTip("For each intensity channel, compute each "
+        btn_compute_readouts.setToolTip("For each loaded color in Intensity mode, compute each "
                                         "cell's mean intensity inside its outline.")
-        # NB: added to the layout further down — it sits below "Method:" and just above the readout
-        # indicator, so the flat-field method is chosen first and the button reads as "now compute".
+        # NB: added to the layout further down — directly under the color rows, with the readout
+        # indicator below it; the advanced options (alignment, flat-field) follow, hidden by default.
         chk_flatfield = QCheckBox("Apply Flatfield Correction")
         self._chk_flatfield = chk_flatfield   # Phase-B: read by the _save_session method
         chk_flatfield.setToolTip(
             "Corrects for uneven illumination across the image, so a cell's brightness reflects its "
             "staining and not where it happens to sit in the field. The illumination is estimated "
-            "from the background (cells excluded) and divided out. Off = raw values. The raw values "
-            "are always kept either way.")
-        grp_fl_layout.addWidget(chk_flatfield)
+            "from the background (cells excluded) and divided out, separately for each color. Off = raw "
+            "values. The raw values are always kept either way.")
+        _adv_l.addWidget(chk_flatfield)
         ff_method_combo = QComboBox()
         self._ff_method_combo = ff_method_combo   # Phase-B: read by the _save_session method
         ff_method_combo.addItem("Smooth Polynomial", "polynomial")   # default — safer for sorting
@@ -2303,30 +2683,125 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _ffm_l.setContentsMargins(18, 0, 0, 0)
         _ffm_l.addWidget(QLabel("Method:")); _ffm_l.addWidget(ff_method_combo)
         _ffm_l.addStretch(1)
-        grp_fl_layout.addWidget(_ffm_row)
-        # Compute button below "Method:" (flat-field choice first), above the readout indicator.
+        _adv_l.addWidget(_ffm_row)
         grp_fl_layout.addWidget(btn_compute_readouts)
         lbl_readouts = QLabel("Readout Not Computed")
         self._lbl_readouts = lbl_readouts   # Phase-B: read by _refresh_readouts_indicator method
         lbl_readouts.setStyleSheet("color: gray;")
+        lbl_readouts.setWordWrap(True)
+        lbl_readouts.setVisible(False)      # shown only when it asks something of the operator
         grp_fl_layout.addWidget(lbl_readouts)
+        chk_fl_advanced = QCheckBox("Show Advanced Options")
+        chk_fl_advanced.setObjectName("chk_fl_advanced")
+        self._chk_fl_advanced = chk_fl_advanced
+        grp_fl_layout.addWidget(chk_fl_advanced)
+        grp_fl_layout.addWidget(fl_advanced_box)
         # Place the FL panel directly under the brightfield group (grp1), even
         # though this code runs later in the build order.
         left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
 
-        btn_load_fl.clicked.connect(self._on_load_fl)
         btn_rotate_fl.clicked.connect(self._on_rotate_fl)
+        fl_align_combo.currentIndexChanged.connect(self._on_aligning_channel_changed)
         spn_fl_dx.valueChanged.connect(lambda _v: self._nudge_fl())
         spn_fl_dy.valueChanged.connect(lambda _v: self._nudge_fl())
         btn_reset_fl_align.clicked.connect(self._reset_fl_alignment)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
-        # Toggling flat-field re-runs the readouts (units change), but only once
-        # cells + an FL stack are actually loaded — otherwise it's a no-op.
-        chk_flatfield.toggled.connect(
-            lambda _=None: self._on_compute_readouts()
-            if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
-            else None)
+        # Toggling flat-field re-runs the readouts (units change), but only once cells and at least one
+        # color are loaded — otherwise it's a no-op (SegmentationMixin._on_flatfield_toggled).
+        chk_flatfield.toggled.connect(self._on_flatfield_toggled)
+        chk_flatfield.toggled.connect(lambda _on: self._sync_fl_advanced_options())
         ff_method_combo.currentIndexChanged.connect(self._on_flatfield_method_changed)
+        chk_fl_advanced.toggled.connect(lambda _on: self._sync_fl_advanced_options())
+        self._sync_fl_advanced_options()
+
+    def _build_bf_show_checkbox(self, bf_name_row):
+        """The "Show" checkbox at the start of the bright field's file row. It is the same switch as the
+        Bright Field toggle in the Display group (:meth:`_on_layer_show_checkbox`), shown only while a bright
+        field is loaded (:meth:`_sync_layer_show_checkboxes`)."""
+        from qtpy.QtWidgets import QCheckBox
+        chk = QCheckBox("Show")
+        chk.setObjectName("chk_show_bf")
+        chk.setToolTip("Show or hide the bright field image on the canvas. Display only: the same switch as "
+                       "Bright Field in the Display group.")
+        chk.setChecked(True)
+        chk.setVisible(False)
+        chk.toggled.connect(lambda checked: self._on_layer_show_checkbox("bf", checked))
+        bf_name_row.insertWidget(0, chk, 0)
+        self._chk_show_bf = chk
+
+    def _build_fl_channel_row(self, slot, form):
+        """One color row of the fluorescence panel, added to ``form`` under the color's label. Returns its
+        widgets keyed "add", "remove", "show", "file", "name", "mode", "gate", "details".
+
+        Every widget carries a stable objectName (btn_fl_add_<color>, btn_fl_remove_<color>, chk_fl_show_<color>,
+        lbl_fl_file_<color>, edt_fl_name_<color>, cmb_fl_mode_<color>, btn_fl_gate_<color>): the bright-
+        field group also has "Add Tiff File" and "Remove", so a harness must never click by label. Each
+        handler binds the color's cid as a DEFAULT argument, never a late-binding loop variable, so row k
+        can only ever act on color k."""
+        from qtpy.QtWidgets import QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit
+        from qtpy.QtWidgets import QPushButton, QVBoxLayout, QWidget
+        cid, key, label = slot.cid, slot.key, slot.label
+        box = QWidget()
+        box_l = QVBoxLayout(box)
+        box_l.setContentsMargins(0, 0, 0, 0)
+        box_l.setSpacing(2)
+        btn_add = QPushButton("Add Tiff File")
+        btn_add.setObjectName(f"btn_fl_add_{key}")
+        btn_add.setToolTip(f"Load the {label} fluorescence tiff, acquired at the same field of view as the "
+                           f"bright field. An RGB file uses its {key} plane; a grayscale file is used as is.")
+        box_l.addWidget(btn_add)
+        from raman.targeting.file_name_label import FileNameLabel
+        lbl_file = FileNameLabel("(no file loaded)")        # a long name never widens the fixed-width column
+        lbl_file.setObjectName(f"lbl_fl_file_{key}")
+        lbl_file.setStyleSheet("color: gray;")
+        lbl_file.setWordWrap(True)
+        btn_remove = QPushButton("Remove")
+        btn_remove.setObjectName(f"btn_fl_remove_{key}")
+        btn_remove.setToolTip(f"Unload the {label} fluorescence image together with its per-cell readouts and "
+                              f"gate. The other colors, the bright field and the cells are kept.")
+        btn_remove.setVisible(False)
+        # The same switch as this color's toggle in the Display group, beside the file it shows or hides.
+        chk_show = QCheckBox("Show")
+        chk_show.setObjectName(f"chk_fl_show_{key}")
+        chk_show.setToolTip(f"Show or hide the {label} fluorescence layer on the canvas. Display only: the same "
+                            f"switch as {label} Fluorescence in the Display group.")
+        chk_show.setVisible(False)
+        file_row = QHBoxLayout()
+        file_row.setContentsMargins(0, 0, 0, 0)
+        file_row.addWidget(chk_show, 0)
+        file_row.addWidget(lbl_file, 1)
+        file_row.addWidget(btn_remove, 0)
+        box_l.addLayout(file_row)
+        details = QWidget()
+        det_form = QFormLayout(details)
+        det_form.setContentsMargins(0, 0, 0, 0)
+        edt_name = QLineEdit()
+        edt_name.setObjectName(f"edt_fl_name_{key}")
+        edt_name.setPlaceholderText(f"{label} stain name")
+        cmb_mode = QComboBox()
+        cmb_mode.setObjectName(f"cmb_fl_mode_{key}")
+        cmb_mode.addItem("Intensity", "intensity")   # display Title-Cased; data drives the readout
+        cmb_mode.addItem("Object", "object")
+        btn_gate = QPushButton("Gate")
+        btn_gate.setObjectName(f"btn_fl_gate_{key}")
+        btn_gate.setToolTip(f"Threshold the {label} per-cell readout into two groups (compute readouts first).")
+        det_form.addRow("Stain name", edt_name)
+        det_form.addRow("Readout mode", self._hrow(cmb_mode, btn_gate))
+        details.setVisible(False)
+        box_l.addWidget(details)
+        lbl_color = QLabel(label)
+        lbl_color.setStyleSheet("font-weight: bold;")
+        form.addRow(lbl_color, box)
+        btn_add.clicked.connect(lambda *_a, _cid=cid: self._on_load_fl_channel(_cid))
+        btn_remove.clicked.connect(lambda *_a, _cid=cid: self._remove_fl_channel(_cid))
+        chk_show.toggled.connect(lambda checked, _cid=cid: self._on_layer_show_checkbox(_cid, checked))
+        btn_gate.clicked.connect(lambda *_a, _cid=cid: self._open_gate_dialog(_cid))
+        # textEdited fires on USER keystrokes only (NOT textChanged): a programmatic setText during a
+        # session restore or a row refresh must not mark a freshly loaded session dirty.
+        edt_name.textEdited.connect(lambda _text, _cid=cid: self._on_fl_name_edited(_cid, _text))
+        cmb_mode.currentIndexChanged.connect(lambda *_a, _cid=cid: self._on_fl_mode_changed(_cid))
+        return {"add": btn_add, "remove": btn_remove, "show": chk_show, "file": lbl_file, "name": edt_name,
+                "mode": cmb_mode, "gate": btn_gate, "details": details}
 
     def _build_laser_spot_controls(self, cfg, grp3, grp3_layout, cov_layout, btn_err_circle):
         """Build the laser-spot footprint controls (objective/NA picker, spot-Ø label, show-spot

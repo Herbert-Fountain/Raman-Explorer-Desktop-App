@@ -185,3 +185,167 @@ def test_the_pooled_values_come_back_for_a_histogram():
 def test_no_wells_is_an_empty_result_not_a_crash():
     out = gate_wells([], threshold=1.0)
     assert out["wells"] == [] and out["pooled"].size == 0
+
+
+# --- per-well SIZE statistics, beside the fluorescence counts -------------------------------------
+
+def _sized(well_id, fl, area_px, excluded=None, excl_reason=None, **scale):
+    rec = _rec(well_id, fl, excluded=excluded)
+    rec["area_px"] = np.asarray(area_px, dtype=float)
+    if excl_reason is not None:
+        rec["excl_reason"] = np.asarray(excl_reason, dtype=str)
+    rec.update(scale)
+    return rec
+
+
+def test_the_row_reports_the_size_of_the_cells_it_counted_in_square_microns():
+    out = gate_wells([_sized("A1", [1.0, 2.0, 3.0, 4.0], [100.0, 200.0, 300.0, 400.0],
+                             um_per_px=2.0)], threshold=2.5)
+    w = out["wells"][0]
+    assert w["area_unit"] == "µm²"
+    assert w["area_um_per_px"] == pytest.approx(2.0)
+    assert w["area_scale_source"] == "landmark_fit"
+    # 100..400 px^2 at 2 um/px = 400..1600 um^2
+    assert w["area_median"] == pytest.approx(1000.0)
+    assert w["area_mean"] == pytest.approx(1000.0)
+    assert w["area_sd"] == pytest.approx(np.std([400.0, 800.0, 1200.0, 1600.0], ddof=1))
+    assert w["area_min"] == pytest.approx(400.0) and w["area_max"] == pytest.approx(1600.0)
+
+
+def test_a_well_with_no_scale_from_any_source_reports_no_area_at_all():
+    """Not px^2 in the same column as um^2: one column holding two units cannot be averaged or
+    plotted, which is the exact defect this table is written to prevent."""
+    out = gate_wells([_sized("A1", [1.0, 2.0], [100.0, 200.0])], threshold=1.5)
+    w = out["wells"][0]
+    assert w["area_median"] is None and w["area_mean"] is None
+    assert w["area_sd"] is None and w["area_min"] is None and w["area_max"] is None
+    assert w["area_um_per_px"] is None
+    assert out["wells_without_scale"] == ["A1"]
+
+
+def test_the_image_scale_is_used_when_there_is_no_landmark_fit():
+    out = gate_wells([_sized("A1", [1.0], [100.0], image_um_per_px=0.75488,
+                             um_per_px_source="objective")], threshold=0.5)
+    w = out["wells"][0]
+    assert w["area_um_per_px"] == pytest.approx(0.75488)
+    assert w["area_scale_source"] == "objective"
+    assert w["area_median"] == pytest.approx(100.0 * 0.75488 ** 2)
+
+    # The control for the PREFERENCE: with both present the landmark fit wins, exactly as
+    # measurement_scale prefers it. Without this case, swapping the two checks in _area_scale would
+    # leave the test above passing.
+    both = gate_wells([_sized("A1", [1.0], [100.0], um_per_px=1.0, image_um_per_px=2.0,
+                              um_per_px_source="objective")], threshold=0.5)["wells"][0]
+    assert both["area_um_per_px"] == pytest.approx(1.0)
+    assert both["area_scale_source"] == "landmark_fit"
+
+
+def test_the_size_statistics_are_over_the_SAME_cells_the_counts_are():
+    """Excluded cells are dropped from every other statistic in the app, so a size summary that kept
+    them would disagree with the row it sits in. A cell with no fluorescence READING still has a size."""
+    out = gate_wells([_sized("A1", [1.0, np.nan, 999.0], [100.0, 400.0, 9000.0],
+                             excluded=[0, 0, 1], um_per_px=1.0)], threshold=0.5)
+    w = out["wells"][0]
+    assert (w["n_cells"], w["n_excluded"], w["n_measured"], w["n_unmeasured"]) == (3, 1, 1, 1)
+    assert w["area_max"] == pytest.approx(400.0), "the excluded 9000 px^2 cell must be gone"
+    assert w["area_median"] == pytest.approx(250.0), "the unmeasured cell's SIZE still counts"
+
+
+def test_debris_removals_are_counted_apart_from_the_operators_own():
+    out = gate_wells([_sized("A1", [1.0, 2.0, 3.0, 4.0], [100.0] * 4,
+                             excluded=[0, 1, 1, 1],
+                             excl_reason=["", "debris", "debris", "manual"],
+                             um_per_px=1.0)], threshold=0.5)
+    w = out["wells"][0]
+    assert w["n_excluded"] == 3
+    assert w["n_debris"] == 2, "Debris Removed is a SUBSET of Omitted, not a sibling of it"
+
+
+def test_a_record_written_before_reasons_travelled_says_it_does_not_know():
+    """None, not 0: a record with no excl_reason column cannot claim no debris was removed."""
+    out = gate_wells([_sized("A1", [1.0, 2.0], [100.0, 100.0], excluded=[0, 1],
+                             um_per_px=1.0)], threshold=0.5)
+    assert out["wells"][0]["n_debris"] is None
+
+
+def test_the_pooled_values_can_be_areas_without_the_threshold_following_them():
+    """A threshold is set on fluorescence. The histogram may SHOW a size distribution, but "area" must
+    never become something a recorded gate can be set on."""
+    from raman.session.well_gate import POOLED_QUANTITIES, QUANTITIES, pooled_values
+    assert "area" in POOLED_QUANTITIES and "area" not in QUANTITIES
+    recs = [_sized("A1", [1.0, 2.0], [100.0, 400.0], um_per_px=1.0),
+            _sized("A2", [3.0], [900.0])]                       # A2 has no scale
+    got = pooled_values(recs, quantity="area")
+    assert sorted(got["values"].tolist()) == [100.0, 400.0]
+    assert got["unit"] == "µm²" and got["wells_without_scale"] == ["A2"]
+    fl = pooled_values(recs, quantity="fl")
+    assert sorted(fl["values"].tolist()) == [1.0, 2.0, 3.0] and fl["unit"] == ""
+    with pytest.raises(ValueError):
+        pooled_values(recs, quantity="nonsense")
+
+
+# --- a column the record does not carry: degrade, never crash and never contradict the row --------
+
+def test_a_readout_column_the_record_does_not_carry_does_not_crash_the_pooled_values():
+    """The keep mask has to be sized on the column it subsets, not on a fixed one.
+
+    ``read_view_obs`` skips keys a record does not carry, so a record can arrive with ``fl`` and no
+    ``fl_raw``. A mask sized on ``fl`` indexed into an absent ``fl_raw`` raises IndexError inside
+    whatever is painting the number; in Gate and Counts that escapes the Readout combo's slot and
+    leaves the table showing the other readout's counts with nothing saying so. Degrading to "no
+    values" is what every other length mismatch in this module already does.
+    """
+    from raman.session.well_gate import pooled_values
+    rec = _sized("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=1.0)
+    rec.pop("fl_raw")
+    got = pooled_values([rec], quantity="fl_raw")
+    assert got["values"].size == 0
+
+
+def test_a_row_never_reports_a_size_over_a_population_it_says_it_did_not_count():
+    """``_area_stats`` promises its statistics are over the same cells the counts are.
+
+    Sizing the exclusion mask on a different column than the counts breaks that promise silently: the
+    row said it counted no cells and reported a median area over three of them.
+    """
+    rec = _sized("A1", [1.0, 2.0, 3.0], [100.0, 200.0, 300.0], um_per_px=1.0)
+    rec.pop("fl_raw")
+    w = gate_wells([rec], threshold=0.5, quantity="fl_raw")["wells"][0]
+    assert (w["n_cells"], w["n_measured"]) == (0, 0)
+    assert w["area_median"] is None, (
+        f"the row counted no cells and still reported a median area of {w['area_median']}")
+
+
+def test_the_records_scale_preference_IS_measurement_scales_and_not_a_second_copy():
+    """Every micrometre per pixel that multiplies an area in the table, the CSV and the pooled
+    histogram comes from ``_area_scale``, so it is ``_area_scale`` that has to agree with
+    ``measurement_scale`` for the research notebook's claim of one rule to be true.
+
+    Pinned over the cases two independent copies would answer differently, a non-finite scale among
+    them: a second copy that drifts is exactly how a stored record and the live app come to disagree
+    about which scale an area used.
+    """
+    from raman.imaging.image_scale import measurement_scale
+    from raman.session.well_gate import _area_scale
+    cases = [
+        (2.0, 3.0, "objective"),                    # the fit wins over the image's own scale
+        (None, 0.75488, "objective"),
+        (0.0, 0.5, "image_metadata"),               # a non-positive fit is absent, not a scale
+        (-1.0, 0.5, "image_metadata"),
+        (float("nan"), 0.5, "image_metadata"),
+        (float("inf"), 0.5, "image_metadata"),      # the case the two copies used to split on
+        (1.0, float("inf"), "objective"),
+        (None, float("inf"), "objective"),
+        (None, None, ""),
+        (None, 0.4, ""),                            # a scale whose origin nothing recorded
+        ("nonsense", 0.5, "objective"),
+    ]
+    for fit, img, source in cases:
+        record = {"um_per_px": fit, "image_um_per_px": img, "um_per_px_source": source}
+        # The live app reads the SAME two numbers off AppState, under the key measurement_scale uses
+        # for the image scale's provenance.
+        state = {"um_per_px": fit, "image_um_per_px": img, "image_um_per_px_source": source}
+        want_upp, want_source = measurement_scale(state)
+        assert _area_scale(record) == (want_upp, want_source or ""), (
+            f"the record side and the live app disagree for {record!r}: "
+            f"{_area_scale(record)} against {(want_upp, want_source)}")

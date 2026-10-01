@@ -43,7 +43,7 @@ def _app():
 
 def _experiment(tmp_path, cells=None, capture="cap_001"):
     """An experiment whose wells have REAL view records, each with its own cells and its own frame."""
-    from raman.session.well_view import write_view_record
+    from raman.session.well_view import fl_state_from_planes, write_view_record
     cells = _CELLS if cells is None else cells
     exp = new_experiment(name="Fake", experiment_id="testexp")
     exp.folder = str(tmp_path)
@@ -51,7 +51,7 @@ def _experiment(tmp_path, cells=None, capture="cap_001"):
         shape = (20 + 10 * i, 30 + 10 * i)
         state = {
             "bf_img": np.full(shape, 10.0 * (i + 1), dtype=np.float32),
-            "fl": {"stack": np.full((1,) + shape, 100.0 * (i + 1), dtype=np.float32)},
+            "fl": fl_state_from_planes({"0": np.full(shape, 100.0 * (i + 1), dtype=np.float32)}),
             "labels": np.zeros(shape, dtype=np.int32),
             "um_per_px": 0.65,
             "mosaic_cells": [

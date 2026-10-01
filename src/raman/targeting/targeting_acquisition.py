@@ -24,6 +24,114 @@ else:
     _Base = object
 
 
+#: What the "Wells to export" chooser stores. The two slide-wide choices are sentinels rather than well
+#: ids, and a single well is stored PREFIXED, so a well that happens to be named "each" can never be
+#: read as "one file each".
+EXPORT_SCOPE_ALL = ""
+EXPORT_SCOPE_EACH = "@each"
+EXPORT_SCOPE_WELL = "well:"
+
+EXPORT_SCOPE_TOOLTIP = (
+    "Which wells this export writes. All wells — one file: every well's cells in one point list, as "
+    "before. All wells — one file each: one point list per well, named after the well, so each "
+    "coverslip is its own WITec run. Only well A1 (and so on): that well alone.\n\n"
+    "Splitting the files never changes which cells are targeted — a well's file holds exactly the rows "
+    "that well has in the all-wells file. Each well's file carries the blanks placed in that well.")
+
+
+def export_scope_choice(win):
+    """``(split_by_well, only_well)`` for the "Wells to export" choice — the ONE reader of that combo.
+
+    ``getattr`` and a plain default, like ``targeting_segmentation.chosen_well``: the headless export
+    harnesses stand a window up from the widgets the export path reads, and a window with no chooser
+    exports the way the app always has (every well, one file)."""
+    combo = getattr(win, "_export_scope_combo", None)
+    try:
+        data = combo.currentData() if combo is not None else None
+    except Exception:                      # a stand-in with no choice is not a choice of nothing
+        return False, None
+    if data == EXPORT_SCOPE_EACH:
+        return True, None
+    if isinstance(data, str) and data.startswith(EXPORT_SCOPE_WELL):
+        return False, data[len(EXPORT_SCOPE_WELL):] or None
+    return False, None
+
+
+def _wells_of_points(state, points):
+    """``[well_id or None]`` for each ``(x, y)`` (full-res BF pixels) on a multi-coverslip slide, by the
+    SAME membership rule the whole-population export tags its cells with (``capture_split.stamp_wells``:
+    the well's box and, on a slide of circular wells, its disc). All ``None`` off a slide.
+
+    Module-level and handed the state, so the band export, the blank builder and the tests all reach one
+    rule. A point's ``'{well}__'`` name prefix is the ONLY thing that routes a returned spectrum back to
+    its sample: a well opened off the slide loads only the points named for it.
+    """
+    regions = state.get("slide_regions")
+    if not regions:
+        return [None] * len(points)
+    from raman.session.capture_split import stamp_wells as _stamp
+    return [c.get("well") for c in _stamp([{"x": x, "y": y} for x, y in points], regions,
+                                          state.get("slide_region_wells") or None)]
+
+
+def _blanks_left_out_message(active_well, parts):
+    """What an opened well's load of a slide result left out of its BLANKS, or None when it kept all.
+
+    ``parts`` is the result split by well (``pointlist_results.partition_result_by_well``). Only the
+    active well's part is loaded, which is right for cells and for blanks alike — a blank measures the
+    substrate under its own well — but a background point that silently fails to arrive is how a run
+    ends up with no background reference, so the count and the reason are always stated. Blanks with no
+    well tag were placed between wells, or exported before blanks carried one."""
+    from raman.session import pointlist_results as _plr
+
+    def _n_blanks(spec):
+        return sum(1 for k in _plr.classify_point_names(list(spec or {}))[0].values() if k == "blank")
+
+    other = {w: _n_blanks(s) for w, s in parts.items() if w not in (None, active_well)}
+    other = {w: n for w, n in sorted(other.items()) if n}
+    untagged = _n_blanks(parts.get(None))
+    n = sum(other.values()) + untagged
+    if not n:
+        return None
+    why = []
+    if other:
+        why.append(f"{sum(other.values())} belong to other wells ("
+                   + ", ".join(f"{w}: {k}" for w, k in other.items()) + ")")
+    if untagged:
+        why.append(f"{untagged} carry no well (placed between wells, or exported before blanks were "
+                   f"named for their well)")
+    own = _n_blanks(parts.get(active_well))
+    return (f"{n} blank(s) in this file were left out of well {active_well}: " + "; ".join(why)
+            + f". A blank measures the substrate under its own well, so only {active_well}'s "
+            f"({own}) are loaded here. To use the others, load this file with no well open (the whole "
+            f"slide)." + ("" if own else f" {active_well} has no background of its own in this file: "
+                                         f"place a blank inside it and export again."))
+
+
+def _dummy_blank_targets(n, wells=None):
+    """``n`` placeholder blank targets: the right COUNT for a plan whose blank positions do not matter
+    (a preview or a time estimate), without the real blank builder's ``_state`` side effects.
+
+    ``wells`` is the well each placed blank sits in (``_wells_of_points``), so a placeholder carries the
+    SAME ``'{well}__'`` tag the export will write (``pointlist_results.well_tagged_name``, applied in
+    ``_build_blank_targets``). It is not cosmetic: the per-well split FILES a blank by that tag, so
+    untagged placeholders made the preview report every blank as written to no file and every well as
+    having no background, for an export that then gave each well its own blank — the preview
+    contradicting the very file it was previewing. Off a slide, or where the wells are not known, the
+    names are unchanged."""
+    from raman.core.blank_ids import blank_point_name as _bpn
+    from raman.session.pointlist_results import well_tagged_name as _wtn
+    from raman.targeting.targeting import TargetPoint as _TP
+    ws = list(wells or [])
+    return [_TP(name=_wtn(ws[i] if i < len(ws) else None, _bpn(i)), x_um=0.0, y_um=0.0,
+                kind="blank", source_label=0) for i in range(int(n))]
+
+
+def _placed_blank_wells(state):
+    """The well of each PLACED blank (the state's ``blank_px``), for the preview's placeholder blanks."""
+    return _wells_of_points(state, list(state.get("blank_px") or []))
+
+
 class AcquisitionMixin(_Base):
     # ------------------------------------------------------------------ #
     # Phase-B methods — converted from `_state`-only closures in open().  #
@@ -114,26 +222,6 @@ class AcquisitionMixin(_Base):
             "session) either way.\n\nContinue and recompute?",
             destructive=True)
 
-    def _acq_cells_and_bands(self):
-        """(total_cells, bands) where bands = [(index, set_z_um, n_cells)] from
-        the current band plan; or (n_included_cells, None) if no plan yet."""
-        bp = self._state.get("band_plan")
-        if bp is not None:
-            band_cells = bp.get("band_cells") or {}
-            zmap = {}
-            try:
-                zmap = {int(_b.index): float(_b.set_z_um)
-                        for _b in bp["plan"].bands}
-            except Exception:
-                _logger.debug("band set-z map parse for acquisition estimate skipped", exc_info=True)
-            bands = [(int(_bi), zmap.get(int(_bi), float("nan")), len(_cids))
-                     for _bi, _cids in band_cells.items()]
-            total = sum(len(_cids) for _cids in band_cells.values())
-            return total, bands
-        inc = [c for c in (self._state.get("mosaic_cells") or [])
-               if not c.get("excluded")]
-        return len(inc), None
-
     def _ensure_band_field(self):
         """Evaluate the coarse band-index field ONCE per plan and cache it in
         _state['band_field']. The surface eval is the only expensive part;
@@ -176,6 +264,15 @@ class AcquisitionMixin(_Base):
                 bpx, cal_transform, fac,
                 self._state.get("blank_ids") or [], int(self._state.get("blank_seq", 0)))
             self._state["blank_ids"] = _ids_t; self._state["blank_seq"] = _seq_t
+            # On a slide a blank inside a well is named for that well, exactly as that well's cells are:
+            # an opened well keeps only points tagged with its own id, so an untagged blank reached no
+            # well at all (export harness, 2026-09-21: an opened well kept 0 of 6 blanks, one of them
+            # inside it). A blank between wells stays untagged — it measures no well's substrate. Off a
+            # slide: unchanged.
+            import dataclasses as _dc_bt
+            from raman.session.pointlist_results import well_tagged_name as _wtn_bt
+            targets = [_dc_bt.replace(t, name=_wtn_bt(w, t.name))
+                       for t, w in zip(targets, _wells_of_points(self._state, bpx))]
             self._state["_blank_diag"] = f"{len(bpx)} blanks"
             return targets
         except Exception as _be:
@@ -183,17 +280,32 @@ class AcquisitionMixin(_Base):
             self._state["_blank_diag"] = f"blank error: {_be}"
             return []
 
+    def _measurement_um_per_px(self):
+        """The µm/px a MEASUREMENT may use, or None — ``image_scale.measurement_scale``'s
+        preference (the landmark fit first), never the registration question. The point
+        sampler needs it to convert its optical separation floor and its laser-spot edge
+        margin into this frame's pixels; with no scale in force those two limits are simply
+        not claimed."""
+        from raman.imaging.image_scale import measurement_scale as _ms
+        return _ms(self._state)[0]
+
     def _cached_sample_points(self, cell, n):
         """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
         points keyed by (N, cell_id). First preview at a given N pays the
         compute; every later toggle (exclude, gate colour, band scope, show/hide)
-        is a pure cache hit + the cheap ÷fac / brush re-apply."""
+        is a pure cache hit + the cheap ÷fac / brush re-apply.
+
+        The µm/px in force rides along as the cache's ``variant`` — not as part of the
+        key — because the sampler's physical limits are converted with it, so a scale
+        change has to drop the cache rather than serve the previous scale's geometry."""
         from raman.core import sample_pts_cache as _spc
+        umpp = self._measurement_um_per_px()
         return _spc.cached_points(
             self._state.setdefault("sample_pts_cache", {}),
-            cell, n, _sample_points_for_cell)
+            cell, n, lambda c, k: _sample_points_for_cell(c, k, um_per_px=umpp),
+            variant=umpp)
 
-    def _live_band_blanks(self, bp):
+    def _live_band_blanks(self, bp, sync_ids=True):
         """Return ``{band_idx: [(blank_id, x_um, y_um, in_hull), ...]}`` for the
         CURRENT placed blanks, re-binned into the stored band plan at call time so
         blanks added AFTER Compute Bands are exported (the ``band_blanks``/
@@ -207,7 +319,11 @@ class AcquisitionMixin(_Base):
         when blanks are removed between exports; ``in_hull`` False marks a blank binned
         by extrapolated Z (so export can warn). On any error it FALLS BACK to bp's
         compute-time snapshot (never fewer blanks than the old snapshot-only path;
-        never raises into export)."""
+        never raises into export).
+
+        ``sync_ids=False`` reads without writing the reconciled ids back: the time estimate
+        needs only each band's COUNT, and ``blank_ids`` is a saved key, so writing it from a
+        display refresh would mark a just-opened session unsaved."""
         import numpy as _np_lb
         from raman.core import blank_ids as _bid_lb
         from raman.imaging import focal_bands as _fbx_lb
@@ -244,7 +360,8 @@ class AcquisitionMixin(_Base):
             # Stable id per position (self-healing any length drift vs blank_px).
             _ids, _seq = _bid_lb.synced(self._state.get("blank_ids") or [], len(_bpx),
                                         int(self._state.get("blank_seq", 0)))
-            self._state["blank_ids"] = _ids; self._state["blank_seq"] = _seq
+            if sync_ids:
+                self._state["blank_ids"] = _ids; self._state["blank_seq"] = _seq
             _bb, _ = _fbx_lb.bin_blanks_to_bands(
                 _bb_idx, _bb_inh, bp.get("band_cells") or {})
             _stgl = _bstg.tolist()
@@ -419,7 +536,10 @@ class AcquisitionMixin(_Base):
         _hull = _lmk.convex_hull_polygon(self._corner_pts())
         if _hull is not None and cells:
             cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)
-        gates = (self._state.get("fl") or {}).get("gates") or {}
+        # ONLY the gate chosen in "Gate used for targeting" — other colors' gates never select or exclude
+        # cells (one color at a time, so a cell is never targeted twice under two colors' labels).
+        from raman.imaging import fl_slots as _fls_gc
+        gates = _fls_gc.gates_for_targeting(self._state.get("fl") or {})
         g_excl, g_targets = _flcx.resolve_gates(cells, gates)
         cells = [c for c in cells if c.get("id") not in g_excl]
         cell_group = {}
@@ -441,6 +561,7 @@ class AcquisitionMixin(_Base):
                     cell_group[int(_cid)] = _safe
                     _keep.add(int(_cid))
             cells = [c for c in cells if int(c.get("id", -1)) in _keep]
+        cells = self._cap_banding_cells_per_well(cells)
         if not cells:
             return None
         pix = _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
@@ -449,6 +570,49 @@ class AcquisitionMixin(_Base):
         ids = _np_gc.array([int(c.get("id", i + 1))
                             for i, c in enumerate(cells)], dtype=int)
         return cells, stg, ids, cal.transform, cell_group
+
+    def _cap_banding_cells_per_well(self, cells):
+        """Apply the operator's per-well sample size to the FOCAL-BAND candidate list.
+
+        The band path never reaches ``plan_gated_targets``, where the cap binds for the
+        whole-population export: ``_compute_band_plan`` bins these cells and ``_export_one_band``
+        writes straight out of the band plan. So the cap is applied here, once, BEFORE the bands are
+        assigned — the band list, the band preview and every band's export then inherit one sampled
+        set. Applying it per band instead would multiply it by the number of bands.
+
+        The well a cell belongs to is derived the way the export planner derives it, from
+        ``slide_regions`` and the circular wells' shapes (so a cell on the PDMS between two wells is
+        not counted into either). That has to happen on COPIES: ``stamp_wells`` copies rather than
+        tagging the live whole-slide segmentation, and ``band_plan["cells"]`` must stay those live
+        dicts, because ``_export_one_band`` re-reads ``c["excluded"]`` off them to honour an exclusion
+        made after Compute Bands. So the copies decide which ids survive and the originals ship. No
+        slide regions → no ``well`` on any cell → one group, which is the cap's documented
+        single-coverslip behaviour.
+        """
+        cap = self._max_cells_per_well()
+        if cap <= 0 or not cells:
+            return cells
+        from raman.core import acquisition_session as _ras_cap
+        from raman.targeting.targeting_export import cap_cells_per_well as _ccpw
+        # The SAME seed the whole-population export draws with, so an operator who checks the gated
+        # preview and then computes bands acquires that subsample, not a second independent one.
+        _draft_cap = self._state.get("draft_round")
+        _seed_cap = _ras_cap.round_target_seed(
+            getattr(_draft_cap, "session_id", None) if _draft_cap else None)
+        _regions_cap = self._state.get("slide_regions")
+        if _regions_cap:
+            from raman.session.capture_split import stamp_wells as _stamp_cap
+            _tagged = _stamp_cap(cells, _regions_cap,
+                                 self._state.get("slide_region_wells") or None)
+        else:
+            _tagged = cells
+        _kept, _n_dropped = _ccpw(_tagged, cap, _seed_cap)
+        _keep_ids = {int(c.get("id", -1)) for c in _kept}
+        if _n_dropped:
+            self._log(f"Cells to collect per well is {cap}: {_n_dropped} cell(s) are left out of the "
+                      f"focal-band plan. To include more, raise \"Cells to collect per well\" and "
+                      f"press Compute Bands again.", color="gray")
+        return [c for c in cells if int(c.get("id", -1)) in _keep_ids]
 
     def _reset_band_lifecycle(self):
         """A new round re-mounts the coverslip, so the previous round's band-INDEX-keyed state
@@ -558,7 +722,9 @@ class AcquisitionMixin(_Base):
         # refers to a DIFFERENT physical band — drop it so nothing stale survives
         # (and the time estimate can't be silently wrong). An identical recompute
         # keeps it. Restore sets _band_plan_sig=None so it can re-apply saved state.
+        import copy as _copy_bp
         import math as _math_bp
+        from raman.imaging import fl_slots as _fls_bp
         _z0 = float(plan.z_min_um)
         _new_sig = (round(_z0, 4) if _math_bp.isfinite(_z0) else "empty",
                     round(float(plan.band_width_um), 4), int(plan.n_raw_bins))
@@ -593,6 +759,8 @@ class AcquisitionMixin(_Base):
                  f"exported / {_n_col} collected band(s); recorded to the band "
                  "audit trail (saved with the session).", color="orange")
         self._state["_band_plan_sig"] = _new_sig
+        _fl_bp = self._state.get("fl") or {}
+        _gates_used = _copy_bp.deepcopy(_fls_bp.gates_for_targeting(_fl_bp))
         self._state["band_plan"] = {
             "plan": plan, "surface": surf, "transform": transform,
             "tolerance_um": tol, "z0_um": float(plan.z_min_um),
@@ -600,16 +768,28 @@ class AcquisitionMixin(_Base):
             "cell_ids": ids.tolist(), "cell_band": cell_band,
             "band_cells": band_cells, "cells": cells,
             "cell_group": cell_group,               # cell_id -> gate label
+            # The targeting gate the band cells were selected with. The band export reuses this
+            # snapshot, so the preview warns when the live choice/thresholds have since changed.
+            "gates_used": _gates_used,
+            # ... and the readouts that gate read (per gated color: provenance alignment + a digest of
+            # every cell's value). Recomputing readouts leaves the gate dict unchanged, so without this a
+            # realign + recompute cleared every warning while the band export still wrote the cells the
+            # OLD readouts selected (review finding, 2026-09-15).
+            "readouts_used": {cid: _fls_bp.readout_basis(_fl_bp, self._state.get("mosaic_cells"), cid)
+                              for cid in _gates_used},
             "band_blanks": band_blanks,             # band_idx -> [blank idx]
             "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
             "blank_ids_snap": _blank_ids_snap,      # stable id by blank idx (fallback)
+            # The per-well sample size these cells were drawn under, so a later change to it can be
+            # recognised as making this plan stale (_on_max_per_well_changed).
+            "max_per_well": self._max_cells_per_well(),
         }
         self._state.analysis.invalidate()     # plan/transform changed → drop field + fill cache
         self._state["selected_band"] = None
         return True, (f"{plan.n_bands} bands · {note} · "
                       f"{len(plan.extrapolated_indices)} cells outside hull")
 
-    def _plan_targets(self, transform, blanks=()):
+    def _plan_targets(self, transform, blanks=(), *, design_detail=False):
         """Plan the WITec targets for the current gated cells through the ONE
         pure planner (targeting_export.plan_gated_targets), so EVERY export
         entry point measures the SAME cells with the SAME naming, hull clip,
@@ -625,7 +805,10 @@ class AcquisitionMixin(_Base):
         cells_all = self._state.get("mosaic_cells") or []
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         hull = _lmk.convex_hull_polygon(self._corner_pts())
-        gates = (self._state.get("fl") or {}).get("gates") or {}
+        # ONLY the gate chosen in "Gate used for targeting" ({} = no fluorescence gate): other colors'
+        # gates are remembered but never select or exclude cells.
+        from raman.imaging import fl_slots as _fls_pt
+        gates = _fls_pt.gates_for_targeting(self._state.get("fl") or {})
         npts = int(self._pts_per_cell_spin.value())
         tile_um = float(self._focal_tile_spin.value())
         combine = bool((self._state.get("fl") or {}).get("combine_export", True))
@@ -652,16 +835,158 @@ class AcquisitionMixin(_Base):
                           f"from this round's targets.", color="gray")
         # Multi-coverslip slide: tag each cell with the coverslip well it sits on, so the ONE exported
         # point list carries which sample each point belongs to (the planner turns 'well' into a
-        # '{well}__' name prefix, and the returned spectra route back by it). Cells in the gaps between
-        # coverslips carry no well and export untagged. No slide regions -> a single well -> unchanged.
+        # '{well}__' name prefix, and the returned spectra route back by it). No slide regions -> a
+        # single well -> unchanged. On a slide of circular wells a cell must also sit inside its well's
+        # DISC (the box corners are PDMS), and where two wells' boxes overlap a cell goes to the disc it
+        # is in, not the first box by name. Save Slide Wells files by the same shapes, so a returned
+        # spectrum never names a well whose bundle lacks the cell. None = rectangles.
+        #
+        # On a slide, NO CELL REACHES THE PLANNER WITHOUT A WELL. A cell in no well used to export
+        # untagged — PDMS debris between the wells became laser targets whose spectra reached no sample.
+        # The gate recompute excludes such a cell on the live segmentation ("outside_wells"); a cell that
+        # arrives here untagged anyway is excluded on its COPY for the same reason, so the planner counts
+        # it with them rather than writing it. A cell inside a well that is not named yet never gets this
+        # far: _export_block refuses the export until that circle is named or removed.
         _regions = self._state.get("slide_regions")
         if _regions:
-            from raman.session.capture_split import stamp_wells as _stamp
-            cells_all = _stamp(cells_all, _regions)
+            from raman.session.capture_split import OUTSIDE_WELLS as _OUT, stamp_wells as _stamp
+            cells_all = _stamp(cells_all, _regions, self._state.get("slide_region_wells") or None)
+            for _c in cells_all:                          # copies: the live cells are not touched
+                if _c.get("well") is None and not _c.get("excluded"):
+                    _c["excluded"] = True
+                    _c["excl_reason"] = _OUT
+        # "Wells to export": one file for the slide (as before), one file per well, or one well alone.
+        # Passed to the ONE planner rather than post-processed here, so the preview, the written files
+        # and the manifest are the same plan seen three ways.
+        _split, _only = export_scope_choice(self)
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
-                    sampler=self._cached_sample_points, order_seed=_seed)
+                    sampler=self._cached_sample_points, order_seed=_seed,
+                    max_per_well=self._max_cells_per_well(),
+                    split_by_well=_split, only_well=_only,
+                    # The SAME scale the injected sampler was built with, so the shortfall the
+                    # preview and the manifest report names its binding geometry in micrometres
+                    # rather than in pixels of an unstated size.
+                    um_per_px=self._measurement_um_per_px(),
+                    # ...and the per-cell SAMPLING-DESIGN record only for the plan that is actually
+                    # written. It costs 0.96 ms/cell (1.0 s on well A5's 1059 objects, ~3 s on a slide)
+                    # and this method is what the live preview re-plans through on every spin-box
+                    # click, so the preview asks for the O(1) half alone — enough to quote the floor
+                    # that was really used — and the manifest, written once, carries the provenance.
+                    design_detail=bool(design_detail))
+
+    def _on_max_per_well_changed(self, *_a):
+        """Cells to collect per well was edited. The whole-population plan follows on its own (the preview
+        re-plans with the new cap); a focal-band plan does not — its cells were DRAWN under the cap at
+        Compute Bands — so a plan drawn under a different cap is withdrawn, and the operator is told to
+        press Compute Bands again. Recomputing here instead would fit the surface on every spin-box
+        step and can raise the recompute confirmation mid-edit (or mid-restore). The per-band export /
+        collection tracking is left in place: the next Compute Bands handles it exactly as it does for a
+        tolerance change (kept if the layout is unchanged, audited and cleared if not)."""
+        bp = self._state.get("band_plan")
+        cap = self._max_cells_per_well()
+        if bp is None or int(bp.get("max_per_well") or 0) == cap:
+            self._refresh_export_preview()
+            return
+        self._state["band_plan"] = None
+        self._state["selected_band"] = None
+        self._state.analysis.invalidate()     # the band field + fill belonged to the withdrawn plan
+        _all = "All cells in the well"
+        _msg = (f"Cells to collect per well is now {cap if cap else _all}, but the focal bands were "
+                f"computed with {int(bp.get('max_per_well') or 0) or _all} — press Compute Bands "
+                f"again to band the new sample.")
+        self._lbl_fb_status.setText("⚠ " + _msg)
+        self._log(f"[bands] {_msg}", color="orange")
+        self._refresh_band_list()             # -> the time estimate -> the export preview
+        self._refresh_band_overlay()
+
+    # --- "Wells to export": all wells in one file, one file each, or one well alone ------------------
+    def _sync_export_scope_combo(self):
+        """List "Wells to export": the two slide-wide choices, then each well named on the slide.
+
+        Runs on every change to the wells (``_refresh_slide_regions_summary``) and on every preview
+        refresh. A choice stands while its well does; a well that is renamed or removed takes the choice
+        back to All wells, and that is SAID, because the next Export then writes every well into one
+        file. The row is hidden on an image with no named wells, where there is nothing to choose
+        between — mirroring the segmentation panel's "Apply to" row. Skipped for a headless stand-in
+        that holds a choice and no item list."""
+        combo = getattr(self, "_export_scope_combo", None)
+        if combo is None or not hasattr(combo, "itemData"):
+            return
+        wells = sorted((self._state or {}).get("slide_regions") or {})
+        # "One file each" is a choice ABOUT wells, so it is offered only where there are wells. Left in
+        # the list unconditionally it survived onto a single-coverslip image, where the export was then
+        # planned — and audited — as a per-well split of a slide that has no wells.
+        want = ([EXPORT_SCOPE_ALL] + ([EXPORT_SCOPE_EACH] if wells else [])
+                + [f"{EXPORT_SCOPE_WELL}{w}" for w in wells])
+        _split, chosen = export_scope_choice(self)
+        cur = combo.currentData()
+        if [combo.itemData(i) for i in range(combo.count())] != want:
+            combo.blockSignals(True)          # re-listing is not the operator choosing
+            try:
+                combo.clear()
+                combo.addItem("All wells — one file", EXPORT_SCOPE_ALL)
+                if wells:
+                    combo.addItem("All wells — one file each", EXPORT_SCOPE_EACH)
+                for well in wells:
+                    combo.addItem(f"Only well {well}", f"{EXPORT_SCOPE_WELL}{well}")
+                combo.setCurrentIndex(combo.findData(cur) if cur in want else 0)
+            finally:
+                combo.blockSignals(False)
+            # Any non-default choice that no longer exists is SAID, not only dropped, because the next
+            # Export then writes every well into one file.
+            if cur and cur not in want:
+                _why = (f"named well {chosen}, which is no longer one of this slide's wells"
+                        if chosen else "asked for one file per well, and this image has no wells")
+                self._log(f"“Wells to export” {_why}, so it is back to All wells — one file: the next "
+                          f"export writes every cell into one point list.", color="orange")
+        row = getattr(self, "_export_scope_row", None)
+        if row is not None:
+            row.setVisible(bool(wells))
+        combo.setEnabled(bool(wells))
+        combo.setToolTip(EXPORT_SCOPE_TOOLTIP if wells else
+                         "This image has no wells, so there is nothing to export well by well. Draw "
+                         "the wells in the Slide Wells panel and name each one, then choose here.")
+
+    def _on_export_scope_chosen(self, *_a):
+        """The operator chose under "Wells to export": re-plan the preview, which is where the file
+        count, the per-well counts and the blanks rule are stated."""
+        self._refresh_export_preview()
+
+    def _export_scope_text(self):
+        """The export's scope as the preview, the log and the provenance manifest name it."""
+        split, only = export_scope_choice(self)
+        if only:
+            return f"only well {only}"
+        if split:
+            return "all wells — one file each"
+        return "all gated cells"
+
+    def _max_cells_per_well(self):
+        """The per-well sample size the operator set, or 0 = every cell (the decided default).
+
+        ``getattr`` because the headless export harnesses stand a window up from the widgets the
+        export path reads, and a window with no such control has no cap — not a cap of nothing.
+        """
+        spin = getattr(self, "_max_per_well_spin", None)
+        return int(spin.value()) if spin is not None else 0
+
+    def _seconds_per_spectrum(self):
+        """Integration × accumulations, or None when no integration time has been typed.
+
+        None rather than 0 so the preview shows NO duration instead of "0 s": an operator who has
+        not stated an integration time must not be handed a fabricated number."""
+        integ = getattr(self, "_integration_spin", None)
+        accum = getattr(self, "_accum_spin", None)
+        if integ is None or accum is None:
+            return None
+        from raman.core.acquisition_time import time_per_spot_s as _tps
+        try:
+            return _tps(float(integ.value()), int(accum.value())) or None
+        except ValueError:                 # a nonsensical accumulation count is the group's problem
+            _logger.debug("no export time estimate: bad integration/accumulation", exc_info=True)
+            return None
 
     def _write_plan(self, plan, out_path, *, scope="all gated cells"):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
@@ -676,19 +1001,27 @@ class AcquisitionMixin(_Base):
             p = f"{base}{f.suffix}{ext}"
             _wplc(f.targets, p)
             paths.append(p)
+        # The BASE path, even when a suffixed export (per well, per gate group, focal tiles) wrote
+        # nothing there: it is the one name that stands for the whole round, and the files it wrote are
+        # read back from the manifest beside it (``pointlist_export.written_point_lists``, which the
+        # Coverage view and "Export remaining targets" both go through). Naming ONE of the files here
+        # instead would make those two answer for one well of eighteen — 100 % measured, nothing
+        # remaining — which is worse than the refusal they used to give.
         self._state["point_list_path"] = out_path
         self._write_export_manifest(plan, base, paths, scope)
         return paths
 
-    def _write_export_manifest(self, plan, base, csv_paths, scope):
+    def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None, readouts_used=None):
         """Write the {base}.manifest.json provenance sidecar. Best-effort: a
         manifest failure must never block the point-list export the operator
-        needs, so it is logged, not raised."""
+        needs, so it is logged, not raised. ``gates``: the {cid: gate} that
+        selected these cells (None = the live targeting gate); ``readouts_used``:
+        the readouts that gate read (None = the live readouts; see _gates_meta)."""
         import os as _os, json as _json
         from raman.targeting.targeting_export import build_export_manifest as _bem
         try:
             manifest = _bem(
-                plan, scope=scope, gates_meta=self._gates_meta(),
+                plan, scope=scope, gates_meta=self._gates_meta(gates, readouts_used),
                 fiducial_labels=self._fiducial_labels(),
                 output_files=[_os.path.basename(p) for p in csv_paths],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
@@ -727,16 +1060,31 @@ class AcquisitionMixin(_Base):
         return [str(lm.get("label", f"L{i}")) for i, lm in
                 enumerate(_lmk.complete_landmarks(self._state["landmarks"]))]
 
-    def _gates_meta(self):
-        """The applied FL gates as plain dicts for the manifest — channel name,
-        group name, thresholds, rank direction, target/exclude, per-group cap."""
+    def _gates_meta(self, gates=None, readouts_used=None):
+        """The APPLIED FL gate as plain dicts for the manifest: channel display name + its cid, whether the
+        readouts that selected the cells were out of date at export, group name, thresholds, rank
+        direction, target/exclude, per-group cap. Other colors' gates did not select cells, so they are
+        not recorded as applied.
+
+        ``gates`` is the ``{cid: gate}`` that selected the exported cells: by default the live choice
+        (``fl_slots.gates_for_targeting``); a focal-band export passes the band plan's ``gates_used``
+        snapshot, because its cells were selected when the bands were computed ({} = no gate).
+
+        ``readouts_used`` is the matching ``{cid: fl_slots.readout_basis}`` (the band plan's): the readouts
+        those cells were selected FROM. They are out of date when the color's alignment has moved since
+        they were computed, or when its readouts have been recomputed or changed since the bands were
+        computed — the band's cells then came from superseded readouts, even if the live ones are current.
+        None (a whole-population export, or a plan without the record) = the live readouts."""
         from raman.imaging import fl_channels as _flc
-        gates = (self._state.get("fl") or {}).get("gates") or {}
-        cid2name = (self._fl_cid_to_name()
-                    if hasattr(self, "_fl_cid_to_name") else {})
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        cells = self._state.get("mosaic_cells")
+        gates = _fls.gates_for_targeting(fl) if gates is None else gates
         out = []
         for cid, g in gates.items():
             ths = list(g.get("thresholds") or [])
+            stale = bool(_fls.readouts_out_of_date(fl, cid)
+                         or _fls.readouts_changed_since((readouts_used or {}).get(cid), fl, cells, cid))
             for grp in (g.get("groups") or []):
                 if not (grp.get("target") or grp.get("exclude")):
                     continue
@@ -744,7 +1092,8 @@ class AcquisitionMixin(_Base):
                     rank = _flc.gate_rank_direction(gates, f"{cid}:{grp.get('name')}")
                 except Exception:
                     rank = None
-                out.append({"channel": cid2name.get(cid, cid),
+                out.append({"channel": _fls.display_name(fl, cid), "cid": cid,
+                            "readouts_out_of_date": stale,
                             "name": grp.get("name"), "thresholds": ths,
                             "rank": rank, "target": bool(grp.get("target")),
                             "exclude": bool(grp.get("exclude")),
@@ -752,18 +1101,156 @@ class AcquisitionMixin(_Base):
         return out
 
     def _gate_desc_text(self):
-        """One-line human description of the current gate for the preview."""
-        gates = (self._state.get("fl") or {}).get("gates") or {}
+        """One-line description of the gate used for targeting, for the preview's "Gate:" line —
+        which color, its target/exclude groups and its threshold."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        gates = _fls.gates_for_targeting(fl)
         if not gates:
-            return "no gate — all cells in scope"
+            return "No fluorescence gate — all eligible cells will be targeted"
+        cid, g = next(iter(gates.items()))
         parts = []
-        for cid, g in gates.items():
-            for grp in (g.get("groups") or []):
-                if grp.get("target"):
-                    parts.append(f"{grp.get('name')} (target)")
-                elif grp.get("exclude"):
-                    parts.append(f"{grp.get('name')} (exclude)")
-        return ", ".join(parts) if parts else "gated (no target/exclude group)"
+        for grp in (g.get("groups") or []):
+            if grp.get("target"):
+                parts.append(f"{grp.get('name')} (target)")
+            elif grp.get("exclude"):
+                parts.append(f"{grp.get('name')} (exclude)")
+        ths = ", ".join(f"{float(t):.1f}" for t in (g.get("thresholds") or []))
+        return (f"{_fls.channel_label(fl, cid)} — "
+                + (", ".join(parts) if parts else "no target or exclude group")
+                + (f"; threshold {ths}" if ths else ""))
+
+    def _gate_warning_text(self):
+        """Orange warnings about the targeting gate for the export preview ("" when none). Never blocks
+        the export; it makes a surprising selection visible before instrument time is spent.
+
+        With no gate chosen it ALWAYS says "No fluorescence gate — all eligible cells will be targeted."
+        (spec §3.3 literal) — for a bright-field-only well too, and after Remove/Replace of the targeting
+        color (clear_channel resets gate_channel to None): never a silent fallback."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        gc = fl.get("gate_channel")
+        gates = _fls.gates_for_targeting(fl)
+        lines = []
+        if not gates:
+            if gc is None:
+                lines.append("No fluorescence gate — all eligible cells will be targeted.")
+            else:
+                lines.append(f"The {_fls.channel_label(fl, gc)} gate chosen for targeting no longer "
+                             f"exists — no fluorescence gate is applied; all eligible cells will be "
+                             f"targeted.")
+        else:
+            label = _fls.channel_label(fl, gc)
+            cells = self._state.get("mosaic_cells") or []
+            missing = _fls.cells_missing_readout(cells, gc)
+            if not any((c.get("fl") or {}).get(gc) is not None for c in cells):
+                lines.append(f"{label} has no per-cell readouts, so its gate selects and excludes "
+                             f"nothing — compute per-cell readouts first.")
+            elif missing:
+                # Cells added since the compute (a well segmented again, a drawn outline) have no value,
+                # so the gate targets none of them: a whole well can drop out of a gated export.
+                from raman.session.capture_split import assign_cells_to_regions
+                by_well = assign_cells_to_regions(missing, self._state.get("slide_regions") or {},
+                                                  self._state.get("slide_region_wells"))["by_well"]
+                wells = sorted(w for w, cs in by_well.items() if cs)
+                n = len(missing)
+                lines.append(f"{n} kept cell{'' if n == 1 else 's'}"
+                             + (f" in well{'' if len(wells) == 1 else 's'} {', '.join(wells)}" if wells else "")
+                             + f" {'has' if n == 1 else 'have'} no {label} readout, so its gate targets "
+                               f"none of them — "
+                             + ("" if _fls.measures_intensity(fl, gc) else "set it to Intensity and ")
+                             + "press Compute Per-Cell Readouts before exporting.")
+            if (_fls.channel(fl, gc) or {}).get("readout_error"):
+                lines.append(f"Computing {label} readouts failed — the gate uses the readouts from an "
+                             f"earlier compute.")
+            if not _fls.measures_intensity(fl, gc):
+                lines.append(f"{label} is set to Object mode, so Compute Per-Cell Readouts does not update its "
+                             f"readouts — the gate uses whatever an earlier compute left, and cells added "
+                             f"since have none. Set it to Intensity and compute again before exporting.")
+            if _fls.readouts_out_of_date(fl, gc):
+                lines.append(f"{label} readouts are out of date (its rotation or alignment changed "
+                             f"since they were computed) — compute per-cell readouts again before "
+                             f"exporting.")
+        bp = self._state.get("band_plan")
+        # Compared by what the gate SELECTS (fl_slots.same_targeting_gates), not dict equality: Explore
+        # rewrites the shown color's unchanged gate with "limit: 0" where the Gate dialog wrote no key.
+        if bp is not None and not _fls.same_targeting_gates(bp.get("gates_used", gates), gates):
+            lines.append("Focal bands were computed with a different fluorescence gate — click Compute "
+                         "Bands again so the band export uses the gate shown here.")
+        elif bp is not None and gates and _fls.readouts_changed_since(
+                (bp.get("readouts_used") or {}).get(gc), fl, self._state.get("mosaic_cells"), gc):
+            # Same gate, different readouts: realigned and recomputed (as the line above asks), the
+            # flat-field toggle, a replaced plane. The band export would write the cells the OLD readouts
+            # selected.
+            lines.append(f"{_fls.channel_label(fl, gc)} readouts changed after the focal bands were "
+                         f"computed — click Compute Bands again so the band export targets the cells the "
+                         f"current readouts select.")
+        return "\n".join(lines)
+
+    def _band_scope_plan(self, bp, band_idx, npts, n_blanks=None):
+        """The plan focal band ``band_idx``'s export writes, or None when the band holds no cells.
+
+        ONE count for the band's export preview and for its row of the time estimate. No re-gate and no
+        re-clip — the band plan already did both — and the band plan's own transform, which is what
+        ``_export_one_band`` writes with. A cell excluded after Compute Bands is dropped here exactly as
+        the export skips it. ``n_blanks`` None = this band's live blank count (re-binned now, so blanks
+        placed after Compute Bands count)."""
+        from raman.targeting.targeting_export import plan_gated_targets as _pgt
+        by_id = {int(c.get("id")): c for c in bp["cells"]}
+        band_cells = [by_id[cid] for cid in bp["band_cells"].get(int(band_idx), []) if cid in by_id]
+        if not band_cells:
+            return None
+        if n_blanks is None:
+            n_blanks = len(self._live_band_blanks(bp).get(int(band_idx), []))
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        return _pgt(band_cells, None, {}, bp["transform"], npts=int(npts), tile_um=0.0,
+                    blanks=_dummy_blank_targets(n_blanks), fac=fac,
+                    sampler=self._cached_sample_points,
+                    um_per_px=self._measurement_um_per_px(),
+                    design_detail=False)          # a preview; see _plan_targets
+
+    def _planned_run(self, prev=None):
+        """What the export would write for the WHOLE run: ``(scope, n_cells, n_blanks, n_spectra, bands)``.
+
+        The time estimate is made from this and nothing else, so it counts what the file will hold —
+        after the landmark hull clip, the gate and Maximum cells per well, with a small cell's fewer
+        points and the blanks included — rather than every included cell times Points/cell, which put
+        2 h 48 min (10,080 spots) beside the preview's 2 h 26 min (8,781) on the 15-well culture array.
+
+        With focal bands, ``bands`` is ``[(index, set_z_um, n_cells, n_spectra)]``, each band planned by
+        :meth:`_band_scope_plan` at the points/cell it was exported at (the live value if it has not
+        been). Without bands it is None and the counts are the whole-population plan's own summary:
+        ``prev``, the plan the export preview has just rendered, or planned here when there is none.
+        Before calibration the same planner runs through an identity transform — a stage transform moves
+        coordinates, never counts — and the scope says the landmark hull clip is still to come."""
+        import math as _m_pr
+        bp = self._state.get("band_plan")
+        if bp is not None:
+            ppc = int(self._pts_per_cell_spin.value())
+            bnpts = self._state.get("band_npts") or {}
+            n_bk = {int(b): len(v) for b, v in self._live_band_blanks(bp, sync_ids=False).items()}
+            zmap = {int(b.index): float(b.set_z_um) for b in bp["plan"].bands}
+            rows = []
+            for b in sorted(int(i) for i in bp["band_cells"]):
+                plan = self._band_scope_plan(bp, b, int(bnpts.get(b, ppc)), n_bk.get(b, 0))
+                s = plan.summary if plan is not None and plan.summary.n_cells_exported else None
+                rows.append((b, zmap.get(b, _m_pr.nan), s.n_cells_exported if s else 0,
+                             s.n_total_spectra if s else 0, s.n_blanks_written if s else 0))
+            return ("focal bands", sum(r[2] for r in rows), sum(r[4] for r in rows),
+                    sum(r[3] for r in rows), [r[:4] for r in rows])
+        if prev is None or prev.get("band_idx") is not None:
+            prev = self._preview_plan(force_whole=True)
+        s = prev.get("summary")
+        scope = "planned export"
+        if s is None:
+            from raman.imaging.registration import Similarity as _Sim_pr
+            s = self._plan_targets(_Sim_pr(a=complex(1.0, 0.0), b=0j), _dummy_blank_targets(
+                len(self._state.get("blank_px") or []),
+                _placed_blank_wells(self._state))).summary
+            scope = "before the landmark hull clip"
+        if not s.n_cells_exported:            # nothing to export -> nothing is written, blanks included
+            return scope, 0, 0, 0, None
+        return scope, s.n_cells_exported, s.n_blanks_written, s.n_total_spectra, None
 
     def _preview_plan(self, force_whole=False):
         """Plan the export for the CURRENT scope WITHOUT writing or side effects
@@ -778,27 +1265,19 @@ class AcquisitionMixin(_Base):
         whole gated population — used by the Explore FL-gate export button, which
         has no band list and so must not inherit the band-selection block."""
         import numpy as _np
-        from raman.targeting.targeting import TargetPoint as _TPp
-        from raman.targeting.targeting_export import plan_gated_targets as _pgt
         tcfg = self._cfg.get("targeting", {})
         max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
         # The leave-one-out gate reuses the operator's EXISTING accuracy requirement by default —
         # inventing a second, tighter number would be fabricating a domain value. An installation
         # that wants a stricter held-out bound can set landmark_max_loo_residual_um explicitly.
         max_loo = float(tcfg.get("landmark_max_loo_residual_um", max_rms))
-        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         bp = self._state.get("band_plan")
         sel = self._state.get("selected_band")
         out = dict(calibrated=False, summary=None, plan=None, rms_um=None,
                    rms_ok=True, blanks_placed=len(self._state.get("blank_px") or []),
-                   scope="all gated cells", gate_desc=self._gate_desc_text(),
+                   scope=self._export_scope_text(), gate_desc=self._gate_desc_text(),
                    max_rms=max_rms, needs_band=False, band_idx=None,
                    loo_ok=True, loo_max_um=None, max_loo=max_loo)
-
-        def _dummy_blanks(n):    # right COUNT, no _state side effect (positions unused)
-            from raman.core.blank_ids import blank_point_name as _bpn
-            return [_TPp(name=_bpn(i), x_um=0.0, y_um=0.0,
-                         kind="blank", source_label=0) for i in range(int(n))]
 
         # Bands computed but none selected -> the operator must pick a band.
         if not force_whole and bp is not None and sel is None:
@@ -807,26 +1286,17 @@ class AcquisitionMixin(_Base):
             return out
         # ---- BAND scope: the selected band's (already gated + clipped) cells -- #
         if not force_whole and bp is not None and sel is not None:
-            by_id = {int(c.get("id")): c for c in bp["cells"]}
-            band_cells = [by_id[cid] for cid in bp["band_cells"].get(int(sel), [])
-                          if cid in by_id]
+            plan = self._band_scope_plan(bp, sel, int(self._pts_per_cell_spin.value()))
             # Empty band (e.g. a cell-less gap region selected on the image):
             # report it as an empty band, not "all cells excluded".
-            if not band_cells:
+            if plan is None:
                 out["needs_band"] = True
                 out["scope"] = f"band #{int(sel):02d} has no cells"
                 out["_empty_band"] = int(sel)
                 return out
-            n_bk = len(self._live_band_blanks(bp).get(int(sel), []))
-            # No re-gate / re-clip (the band plan already did both); plan with the
-            # band plan's own transform — what _export_one_band writes with.
-            plan = _pgt(band_cells, None, {}, bp["transform"],
-                        npts=int(self._pts_per_cell_spin.value()), tile_um=0.0,
-                        blanks=_dummy_blanks(n_bk), fac=fac,
-                        sampler=self._cached_sample_points)
             _setz = {b.index: b.set_z_um for b in bp["plan"].bands}.get(int(sel), 0.0)
             out.update(calibrated=True, summary=plan.summary, plan=plan,
-                       blanks_placed=n_bk, band_idx=int(sel),
+                       blanks_placed=plan.summary.n_blanks, band_idx=int(sel),
                        scope=f"band #{int(sel):02d}  (set-Z {_setz:+.1f} µm)")
             return out
         # ---- WHOLE-POPULATION scope: all gated cells ----------------------- #
@@ -845,7 +1315,8 @@ class AcquisitionMixin(_Base):
         except Exception:
             return out
         plan = self._plan_targets(cal.transform,
-                                  _dummy_blanks(len(self._state.get("blank_px") or [])))
+                                  _dummy_blank_targets(len(self._state.get("blank_px") or []),
+                                                       _placed_blank_wells(self._state)))
         rms = float(cal.rms_residual_um)
         # P1-2: the leave-one-out (PRESS) gate — the honest accuracy estimate, judged against the SAME
         # operator threshold as the in-sample RMS. In-sample RMS reports the fit's agreement with data
@@ -1341,9 +1812,27 @@ class AcquisitionMixin(_Base):
         self._refresh_cell_edit_lock()   # the manual cell editor is frozen on the same condition
         self._refresh_round_ui()
 
+    def _landmark_frame_block(self):
+        """The ONE owner of "are these landmark pixels in the loaded image's frame?" — the reason to
+        refuse a coordinate export (a string), or None.
+
+        The three pieces of state the question needs (the landmarks, the loaded bright field's shape,
+        and the crop origin that exempts a slide-cut well) are read here rather than at each writer
+        because the app writes a WITec point list from more than one place: the gated plan through
+        :meth:`_export_block`, and the Optimal Sensor Placement grid, which builds its own pixel->stage
+        fit from the same landmarks. The first pass asked at the gated export only, and the grid export
+        then wrote 43.7 mm off with every message green — so a new writer should have exactly one thing
+        to call. All three reads use ``.get``: a session with no image or no landmarks yet is not this
+        gate's business, and the calibration gate speaks for it.
+        """
+        from raman.targeting import targeting_export as _tex
+        return _tex.landmark_frame_block_reason(
+            self._state.get("landmarks"), getattr(self._state.get("bf_img"), "shape", None),
+            crop_origin=self._state.get("crop_origin"))
+
     def _export_block(self, prev):
-        """The reason the export is blocked (a string) or None — the pure
-        calibration/RMS/empty checks plus the band-selection gate."""
+        """The reason the export is blocked (a string) or None — the reopen guard, the landmark FRAME,
+        then the pure calibration/RMS/empty checks plus the band-selection gate."""
         from raman.targeting import targeting_export as _tex
         # Cross-session re-acquisition (P1-1): a reopened committed well is blocked FIRST (before the
         # ordinary calibration/RMS gate) until the re-mounted slide is re-registered — with a message
@@ -1351,6 +1840,24 @@ class AcquisitionMixin(_Base):
         _reopen = _tex.reopen_export_block_reason(self._state)
         if _reopen is not None:
             return _reopen
+        # The frame the landmark PIXELS are in. Checked here rather than beside the RMS because no
+        # residual-based gate can see it: a constant pixel offset is absorbed by the fit's translation.
+        _frame = self._landmark_frame_block()
+        if _frame is not None:
+            return _frame
+        # A kept cell inside a well that is not named yet has no well its spectra could be filed under:
+        # refused, naming the circle, rather than written untagged or silently dropped.
+        from raman.targeting.targeting_slide_regions import unnamed_well_reason as _unnamed
+        _nameless = _unnamed(self)
+        if _nameless is not None:
+            return _nameless
+        # A well chosen under "Wells to export" that holds no cell: named, rather than reported as the
+        # generic "all cells are excluded", which on a slide of eighteen wells says nothing useful.
+        _split_b, _only_b = export_scope_choice(self)
+        _sum_b = prev.get("summary")
+        if _only_b and _sum_b is not None and not _sum_b.n_cells_exported:
+            return (f"Well {_only_b} has no cells to export — choose another well under “Wells to "
+                    f"export”, or All wells.")
         _eb = prev.get("_empty_band")
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."
@@ -1361,13 +1868,43 @@ class AcquisitionMixin(_Base):
                                         loo_ok=prev.get("loo_ok", True),
                                         loo_max_um=prev.get("loo_max_um"))
 
+    def _refresh_export_gate_warning(self):
+        """Rewrite ONLY the orange targeting-gate warning under the export preview (the one writer of
+        that label). A nudge or rotation changes whether the gate color's readouts are current but not
+        which cells its gate selects, so it calls this rather than re-planning the whole export on every
+        spin-box click; _refresh_export_preview calls it too. No-op before the export group is built."""
+        _gwarn = getattr(self, "_export_gate_warning_lbl", None)
+        if _gwarn is not None:
+            _gtxt = self._gate_warning_text()
+            _gwarn.setText(_gtxt)
+            _gwarn.setVisible(bool(_gtxt))
+
+    def _set_export_shortfall(self, text):
+        """Write the points-per-cell shortfall into its own bold-orange label — the ONE writer of it,
+        shown only when there is something to say, exactly as the gate warning above behaves.
+
+        Separate from the grey preview text because the two say different KINDS of thing: the preview
+        counts what the export will contain, this names cells that will not get the points the operator
+        asked for. Blanked by :meth:`_refresh_export_preview` before every early return, so a stale
+        warning can never outlive the plan it was computed from. No-op before the panel is built."""
+        _lbl = getattr(self, "_export_shortfall_lbl", None)
+        if _lbl is not None:
+            _lbl.setText(text or "")
+            _lbl.setVisible(bool(text))
+
     def _refresh_export_preview(self):
         """Re-render the export preview + enable/disable the export button, from
-        the SAME plan the export would write."""
+        the SAME plan the export would write — and the Acquisition & Time Estimate group
+        from that plan too (_render_acq_estimate), so the two never state different times."""
         from raman.targeting import targeting_export as _tex
         lbl = getattr(self, "_export_preview_lbl", None)
         if lbl is None:
+            self._render_acq_estimate()      # the export panel is not built yet; the estimate may be
             return
+        self._refresh_gate_channel_combo()
+        self._sync_export_scope_combo()
+        self._refresh_export_gate_warning()
+        self._set_export_shortfall("")     # every early return below leaves no plan to read it from
         # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
         # the preview label + disable export, short-circuiting the (now meaningless) plan preview.
         _reopen = _tex.reopen_export_block_reason(self._state)
@@ -1377,6 +1914,20 @@ class AcquisitionMixin(_Base):
             if _btn0 is not None:
                 _btn0.setEnabled(False)
                 _btn0.setToolTip(_reopen)
+            self._render_acq_estimate(blocked=True)
+            return
+        # The landmark FRAME, surfaced the way every other block in _export_block is. With the pixels
+        # in another frame the plan below is not merely un-exportable but meaningless — the hull its
+        # cells are clipped against is built from those same pixels — so the reason belongs in the label
+        # the operator reads, not only in the disabled button's tooltip.
+        _frame = self._landmark_frame_block()
+        if _frame is not None:
+            lbl.setText(_frame)
+            _btn_f = getattr(self, "_export_btn", None)
+            if _btn_f is not None:
+                _btn_f.setEnabled(False)
+                _btn_f.setToolTip(_frame)
+            self._render_acq_estimate(blocked=True)
             return
         prev = self._preview_plan()
         _eb = prev.get("_empty_band")
@@ -1386,16 +1937,46 @@ class AcquisitionMixin(_Base):
             lbl.setText("Focal bands computed — click a band in the list to "
                         "select it for export.")
         else:
-            lbl.setText("\n".join(_tex.format_plan_preview(
+            _lines = _tex.format_plan_preview(
                 prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
                 rms_max=prev["max_rms"], scope=prev["scope"],
                 gate_desc=prev["gate_desc"], blanks_placed=prev["blanks_placed"],
-                pre_clipped=(prev.get("band_idx") is not None))))
+                pre_clipped=(prev.get("band_idx") is not None),
+                seconds_per_spectrum=self._seconds_per_spectrum(),
+                scope_note=self._band_scope_note(prev))
+            # The shortfall sentence moves OUT of the grey preview text and into its own bold-orange
+            # label (2026-09-27), so a cell that will not get the operator's N points reads like the
+            # warning it is. Filtered by identity against the same function that wrote it — one source
+            # of truth, and the sentence can never end up on the panel twice or differ between the two.
+            # `summary` is None before the landmark fit exists (format_plan_preview renders "Not
+            # calibrated" for it), and there is then no plan to count a shortfall from.
+            _short = ("" if prev["summary"] is None
+                      else _tex.shortfall_preview_line(prev["summary"]))
+            self._set_export_shortfall(_short)
+            lbl.setText("\n".join(ln for ln in _lines if ln != _short))
         reason = self._export_block(prev)
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
             btn.setEnabled(reason is None)
             btn.setToolTip(reason or "Write the WITec point list + provenance manifest")
+        self._render_acq_estimate(prev)
+
+    def _band_scope_note(self, prev):
+        """Why "Wells to export" does not divide THIS file, when a focal band is the scope — or "".
+
+        A band is one focus plane of the whole slide and its file is written straight out of the band
+        plan, so the well scope does not apply to it. Said rather than left to be inferred: a chooser
+        that appears to be set and is not acting is how an operator ends up with a file they believe is
+        one well's."""
+        if prev.get("band_idx") is None:
+            return ""
+        split, only = export_scope_choice(self)
+        if not (split or only):
+            return ""
+        what = "one file per well" if split else f"only well {only}"
+        return (f"“Wells to export” is set to {what}, which divides the whole-population export. A "
+                f"focal band writes its own file, holding that band's cells from every well — clear "
+                f"the band selection to export well by well.")
 
     def _export_with_confirm(self, force_whole=False):
         """The ONE guarded export both the Targeting 'Export WITec coordinates'
@@ -1421,18 +2002,33 @@ class AcquisitionMixin(_Base):
             msg = self._export_one_band(prev["band_idx"])
             if "wrote" in str(msg) and self._state.get("point_list_path"):
                 _base = _osm.path.splitext(self._state["point_list_path"])[0]
+                # The band cells were selected at Compute Bands with the gate the band plan snapshotted,
+                # reading the readouts it recorded; record THAT gate and whether THOSE readouts are out of
+                # date, not whatever is chosen or recomputed now (the preview warns when they differ).
+                _bp_m = self._state.get("band_plan") or {}
                 self._write_export_manifest(
                     prev["plan"], _base,
-                    [_osm.path.basename(self._state["point_list_path"])], prev["scope"])
+                    [_osm.path.basename(self._state["point_list_path"])], prev["scope"],
+                    gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"))
             self._refresh_band_list(); self._refresh_band_overlay()
             return msg
         if _tex.export_needs_confirm(prev["summary"]):
             s = prev["summary"]
+            # On a slide the aggregate is N different losses. Name the wells and their RATES here,
+            # at the one moment the operator is deciding: the clip takes each well's outer annulus,
+            # so a well at 19.5 % and a well at 0.0 % are no longer measuring the same population,
+            # and nothing downstream can recover that from the exported point list.
+            _by_well = _tex.hull_loss_by_well_lines(s)
+            _per_well = ("\n\nPer coverslip — the clip takes each well's OUTER edge first, so these "
+                         "wells are no longer comparable to the ones that lost nothing:\n  "
+                         + "\n  ".join(_by_well)
+                         + "\n\nAdding a landmark at the outward extreme of each perimeter well "
+                           "shrinks this.") if _by_well else ""
             if not dialogs.confirm(
                 self,
                 f"{s.n_dropped_outside_hull} cell(s) fall outside the landmark "
                 f"hull and will NOT be measured — their stage coordinates would "
-                f"extrapolate the fit past the outer fiducials.\n\nExport the "
+                f"extrapolate the fit past the outer fiducials.{_per_well}\n\nExport the "
                 f"remaining {s.n_cells_exported} cell(s)?", destructive=True):
                 return "Cancelled — cells outside the landmark hull were not exported."
         return self._export_gated_targets()
@@ -1455,17 +2051,25 @@ class AcquisitionMixin(_Base):
         if not (str(msg).startswith("ERROR") or str(msg).startswith("Cancelled")):
             _reveal_folder(self._state.get("point_list_path"))
 
-    def _plan_summary_text(self, plan, out_path):
+    def _plan_summary_text(self, plan, out_path, paths=None):
         """Human-readable one-liner built from the TargetPlan summary — the SAME
-        numbers the files were written from, never recomputed."""
+        numbers the files were written from, never recomputed.
+
+        ``paths`` (what ``_write_plan`` actually wrote) so a multi-file export names its files instead of
+        a base path nothing was written to. A single-file export's wording is byte-identical to before —
+        the GUI-golden fingerprint pins it — and the per-well clause appears only when the files were
+        split."""
         import os as _os
+        from raman.targeting.targeting_export import per_well_count_text as _pwct
         s = plan.summary
         bits = [f"Exported {s.n_cells_exported} distinct cell(s), "
                 f"{s.n_cell_points} point(s)"]
         if s.groups:
             bits.append(" (" + ", ".join(f"{n} {g.split(':')[-1]}"
                                          for g, n in s.groups.items()) + ")")
-        bits.append(f" → {_os.path.basename(out_path)}")
+        _names = [_os.path.basename(p) for p in (paths or [out_path])]
+        bits.append(f" → {', '.join(_names)}" if len(_names) <= 4 else
+                    f" → {len(_names)} files beside {_os.path.basename(out_path)}")
         extras = []
         bn = self._state.get("_blank_diag")
         if bn:
@@ -1478,6 +2082,23 @@ class AcquisitionMixin(_Base):
             extras.append(f"{s.points_per_cell} pts/cell")
         if s.n_tiles:
             extras.append(f"split into {s.n_tiles} focal tiles")
+        if s.only_well:
+            extras.append(f"only well {s.only_well} of the wells planned")
+        if s.split_by_well:
+            # Wells and files counted apart, as the preview counts them: the gate-group and focal-tile
+            # axes divide each well's file further, so the file count is not the well count.
+            extras.append(f"{s.n_files} files, one per well ({_pwct(s.cells_by_well)} cells)"
+                          if s.n_files == s.n_wells_filed else
+                          f"{s.n_files} files for {s.n_wells_filed} well(s), divided further by gate "
+                          f"group or focal tile ({_pwct(s.cells_by_well)} cells)")
+        if s.n_blanks_unfiled:
+            # The preview's own words. n_blanks_unfiled counts blanks placed BETWEEN the wells AND
+            # blanks placed in a well this export does not write; calling all of them "between the
+            # wells" told the operator their A2 blank was on the PDMS.
+            extras.append(f"{s.n_blanks_unfiled} blank(s) placed between the wells (or in a well this "
+                          f"export does not write) written to no file")
+        if s.wells_without_blank:
+            extras.append(f"NO blank for well {', '.join(s.wells_without_blank)}")
         if extras:
             bits.append("; " + "; ".join(extras))
         return "".join(bits)
@@ -1515,6 +2136,9 @@ class AcquisitionMixin(_Base):
         except Exception as exc:
             return f"ERROR: calibration failed — {exc}"
         self._state["um_per_px"] = abs(cal2.transform.a)
+        # The same number in the measurement-only slot, so this fit is the scale the well's areas are
+        # reported at after the session is saved and reopened (image_scale.fit_scale).
+        self._state["fit_um_per_px"] = abs(cal2.transform.a)
         # Hard RMS abort (moved here from the retired Run-pipeline path): a bad
         # calibration would place every target off its cell, so refuse rather
         # than write coordinates the laser can't trust.
@@ -1556,8 +2180,8 @@ class AcquisitionMixin(_Base):
                         "hull — add landmarks that enclose the cells.")
             return "ERROR: all cells are excluded — nothing to export."
         blanks = self._build_blank_targets(cal2.transform)
-        plan = self._plan_targets(cal2.transform, blanks)
-        self._write_plan(plan, out_path)
+        plan = self._plan_targets(cal2.transform, blanks, design_detail=True)
+        _paths = self._write_plan(plan, out_path, scope=self._export_scope_text())
         # P2-1: the laser now HAS these coordinates. Record the round as interrupted-until-committed,
         # so a crash before Commit does not lose its id + operator date. Written beside the session
         # (never inside it), so Discard can remove it without rewriting the session.
@@ -1590,18 +2214,22 @@ class AcquisitionMixin(_Base):
             # surfaced HERE, at the export, because that is the last moment it is actionable and before
             # any instrument time is spent. Advisory: a disjoint patch is sometimes unavoidable once
             # earlier rounds have consumed a region, and the science call is the operator's.
-            _tgt_now = sorted({int(t.source_label) for f in plan.files for t in f.targets
-                               if t.kind == "cell"})
-            _warn = self._interleave_warning(_tgt_now)
-            if _warn:
-                self._log(f"WARNING: {_warn}", color="orange")
             from raman.session import interrupted_round as _ir2
-            _tgt_ids = sorted({int(t.source_label) for f in plan.files for t in f.targets
+            _tgt_now = sorted({int(t.source_label) for f in plan.files for t in f.targets
                                if t.kind == "cell"})
             _ir2.write_record(self._state.get("session_path"),
                               session_id=_draft2.session_id, acq_date=_draft2.acq_date,
-                              targeted_ids=_tgt_ids)
-        return self._plan_summary_text(plan, out_path)
+                              targeted_ids=_tgt_now)
+            # The warning judges the patch THIS ROUND occupies, so it reads back the record just
+            # written, which unions the round's exports (interrupted_round.write_record). Exporting a
+            # slide one well at a time is several exports of one round: judged on the well just written,
+            # every well after the first looks like a fresh disjoint patch and the warning cries wolf.
+            _rec2 = _ir2.read_record(self._state.get("session_path")) or {}
+            _warn = self._interleave_warning(
+                sorted({int(c) for c in (_rec2.get("targeted_ids") or _tgt_now)}))
+            if _warn:
+                self._log(f"WARNING: {_warn}", color="orange")
+        return self._plan_summary_text(plan, out_path, _paths)
 
     def _export_one_band(self, band_idx):
         """Write band `band_idx`'s cells as a WITec point-list CSV next to the
@@ -1639,7 +2267,18 @@ class AcquisitionMixin(_Base):
         except StopIteration:
             _set_z = None
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        # On a slide each point is named '{well}__...' exactly as the whole-population export names it.
+        # The band plan holds the LIVE untagged cells (it must: an exclusion made after Compute Bands is
+        # read off them below), so the well is derived here, from the same rule, not read off the cell.
+        # Untagged, a band file of the slide was imported whole into an opened well (export harness,
+        # 2026-09-21: band 0 of a 6-well slide put 58 cells from four other wells into A3), and the
+        # per-well split of the result filed it under no well.
+        from raman.session.pointlist_results import well_tagged_name as _wtn
+        _band_live = [by_id[cid] for cid in cids if cid in by_id]
+        _well_of = dict(zip((int(c.get("id")) for c in _band_live),
+                            _wells_of_points(self._state, [(c.get("x"), c.get("y")) for c in _band_live])))
         rows = []      # (name, x_px, y_px, source_label)
+        _planned_px = {}                       # canonical point name -> planned pixel (see the loop)
         for cid in cids:
             c = by_id.get(cid)
             # Skip cells excluded AFTER Compute Bands (band_cells is a compute-time
@@ -1653,10 +2292,30 @@ class AcquisitionMixin(_Base):
                 self._state.setdefault("cell_collect_z", {})[int(cid)] = _set_z
             grp = cell_group.get(cid)
             prefix = (grp + "_") if grp else ""
-            for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
-                rows.append((f"{prefix}c{cid}_p{_k}", _px, _py, cid))
+            # The SAME injected sampler the band preview, the export preview and the on-screen
+            # dots use — self._cached_sample_points, which carries measurement_scale(state) — not a
+            # bare _sample_points_for_cell() with no scale (fixed 2026-09-27). Without the scale
+            # the sampler cannot convert either of its two physical limits, so it fell back to a
+            # 1.0 px separation floor and dropped the laser-spot term from the edge margin: the
+            # file the operator got was placed under a different, undisclosed floor from the plan
+            # they had just read. Measured on A5's real geometry at N=10, the band preview would
+            # warn that cells 858, 1126 and 1151 get 9, 2 and 4 points and state a 3.0 um floor,
+            # while this writer handed those same cells 10, 6 and 10 points at 2.2 and 1.5 um.
+            # exported_point_px below records these positions, so the unscaled placement was also
+            # what the session stored as where the laser went.
+            for _k, (_px, _py) in enumerate(self._cached_sample_points(c, npts)):
+                rows.append((_wtn(_well_of.get(cid), f"{prefix}c{cid}_p{_k}"), _px, _py, cid))
+                # RECORD where in the image this point is going, keyed by the CANONICAL (gate- and
+                # well-untagged) export name -- the key `merge_band_results` joins its sidecar on. The
+                # export has always computed this pixel and then thrown it away at the stage
+                # conversion two lines below, which is why a returned spectrum could be traced to its
+                # cell but never to its place inside the cell. Recording it here makes the position a
+                # measured fact of the export rather than something a later session has to re-derive
+                # from outlines that may since have been re-segmented.
+                _planned_px[f"c{cid}_p{_k}"] = (float(_px), float(_py))
         if not rows:
             return f"band {band_idx}: no cells."
+        _short_txt = self._band_shortfall_text(rows, npts, _band_live)
         pix = _np_b.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
         stg = _apsim(bp["transform"], pix)
         tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
@@ -1668,9 +2327,13 @@ class AcquisitionMixin(_Base):
         # blanks added AFTER Compute Bands are included in the export.
         _all_band_blanks = self._live_band_blanks(bp)
         _band_blanks = _all_band_blanks.get(int(band_idx), [])
+        # A blank inside a well carries that well's tag, as in the whole-population export. The stable
+        # blank ids run parallel to the placed positions (_live_band_blanks has just synced them).
+        _blank_well = dict(zip((int(_i) for _i in self._state.get("blank_ids") or []),
+                               _wells_of_points(self._state, self._state.get("blank_px") or [])))
         _nbk = 0; _n_out = 0
         for (_bid_, _bx, _by, _inh) in _band_blanks:
-            tgts.append(_TP(name=_bpn_e(int(_bid_)),
+            tgts.append(_TP(name=_wtn(_blank_well.get(int(_bid_)), _bpn_e(int(_bid_))),
                             x_um=float(_bx), y_um=float(_by),
                             kind="blank", source_label=0))
             _nbk += 1
@@ -1700,6 +2363,17 @@ class AcquisitionMixin(_Base):
         _wplc(tgts, path)
         self._state["point_list_path"] = path
         self._state.setdefault("bands_exported", set()).add(int(band_idx))
+        # The planned pixels of THIS band, accumulated across bands (each band writes its own file and
+        # the names never collide), plus the identity of the segmentation they were planned against.
+        # The signature is not needed to USE these positions -- they are values -- but it is the only
+        # thing that can tell a later session whether an outline-derived RECOMPUTE for some other
+        # round is still valid, so it is recorded at the one moment it is known to be true.
+        self._state.setdefault("exported_point_px", {}).update(_planned_px)
+        try:
+            from raman.core.sample_pts_cache import seg_signature as _segsig
+            self._state["exported_point_seg"] = _segsig(self._state.get("mosaic_cells") or [])
+        except Exception:
+            _logger.debug("stamping the exported points' segmentation signature failed", exc_info=True)
         # The blank count is ALWAYS stated, including "+ 0 blanks": a summary that omits it
         # when there are none reads exactly like a summary from a band that had some. The
         # SPLIT is stated with it, because one band is not the acquisition: "+ 1 blanks" out
@@ -1707,7 +2381,42 @@ class AcquisitionMixin(_Base):
         return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
                 f"pts / {len(cids)} cells + {_nbk} blanks "
                 f"(of {len(self._state.get('blank_px') or [])} placed)"
-                + f" → {_os_b.path.basename(path)}")
+                + f" → {_os_b.path.basename(path)}" + _short_txt)
+
+    def _band_shortfall_text(self, rows, npts, band_cells):
+        """Say — in the log AND in the status line this band's export returns — how many of this
+        band's cells will get fewer than ``npts`` points, and name them.
+
+        The whole-population export has run its targets through
+        :func:`targeting_export.point_shortfall` since 2026-09-25 and shows the result as a
+        blocking preview line; the BAND writer never did, so the one export path that writes its
+        own point list was also the one with no per-file shortfall count. Each band file is one
+        WITec run, so "how many points does this cell get" has to be answerable per file, not only
+        for the aggregate plan.
+
+        Counted off the rows about to be written, exactly as ``point_shortfall`` counts off the
+        planned targets, so the number describes the FILE. Never raises: a shortfall report must
+        not be able to stop an export."""
+        try:
+            from raman.targeting.targeting_export import point_shortfall as _psf
+            from raman.targeting.targeting import TargetPoint as _TPs
+            _tg = [_TPs(name=str(r[0]), x_um=float(r[1]), y_um=float(r[2]), kind="cell",
+                        source_label=r[3]) for r in rows]
+            _short, _ = _psf(_tg, int(npts), {int(c.get("id")): c for c in band_cells},
+                             self._measurement_um_per_px())
+        except Exception:
+            # Broad and non-fatal on purpose (same reason as _shortfall_reason's): this is the
+            # REPORT of a shortfall, not the placement. The file is already correct.
+            _logger.warning("could not count this band's points-per-cell shortfall", exc_info=True)
+            return ""
+        if not _short:
+            return ""
+        _ids = sorted(_short)
+        _shown = ", ".join(str(i) for i in _ids[:6])
+        _more = f" (+{len(_ids) - 6} more)" if len(_ids) > 6 else ""
+        self._log(f"[bands] ⚠ {len(_ids)} cell(s) in this band get FEWER than {npts} points — "
+                  f"ids {_shown}{_more}. First: {_short[_ids[0]][1]}.", color="orange")
+        return f"  ⚠ {len(_ids)} cell(s) short of {npts} points (ids {_shown}{_more})"
 
     def _update_band_sel_edge(self):
         """Draw the selected band's boundary as a smooth thick outline (vector, antialiased). The
@@ -1782,7 +2491,8 @@ class AcquisitionMixin(_Base):
             return
         rgba, (W, H) = _fill
         from qtpy.QtCore import QRectF as _QRectF_b
-        self._band_overlay_item.setImage(rgba, levels=(0, 255))
+        from raman.core.rgba_overlay import RGBA_LEVELS
+        self._band_overlay_item.setImage(rgba, levels=RGBA_LEVELS)
         self._band_overlay_item.setRect(_QRectF_b(0.0, 0.0, float(W), float(H)))
         self._band_overlay_item.setVisible(True)
         self._update_band_sel_edge()
@@ -2047,6 +2757,21 @@ class AcquisitionMixin(_Base):
             _logger.debug("sensor-placement sidecar map unavailable for merge", exc_info=True)
             return None
 
+    def _planned_sample_points(self):
+        """The sidecar ``{export point name: (x, y)}`` the merge joins per-point PLANNED PIXELS on.
+
+        Two sources, and both are records rather than inferences. The ordinary focal-band export writes
+        every point it plans into ``exported_point_px`` (:meth:`_export_one_band`); an Optimal Sensor
+        Placement experiment holds its own frozen exported grid. A session with neither -> ``None``, so
+        the merge behaves exactly as it did and the result's ``sample_points`` stays honestly empty.
+
+        The sensor-placement grid wins a collision: it IS the exported geometry for the cells it covers,
+        and a placement export re-plans those cells' points itself.
+        """
+        out = dict(self._state.get("exported_point_px") or {})
+        out.update(self._sensor_placement_sample_points() or {})
+        return out or None
+
     def _load_band_result(self, path):
         """Load a band's WITec result file: accumulate coverage (its cells ->
         measured), identify + mark the matching band COMPLETE, and refresh the
@@ -2077,6 +2802,9 @@ class AcquisitionMixin(_Base):
             if not names_spec:
                 self._log(f"[bands] this file carries no points tagged for the active well "
                           f"{_active}; nothing was loaded into it.", color="orange")
+            _left_out = _blanks_left_out_message(_active, _parts)
+            if _left_out:
+                self._log(f"[bands] {_left_out}", color="orange")
         # Classify EVERY column and keep what could not be classified. The old loop swallowed
         # those at DEBUG level, so a background column the instrument mangled would vanish
         # between the file and the analysis without a visible message.
@@ -2143,7 +2871,7 @@ class AcquisitionMixin(_Base):
             _resm = _plr.merge_band_results(
                 [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
                 seed=self._state.get("band_results"),
-                sample_points=self._sensor_placement_sample_points())
+                sample_points=self._planned_sample_points())
             self._set_band_results(_resm)
             if _resm.n_blank_remapped:
                 self._log(f"[bands] {_resm.n_blank_remapped} blank id(s) already used by an "
@@ -2208,8 +2936,12 @@ class AcquisitionMixin(_Base):
         from raman.session import pointlist_results as _plr
 
         labels = self._state.get("labels")
-        plp = self._state.get("point_list_path")
-        if labels is None or not plp or not _os.path.exists(plp):
+        # EVERY file the round's export wrote, not one of them: a per-well / per-gate / tiled export
+        # writes nothing at the recorded base path, and coverage measured against one well's file would
+        # report the round complete while five wells are untouched.
+        from raman.targeting.pointlist_export import written_point_lists as _wpl
+        _plists = _wpl(self._state.get("point_list_path"))
+        if labels is None or not _plists:
             self._log("ERROR: load a session (or run the pipeline) first — the "
                  "coverage view needs the cell outlines + point list to "
                  "compare against.", color="red")
@@ -2248,7 +2980,9 @@ class AcquisitionMixin(_Base):
                       color="orange")
             return False
 
-        target = _plr.point_list_cell_ids(plp)
+        target = set()
+        for _pl in _plists:
+            target |= _plr.point_list_cell_ids(_pl)
 
         present = {int(v) for v in _np.unique(labels) if v != 0}
 
@@ -2271,8 +3005,11 @@ class AcquisitionMixin(_Base):
         self._refresh_cov_counts()   # tally from _cov_args, minus excluded cells
         _n_target = len(target); _n_done = len(measured & target)
         _pct = (100.0 * _n_done / _n_target) if _n_target else 0.0
+        # The denominator's SCOPE, said out loud when the round wrote more than one point list: "3/13
+        # (23%)" means something different measured against one well's file and against the whole round.
+        _over = (f" (the round's {len(_plists)} point-list files)" if len(_plists) > 1 else "")
         self._log(f"Loaded scan: {_os.path.basename(path)} — "
-             f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%).")
+             f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%){_over}.")
         return True
 
     def _feed_analysis_from_scan(self, path, census):
@@ -2339,9 +3076,13 @@ class AcquisitionMixin(_Base):
         from raman.app import dialogs
         import os as _os
         from raman.session import pointlist_results as _plr
+        from raman.targeting.pointlist_export import written_point_lists as _wpl
         measured = self._state.get("measured_ids")
-        plp = self._state.get("point_list_path")
-        if not measured or not plp or not _os.path.exists(plp):
+        # Every file the round wrote (see written_point_lists): a per-well round's remaining targets are
+        # the unmeasured cells of ALL its wells, and a list built from one well's file would send the
+        # operator back to the instrument with five wells silently missing.
+        _plists = _wpl(self._state.get("point_list_path"))
+        if not measured or not _plists:
             self._log("ERROR: load a scan file first.", color="red")
             return
         path = dialogs.get_save_file(
@@ -2357,13 +3098,16 @@ class AcquisitionMixin(_Base):
         kept = 0
         try:
             with open(path, "w", newline="") as fout:
-                for row in _plr.remaining_point_list_rows(plp, measured):
-                    fout.write(",".join(row) + "\n")
-                    kept += 1
+                for _pl in _plists:
+                    for row in _plr.remaining_point_list_rows(_pl, measured):
+                        fout.write(",".join(row) + "\n")
+                        kept += 1
         except Exception as exc:
             self._log(f"ERROR exporting remaining: {exc}", color="red")
             return
-        self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
+        self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}"
+                  + (f" (from the round's {len(_plists)} point-list files)"
+                     if len(_plists) > 1 else ""))
 
     def _apply_band_row_highlight(self):
         """Reflect selected_band in the row backgrounds — synchronous, touching
@@ -2425,33 +3169,47 @@ class AcquisitionMixin(_Base):
         t.setItem(r, c, it)
 
     def _update_acq_estimate(self, *_a):
+        """Refresh the Acquisition & Time Estimate group — the entry point the integration and
+        accumulation boxes, Points/cell and the band list call.
+
+        The group is DRAWN by :meth:`_refresh_export_preview` (via :meth:`_render_acq_estimate`) from the
+        plan the preview itself renders, so refreshing the preview is refreshing the estimate: one plan,
+        one number, shown in both places. The preview is refreshed from many more places than this (an
+        exclusion, a blank, a landmark, Maximum cells per well), and an estimate drawn anywhere else
+        would be left showing the previous plan's number beside the new one."""
+        try:
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("time-estimate refresh skipped", exc_info=True)
+
+    def _render_acq_estimate(self, prev=None, *, blocked=False):
+        """Draw the Acquisition & Time Estimate group from :meth:`_planned_run` — the spectra the export
+        will write. ``prev`` is the whole-population plan the export preview has just rendered (reused,
+        not re-planned); ``blocked`` means the export cannot run at all, so there is no run to estimate.
+        A no-op until the group is built."""
+        if getattr(self, "_lbl_acq_total", None) is None:
+            return
         try:
             from raman.core import acquisition_time as _at
             integ = float(self._integration_spin.value())
             accum = int(self._accum_spin.value())
             ppc = int(self._pts_per_cell_spin.value())
-            total_cells, bands = self._acq_cells_and_bands()
             self._tbl_acq_bands.setRowCount(0)
             self._tbl_acq_sens.setRowCount(0)
-            if integ <= 0:
-                self._lbl_acq_total.setText("Enter integration time to estimate.")
+            if integ <= 0 or blocked:
+                self._lbl_acq_total.setText(
+                    "Enter integration time to estimate." if integ <= 0 else
+                    "No estimate: the export is blocked. See Export WITec Coordinates for what to fix.")
                 self._tbl_acq_bands.setVisible(False)
                 self._lbl_acq_bands_note.setVisible(False)
                 self._lbl_acq_sens_hdr.setVisible(False)
                 self._tbl_acq_sens.setVisible(False)
                 return
             tps = _at.time_per_spot_s(integ, accum)
+            scope, n_cells, n_blanks, n_spectra, bands = self._planned_run(prev)
             if bands is not None:
-                # Bands already exported at a different points/cell keep that
-                # count; not-yet-exported bands use the current spinner (ppc).
-                est = _at.estimate(bands, ppc, integ, accum,
-                                   npts_by_band=self._state.get("band_npts"))
-                # "gated, in-hull" flags that this counts only the banded cells
-                # (FL-gated + inside the landmark hull), a subset of the pre-band
-                # "all included cells" total.
-                self._lbl_acq_total.setText(
-                    f"Whole sample (gated, in-hull): {est.total_spots} spots × "
-                    f"{tps:g} s → {_at.format_duration(est.total_seconds)}")
+                est = _at.estimate([(i, z, n) for i, z, n, _s in bands], ppc, integ, accum,
+                                   spots_by_band={i: s for i, _z, _n, s in bands})
                 if est.per_band:
                     self._tbl_acq_bands.setRowCount(len(est.per_band))
                     for _r, _b in enumerate(est.per_band):
@@ -2470,18 +3228,15 @@ class AcquisitionMixin(_Base):
                     self._lbl_acq_bands_note.setText("(no cells in the band plan)")
                     self._lbl_acq_bands_note.setVisible(True)
             else:
-                _sec = _at.total_seconds(total_cells, ppc, integ, accum)
-                self._lbl_acq_total.setText(
-                    f"Whole sample (all {total_cells} included cells): "
-                    f"{total_cells * ppc} spots × {tps:g} s → "
-                    f"{_at.format_duration(_sec)}")
                 self._tbl_acq_bands.setVisible(False)
-                self._lbl_acq_bands_note.setText(
-                    "Compute bands to gate + get the per-band breakdown "
-                    "(the total then counts only gated, in-hull cells).")
+                self._lbl_acq_bands_note.setText("Compute Bands for the per-band breakdown.")
                 self._lbl_acq_bands_note.setVisible(True)
-            # sensitivity table (always, once integration is set)
-            _sens = _at.sensitivity(total_cells, [1, 2, 3, 5, 10], integ, accum)
+            self._lbl_acq_total.setText(
+                f"Whole sample ({scope}): {n_spectra} spectra × {tps:g} s → "
+                f"{_at.format_duration(tps * n_spectra)}")
+            # sensitivity table (always, once integration is set): the current row IS the plan above
+            _sens = _at.planned_sensitivity(n_cells, n_blanks, n_spectra, ppc, [1, 2, 3, 5, 10],
+                                            integ, accum)
             self._tbl_acq_sens.setRowCount(len(_sens))
             for _r, (_p, _s) in enumerate(_sens):
                 _cur = (_p == ppc)

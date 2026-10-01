@@ -106,9 +106,11 @@ def _run_child(spec):
 
     if spec.get("by_region"):
         on_region = lambda w, i, n, c: emit("REGION", w, int(i), int(n), int(c))
+        on_dropped = lambda w, n: emit("DROPPED", w, int(n))
         return seg.run_segmentation_by_regions(
-            src, spec["regions"], diameter=diameter, knobs=knobs, margin=margin, enhance=enhance,
-            on_plan=on_plan, progress=progress, on_region=on_region)
+            src, spec["regions"], shapes=spec.get("shapes") or None, diameter=diameter,
+            knobs=knobs, margin=margin, enhance=enhance,
+            on_plan=on_plan, progress=progress, on_region=on_region, on_dropped=on_dropped)
     read_block = seg.make_array_reader(enhance(src) if enhance is not None else src)
     return seg.run_segmentation_job(
         read_block, W, H, diameter=diameter, knobs=knobs, margin=margin,
@@ -148,7 +150,7 @@ def _worker_cmd(python_path, spec_path):
     return [python_path, "-m", _WORKER_MODULE, spec_path]
 
 
-def _dispatch(line, on_plan, progress, on_region):
+def _dispatch(line, on_plan, progress, on_region, on_dropped=None, on_shapes=None):
     """Route one child stdout line to the matching callback. Non-protocol lines are logged and ignored,
     so a stray print in a dependency cannot desync the stream."""
     if not line.startswith("@@"):
@@ -164,21 +166,26 @@ def _dispatch(line, on_plan, progress, on_region):
             progress(int(parts[1]), int(parts[2]))
         elif kind == "REGION" and on_region is not None:
             on_region(parts[1], int(parts[2]), int(parts[3]), int(parts[4]))
+        elif kind == "DROPPED" and on_dropped is not None:
+            on_dropped(parts[1], int(parts[2]))
+        elif kind == "SHAPES" and on_shapes is not None:
+            on_shapes(parts[1])
     except Exception:
         _logger.debug("could not parse child line %r", line, exc_info=True)
 
 
 def run_cellpose3_segmentation(python_path, src, W, H, *, by_region=False, regions=None,
-                               diameter, knobs, margin, enhance=None,
+                               shapes=None, diameter, knobs, margin, enhance=None,
                                on_start=None, on_plan=None, progress=None, on_region=None,
-                               is_cancelled=None, poll_s=0.05):
+                               on_dropped=None, on_shapes=None, is_cancelled=None, poll_s=0.05):
     """Run a cyto3 segmentation in the sidecar and return its cell list (or :data:`CANCELLED`).
 
     Signature-compatible with the in-process ``run_segmentation_job`` / ``run_segmentation_by_regions``
     so the app's ``_work`` closure can call either. ``src`` is the in-memory image (2-D, or (H,W,2) for
     combined BF+FL); ``enhance`` is a spec dict ``{"clahe_clip": float, "mode": "bf"|"both"}`` (NOT a
-    closure — it has to cross the process boundary) or None. Progress callbacks fire on the CALLING
-    thread as the child streams them. If ``is_cancelled`` turns true the child is terminated and
+    closure — it has to cross the process boundary) or None. ``shapes`` is the per-well circle map
+    (plain dicts of floats, so it pickles). Progress callbacks fire on the CALLING thread as the child
+    streams them. If ``is_cancelled`` turns true the child is terminated and
     :data:`CANCELLED` is returned; a non-zero child exit with no result raises ``RuntimeError``."""
     import numpy as np
     import tempfile
@@ -190,7 +197,12 @@ def run_cellpose3_segmentation(python_path, src, W, H, *, by_region=False, regio
     try:
         np.save(src_npy, np.asarray(src))
         spec = {"src_npy": src_npy, "W": int(W), "H": int(H), "by_region": bool(by_region),
-                "regions": regions or {}, "diameter": diameter, "knobs": knobs, "margin": margin,
+                "regions": regions or {},
+                # Plain dicts of floats: PICKLABLE by construction, like the CLAHE `enhance` spec and
+                # unlike a closure. The child re-runs the SAME engine, so in-process and sidecar drop
+                # the same detections — otherwise the model chosen would change the cell list.
+                "shapes": shapes or {},
+                "diameter": diameter, "knobs": knobs, "margin": margin,
                 "enhance": enhance, "out": out_path}
         with open(spec_path, "wb") as fh:
             pickle.dump(spec, fh, protocol=pickle.HIGHEST_PROTOCOL)
@@ -209,7 +221,8 @@ def run_cellpose3_segmentation(python_path, src, W, H, *, by_region=False, regio
         cancelled = False
         while True:
             try:
-                _dispatch(q.get(timeout=poll_s).rstrip("\n"), on_plan, progress, on_region)
+                _dispatch(q.get(timeout=poll_s).rstrip("\n"), on_plan, progress, on_region,
+                          on_dropped, on_shapes)
                 continue                        # drain the queue before checking liveness/cancel
             except queue.Empty:
                 pass
@@ -221,7 +234,8 @@ def run_cellpose3_segmentation(python_path, src, W, H, *, by_region=False, regio
                 break
         t_out.join(timeout=2.0)
         while not q.empty():                    # dispatch anything buffered after the child exited
-            _dispatch(q.get_nowait().rstrip("\n"), on_plan, progress, on_region)
+            _dispatch(q.get_nowait().rstrip("\n"), on_plan, progress, on_region,
+                      on_dropped, on_shapes)
         proc.wait()
         t_err.join(timeout=2.0)
         if cancelled:

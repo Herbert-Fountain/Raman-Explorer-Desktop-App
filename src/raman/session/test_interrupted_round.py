@@ -70,3 +70,27 @@ def test_the_record_feeds_reconcile_action_and_asks_to_reconcile(tmp_path):
     assert out["action"] == "reconcile"
     assert out["measured"] == {5}
     assert out["targeted_not_measured"] == {6, 7}           # exported but never measured -> NOT burned
+
+
+def test_a_second_export_of_the_same_round_adds_to_the_record(tmp_path):
+    # Exporting a slide well by well ("Wells to export" -> Only well A1, then A2) is SEVERAL exports of
+    # ONE draft round. The record is "the set of cells whose coordinates the laser already has", so it
+    # has to grow: replacing it per export left only the last well, and a crash then offered the
+    # operator 12 cells when the laser held 512.
+    sess = str(tmp_path / "well.zip")
+    ir.write_record(sess, session_id="r3", acq_date="2026-01-11", targeted_ids=[1, 2, 3])
+    ir.write_record(sess, session_id="r3", acq_date="2026-01-11", targeted_ids=[7, 8])
+    assert ir.read_record(sess)["targeted_ids"] == [1, 2, 3, 7, 8]
+
+
+def test_a_different_round_replaces_the_record_rather_than_inheriting_it(tmp_path):
+    # The control, and the limit of the union above: two rounds' targets are two rounds' provenance, so
+    # a NEW round must not inherit the abandoned one's cells.
+    sess = str(tmp_path / "well.zip")
+    ir.write_record(sess, session_id="r3", acq_date="2026-01-11", targeted_ids=[1, 2, 3])
+    ir.write_record(sess, session_id="r4", acq_date="2026-01-12", targeted_ids=[7])
+    rec = ir.read_record(sess)
+    assert rec["session_id"] == "r4" and rec["targeted_ids"] == [7]
+    # ...and a caller that means "replace" can say so.
+    ir.write_record(sess, session_id="r4", acq_date="2026-01-12", targeted_ids=[9], merge=False)
+    assert ir.read_record(sess)["targeted_ids"] == [9]

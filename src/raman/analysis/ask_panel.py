@@ -18,6 +18,7 @@ import numpy as np
 from raman.core.app_logging import get_logger as _get_logger
 from raman.core import qt_worker as _qw
 from raman.imaging import nucleus_confound as _ncc
+from raman.imaging.image_scale import measurement_scale as _mscale
 from raman.analysis.group_stats_panel import stack_panel_title as _title
 
 _logger = _get_logger("ask")
@@ -260,6 +261,10 @@ class _AskPanel:
             "cell_labels": st.get("labels"),
             "point_spectra_raw": art.get("point_spectra_raw"),
             "wn_raw": art.get("wn_raw"),
+            # The scale the EXPORT placed the points with. The replay's edge margin takes one
+            # laser-spot diameter as a floor, so a replay without it erodes the cell's interior
+            # differently and can put a point where the laser never went.
+            "um_per_px": _mscale(st)[0],
         }
 
     def _show_nuc_cyt_points(self, positions, labels):

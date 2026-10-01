@@ -6,8 +6,17 @@ owns the column schema and the in-place migration that upgrades a log written by
 version (fewer columns) without losing rows, so the file never goes ragged.
 """
 
+#: ``debris_arm`` is the last column and the newest (2026-09-28): WHICH arm of the debris rule removed
+#: the object -- "small" (below the minimum area), "dark" or "bright". Empty for every other event, and
+#: empty for a debris removal recorded before the column existed, which :func:`migrate_rows` pads. It is
+#: here because "which objects went" was answerable (one row each, with id, position and area) while
+#: "which arm removed them" was answerable nowhere: the result line gave a total and quoted the
+#: thresholds, and the canvas draws a debris removal in the same grey bucket as a region or no-nucleus
+#: exclusion. Herb asked specifically about the BRIGHT pattern and could not confirm from the app that it,
+#: rather than the area floor, caught the specks in his screenshot. Each writer fills it from the cell's
+#: own stored verdict (``debris_metrics["label"]``), so neither takes a new argument.
 HEADER = ["timestamp", "cell_id", "x_px", "y_px", "area_px",
-          "action", "excl_reason", "was_measured", "user"]
+          "action", "excl_reason", "was_measured", "user", "debris_arm"]
 
 
 def _looks_like_header(row):

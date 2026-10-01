@@ -39,6 +39,8 @@ from qtpy.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QSizePolicy, QGraphicsView,
 )
 
+from raman.core.rgba_overlay import RGBA_LEVELS
+
 
 class ResultsWindow:
     """Builds the Results central widget from the injected bridges/state. One instance is reused;
@@ -71,6 +73,13 @@ class ResultsWindow:
         self._grp_a = set()
         self._grp_b = set()
         self._scatters = []
+        # Consumers of "the operator clicked THIS cell on the bright field". A LIST, and never a
+        # reassignment of `ctx.print_diag`: that hook is a single slot already claimed by the
+        # clustering panel's shared spectrum viewer, `_show_selected_spectrum` swallows exceptions, so
+        # a second consumer overwriting it would silently take the spectrum viewer away with nothing
+        # said. Reset per build like `_scatters`, because a listener from a previous build points at
+        # widgets that no longer exist.
+        self._cell_listeners = []
         self._ctx = None
 
     def open(self, rebuild=False):
@@ -88,6 +97,7 @@ class ResultsWindow:
         self._grp_a = set()
         self._grp_b = set()
         self._scatters = []
+        self._cell_listeners = []
 
         art = self._explore_source.get_art()
         self._art = art
@@ -200,6 +210,10 @@ class ResultsWindow:
             gate_group=(art.get("gate_group") if art else None),   # acq FL gate label
             refresh=self._refresh,
             scatters=self._scatters,
+            # Shared by identity: a panel built after this ctx appends its own handler here, and the
+            # bright-field click then reaches every consumer instead of only the one that happened to
+            # claim `print_diag` last.
+            cell_listeners=self._cell_listeners,
             # Cache UMAP/t-SNE coords to a session-scoped file so reopening the dataset doesn't
             # recompute them; this file is bundled into / restored from the session zip.
             cache_path=self._results_embcache_path,
@@ -350,7 +364,13 @@ class ResultsWindow:
                                int(c[2] * 255), 200)
                 else:
                     lut[ci] = (0, 200, 255, 200)      # plain selection — cyan
-        self._cov.setImage(lut[lab])
+        # levels PINNED: this array is already in display bytes, and left to itself pyqtgraph
+        # auto-levels the item to the array's own min/max on every redraw. The brightest byte here is
+        # whichever alpha happens to be in the picture -- 150 with the plain green measured fills, 190
+        # as soon as a group is named, 200 with a selection -- so the same green was drawn at three
+        # different brightnesses and opacities depending on what else was on screen, and a group colour
+        # at 1.34x the colour asked for. Measured on the real fixture: ``_cov.levels == [0, 190]``.
+        self._cov.setImage(lut[lab], levels=RGBA_LEVELS)
         self._cov.setRect(QRectF(0.0, 0.0, float(Ww), float(Hh)))
         # Red membrane outline of selected cell(s), also built on the strided mask so it stays cheap;
         # the outward dilation bias keeps a thin membrane visible after downsampling.
@@ -362,7 +382,7 @@ class ResultsWindow:
                           & ~_ndi.binary_erosion(m, iterations=1))
                 rgba = np.zeros(m.shape + (4,), dtype=np.uint8)
                 rgba[border] = (255, 0, 0, 255)
-                self._sel_cov.setImage(rgba)
+                self._sel_cov.setImage(rgba, levels=RGBA_LEVELS)
                 self._sel_cov.setRect(QRectF(0.0, 0.0, float(Ww), float(Hh)))
             else:
                 self._sel_cov.clear()
@@ -391,7 +411,13 @@ class ResultsWindow:
         if labels is None or art is None or art.get("ids") is None:
             return
         p = self._bf_plot.getViewBox().mapSceneToView(ev.scenePos())
-        x = int(round(p.x())); y = int(round(p.y()))
+        # Pixel (r, c) is drawn over [c, c+1) x [r, r+1), so the pixel under the cursor is the FLOOR --
+        # round() picks the NEIGHBOUR for the far half of every pixel. Explore already floors here
+        # (explore_window._on_bf_click); a full-resolution single-cell consumer of this click makes the
+        # one-pixel difference matter, because a click near a cell's edge would resolve to the cell next
+        # to the one the operator aimed at.
+        import math
+        x = int(math.floor(p.x())); y = int(math.floor(p.y()))
         Hh, Ww = labels.shape[0], labels.shape[1]
         # Cell id whose spectrum to show (None → clear): a newly-selected cell, else clear on a
         # deselect or an empty-space click. Fed to the clustering panel's shared spectrum viewer.
@@ -409,14 +435,27 @@ class ResultsWindow:
         ev.accept()
 
     def _show_selected_spectrum(self, cid):
-        """Forward a cell id (or None to clear) to the clustering panel's shared "Selected cell
-        spectrum" viewer via the ctx.print_diag hook the panel registers after it builds. The panel
-        writes that hook onto this same ctx object, so clicking a cell on the BF overview shows the
-        SAME spectrum an embedding dot-click would. No-op until the panel has registered its hook."""
+        """Forward a cell id (or None to clear) to EVERY consumer of a bright-field click.
+
+        Two routes, both live at once. ``ctx.print_diag`` is the clustering panel's shared "Selected
+        cell spectrum" viewer, registered after that panel builds, so clicking a cell here shows the
+        same spectrum an embedding dot-click would. ``ctx.cell_listeners`` is the list any other panel
+        appends to — the Cell Spectra Figure tab picks its cell this way.
+
+        The list exists because ``print_diag`` is ONE slot: a second consumer that reassigned it would
+        take the spectrum viewer away, and the ``except Exception: pass`` below would keep that silent.
+        Each consumer is isolated for the same reason — one panel raising must not stop the next from
+        being told which cell the operator clicked.
+        """
         diag = getattr(self._ctx, "print_diag", None) if self._ctx is not None else None
         if diag is not None:
             try:
                 diag(cid)
+            except Exception:
+                pass
+        for listen in list(self._cell_listeners):
+            try:
+                listen(cid)
             except Exception:
                 pass
 

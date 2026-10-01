@@ -30,6 +30,7 @@ import tifffile
 
 OUT = os.environ.get("VERIFY_OUT") or tempfile.mkdtemp(prefix="multiwell_verify_out_")
 RESULTS = []
+MODALS = []                 # (kind, text) of every message box a check reached
 
 
 def check(name, fn):
@@ -83,6 +84,16 @@ def run(objs, workdir):
     # failing it, which is far harder to diagnose. gui_capture patches confirm for the same reason.
     from raman.app import dialogs as _dlg
     _dlg.confirm = lambda *a, **k: True
+
+    # ...and no message box: dialogs.info/warn/error block on an OK nobody can press, so a check that
+    # reaches one hung the whole run. Record the text instead; the check then fails on its own assertion.
+    def _record_modal(kind):
+        def _show(_owner, text, *_a, **_k):
+            MODALS.append((kind, str(text)))
+            print(f"[modal {kind}] {text}", flush=True)
+        return _show
+    _dlg.info, _dlg.warn, _dlg.error = (_record_modal("info"), _record_modal("warn"),
+                                        _record_modal("error"))
 
     st0 = objs["targeting_window"]._state
     boot = {"dirty": bool(st0.get("_dirty")), "title": str(objs["viewer"].title)}
@@ -229,7 +240,12 @@ def run(objs, workdir):
         assert state.get("mosaic_cells") == [], "the previous well's cells survived"
         assert state.get("nucleus_cell_status") is None, "the previous well's nucleus map survived"
         assert state.get("um_per_px") is None, "the previous well's calibration survived"
-        return f"bf {state['bf_img'].shape}, fl loaded={state.get('fl', {}).get('stack') is not None}"
+        from raman.imaging import fl_slots
+        loaded = fl_slots.loaded_cids(state.get("fl") or {})
+        assert loaded == ["0"], f"A3's one legacy fluorescence file did not load into the Blue row: {loaded}"
+        assert fl_slots.channel(state.get("fl"), "0").get("collapse") == "max", \
+            "A3's legacy fluorescence file was not read by the max-merge"
+        return f"bf {state['bf_img'].shape}, fluorescence colours loaded={loaded}"
     check("opening an images-only well loads it and leaves no trace of the previous one", _open_fresh)
 
     def _title_names_well():
@@ -277,12 +293,26 @@ def run(objs, workdir):
         ctl.on_open_well("C1")
         assert state.get("bf_img") is not None, "no brightfield after opening the crop"
         assert state["bf_img"].shape[:2] == (200, 380), state["bf_img"].shape
-        assert tuple(state.get("well_origin") or ()) == (60, 60), state.get("well_origin")
-        fld = state.get("fl_capture_field")
+        # No `crop_origin`: opening a crop states where its pixels came from nowhere in session state.
+        # The key is read by targeting_export's frame interlock as the claim "these landmark pixels were
+        # measured in the PARENT's frame", which is true only of capture_split.write_slide_wells. Here
+        # the well reset cleared the landmarks and the operator clicks them on this crop, so the
+        # interlock has to stay on. The well's place in the capture is provenance and is kept in the
+        # comparison record (well_view.write_view_record's `origin`) and in ResolvedSource.origin.
+        assert state.get("crop_origin") is None, state.get("crop_origin")
+        # The capture-scoped illumination model lives only in its colour's channel record. The capture
+        # names one legacy fluorescence file, so it is the Blue row's, read by the legacy max-merge.
+        from raman.imaging import fl_slots
+        fl = state.get("fl") or {}
+        assert fl_slots.loaded_cids(fl) == ["0"], fl_slots.loaded_cids(fl)
+        assert (fl_slots.channel(fl, "0") or {}).get("collapse") == "max", \
+            "the capture's legacy fluorescence file was not read by the max-merge"
+        fld = (fl_slots.channel(fl, "0") or {}).get("capture_field")
         assert fld and fld["origin"] == (60, 60), fld
         assert tuple(fld["shape"]) == (300, 1200), fld["shape"]
         assert fld["model"].get("ok"), "the capture-wide illumination model did not fit"
-        return f"crop {state['bf_img'].shape}, capture field over {tuple(fld['shape'])}"
+        assert state.get("fl_capture_field") is None, "a well-independent capture model came back"
+        return f"crop {state['bf_img'].shape}, Blue capture field over {tuple(fld['shape'])}"
     check("opening a crop reads its region and carries the capture-scoped field", _open_crop)
 
     def _flatfield_scope():
@@ -492,7 +522,18 @@ def run(objs, workdir):
         exp = ctl.get_experiment()
 
         state["_dirty"] = False
-        ctl.on_open_well("A1")                            # a well with images
+        # A well that really has images: crop well C1's are recorded directly by the capture split, so this
+        # check does not depend on Set Up Well. Opened with no images, every image assertion below would
+        # pass without looking at anything.
+        ctl.on_open_well("C1")
+        assert getattr(tw._bf_item, "image", None) is not None, "premise: C1's bright field is not drawn"
+        # Every colour's overview AND zoom-detail item, from construction; a missing colour here would let
+        # the image check below pass without looking at it.
+        fl_images = [it for d in (tw._fl_items, tw._fl_details) for it in d.values()]
+        assert set(tw._fl_items) == set(tw._fl_details) == {"0", "1", "2"}, \
+            (sorted(tw._fl_items), sorted(tw._fl_details))
+        assert getattr(tw._fl_items["0"], "image", None) is not None, \
+            "premise: C1's Blue fluorescence is not drawn"
         state["mosaic_cells"] = [{"id": i, "x": 20.0 + i * 3, "y": 30.0} for i in range(12)]
         state["blank_px"] = [[10.0 + i * 5, 60.0] for i in range(6)]
         tw._show_mosaic_cells()
@@ -521,10 +562,14 @@ def run(objs, workdir):
             return getattr(getattr(tw, name, None), "image", None) is not None
 
         assert not shown("_bf_item"), "the previous well's brightfield is still displayed"
-        assert not shown("_fl_item"), "the previous well's fluorescence is still displayed"
+        assert not any(getattr(it, "image", None) is not None for it in fl_images), \
+            "the previous well's fluorescence is still displayed"
         assert not shown("_bf_detail"), "the previous well's zoom-detail pixels are still displayed"
         assert tw._lbl_bf_filename.text() == "(no file loaded)", tw._lbl_bf_filename.text()
-        assert tw._lbl_fl_status.text() == "(no file loaded)", tw._lbl_fl_status.text()
+        rows = tw._fl_row_widgets
+        assert set(rows) == {"0", "1", "2"}, sorted(rows)
+        assert all(r["file"].text() == "(no file loaded)" for r in rows.values()), \
+            {cid: r["file"].text() for cid, r in rows.items()}
         return f"cells+blanks {before} -> {after}; images and filenames cleared"
     check("opening another well leaves no overlays drawn from the previous one",
           _no_stale_overlays_on_the_new_well)
@@ -577,6 +622,8 @@ def main():
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
         if detail:
             print(f"         {detail}")
+    for kind, text in MODALS:
+        print(f"  [modal {kind}] {text}")
     failed = [r for r in RESULTS if not r[0]]
     print("-" * 78)
     print(f"{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed"

@@ -128,3 +128,61 @@ def test_apply_roi_keeps_extra_channel_axes():
     arr = np.zeros((10, 10, 3), dtype=np.float32)
     out = apply_roi(arr, (2, 2, 4, 4))
     assert out.shape == (4, 4, 3)
+
+
+# --- per-colour fluorescence files (per-colour channels design §7) --------------------------------
+
+_BLUE, _GREEN, _RED = "/img/A3_Blue.tif", "/img/A3_Green.tif", "/img/A3_Red.tif"
+
+
+def test_a_file_source_resolves_its_colour_map_in_slot_order():
+    """Given Red before Blue, the plan still lists Blue ("0") then Red ("2"): colours are read in slot
+    order, and a map keyed by colour is never read by position. Distinct paths per colour so a crossed
+    binding cannot pass."""
+    r = resolve_source({"kind": "file", "bf": "/img/A3_BF.tif",
+                        "fl_channels": {"2": _RED, "0": _BLUE}}, _CAPTURES)
+    assert r.fl_channels == (("0", _BLUE), ("2", _RED))
+    assert r.fl_path is None, "no legacy single file was given, so none is invented"
+
+
+def test_a_crop_source_reads_the_captures_colour_map_and_keeps_the_legacy_path():
+    caps = {"cap_rgb": {"bf": "/img/slide_BF.tif", "fl": _BLUE,
+                        "fl_channels": {"0": _BLUE, "1": _GREEN, "2": _RED}}}
+    r = resolve_source({"kind": "crop", "capture": "cap_rgb", "roi": [10, 20, 30, 40]}, caps)
+    assert r.fl_channels == (("0", _BLUE), ("1", _GREEN), ("2", _RED))
+    assert r.fl_path == _BLUE, "an older reader of the same capture still gets one usable file"
+
+
+def test_a_source_without_a_colour_map_resolves_to_no_colours():
+    r = resolve_source({"kind": "file", "bf": "/img/A3_BF.tif", "fl": "/img/A3_FL.tif"}, _CAPTURES)
+    assert r.fl_channels == ()
+
+
+def test_a_colour_map_naming_an_unknown_channel_is_refused():
+    with pytest.raises(ValueError, match="unknown channel"):
+        resolve_source({"kind": "file", "bf": "/img/A3_BF.tif", "fl_channels": {"3": _RED}},
+                       _CAPTURES)
+
+
+def test_a_colour_with_an_empty_path_is_refused():
+    with pytest.raises(ValueError, match="empty path"):
+        resolve_source({"kind": "file", "bf": "/img/A3_BF.tif", "fl_channels": {"1": "  "}},
+                       _CAPTURES)
+
+
+def test_the_same_colour_given_twice_is_refused():
+    """``{0: a, "0": b}`` would otherwise silently keep one file and drop the other."""
+    with pytest.raises(ValueError, match="twice"):
+        resolve_source({"kind": "file", "bf": "/img/A3_BF.tif",
+                        "fl_channels": {0: _BLUE, "0": _GREEN}}, _CAPTURES)
+
+
+def test_a_colour_map_that_is_not_a_map_is_refused():
+    with pytest.raises(ValueError, match="map"):
+        resolve_source({"kind": "file", "bf": "/img/A3_BF.tif", "fl_channels": [_BLUE]}, _CAPTURES)
+
+
+def test_a_colour_left_as_none_is_simply_absent():
+    r = resolve_source({"kind": "file", "bf": "/img/A3_BF.tif",
+                        "fl_channels": {"0": _BLUE, "1": None}}, _CAPTURES)
+    assert r.fl_channels == (("0", _BLUE),)

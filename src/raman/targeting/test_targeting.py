@@ -182,3 +182,41 @@ def test_blank_clearance_px_local_matches_full_transform_within_range_and_is_bou
     # out of bounds -> 0.0, matching blank_clearance_px
     assert blank_clearance_px_local(-1, 5, labels, 10) == 0.0
     assert blank_clearance_px([(-1, 5)], labels)[0] == 0.0
+
+
+# --- the blank picker's size guard -----------------------------------------------------------------
+
+def test_blank_pick_bytes_is_the_measured_eighty_one_per_pixel():
+    """Measured, not guessed: tracemalloc's peak over pick_blank_pixels is 78.4 bytes per INPUT
+    pixel on an empty square field with the clearance filter the GUI passes on a calibrated well,
+    and 81.0 on a degenerate 1 px-tall strip of the same area. The constant is the worst of those,
+    because a guard that undercounts does not guard. Scale-free per pixel (see the notebook entry
+    for the per-array breakdown: the two full-frame distance transforms are only ~47 B/px of it,
+    the rest is the picker ranking every background pixel)."""
+    from raman.targeting.targeting import BLANK_PICK_BYTES_PER_PX, blank_pick_bytes
+    assert BLANK_PICK_BYTES_PER_PX == 81.0
+    assert blank_pick_bytes((24933, 50000)) == pytest.approx(101.0e9, rel=0.01)
+    assert blank_pick_bytes((6600, 6600)) == pytest.approx(3.53e9, rel=0.01)
+
+
+def test_a_whole_slide_is_refused_and_told_to_place_blanks_by_hand():
+    from raman.targeting.targeting import blank_pick_refusal
+    msg = blank_pick_refusal((24933, 50000))
+    assert msg is not None
+    assert "101" in msg and "GB" in msg
+    assert "by hand" in msg, "the refusal must name the way out, which is hand-placement"
+    assert "one well at a time" in msg
+
+
+def test_a_single_well_crop_is_not_refused():
+    from raman.targeting.targeting import blank_pick_refusal
+    assert blank_pick_refusal((6600, 6600)) is None
+    assert blank_pick_refusal((2048, 2048)) is None
+
+
+def test_the_budget_is_the_thing_that_decides_not_a_pixel_count_in_disguise():
+    """A wide, short image and a tall, narrow one with the same pixel count must get the same answer:
+    the cost is per PIXEL, and a per-EDGE rule would pass a 1 x 1.3e9 strip."""
+    from raman.targeting.targeting import blank_pick_refusal
+    assert blank_pick_refusal((1, 1_300_000_000)) is not None
+    assert blank_pick_refusal((36056, 36056)) is not None        # ~1.3 Gpx, square

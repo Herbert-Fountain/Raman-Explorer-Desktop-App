@@ -29,12 +29,17 @@ def _mk_builder(name):
     return _b
 
 
-def _panel(state, with_field_recon=False, with_band_assignments=False):
+def _panel(state, with_field_recon=False, with_band_assignments=False,
+           with_shape_clusters=False, with_cell_spectra_figure=False):
     kw = {}
     if with_field_recon:
         kw["build_field_reconstruction"] = _mk_builder("field_reconstruction")
     if with_band_assignments:
         kw["build_band_assignments"] = _mk_builder("band_assignments")
+    if with_shape_clusters:
+        kw["build_shape_clusters"] = _mk_builder("shape_clusters")
+    if with_cell_spectra_figure:
+        kw["build_cell_spectra_figure"] = _mk_builder("cell_spectra_figure")
     return analysis_panel.AnalysisPanel(
         build_ask=_mk_builder("ask"), build_clustering=_mk_builder("clustering"),
         build_heatmap=_mk_builder("heatmap"), build_group_stats=_mk_builder("group_stats"),
@@ -77,6 +82,47 @@ def test_band_assignments_and_field_reconstruction_order(_app):
     assert tabs.count() == 6
     assert [tabs.tabText(i) for i in range(6)] == [
         "Ask", "Clustering", "Heatmap", "Group Stats", "Band Assignments", "Field Reconstruction"]
+
+
+def test_cell_spectra_figure_tab_is_appended_last(_app):
+    """The exact label list with every optional tab injected. Cell Spectra Figure must be LAST:
+    ``_results_tab_state["top"]`` is a raw INDEX with no index->label map anywhere, so inserting the
+    new tab anywhere but the end silently changes which tab "reopen where you left off" restores."""
+    tabs = _panel({"top": 0}, with_field_recon=True, with_band_assignments=True,
+                  with_shape_clusters=True, with_cell_spectra_figure=True).build(ctx=None, parent=None)
+    labels = [tabs.tabText(i) for i in range(tabs.count())]
+    assert labels == ["Ask", "Clustering", "Heatmap", "Group Stats", "Band Assignments",
+                      "Field Reconstruction", "Shape Clusters", "Cell Spectra Figure"]
+    assert labels[-1] == "Cell Spectra Figure"
+
+
+def test_cell_spectra_figure_tab_is_absent_when_not_injected(_app):
+    """Every optional builder defaults to None so an isolated AnalysisPanel (and every existing call
+    site and test) simply omits the tab rather than crashing on a missing dependency."""
+    tabs = _panel({"top": 0}).build(ctx=None, parent=None)
+    assert "Cell Spectra Figure" not in [tabs.tabText(i) for i in range(tabs.count())]
+
+
+def test_cell_spectra_figure_tab_is_not_gated_on_the_no_raman_guard(_app):
+    """It owns its own "no per-point spectra" placeholder, so it is built on a ctx with no spectra —
+    the same reason Shape Clusters is not gated: the tab, not the panel, knows what it needs."""
+    built = []
+
+    def _b(ctx):
+        built.append("cell_spectra_figure")
+        w = QWidget()
+        w.setObjectName("cell_spectra_figure")
+        return w
+
+    panel = analysis_panel.AnalysisPanel(
+        build_ask=_mk_builder("ask"), build_clustering=_mk_builder("clustering"),
+        build_heatmap=_mk_builder("heatmap"), build_group_stats=_mk_builder("group_stats"),
+        build_cell_spectra_figure=_b, results_tab_state={"top": 0})
+    tabs = panel.build(ctx=_Ctx(None, None), parent=None)
+    assert built == ["cell_spectra_figure"], "the tab must build itself even with no spectra"
+    labels = [tabs.tabText(i) for i in range(tabs.count())]
+    assert labels[-1] == "Cell Spectra Figure"
+    assert tabs.widget(labels.index("Cell Spectra Figure")).objectName() == "cell_spectra_figure"
 
 
 def test_no_raman_guard_still_builds_the_tab_widget(_app):

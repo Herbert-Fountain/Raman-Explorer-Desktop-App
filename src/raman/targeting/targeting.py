@@ -295,6 +295,49 @@ def blank_clearance_px_local(x, y, labels, search_r):
     return float(np.sqrt(float(d2.min())))
 
 
+#: Bytes of transient allocation per INPUT PIXEL that :func:`pick_blank_pixels` costs. MEASURED with
+#: tracemalloc over this function rather than derived from the distance transform alone, because the
+#: transform is not where the cost lives: the two full-frame ``distance_transform_edt`` calls are only
+#: ~47 B/px of it, and the rest is this function ranking EVERY background pixel — ``np.where(valid)``
+#: alone is two int64 index arrays over a field that is nearly all background. The worst measurement is
+#: taken, not the typical one, because a guard that undercounts does not guard. Scale-free: a 1 px-tall
+#: strip of the same area costs the same per pixel. See the notebook entry "Refusing Auto-Pick Blanks on
+#: an image it would need a hundred gigabytes for" for the per-array breakdown and the measurements.
+BLANK_PICK_BYTES_PER_PX = 81.0
+
+#: What one auto-pick may spend. 4 GB admits the ~6600 x 6600 single-well crop this button exists for
+#: (3.5 GB) and refuses the whole-slide bright field, which the app is already holding a multi-gigabyte
+#: float32 copy of and builds a second raster of at Segment. A full-resolution single-well tiff is
+#: refused too, which is correct rather than unfortunate: it genuinely does not fit.
+BLANK_PICK_BUDGET_BYTES = 4.0e9
+
+
+def blank_pick_bytes(shape) -> float:
+    """Transient bytes :func:`pick_blank_pixels` would allocate for a label raster of ``shape``."""
+    return BLANK_PICK_BYTES_PER_PX * float(int(shape[0]) * int(shape[1]))
+
+
+def blank_pick_refusal(shape):
+    """A refusal message when auto-picking blanks on ``shape`` would not fit, else ``None``.
+
+    Blanks stay HAND-PLACED on a well slide by decision (design §2.5) — ``blank_px`` clicks are what
+    the operator uses. This guard exists because the button is still there and pressing it on a
+    whole-slide image does not fail cleanly: it asks the allocator for a hundred gigabytes and takes
+    the process with it, after the operator has loaded a multi-gigabyte slide and segmented it.
+    """
+    need = blank_pick_bytes(shape)
+    if need <= BLANK_PICK_BUDGET_BYTES:
+        return None
+    _mpx = BLANK_PICK_BUDGET_BYTES / BLANK_PICK_BYTES_PER_PX / 1e6
+    return (f"Auto-picking blanks on an image this big ({int(shape[1]):,} x {int(shape[0]):,} pixels) "
+            f"would need about {need / 1e9:.0f} GB of memory all at once: it measures every pixel's "
+            f"distance to the nearest cell, twice, over the whole frame, then ranks every background "
+            f"pixel. Place the blanks by hand instead — click a clear patch for each one, which is what "
+            f"a well slide needs anyway. Auto-pick only fits a small frame: one well at a time, about "
+            f"{_mpx:.0f} megapixels at most ({BLANK_PICK_BUDGET_BYTES / 1e9:.0f} GB), so a "
+            f"full-resolution single-well image is refused too.")
+
+
 def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None,
                       min_clearance_px=None):
     """Pick up to `blank_count` blank/background pixel positions, spread EVENLY

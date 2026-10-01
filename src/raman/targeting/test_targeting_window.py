@@ -94,67 +94,91 @@ def test_open_builds_panel_offscreen(_app):
     assert again is central                          # singleton reuse (guard hit)
 
 
-# --- _apply_fl_loaded: the gate-drop on genuinely-new FL (dual-review finding #3, 2026-07-10) --------
+# --- _apply_fl_channel_loaded: a NEW file in a color row drops THAT color's stale readouts and gate --------
 #
-# `_apply_fl_loaded(clear_readouts=True)` runs when the user loads a NEW fluorescence image. A new FL may
-# map plane indices to different stains, so it MUST drop (a) the per-cell FL readouts and (b) the id-keyed
-# FL gates carried over from the previous image — otherwise an old gate would be silently re-applied to a
-# different stain, and the FL gate decides which cells get acquired. Session RESTORE calls the same method
-# with clear_readouts=False and must KEEP its just-restored gates/readouts. Both paths were previously
-# unguarded by any test (the golden only drives restore, i.e. clear_readouts=False).
+# (First pinned 2026-07-10, dual-review finding #3, for the single fluorescence image.) A new file in a
+# color row may be a different stain, so it MUST drop that color's per-cell readouts, raw readouts,
+# flat-field provenance and gate — otherwise an old gate is silently re-applied to a different stain, and
+# the FL gate decides which cells get acquired. Since 2026-09-14 each color is its own file, so the clear
+# is EXACT: every other color's readouts, raw readouts, provenance and gate must come through
+# byte-identical. Session RESTORE applies with restoring=True and must KEEP its just-restored data.
 #
-# The gate-drop block runs before any widget is touched, so we drive the real method with a MagicMock as
-# `self` — real dicts for the two mutated containers (`_state`, `_bc_vals`) so the mutations are
-# observable, everything downstream auto-stubbed (robust: a new downstream call can't break the test).
-# Distinct sentinel values (not the post-clear defaults) so we're pinning bindings, not coincidences.
+# The clear runs on state before any widget matters, so the real method is driven with a MagicMock as
+# `self` over a REAL AppState, with real `_bc_vals`. Every color carries DISTINCT sentinels, so a clear
+# bound to the wrong color cannot pass for the right one.
 
 def _fl_apply_self(state):
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = state
-    ns._bc_vals = {}
-    ns._bc_target = MagicMock(return_value="bf")   # not "fl" → skip the slider-reset branch
+    ns._bc_vals = {"bf": [0, 0], "fl0": [0, 0], "fl1": [0, 0], "fl2": [0, 0]}
+    ns._bc_target = MagicMock(return_value="bf")   # not a fluorescence key → skip the slider-reset branch
     return ns
 
 
 def _seeded_state():
-    return {
-        "mosaic_cells": [
-            # distinct per-cell readouts + their preserved raw (both must be dropped on new FL)
-            {"id": 1, "fl": {"mean": 111.0}, "fl_raw": {"mean": 121.0}},
-            {"id": 2, "fl": {"mean": 222.0}, "fl_raw": {"mean": 232.0}},
-        ],
-        "fl": {"gates": {"stainA": {"threshold": 0.5}},    # a carried-over gate (dropped on new FL)
-               # per-channel readout provenance describing THESE readouts (dropped on new FL)
-               "readout_flatfield": {"mean": {"applied": True, "method": "local"}}},
-    }
+    """Three loaded colors with distinct readouts, raw readouts, provenance and gates (see
+    _per_color_fl_state, shared with the bright-field tests below)."""
+    return _per_color_fl_state()
 
 
 def _fl_res():
     import numpy as np
-    return {"path": "new.tif", "stack": np.zeros((1, 2, 2), dtype=float),
-            "n_in": 1, "plane_peaks": None}
+    return {"path": "new.tif", "plane": np.zeros((3, 5), dtype=np.uint16), "collapse": "plane",
+            "plane_sums": (), "warning": None, "capture_field": None, "resampled_from": None, "rot": 0}
 
 
-def test_apply_fl_loaded_new_image_drops_stale_readouts_and_gates(_app):
+def _without(dicts, cid):
+    return [{k: v for k, v in d.items() if k != cid} for d in dicts]
+
+
+def test_apply_fl_channel_loaded_new_file_drops_only_that_colors_stale_readouts_and_gate(_app):
     st = _seeded_state()
-    targeting_window.TargetingWindow._apply_fl_loaded(
-        _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=True)
-    assert all("fl" not in c for c in st["mosaic_cells"]), (
-        "new FL must drop every cell's stale readout (clear_readouts=True)")
-    assert all("fl_raw" not in c for c in st["mosaic_cells"]), (
-        "new FL must ALSO drop the preserved raw — else fl_raw is orphaned (raw/active mismatch)")
-    assert "readout_flatfield" not in st["fl"], (
-        "new FL must drop the per-channel provenance describing the now-stale readouts")
-    assert st["fl"]["gates"] == {}, (
-        "new FL must drop id-keyed gates from the previous image — else an old gate is silently re-applied "
-        "to a different stain and the wrong cells get acquired")
+    ns = _fl_apply_self(st)
+    targeting_window.TargetingWindow._apply_fl_channel_loaded(ns, _fl_res(), "1")
+    cells = st["mosaic_cells"]
+    assert [c["fl"] for c in cells] == _without(_CELL_FL, "1"), (
+        "a new Green file must drop Green's stale readouts and leave Blue's and Red's byte-identical")
+    assert [c["fl_raw"] for c in cells] == _without(_CELL_RAW, "1"), (
+        "…and ALSO Green's preserved raw — else fl_raw is orphaned (raw/active mismatch)")
+    assert set(st["fl"]["readout_flatfield"]) == {"0", "2"}, (
+        "Green's provenance describes the now-stale readouts; the other colors' must survive")
+    assert st["fl"]["readout_flatfield"]["2"]["tag"] == "2"
+    assert set(st["fl"]["gates"]) == {"0", "2"} and st["fl"]["gates"]["0"]["thresholds"] == [0.5], (
+        "a new file must drop THAT color's gate — else an old gate is silently re-applied to a different "
+        "stain and the wrong cells get acquired — and keep the other colors' gates")
+    assert st["fl"]["gate_channel"] is None, "targeting must not keep using a gate that no longer exists"
+    ns._refresh_readouts_indicator.assert_called()   # both color dropdowns relabel
+    ns._refresh_export_preview.assert_called()       # the preview must stop naming the dropped gate
 
 
 # --- _apply_bf_loaded: a NEW/different BF is a new FOV, so it must invalidate the FL overlay AND
 # every per-cell readout — including the preserved raw (fl_raw) and the readout provenance — exactly
 # like the FL-new-image path. Otherwise a save in the BF-reload window persists an orphaned fl_raw
 # (raw belonging to a different image, empty active) — the raw/active mismatch fl_raw exists to prevent.
+_CELL_FL = [{"0": 111.0, "1": 121.0, "2": 131.0}, {"0": 211.0, "1": 221.0, "2": 231.0}]
+_CELL_RAW = [{"0": 112.0, "1": 122.0, "2": 132.0}, {"0": 212.0, "1": 222.0, "2": 232.0}]
+
+
+def _per_color_fl_state():
+    """A REAL AppState with three loaded colors, each with DISTINCT readouts, raw readouts, a flat-field
+    record and a gate; Green's gate is the one used for targeting."""
+    import copy
+    from raman.core.app_state import AppState, FLState
+    from raman.imaging import fl_slots
+    st = AppState()
+    st["mosaic_cells"] = [{"id": i + 1, "fl": copy.deepcopy(_CELL_FL[i]), "fl_raw": copy.deepcopy(_CELL_RAW[i])}
+                          for i in range(2)]
+    fl = FLState.new_state_dict()
+    for cid in ("0", "1", "2"):
+        fl_slots.ensure_channel(fl, cid)["plane"] = f"PLANE{cid}"
+        fl["gates"][cid] = {"thresholds": [float(cid) + 0.5], "groups": []}
+        fl["readout_flatfield"][cid] = {"applied": True, "method": "local", "tag": cid}
+    fl["gate_channel"] = "1"
+    st["fl"] = fl
+    return st
+
+
 def _bf_apply_self(state):
     from unittest.mock import MagicMock
     ns = MagicMock()
@@ -175,9 +199,10 @@ def test_apply_bf_loaded_new_fov_clears_the_previous_segmentation(_app):
     """A new BF is a NEW IMAGE, so the previous well's segmentation must be CLEARED, not kept: keeping
     the old cells (in the old image's coordinates) is what rendered them mis-scaled — compressed into
     the top-left corner — on a differently-sized new image. Cells, the id-keyed label mask and the
-    settings all go, the overlay is wiped (not just the store), and the readout provenance is dropped."""
+    settings all go, the overlay is wiped (not just the store), and the readout provenance is dropped —
+    together with every fluorescence color's record, gate and canvas items."""
     import numpy as np
-    st = _seeded_state()
+    st = _per_color_fl_state()
     st["labels"] = np.ones((4, 4), dtype=int)
     st["seg_params"] = {"flow_threshold": 0.4, "cellprob_threshold": -1.0}
     ns = _bf_apply_self(st)
@@ -187,22 +212,27 @@ def test_apply_bf_loaded_new_fov_clears_the_previous_segmentation(_app):
         "new (differently-sized) image")
     assert st["labels"] is None and st["seg_params"] is None, "the stale label mask + settings go too"
     assert ns._show_mosaic_cells.called, "the cell overlay must be redrawn (wiped), not just the store"
-    assert "readout_flatfield" not in st["fl"], (
+    assert not st["fl"]["readout_flatfield"], (
         "a new BF must drop the readout provenance describing the now-stale readouts")
+    assert st["fl"]["channels"] == {} and st["fl"]["gates"] == {} and st["fl"]["gate_channel"] is None, (
+        "a new BF is a new field of view: every color's record and gate are stale too")
+    assert [c.args[0] for c in ns._clear_fl_channel_items.call_args_list] == ["0", "1", "2"], (
+        "every color's overlay items must come off the canvas, not just the store")
 
 
-def test_apply_fl_loaded_restore_keeps_readouts_and_gates(_app):
+def test_apply_fl_channel_loaded_restore_keeps_readouts_and_gates(_app):
     st = _seeded_state()
-    targeting_window.TargetingWindow._apply_fl_loaded(
-        _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=False)
-    assert [c.get("fl") for c in st["mosaic_cells"]] == [{"mean": 111.0}, {"mean": 222.0}], (
-        "session restore (clear_readouts=False) must preserve restored per-cell readouts")
-    assert [c.get("fl_raw") for c in st["mosaic_cells"]] == [{"mean": 121.0}, {"mean": 232.0}], (
+    ns = _fl_apply_self(st)
+    targeting_window.TargetingWindow._apply_fl_channel_loaded(ns, _fl_res(), "1", restoring=True)
+    assert [c["fl"] for c in st["mosaic_cells"]] == _CELL_FL, (
+        "session restore (restoring=True) must preserve restored per-cell readouts")
+    assert [c["fl_raw"] for c in st["mosaic_cells"]] == _CELL_RAW, (
         "session restore must preserve the restored per-cell RAW readouts")
-    assert st["fl"].get("readout_flatfield") == {"mean": {"applied": True, "method": "local"}}, (
+    assert set(st["fl"]["readout_flatfield"]) == {"0", "1", "2"}, (
         "session restore must preserve its just-restored readout provenance")
-    assert st["fl"]["gates"] == {"stainA": {"threshold": 0.5}}, (
-        "session restore must preserve its just-restored gates")
+    assert set(st["fl"]["gates"]) == {"0", "1", "2"} and st["fl"]["gate_channel"] == "1", (
+        "session restore must preserve its just-restored gates and targeting choice")
+    ns._refresh_export_preview.assert_called()   # the restored gate's preview line is shown, not a stale one
 
 
 # --- _on_exclude_no_nucleus: the "exclude all cells with no nucleus" button (B2.53) -------------------
@@ -842,6 +872,36 @@ def test_auto_pick_blanks_reports_a_shortfall_instead_of_placing_closer_spots(_a
     assert any("Only 2 of 5" in m for m in msgs), msgs
 
 
+def test_auto_pick_blanks_refuses_a_whole_slide_before_it_rasterises_anything(_app, monkeypatch):
+    """Measured: this button would ask for ~101 GB on the 50000 x 24933 well slide. The refusal has to
+    come BEFORE _ensure_blank_labels(), which would itself rasterise a 5 GB int32 mask on the way in.
+    bf_img is a zero-copy broadcast view, so the shape is the real one without the 5 GB behind it."""
+    import numpy as np
+    from raman.targeting import targeting
+    calls, rastered = [], []
+    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda *a, **kw: calls.append(1) or [(1, 1)])
+    ns = _autopick_self(None, cap=10)
+    ns._ensure_blank_labels = lambda: rastered.append(1) or np.zeros((4, 4), dtype=int)
+    ns._state["bf_img"] = np.broadcast_to(np.float32(0.0), (24933, 50000))
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert not calls, "the picker must not be reached"
+    assert not rastered, "the label mask must not even be built"
+    assert "blank_px" not in ns._state
+    said = " ".join(str(c.args[0]) for c in ns._log.call_args_list)
+    assert "by hand" in said and "GB" in said
+
+
+def test_auto_pick_blanks_still_runs_on_an_ordinary_well(_app, monkeypatch):
+    """The control for the test above: the guard must not refuse the case the button exists for."""
+    import numpy as np
+    from raman.targeting import targeting
+    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda labels, roi, n, **kw: [(3, 4)])
+    ns = _autopick_self(np.zeros((2048, 2048), dtype=int), cap=1)
+    ns._state["bf_img"] = np.broadcast_to(np.float32(0.0), (2048, 2048))
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert ns._state["blank_px"] == [(3.0, 4.0)]
+
+
 # --- _clear_blanks: the "Clear blanks" button handler (B2.130) ------------------------------------------
 #
 # Empties BOTH blank lists (blank_px + blank_ids) but must KEEP blank_seq monotonic (never reset it), then
@@ -1445,10 +1505,14 @@ def test_apply_session_does_not_bleed_well_a_savable_keys_into_well_b(_app, monk
     # Well A is the active session: stitch, an FL overlay (+ per-cell readouts), and band results all live.
     a_state = {
         "stitch": {"tiles": 7, "overview_factor": 2},
-        "fl": {"stack": "A_STACK", "path": "a.tif", "orig_name": "a-fl",
-               "readout_flatfield": {"ch0": "X"}, "channels": []},
+        "fl": {"channels": {"0": {"cid": "0", "plane": "A_PLANE_BLUE", "path": "a0.tif", "orig_name": "a-blue",
+                                  "rot": 1, "offset": [3, 4]},
+                            "2": {"cid": "2", "plane": "A_PLANE_RED", "path": "a2.tif", "orig_name": "a-red",
+                                  "rot": 0, "offset": [0, 0]}},
+               "gates": {"2": {"thresholds": [9.0], "groups": []}}, "gate_channel": "2",
+               "readout_flatfield": {"0": "X", "2": "Y"}},
         "band_results": object(), "band_results_token": "A_TOKEN", "band_results_npz": "a.npz",
-        "mosaic_cells": [{"id": 1, "fl": {"mean": 5.0}, "fl_raw": {"mean": 5.0}}],
+        "mosaic_cells": [{"id": 1, "fl": {"0": 5.0, "2": 6.0}, "fl_raw": {"0": 5.0, "2": 6.0}}],
     }
     ns = _bleed_ns(a_state)
     # Load well B (omits stitch / fl / band_results) through the REAL orchestrator.
@@ -1459,11 +1523,12 @@ def test_apply_session_does_not_bleed_well_a_savable_keys_into_well_b(_app, monk
     assert ns._state["band_results_npz"] is None
     # stitch: wiped for the new FOV in _apply_bf_loaded, not restored (B has none).
     assert ns._state["stitch"] is None
-    # fl overlay + per-cell readouts: invalidated for the new FOV.
-    assert ns._state["fl"]["stack"] is None
-    assert ns._state["fl"]["path"] is None
-    assert ns._state["fl"]["orig_name"] is None
-    assert "readout_flatfield" not in ns._state["fl"]
+    # every fluorescence color + its provenance, gate and canvas items: invalidated for the new FOV.
+    assert ns._state["fl"]["channels"] == {}, "no color of well A (plane, path, name, rot, offset) may survive"
+    assert ns._state["fl"]["gates"] == {} and ns._state["fl"]["gate_channel"] is None
+    assert not ns._state["fl"]["readout_flatfield"]
+    assert [c.args[0] for c in ns._clear_fl_channel_items.call_args_list] == ["0", "1", "2"], (
+        "every color's overlay items must come off the canvas, not just the store")
     # A new BF clears the previous well's cells entirely (stronger than stripping their FL): well A's
     # segmentation, in A's image coordinates, must not survive into B where it would render mis-scaled.
     assert ns._state["mosaic_cells"] == []
@@ -1676,9 +1741,12 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     from unittest.mock import MagicMock
     import numpy as np
     ns = MagicMock()
-    ns._state = {"fl": {"stack": "S", "path": "P", "orig_name": "O"},
-                 "mosaic_cells": [{"id": 5, "fl": {"mean": 1.0}}]}
-    ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}   # empty -> the QPainterPath loop no-ops
+    ns._state = {"fl": {"channels": {"1": {"cid": "1", "plane": "S", "path": "P", "orig_name": "O"}},
+                        "gates": {"1": {"thresholds": [2.0], "groups": []}}, "gate_channel": "1",
+                        "readout_flatfield": {"1": {"applied": False}}},
+                 "mosaic_cells": [{"id": 5, "fl": {"1": 1.0}}]}
+    ns._bc_vals = {"bf": [5, 5], "fl0": [11, 12], "fl1": [21, 22], "fl2": [31, 32]}
+    ns._lod_detail_region = {}; ns._cell_fill_items = {}   # empty -> the QPainterPath loop no-ops
     ns._bc_target.return_value = "bf"                                        # exercise the slider-reset branch
     ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
     img = np.zeros((80, 100), dtype=np.float32)
@@ -1696,9 +1764,13 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     assert ns._state["stitch"] is None
     assert ns._state["region_polys"] == [] and ns._state["include_polys"] == []
     assert ns._state["_cov_args"] is None and ns._state["measured_ids"] is None and ns._state["scan_path"] is None
-    assert ns._state["fl"]["stack"] is None, "the loaded FL overlay is invalidated for the new FOV"
+    assert ns._state["fl"]["channels"] == {}, "every loaded color is invalidated for the new FOV"
+    assert ns._state["fl"]["gates"] == {} and ns._state["fl"]["gate_channel"] is None
+    assert ns._bc_vals == {"bf": [0, 0], "fl0": [0, 0], "fl1": [0, 0], "fl2": [0, 0]}, (
+        "each color's brightness/contrast belonged to the previous image")
     assert ns._state["mosaic_cells"] == [], "the previous image's cells are cleared, not kept"
-    assert ns._do_reset_corners.called and ns._fl_item.clear.called
+    assert ns._do_reset_corners.called
+    assert [c.args[0] for c in ns._clear_fl_channel_items.call_args_list] == ["0", "1", "2"]
     assert ns._state["bf_orig_name"] == "scan01.tif"
     ns._lbl_bf_filename.setText.assert_called_with("scan01.tif")
 
@@ -1714,7 +1786,8 @@ def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app
     import numpy as np
     from qtpy.QtCore import QRectF
     ns = MagicMock()
-    ns._state = {"fl": {"stack": "S"}, "mosaic_cells": []}
+    from raman.core.app_state import FLState
+    ns._state = {"fl": FLState.new_state_dict(), "mosaic_cells": []}
     ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
     ns._bc_target.return_value = "bf"
     ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
@@ -1731,8 +1804,9 @@ def test_apply_bf_loaded_maps_every_load_to_its_own_box_even_when_ds_is_one(_app
 
 def _bf_ns_for_scale():
     from unittest.mock import MagicMock
+    from raman.core.app_state import FLState
     ns = MagicMock()
-    ns._state = {"fl": {"stack": None}, "mosaic_cells": []}
+    ns._state = {"fl": FLState.new_state_dict(), "mosaic_cells": []}
     ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}
     ns._bc_target.return_value = "bf"
     ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
@@ -1741,7 +1815,12 @@ def _bf_ns_for_scale():
 
 def test_apply_bf_loaded_sets_pixel_size_and_um_per_px_from_image_metadata(_app):
     """A BF whose file metadata carries a real scale sets the pixel-size widget (→ segmentation cell
-    diameter) AND state['um_per_px'] (→ cell area in µm², µm gating, scale bar), replacing the default."""
+    diameter) AND state['image_um_per_px'] (→ cell area in µm², µm gating), replacing the default.
+
+    Over a MagicMock window, so it pins what _apply_bf_loaded ITSELF writes, independent of the calls
+    it makes afterwards (which are all no-ops here — that is precisely how the inert um_per_px write
+    hid for a month). The end state on a REAL window is pinned separately by
+    test_a_bright_field_loads_its_own_metadata_scale_as_a_measurement_scale."""
     import numpy as np
     ns = _bf_ns_for_scale()
     img = np.zeros((100, 120), dtype=np.float32)
@@ -1749,8 +1828,15 @@ def test_apply_bf_loaded_sets_pixel_size_and_um_per_px_from_image_metadata(_app)
            "scale": {"um_per_px": 0.6978, "objective": "20x", "source": "biotek_metadata"}}
     targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
     ns._pxsz_spin.setValue.assert_any_call(0.6978)
-    assert ns._state["um_per_px"] == 0.6978
-    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+    assert ns._state["image_um_per_px"] == 0.6978          # the MEASUREMENT scale
+    assert ns._state["image_um_per_px_source"] == "image_metadata"
+    assert ns._state["um_per_px"] is None, (
+        "a bright-field load wrote the REGISTRATION scale from file metadata; that re-arms the "
+        "coordinate export on a re-mounted committed well (see test_targeting_export)")
+    # The green label is painted by the ONE funnel (_show_image_scale) since 2026-09-23, so what this
+    # stand-in can pin is the delegation and the words handed to it; the rendered label is pinned on a
+    # REAL window by test_the_scale_in_force_is_stated_where_it_is_read.
+    ns._show_image_scale.assert_called_once_with(0.6978, "20x, from image metadata", push_widget=False)
 
 
 def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
@@ -1762,13 +1848,20 @@ def test_apply_bf_loaded_without_metadata_scale_leaves_the_pixel_size(_app):
     res = {"path": "/x/plain.tif", "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0,
            "W": 120, "H": 100, "scale": None}
     targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
-    assert ns._state.get("um_per_px") is None, "no metadata scale → um_per_px untouched"
-    ns._lbl_bf_scale.setVisible.assert_called_with(False)
+    assert ns._state.get("image_um_per_px") is None, (
+        "a file with no embedded scale fabricated one, or inherited the previous image's")
+    assert ns._state.get("image_um_per_px_source") is None
+    assert ns._state.get("um_per_px") is None       # never set by a load, with or without metadata
+    # No scale, so the funnel is handed None and takes the readout down (see the test above).
+    ns._show_image_scale.assert_called_once_with(None, "from image metadata", push_widget=False)
 
 
 def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
     """Picking the objective sets µm/px via the Keyence sheet (S₁₁ = 7.54884 / magnification), into the
-    pixel-size widget (whose valueChanged refreshes the scale bar) and state['um_per_px']."""
+    pixel-size widget (whose valueChanged refreshes the scale bar) and state['image_um_per_px'] — the
+    MEASUREMENT scale. Never state['um_per_px']: an objective says how big a pixel is, not where the
+    slide sits on the stage, and writing the registration field there let a combo box re-arm the
+    coordinate export on a re-mounted committed well."""
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = {}
@@ -1777,10 +1870,16 @@ def test_imaging_objective_sets_pixel_size_from_the_keyence_table(_app):
     ns._imaging_bin_spin.value.return_value = 1
     ns._imaging_zoom_spin.value.return_value = 1.0
     targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
-    val = ns._pxsz_spin.setValue.call_args.args[0]
+    # The pixel-size widget and the green label are both the funnel's job now (_show_image_scale), so
+    # this pins the number handed to it; the widget really receiving it is pinned on a REAL window by
+    # test_the_scale_in_force_is_stated_where_it_is_read._pick_10x.
+    val = ns._show_image_scale.call_args.args[0]
     assert abs(val - 0.37744) < 1e-4                             # 7.54884 / 20
-    assert abs(ns._state["um_per_px"] - 0.37744) < 1e-4
-    ns._lbl_bf_scale.setVisible.assert_called_with(True)
+    assert ns._show_image_scale.call_args.args[1] == "20× (0.45), Keyence objective"
+    assert abs(ns._state["image_um_per_px"] - 0.37744) < 1e-4
+    assert ns._state["image_um_per_px_source"] == "objective"
+    assert "um_per_px" not in ns._state, (
+        "the objective picker wrote the REGISTRATION scale — a registration claimed from a dropdown")
 
 
 def test_imaging_objective_scales_pixel_size_by_binning(_app):
@@ -1792,7 +1891,7 @@ def test_imaging_objective_scales_pixel_size_by_binning(_app):
     ns._imaging_bin_spin.value.return_value = 3                  # 3×3 binning → 3× coarser
     ns._imaging_zoom_spin.value.return_value = 1.0
     targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
-    val = ns._pxsz_spin.setValue.call_args.args[0]
+    val = ns._show_image_scale.call_args.args[0]
     assert abs(val - 0.37744 * 3) < 1e-4                         # 1.132 µm/px
 
 
@@ -1802,6 +1901,7 @@ def test_imaging_objective_no_selection_is_a_noop(_app):
     ns._state = {}
     ns._imaging_obj_combo.currentData.return_value = None
     targeting_window.TargetingWindow._on_imaging_scale_changed(ns)
+    ns._show_image_scale.assert_not_called()
     ns._pxsz_spin.setValue.assert_not_called()
     assert "um_per_px" not in ns._state
 
@@ -1922,25 +2022,33 @@ def test_switching_to_cpsam_resets_the_knobs_to_cpsam_defaults(_app):
     assert ns._seg_mosaic_diam.value() == 0
 
 
-def test_remove_fl_clears_the_fluorescence_and_keeps_the_brightfield(_app):
-    """The 'Remove' button next to a loaded fluorescence tiff unloads it (image, channels, readouts)
-    while keeping the bright field and cells, so the operator can load a different one."""
-    from unittest.mock import MagicMock
+def test_remove_fl_channel_clears_that_color_and_keeps_the_brightfield_and_cells(_app):
+    """A color row's 'Remove' unloads that color — its record, per-cell readouts, raw readouts, flat-field
+    record and gate — while keeping the bright field, the cells and every other color, so the operator
+    can load a different file. (Until 2026-09-14 Remove kept the readouts and gate its tooltip said it
+    removed; this test asserting nothing about them is how that survived, so now it asserts all of it.)"""
     import numpy as np
-    ns = MagicMock()
-    ns._state = {"fl": {"stack": np.zeros((2, 4, 4), np.float32), "path": "/f.tif",
-                        "orig_name": "f.tif", "readout_flatfield": {"x": 1}},
-                 "bf_img": np.zeros((4, 4), np.float32)}
-    targeting_window.TargetingWindow._remove_fl(ns)
-    assert ns._state["fl"]["stack"] is None and ns._state["fl"]["path"] is None
-    assert "readout_flatfield" not in ns._state["fl"]
-    assert ns._state["bf_img"] is not None                 # the brightfield is kept
-    ns._rebuild_fl_rows.assert_called()                    # per-channel rows dropped
-    ns._refresh_fl_status.assert_called()                  # label → "(no file loaded)"
+    st = _seeded_state()
+    st["bf_img"] = np.zeros((4, 6), np.float32)
+    ns = _fl_apply_self(st)
+    ns._fl_load_gen = {}
+    targeting_window.TargetingWindow._remove_fl_channel(ns, "2", confirm=False)
+    fl = st["fl"]
+    assert set(fl["channels"]) == {"0", "1"}
+    assert [c["fl"] for c in st["mosaic_cells"]] == _without(_CELL_FL, "2")
+    assert [c["fl_raw"] for c in st["mosaic_cells"]] == _without(_CELL_RAW, "2")
+    assert set(fl["gates"]) == {"0", "1"} and set(fl["readout_flatfield"]) == {"0", "1"}
+    assert fl["gate_channel"] == "1", "another color's targeting gate is untouched"
+    assert st["bf_img"] is not None and len(st["mosaic_cells"]) == 2   # the bright field and cells are kept
+    ns._clear_fl_channel_items.assert_called_once_with("2")            # off the canvas, not just the store
+    ns._rebuild_fl_rows.assert_called()
+    ns._reset_fl_controls.assert_called()
+    ns._refresh_readouts_indicator.assert_called()                     # both color dropdowns relabel
+    ns._refresh_export_preview.assert_called()                         # the preview's Gate line follows
     ns._mark_dirty.assert_called()
-    ns2 = MagicMock(); ns2._state = {"fl": {"stack": None}}
-    targeting_window.TargetingWindow._remove_fl(ns2)       # no-op when nothing is loaded
-    ns2._mark_dirty.assert_not_called()
+    ns._mark_dirty.reset_mock()
+    targeting_window.TargetingWindow._remove_fl_channel(ns, "2", confirm=False)   # no-op: Red has no record
+    ns._mark_dirty.assert_not_called()
 
 
 def test_remove_bf_resets_the_well_to_a_clean_slate(_app):
@@ -2008,64 +2116,251 @@ def test_load_bf_async_on_done_applies_or_reports_an_error(_app, monkeypatch):
     assert ns._apply_bf_loaded.called, "a successful read is applied via _apply_bf_loaded"
 
 
-# --- _update_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------
-#
-# The arithmetic lives in the acquisition_time module; this reads the spinners and calls it, then fills the
-# tables/labels. The method wraps everything in try/except (logs on failure), so each test uses POSITIVE
-# assertions to catch a silent swallow. These pin the integration guard and the exact args passed to the
-# acquisition_time functions (a swapped integ/accum or ppc would silently mis-estimate the whole-sample time).
+# `_apply_bf_loaded` clears µm/px for an image that carries no scale of its own, rather than inheriting
+# the previous image's (see test_session_carryover). That is right but silent, and the operator who had
+# just set the scale from the objective picker would otherwise watch cell areas revert to px² with no
+# explanation — so the INTERACTIVE path says so. The session path deliberately does not: it runs the same
+# apply and restores its own saved scale three steps later.
 
-def _acq_estimate_ns(monkeypatch, integ, accum, ppc, total_cells, bands):
+def _bf_done_ns(monkeypatch, applied_um_per_px):
+    """A `_load_bf_async` stand-in whose `_apply_bf_loaded` really leaves `um_per_px` at
+    ``applied_um_per_px``, over a REAL AppState (``um_per_px`` is a ROUTED key: always present,
+    which a plain-dict stand-in would not show)."""
+    from raman.core.app_state import AppState
+    from raman.core import qt_worker as _qw
+    run = MagicMock(return_value="SIG")
+    monkeypatch.setattr(_qw, "run_in_thread", run)
+    ns = MagicMock(); ns._state = AppState()
+    ns._apply_bf_loaded = MagicMock(
+        side_effect=lambda _res: ns._state.__setitem__("um_per_px", applied_um_per_px))
+    targeting_window.TargetingWindow._load_bf_async(ns, "/x/bf.tif")
+    return ns, run.call_args[0][1]
+
+
+def _orange(ns):
+    return [c for c in ns._log.call_args_list if c.kwargs.get("color") == "orange"]
+
+
+def test_an_interactive_bf_load_says_when_the_image_carries_no_pixel_scale(_app, monkeypatch):
+    ns, on_done = _bf_done_ns(monkeypatch, None)
+    on_done({"img": 1})
+    said = _orange(ns)
+    assert said, ("the load cleared µm/px and said nothing — the operator's cell areas silently "
+                  "revert to px² with no explanation")
+    assert "no pixel scale" in said[0].args[0]
+
+
+def test_an_interactive_bf_load_stays_quiet_when_the_image_brought_its_own_scale(_app, monkeypatch):
+    # The control that keeps the warning from firing on every load (which would train it to be ignored).
+    ns, on_done = _bf_done_ns(monkeypatch, 0.511)
+    on_done({"img": 1})
+    assert not _orange(ns), "an image WITH an embedded scale must not warn about not having one"
+
+
+def test_a_failed_bf_read_does_not_reach_the_pixel_scale_warning(_app, monkeypatch):
+    # A read that never produced an image has no scale to report on; the error line is the whole story.
+    ns, on_done = _bf_done_ns(monkeypatch, None)
+    on_done(RuntimeError("boom"))
+    assert not _orange(ns) and not ns._apply_bf_loaded.called
+
+
+def test_an_apply_that_raised_does_not_reach_the_pixel_scale_warning(_app, monkeypatch):
+    """The apply is what sets µm/px, so an apply that raised part-way leaves it unset for a reason
+    that has nothing to do with the image's metadata. Reporting 'this image carries no pixel scale'
+    underneath the red display error would name the wrong cause."""
+    ns, on_done = _bf_done_ns(monkeypatch, None)
+    ns._apply_bf_loaded = MagicMock(side_effect=RuntimeError("half-applied"))
+    on_done({"img": 1})
+    red = [c for c in ns._log.call_args_list if c.kwargs.get("color") == "red"]
+    assert red, "a display error must still be reported"
+    assert not _orange(ns), ("a raised apply was followed by the no-pixel-scale warning — it names "
+                             "the metadata as the cause of an unset µm/px that the crash caused")
+
+
+# --- the pixel scale of a second bright field, on the REAL window (2026-09-07) --------------------
+#
+# The unit-level twins of these live in test_session_carryover, over a MagicMock window — which means
+# every call `_apply_bf_loaded` makes AFTER its µm/px block is a no-op there, and the method's own
+# assignment looks like the end state. On the real window it is not: `_update_corner_ui()`, the second-
+# to-last statement of the method, re-runs `_refresh_fit_accuracy`, which sets um_per_px=None below
+# three landmarks — and a freshly loaded bright field has none. So `state["um_per_px"]` ends as None
+# whatever the file's metadata said, and it is the pixel-size WIDGET that carries the metadata scale
+# into the scale bar and the µm→px cell diameter Cellpose is given.
+#
+# Both halves are pinned here, deliberately and together:
+#   * the widget must NOT inherit the previous image's scale (the live bug, fixed 2026-09-07), and
+#   * state["um_per_px"] stays None on a landmark-free load (the standing project position that a
+#     pixel size is not a calibration without paired landmarks).
+# Neither is expressed as a decision in code — the second falls out of call order — so a change to
+# either shows up here rather than silently in an operator's cell areas.
+
+def _bf_apply_res(path, scale=None, n=8):
+    import numpy as np
+    img = np.zeros((n, n), dtype=np.float32)
+    res = {"path": path, "img": img, "ov": img, "ds": 1, "lo": 0.0, "hi": 1.0, "W": n, "H": n}
+    if scale is not None:
+        res["scale"] = scale
+    return res
+
+
+def test_a_second_bright_field_without_metadata_does_not_keep_the_first_ones_pixel_size(_app):
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert tw._pxsz_spin.value() == pytest.approx(0.511), "control: image A's own scale reached the widget"
+    tw._apply_bf_loaded(_bf_apply_res("/B.tif"))
+    assert tw._pxsz_spin.value() == pytest.approx(0.363), (
+        "image A's µm/px stayed in the pixel-size widget after image B loaded — B's scale bar would "
+        "be drawn at A's scale and Cellpose would receive A's cell diameter, with no error shown")
+
+
+def test_a_bright_field_load_leaves_um_per_px_uncalibrated_until_landmarks_are_fitted(_app):
+    # A bright-field load must NEVER establish a registration. This is the interlock half of the
+    # scale/registration split: four export guards read `um_per_px is None` as "this mount is not
+    # registered", and _apply_bf_loaded now says so outright rather than leaving it to the fit refresh
+    # that _update_corner_ui triggers two statements later (which would also clear it, but only by
+    # accident of call ORDER — that accident is how 50635f5 came to claim the opposite in its message).
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert tw._state.get("um_per_px") is None, (
+        "state['um_per_px'] survived a landmark-free bright-field load. That field is the "
+        "REGISTRATION scale: targeting_export.reopen_export_block_reason reads it to keep a "
+        "re-mounted committed well's coordinate export blocked, so a value that did not come from "
+        "paired landmarks re-arms the laser on a slide whose pixel→stage map is unknown. A scale "
+        "read from the file belongs in state['image_um_per_px'] — see raman.imaging.image_scale.")
+
+
+def test_a_bright_field_loads_its_own_metadata_scale_as_a_measurement_scale(_app):
+    # The other half, and the behavioural change: the file's embedded µm/px IS recovered, with its
+    # provenance, and IS what a measurement uses. Before the split it reached only the (hidden)
+    # pixel-size widget, so cell areas were reported in px² for images carrying a real,
+    # downsample-proof micron scale — and px² areas are not comparable across images at different
+    # scales (0.349 vs 0.698 µm/px on this project's own data is a 4x area difference).
+    from raman.imaging.image_scale import measurement_scale
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert tw._state.get("image_um_per_px") == pytest.approx(0.5109)
+    assert tw._state.get("image_um_per_px_source") == "image_metadata"
+    value, source = measurement_scale(tw._state)
+    assert value == pytest.approx(0.5109) and source == "image_metadata", (
+        "the image's own scale did not reach measurement_scale, so analysis_ingest will keep "
+        "reporting cell areas in px² for an image that knows its own micron scale")
+
+
+def test_a_second_bright_field_without_metadata_does_not_keep_the_first_ones_measurement_scale(_app):
+    # The carryover guard 7769bbf established for um_per_px, now owed by image_um_per_px too: _state
+    # is ONE AppState mutated in place for the whole run, so "no metadata" must mean NO SCALE, never
+    # the previous image's. Otherwise every cell area in image B is reported in µm² computed at
+    # image A's scale, silently and with no error.
+    from raman.imaging.image_scale import measurement_scale
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/A.tif", {"um_per_px": 0.5109, "objective": "20X"}))
+    assert measurement_scale(tw._state)[0] == pytest.approx(0.5109)   # control: A's scale is live
+    tw._apply_bf_loaded(_bf_apply_res("/B.tif"))                      # B carries no scale at all
+    assert tw._state.get("image_um_per_px") is None, (
+        "image A's µm/px stayed in image B's measurement scale — B's cell areas would be reported in "
+        "µm² computed at A's scale")
+    assert tw._state.get("image_um_per_px_source") is None, (
+        "the provenance tag outlived the value it described")
+    assert measurement_scale(tw._state) == (None, None)
+
+
+def test_the_objective_picker_sets_a_measurement_scale_and_not_a_registration(_app):
+    # It used to write um_per_px directly, so choosing an objective from a dropdown satisfied
+    # reopen_export_block_reason on a re-mounted committed well. An objective says how big a pixel is;
+    # it says nothing about where the slide sits on the stage.
+    from raman.imaging.image_scale import measurement_scale
+    tw, *_ = _mk()
+    tw.open()
+    tw._apply_bf_loaded(_bf_apply_res("/B.tif"))          # no embedded scale -> nothing known yet
+    assert measurement_scale(tw._state) == (None, None)   # control
+    tw._on_imaging_scale_changed()                        # combo defaults to 20x (0.45)
+    assert tw._state.get("um_per_px") is None, (
+        "the objective picker wrote the REGISTRATION scale; picking '20x' from a combo box would "
+        "then re-arm the coordinate export on a re-mounted committed well")
+    value, source = measurement_scale(tw._state)
+    assert value == pytest.approx(0.37744, abs=1e-4) and source == "objective"
+
+
+# --- _render_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------
+#
+# The arithmetic lives in the acquisition_time module; this reads the spinners and the PLANNED run
+# (_planned_run: the spectra the export will write, the same count the export preview shows — see
+# test_well_tags_and_estimates), calls the module, then fills the tables/labels. The method wraps everything
+# in try/except (logs on failure), so each test uses POSITIVE assertions to catch a silent swallow. These pin
+# the integration guard and the exact args passed to the acquisition_time functions (a swapped integ/accum or
+# ppc would silently mis-estimate the whole-sample time). _update_acq_estimate itself only refreshes the
+# export preview, which draws this group from the plan it renders.
+
+def _acq_estimate_ns(monkeypatch, integ, accum, ppc, planned):
     from unittest.mock import MagicMock
     from raman.core import acquisition_time as _at
     monkeypatch.setattr(_at, "time_per_spot_s", MagicMock(return_value=0.5))
     monkeypatch.setattr(_at, "estimate",
                         MagicMock(return_value=MagicMock(total_spots=100, total_seconds=50, per_band=[])))
-    monkeypatch.setattr(_at, "total_seconds", MagicMock(return_value=42.0))
-    monkeypatch.setattr(_at, "sensitivity", MagicMock(return_value=[(1, 10.0), (2, 20.0)]))
+    monkeypatch.setattr(_at, "planned_sensitivity", MagicMock(return_value=[(1, 10.0), (2, 20.0)]))
     monkeypatch.setattr(_at, "format_duration", lambda s: f"{s}s")
     ns = MagicMock()
     ns._integration_spin.value.return_value = integ
     ns._accum_spin.value.return_value = accum
     ns._pts_per_cell_spin.value.return_value = ppc
-    ns._acq_cells_and_bands.return_value = (total_cells, bands)
+    ns._planned_run.return_value = planned
     ns._state = {"band_npts": None}
     return ns, _at
 
 
-def test_update_acq_estimate_guards_on_zero_integration(_app, monkeypatch):
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=0.0, accum=1, ppc=3, total_cells=50, bands=None)
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
-    ns._lbl_acq_total.setText.assert_called_with("Enter integration time to estimate.")
-    assert not _at.estimate.called and not _at.total_seconds.called, "no estimate arithmetic runs without integration"
+#: (scope, planned cells, planned blanks, planned spectra, bands) — the shape _planned_run returns.
+_NO_BANDS = ("planned export", 50, 2, 140, None)
 
 
-def test_update_acq_estimate_whole_sample_total_without_bands(_app, monkeypatch):
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=None)
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
-    _at.total_seconds.assert_called_once_with(50, 3, 2.0, 4)   # (total_cells, ppc, integ, accum) — order matters
-    _at.time_per_spot_s.assert_called_once_with(2.0, 4)        # (integ, accum) — order pinned (dual-review gap)
-    _at.sensitivity.assert_called_once_with(50, [1, 2, 3, 5, 10], 2.0, 4)   # (total_cells, sweep, integ, accum)
-
-
-def test_update_acq_estimate_per_band_estimate_when_banded(_app, monkeypatch):
+def test_update_acq_estimate_refreshes_the_export_preview_that_draws_it(_app):
     from unittest.mock import MagicMock
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=[MagicMock()])
-    bands = ns._acq_cells_and_bands.return_value[1]
+    ns = MagicMock()
     targeting_window.TargetingWindow._update_acq_estimate(ns)
-    _at.estimate.assert_called_once_with(bands, 3, 2.0, 4, npts_by_band=None)   # (bands, ppc, integ, accum)
-    assert not _at.total_seconds.called, "the banded path uses estimate(), not the whole-sample total_seconds()"
+    ns._refresh_export_preview.assert_called_once_with()
 
 
-def test_update_acq_estimate_maps_band_fields_to_the_right_columns(_app, monkeypatch):
+def test_render_acq_estimate_guards_on_zero_integration(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=0.0, accum=1, ppc=3, planned=_NO_BANDS)
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
+    ns._lbl_acq_total.setText.assert_called_with("Enter integration time to estimate.")
+    assert not _at.estimate.called and not _at.planned_sensitivity.called, (
+        "no estimate arithmetic runs without integration")
+
+
+def test_render_acq_estimate_whole_sample_total_without_bands(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, planned=_NO_BANDS)
+    prev = {"summary": object()}
+    targeting_window.TargetingWindow._render_acq_estimate(ns, prev)
+    ns._planned_run.assert_called_once_with(prev)              # the preview's own plan, not a second one
+    _at.time_per_spot_s.assert_called_once_with(2.0, 4)        # (integ, accum) — order pinned (dual-review gap)
+    # (planned cells, planned blanks, planned spectra, ppc, sweep, integ, accum) — order matters
+    _at.planned_sensitivity.assert_called_once_with(50, 2, 140, 3, [1, 2, 3, 5, 10], 2.0, 4)
+    ns._lbl_acq_total.setText.assert_called_with("Whole sample (planned export): 140 spectra × 0.5 s → 70.0s")
+    assert not _at.estimate.called, "the whole-population path has no per-band breakdown"
+
+
+def test_render_acq_estimate_per_band_estimate_when_banded(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3,
+                               planned=("focal bands", 40, 1, 130, [(7, 2.5, 40, 130)]))
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
+    # (bands, ppc, integ, accum) + each band's PLANNED spectra
+    _at.estimate.assert_called_once_with([(7, 2.5, 40)], 3, 2.0, 4, spots_by_band={7: 130})
+
+
+def test_render_acq_estimate_maps_band_fields_to_the_right_columns(_app, monkeypatch):
     # Dual-review MAJOR: the per-band row-fill loop was untested (the shared helper hard-codes per_band=[]), so a
     # future n_cells<->n_spots or column swap would pass silently. This pins the acquisition_time.BandTime field
     # -> table column mapping directly.
     from unittest.mock import MagicMock, call
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=[MagicMock()])
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3,
+                               planned=("focal bands", 40, 0, 120, [(7, 2.5, 40, 120)]))
     band = MagicMock(index=7, set_z_um=2.5, n_cells=40, n_spots=120, seconds=60.0)
     _at.estimate.return_value = MagicMock(total_spots=120, total_seconds=60.0, per_band=[band])
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
     tbl = ns._tbl_acq_bands
     band_calls = [c for c in ns._acq_cell.call_args_list if c.args and c.args[0] is tbl]
     assert call(tbl, 0, 0, "b7") in band_calls, "col 0 = band label"
@@ -2078,13 +2373,13 @@ def test_update_acq_estimate_maps_band_fields_to_the_right_columns(_app, monkeyp
     ns._lbl_acq_bands_note.setVisible.assert_called_with(False)
 
 
-def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeypatch):
+def test_render_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeypatch):
     # The sensitivity table bolds the row whose points/cell == the current spinner (_cur = _p == ppc); the shared
     # helper's mocked sweep never equals ppc, so this case was unhit. Pin bold on the matching row only.
-    from unittest.mock import MagicMock, call
-    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=None)
-    _at.sensitivity.return_value = [(2, 20.0), (3, 30.0)]   # ppc=3 matches the 2nd row
-    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    from unittest.mock import call
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, planned=_NO_BANDS)
+    _at.planned_sensitivity.return_value = [(2, 20.0), (3, 30.0)]   # ppc=3 matches the 2nd row
+    targeting_window.TargetingWindow._render_acq_estimate(ns)
     sens = ns._tbl_acq_sens
     sens_calls = [c for c in ns._acq_cell.call_args_list if c.args and c.args[0] is sens]
     assert call(sens, 0, 0, 2, bold=False, right=True) in sens_calls, "non-current row is not bold"
@@ -2325,12 +2620,20 @@ def test_flatfield_method_local_warns_and_reverts_on_decline(_app):
     ns._on_compute_readouts.assert_not_called()
 
 
+def _one_loaded_color_fl():
+    """Per-color channels (2026-09-14): a loaded color is a channel record with a plane (was fl['stack'])."""
+    import numpy as np
+    from raman.imaging import fl_slots
+    return {"channels": {"1": dict(fl_slots.new_channel("1"), plane=np.zeros((3, 5), np.uint16))},
+            "gates": {}, "gate_channel": None, "readout_flatfield": {}}
+
+
 def test_flatfield_method_local_applies_on_confirm(_app):
     from unittest.mock import MagicMock, patch
     ns = MagicMock()
     ns._ff_method_combo.currentData.return_value = "local"
     ns._chk_flatfield.isChecked.return_value = True
-    ns._state = {"mosaic_cells": [{"id": 1}], "fl": {"stack": "S"}}
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": _one_loaded_color_fl()}
     with patch("raman.app.dialogs.confirm", return_value=True):
         targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
     ns._on_compute_readouts.assert_called_once()            # confirmed -> recompute with Local Patchy
@@ -2341,11 +2644,25 @@ def test_flatfield_method_polynomial_applies_without_a_warning(_app):
     ns = MagicMock()
     ns._ff_method_combo.currentData.return_value = "polynomial"
     ns._chk_flatfield.isChecked.return_value = True
-    ns._state = {"mosaic_cells": [{"id": 1}], "fl": {"stack": "S"}}
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": _one_loaded_color_fl()}
     with patch("raman.app.dialogs.confirm") as _c:
         targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
     assert not _c.called, "the safe default is applied without a warning"
     ns._on_compute_readouts.assert_called_once()
+
+
+def test_flatfield_method_change_does_not_recompute_with_no_color_loaded(_app):
+    # The control for the two above: a record without a plane (file missing) is not a loaded color.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._ff_method_combo.currentData.return_value = "polynomial"
+    ns._chk_flatfield.isChecked.return_value = True
+    fl = _one_loaded_color_fl()
+    fl["channels"]["1"]["plane"] = None
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": fl}
+    with patch("raman.app.dialogs.confirm"):
+        targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
+    ns._on_compute_readouts.assert_not_called()
 
 
 # --- _on_laser_obj_changed: objective picker -> NA field + laser-spot refresh (B2.136) ----------------
@@ -2431,39 +2748,43 @@ def test_scale_bar_setters_write_only_their_own_key_with_the_right_cast(_app):
 # Clicking a band region on the brightfield highlights that band (via _select_band); a click outside any band
 # is a no-op. Pins the guard + the delegation.
 
-# --- _on_load_fl: the "Load FL" dialog handler (B2.95) ------------------------------------------------
+# --- _on_load_fl_channel: a color row's "Add Tiff File" dialog handler (B2.95, per color 2026-09-14) -----
 #
-# Guards on a brightfield being loaded (FL is aligned to the BF FOV), then dialog -> _load_fl_async. FL gates
-# acquisition, so pin the no-BF guard + the delegation.
+# Guards on a brightfield being loaded (FL is aligned to the BF FOV), then dialog -> _load_fl_channel_async
+# for THAT color. FL gates acquisition, so pin the no-BF guard, the delegation with the row's cid, and that
+# the dialog names the color.
 
-def test_on_load_fl_requires_a_brightfield(_app, monkeypatch):
+def test_on_load_fl_channel_requires_a_brightfield(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
     dlg = MagicMock(return_value=("/x/fl.tif", ""))
     monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
     ns = MagicMock(); ns._state = {"bf_img": None}   # no brightfield loaded
-    targeting_window.TargetingWindow._on_load_fl(ns)
-    assert not dlg.called and not ns._load_fl_async.called, "no FL dialog/load without a brightfield"
+    targeting_window.TargetingWindow._on_load_fl_channel(ns, "1")
+    assert not dlg.called and not ns._load_fl_channel_async.called, "no FL dialog/load without a brightfield"
 
 
-def test_on_load_fl_starts_async_load_for_a_chosen_file(_app, monkeypatch):
+def test_on_load_fl_channel_starts_async_load_for_a_chosen_file_into_that_color(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
-    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/fl.tif", ""))
+    dlg = MagicMock(return_value=("/x/fl.tif", ""))
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
     ns = MagicMock(); ns._state = {"bf_img": "IMG"}
-    targeting_window.TargetingWindow._on_load_fl(ns)
-    ns._load_fl_async.assert_called_once_with("/x/fl.tif")
+    ns._fl_discard_confirmed.return_value = True
+    targeting_window.TargetingWindow._on_load_fl_channel(ns, "1")
+    ns._load_fl_channel_async.assert_called_once_with("/x/fl.tif", "1")
+    assert "Green" in dlg.call_args.args[1], "the file dialog must name the color being filled"
 
 
-def test_on_load_fl_noop_when_dialog_cancelled(_app, monkeypatch):
+def test_on_load_fl_channel_noop_when_dialog_cancelled(_app, monkeypatch):
     # A cancelled file dialog returns an empty path -> no load starts (dual-review NIT: without this an inverted
-    # `if path:` guard would fire _load_fl_async("") on cancel, feeding the empty string to the FL loader).
+    # `if path:` guard would fire the loader with "" on cancel, feeding the empty string to the FL reader).
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
     monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
     ns = MagicMock(); ns._state = {"bf_img": "IMG"}
-    targeting_window.TargetingWindow._on_load_fl(ns)
-    assert not ns._load_fl_async.called, "cancelling the dialog starts no FL load"
+    targeting_window.TargetingWindow._on_load_fl_channel(ns, "2")
+    assert not ns._load_fl_channel_async.called, "cancelling the dialog starts no FL load"
 
 
 # --- _on_open_bf: the "Open BF" dialog handler (B2.134) -----------------------------------------------
@@ -4563,7 +4884,7 @@ def test_append_acquisition_sits_directly_above_fit_accuracy(_app):
 # Slide Regions panel repeated the very bug that guard was written for.
 
 def _slide_regions_panel(state=None):
-    """Build the REAL 'Slide Regions' group into a stand-in panel that mimics the live coverage
+    """Build the REAL 'Slide Wells' group into a stand-in panel that mimics the live coverage
     column — including the TRAILING STRETCH the focal-Z builder appends, which is the thing a plain
     addWidget() lands behind."""
     from qtpy.QtWidgets import QVBoxLayout, QWidget, QGroupBox
@@ -4620,11 +4941,11 @@ def test_slide_regions_is_not_stranded_after_the_trailing_stretch(_app):
     operator could not find the only entry point to the multi-coverslip workflow."""
     _f, cov, _h = _slide_regions_panel()
     titles = _cov_titles(cov)
-    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
-    idx = titles.index("Slide Regions")
+    assert "Slide Wells" in titles, f"panel not built at all: {titles}"
+    idx = titles.index("Slide Wells")
     stretches = [i for i in range(cov.count()) if cov.itemAt(i).spacerItem() is not None]
     assert stretches, "fixture must model the live column's trailing stretch"
-    assert idx < min(stretches), "Slide Regions must sit BEFORE the trailing stretch, not after it"
+    assert idx < min(stretches), "Slide Wells must sit BEFORE the trailing stretch, not after it"
 
 
 # ---- Slide Regions: the split survives a save/reload ----
@@ -4652,6 +4973,7 @@ def _restore_ns(state=None):
     ns._clear_region_boxes = types.MethodType(SlideRegionsMixin._clear_region_boxes, ns)
     ns._restore_region_boxes = types.MethodType(SlideRegionsMixin._restore_region_boxes, ns)
     ns._restore_slide_regions = types.MethodType(SessionMixin._restore_slide_regions, ns)
+    ns._restore_slide_wells = types.MethodType(SessionMixin._restore_slide_wells, ns)
     return ns
 
 
@@ -4678,6 +5000,342 @@ def test_an_unusable_region_record_is_dropped_not_crashed_on(_app):
     assert sorted(ns._state["slide_regions"]) == ["A2"]
 
 
+# ---- Slide Wells: the circles survive a save/reload, and never carry to another slide ----
+
+_A1_CIRCLE = {"kind": "circle", "cx": 4195.8, "cy": 3785.5, "r": 3298.8,
+              "fit": {"rms_px": 16.8, "inlier_frac": 0.99, "radius_fixed": False},
+              "detector": "well_detection/1"}
+
+
+def test_the_well_circles_survive_a_save_and_reload(_app):
+    """The RESTORE half: what a saved circle record comes back as. The save half, which writes the
+    record into the manifest in the first place, is the next test."""
+    ns = _restore_ns()
+    ns._restore_slide_wells({"A1": dict(_A1_CIRCLE)})
+    got = ns._state["slide_region_wells"]
+    assert got["A1"]["cx"] == 4195.8 and got["A1"]["r"] == 3298.8
+    assert got["A1"]["fit"]["radius_fixed"] is False, "the fit cue the panel says 'check this' from"
+    assert got["A1"]["detector"] == "well_detection/1"
+
+
+def test_the_ordinary_save_writes_the_well_circles_into_the_manifest(_app, tmp_path, monkeypatch):
+    """The SAVE half of the round trip. Without the manifest entry a reopened well slide silently
+    loses its circles, every well reads as a rectangle again, and cells in a box's corners outside
+    the disc are handed back to that well.
+
+    Asserted on the manifest the REAL ``_save_session`` assembles, not on its source text: a source
+    match is still satisfied by a commented-out line, and ``_restore_params`` mentions the same key,
+    so a search across the class could not fail. The precedent is the crop_origin save test in
+    test_crop_frame_interlock.py. The manifest then goes through JSON and the real restore, because
+    it is serialised into the bundle and a value that cannot survive that never reaches a reopen.
+
+    The box and the circle carry DISTINCT numbers, so an entry bound to the wrong state key (the
+    boxes' ``slide_regions``, which sits on the line above) fails here instead of passing on equal
+    values.
+    """
+    import json
+
+    import numpy as np
+
+    from raman.core import app_state as _app_state, qt_worker as _qw
+    from raman.targeting.targeting_session import SessionMixin
+
+    bf = tmp_path / "slide_bright_field.png"
+    bf.write_bytes(b"")          # only its existence is checked here: the byte-level read is the
+                                 # worker's job, and the worker runs inline below.
+    ns = MagicMock()
+    ns._state = _app_state.AppState()
+    ns._state["bf_img"] = np.zeros((120, 100), dtype=float)
+    ns._state["bf_path"] = str(bf)
+    ns._state["session_path"] = str(tmp_path / "slide.zip")   # already named, so no Save-As dialog
+    ns._state["slide_regions"] = {"A1": (896.0, 486.0, 6600.0, 6600.0)}
+    ns._state["slide_region_wells"] = {"A1": dict(_A1_CIRCLE)}
+    # The zip write is the one part of a save that leaves this process. Running the worker inline
+    # against the stub lets the assertion read the manifest the main-thread half actually built, and
+    # the completion half clears the "already saving" flag for the second save below.
+    monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
+
+    SessionMixin._save_session(ns)
+    manifest = ns._write_session_zip.call_args[0][0]["manifest"]
+    assert manifest.get("slide_region_wells") == {"A1": _A1_CIRCLE}, (
+        "the ordinary save dropped the well circles, so a reopened well slide is all rectangles")
+
+    # ...and back in, through JSON and both restorers in the order _restore_params calls them.
+    serialised = json.loads(json.dumps(
+        {k: manifest[k] for k in ("slide_region_wells", "slide_regions")}))
+    reopened = _restore_ns()
+    reopened._restore_slide_wells(serialised.get("slide_region_wells"))
+    reopened._restore_slide_regions(serialised.get("slide_regions"))
+    assert reopened._state["slide_region_wells"] == {"A1": _A1_CIRCLE}
+    assert reopened._state["slide_regions"] == {"A1": (896.0, 486.0, 6600.0, 6600.0)}
+
+    # The control, for the `or None` in that entry: a rectangles-only slide states no shapes rather
+    # than an empty map, the same form every session saved before this key existed has.
+    ns._write_session_zip.reset_mock()
+    ns._state["slide_region_wells"] = {}
+    SessionMixin._save_session(ns)
+    assert ns._write_session_zip.call_args[0][0]["manifest"]["slide_region_wells"] is None
+
+
+def test_a_session_with_no_circles_CLEARS_the_previous_slides(_app):
+    """_state is ONE AppState reused for the whole run and session_io leaves a member None both when
+    it is absent AND when its decode raised. A conditional restore would mean "keep the LAST slide's
+    circles", which would judge this slide's cells against another slide's wells. Guarded
+    structurally by src/test_no_conditional_state_restore.py."""
+    ns = _restore_ns({"slide_region_wells": {"A1": dict(_A1_CIRCLE)}})
+    ns._restore_slide_wells(None)
+    assert ns._state["slide_region_wells"] == {}
+
+
+def test_a_rectangles_only_session_restores_to_no_circles(_app):
+    """BACK-COMPAT: every session saved before this key existed. An empty shapes map is exactly what
+    every consumer reads as "these wells are rectangles".
+
+    Driven through both restorers in the order _restore_params calls them, with a manifest that
+    simply has no ``slide_region_wells`` member — which is what every older session is."""
+    manifest = {"slide_regions": {"A2": [10, 20, 100, 200]}}
+    ns = _restore_ns()
+    ns._restore_slide_wells(manifest.get("slide_region_wells"))
+    ns._restore_slide_regions(manifest.get("slide_regions"))
+    assert ns._state["slide_region_wells"] == {}
+    assert ns._state["slide_regions"]["A2"] == (10.0, 20.0, 100.0, 200.0)
+
+
+def test_an_unreadable_circle_is_dropped_so_the_well_falls_back_to_its_rectangle(_app):
+    """Dropped, and SAID: a dropped circle turns its well back into its clipped box, so the next split
+    re-admits the corner cells that were never in the well. The operator is told which wells, so the
+    change of rule is visible in the status box rather than only in the counts."""
+    ns = _restore_ns()
+    logged = []
+    ns._log = lambda msg, color=None: logged.append((str(msg), color))
+    ns._restore_slide_wells({"A1": dict(_A1_CIRCLE), "A2": {"kind": "circle", "cx": 1, "cy": 1},
+                             "A3": "nonsense"})
+    assert sorted(ns._state["slide_region_wells"]) == ["A1"]
+    dropped = [(m, c) for m, c in logged if "could not be read" in m]
+    assert len(dropped) == 1, f"one line naming the dropped circles was expected: {logged}"
+    msg, color = dropped[0]
+    assert "A2" in msg and "A3" in msg and "A1" not in msg, msg
+    assert "2 saved well circle" in msg, msg
+    assert color == "orange", "a well quietly changing its membership rule is a warning, not a note"
+
+    # The control: a map whose every circle is readable says nothing about dropping.
+    logged.clear()
+    ns._restore_slide_wells({"A1": dict(_A1_CIRCLE)})
+    assert not [m for m, _c in logged if "could not be read" in m], logged
+
+
+def test_the_shapes_are_restored_BEFORE_the_boxes_so_the_summary_sees_them(_app):
+    """_restore_slide_regions rebuilds the on-image items and refreshes the summary as its last two
+    steps, and the summary now passes the shapes to both region_size_notice and landmark_coverage.
+    Restoring the shapes AFTER the boxes would therefore refresh a summary that had none: a reopened
+    well slide would report its wells as rectangles and warn about their landmark coverage as
+    rectangles. This pins the order."""
+    import ast
+    import inspect
+    from raman.targeting.targeting_session import SessionMixin
+    src = inspect.getsource(SessionMixin._restore_params)
+    body = ast.unparse(ast.parse(src.lstrip()))
+    assert body.index("_restore_slide_wells") < body.index("_restore_slide_regions"), \
+        "the shapes must be in state before the boxes and the summary are rebuilt"
+
+
+def test_a_new_bright_field_leaves_no_circle_behind_when_it_actually_runs(_app):
+    """The circles are in PARENT PIXELS of the slide they were fitted on. Carrying them onto a
+    different slide would hand cells to the wrong wells — the same reason slide_regions is cleared
+    in _apply_bf_loaded — so a new bright field must clear them with the boxes.
+
+    This is the ONLY guard on that clear, and it is behavioural on purpose. A source-text check was
+    tried and dropped: a commented-out clear still matched the raw source, and a clear wrapped in
+    ``if self._state.get("slide_regions"):`` never runs because the boxes are emptied on the line
+    before it, yet it matches any text search. Either would leave the previous slide's circle
+    resident, and the new slide's cells would then be judged against wells that are not on this image.
+
+    So this drives the REAL ``_apply_bf_loaded`` over a REAL AppState (``slide_region_wells`` is a
+    savable key, which a plain-dict stand-in would not route the same way) and reads what is left.
+    The previous slide's box and circle are seeded together, as a well slide leaves them."""
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = MagicMock()
+    ns._state = AppState()
+    ns._state["slide_regions"] = {"A1": (896.0, 486.0, 6600.0, 6600.0)}
+    ns._state["slide_region_wells"] = {"A1": dict(_A1_CIRCLE)}
+    ns._bc_vals = {}
+    ns._bc_target = MagicMock(return_value="not-bf")   # skip the slider-reset branch
+    ns._lod_detail_region = {}
+    ns._cell_fill_items = {}                           # empty, so the QPainterPath loop does nothing
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    # The control, run first: the seed must really be resident, or an empty map afterwards proves
+    # nothing about the clear.
+    assert ns._state["slide_region_wells"] == {"A1": _A1_CIRCLE}
+    res = _bf_res()
+    DisplayMixin._apply_bf_loaded(ns, res)
+    assert ns._state["bf_path"] == res["path"], "the load itself must have run"
+    assert ns._state["slide_regions"] == {}
+    assert ns._state["slide_region_wells"] == {}, (
+        "the previous slide's circle survived a new bright field; this slide's cells would be "
+        "assigned to wells fitted on another image")
+
+
+# ---- a geometry edit after segmentation is never silent ----
+#
+# Cells do not store a well: the export planner stamps copies and Save Slide Wells buckets them, both
+# from the live geometry. So an edit cannot fail to take effect — but it can take effect SILENTLY,
+# re-filing measured cells under a different sample. These drive the one method every outline's drag is
+# connected to.
+
+def _sync_ns(cells, regions, shapes=None, extent=(200.0, 100.0)):
+    """A stand-in for the ONE method that writes the geometry from the on-image items."""
+    import types
+    from raman.core.app_state import AppState
+    from raman.targeting.targeting_slide_regions import SlideRegionsMixin
+
+    ns = MagicMock()
+    ns._state = AppState()                      # the REAL AppState: savable keys route as they do live
+    ns._state["mosaic_cells"] = list(cells)
+    ns._state["slide_regions"] = dict(regions)
+    ns._state["slide_region_wells"] = dict(shapes or {})
+    ns._slide_region_rows = []
+    ns._bf_extent = lambda: extent              # a real extent: a circle's crop is clipped to it
+    ns._refresh_slide_regions_summary = lambda *a: None
+    ns._renumber_region_rows = lambda *a: None
+    ns._circle_state = SlideRegionsMixin._circle_state          # a staticmethod: nothing to bind
+    ns._sync_slide_regions_from_boxes = types.MethodType(
+        SlideRegionsMixin._sync_slide_regions_from_boxes, ns)
+    ns._report_membership_change = types.MethodType(
+        SlideRegionsMixin._report_membership_change, ns)
+    return ns
+
+
+def _fake_roi(x, y, w, h):
+    import types
+    return types.SimpleNamespace(pos=lambda: (x, y), size=lambda: (w, h))
+
+
+def _fake_combo(well_id):
+    import types
+    return types.SimpleNamespace(currentData=lambda: well_id)
+
+
+def _fake_row(circle=None):
+    import types
+    return types.SimpleNamespace(_well_circle=dict(circle) if circle else None)
+
+
+def test_a_geometry_edit_that_moves_cells_reports_the_per_well_deltas(_app):
+    cells = [{"id": 1, "x": 50.0, "y": 50.0}, {"id": 2, "x": 120.0, "y": 50.0}]
+    ns = _sync_ns(cells, {"A1": (0, 0, 100, 100), "A2": (100, 0, 100, 100)})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 150, 100), _fake_combo("A1"), None),
+                             (_fake_roi(150, 0, 50, 100), _fake_combo("A2"), None)]
+    ns._sync_slide_regions_from_boxes()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "A1 +1" in said and "A2 -1" in said, f"the operator was not told what moved: {said!r}"
+    assert "1 cell" in said or "cell(s)" in said
+
+
+def test_the_edit_is_written_to_the_audit_trail(_app):
+    """An exclusion is auditable and so is a gate polygon; a change that re-files a measured cell
+    under a different sample has to be too."""
+    cells = [{"id": 1, "x": 50.0, "y": 50.0}, {"id": 2, "x": 120.0, "y": 50.0}]
+    ns = _sync_ns(cells, {"A1": (0, 0, 100, 100), "A2": (100, 0, 100, 100)})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 150, 100), _fake_combo("A1"), None),
+                             (_fake_roi(150, 0, 50, 100), _fake_combo("A2"), None)]
+    ns._sync_slide_regions_from_boxes()
+    ns._append_region_log.assert_called_once()
+    action = ns._append_region_log.call_args[0][0]
+    assert action.startswith("well_membership_changed"), action
+    assert "A1 +1" in action
+
+
+def test_the_line_counts_the_cells_that_left_every_well_not_the_net_change(_app):
+    """One edit can push cells out of every well AND pull others in, and the NET change to the
+    unassigned total is then smaller than the number of cells that actually left their sample. The
+    operator is told how many measured cells stopped belonging to a well, because that is how many
+    drop out of every per-sample comparison; a net figure phrased as a count understates it.
+    """
+    cells = [{"id": 1, "x": 10.0, "y": 50.0}, {"id": 2, "x": 20.0, "y": 50.0},
+             {"id": 3, "x": 150.0, "y": 50.0}]
+    ns = _sync_ns(cells, {"A1": (0, 0, 100, 100), "A2": (100, 0, 20, 100)})
+    # A1 shrinks past cells 1 and 2 (which land in no well), while A2 grows over cell 3.
+    ns._slide_region_rows = [(_fake_roi(0, 0, 5, 100), _fake_combo("A1"), None),
+                             (_fake_roi(100, 0, 100, 100), _fake_combo("A2"), None)]
+    ns._sync_slide_regions_from_boxes()
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "A1 -2" in said and "A2 +1" in said, f"the per-well deltas are wrong: {said!r}"
+    assert "2 now belong to no well at all" in said, (
+        f"two cells left every well; the net change to the unassigned total is only 1: {said!r}")
+    assert "1 that belonged to no well now belongs to one" in said, (
+        f"the cell that gained a well is not mentioned either: {said!r}")
+    action = ns._append_region_log.call_args[0][0]
+    assert "2 left every well" in action, f"the CSV cannot correct the impression either: {action!r}"
+    assert "1 joined a well" in action, f"the audit trail records only half of it: {action!r}"
+
+
+def test_an_edit_that_moves_nothing_is_not_reported(_app):
+    """A drag that only resizes empty space must not produce a line; a log that fires on every nudge
+    is a log nobody reads."""
+    ns = _sync_ns([{"id": 1, "x": 50.0, "y": 50.0}], {"A1": (0, 0, 100, 100)})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 120, 100), _fake_combo("A1"), None)]
+    ns._sync_slide_regions_from_boxes()
+    ns._append_region_log.assert_not_called()
+
+
+def test_drawing_the_regions_BEFORE_segmenting_reports_nothing(_app):
+    """Defining which well is which is SETUP; there is nothing to re-assign yet and a warning there
+    would be noise on the one step the operator came to do."""
+    ns = _sync_ns([], {})
+    ns._slide_region_rows = [(_fake_roi(0, 0, 100, 100), _fake_combo("A1"), None)]
+    ns._sync_slide_regions_from_boxes()
+    ns._append_region_log.assert_not_called()
+    assert ns._state["slide_regions"] == {"A1": (0.0, 0.0, 100.0, 100.0)}, "the write still happens"
+
+
+def test_a_circle_nudge_reports_even_though_the_stored_CROP_is_unchanged(_app):
+    """The circle is the truth. A well hanging over the frame on OPPOSITE sides — ordinary on the real
+    slide, where wells are clipped by the frame — keeps the same clipped crop when it is dragged along
+    that axis, so a comparison of the stored boxes alone would see this edit as no edit at all, while
+    the disc has stopped covering the corner of the image and the cells there have left the sample.
+    """
+    before = {"kind": "circle", "cx": 60.0, "cy": 20.0, "r": 66.0,
+              "fit": {"rms_px": 1.2, "inlier_frac": 0.99, "radius_fixed": False},
+              "detector": "well_detection/1"}
+    ns = _sync_ns([{"id": 1, "x": 60.0, "y": 20.0}, {"id": 2, "x": 119.0, "y": 39.0}],
+                  {"A1": (0.0, 0.0, 120.0, 40.0)}, shapes={"A1": before}, extent=(120.0, 40.0))
+    # The drag: the same circle, its centre moved 30 px up, so its box still covers the whole frame.
+    ns._slide_region_rows = [(_fake_roi(-6.0, -76.0, 132.0, 132.0), _fake_combo("A1"),
+                             _fake_row(before))]
+    ns._sync_slide_regions_from_boxes()
+    assert ns._state["slide_regions"] == {"A1": (0.0, 0.0, 120.0, 40.0)}, (
+        "this test is only about a circle nudge if the stored crop really did not move")
+    assert ns._state["slide_region_wells"]["A1"]["cy"] == -10.0, "the disc really did move"
+    ns._append_region_log.assert_called_once()
+    assert "A1 -1" in ns._append_region_log.call_args[0][0]
+
+
+def test_the_coverage_warning_judges_a_landmark_by_the_DISC_not_its_box(_app):
+    """A landmark in the corner of a circular well's box is not in the well, so it does not measure
+    that well's scale — the fit there is extrapolated, which is exactly what this warning is for.
+    Handed only the boxes, the check read a corner fiducial as coverage and the warning never fired
+    for a round well.
+    """
+    circle = {"kind": "circle", "cx": 50.0, "cy": 50.0, "r": 40.0,
+              "fit": {"rms_px": 1.2, "inlier_frac": 0.99, "radius_fixed": False}}
+    f, _cov, _h = _slide_regions_panel({
+        "slide_regions": {"A1": (0.0, 0.0, 100.0, 100.0)},
+        "slide_region_wells": {"A1": dict(circle)},
+        "landmarks": [{"pixel": [50.0, 50.0]}],       # the control, run first: inside the disc
+    })
+    f._refresh_slide_regions_summary()
+    # isHidden(), not isVisible(): the fixture's host is never shown, so isVisible() is False for
+    # every child whatever the code did, and an assertion on it would pass either way.
+    assert f._slide_regions_coverage_lbl.isHidden() is True, (
+        "a landmark inside the disc covers the well; warning here would be a false alarm")
+
+    f._state["landmarks"] = [{"pixel": [5.0, 5.0]}]    # in the box's corner, outside the disc
+    f._refresh_slide_regions_summary()
+    assert f._slide_regions_coverage_lbl.isHidden() is False
+    assert "A1" in f._slide_regions_coverage_lbl.text()
+
+
 def test_segment_each_coverslip_separately_is_gated_on_regions_existing(_app):
     """The checkbox's comment claimed it was "enabled only once regions exist" — there was no such
     code. Ticking it with no regions made Segment Cells abort with only a line in the status box."""
@@ -4702,8 +5360,8 @@ def test_slide_regions_sits_directly_below_fit_accuracy(_app):
     # cues sit together" — the landmark-coverage warning it owns belongs next to the fit readout.
     _f, cov, _h = _slide_regions_panel()
     titles = _cov_titles(cov)
-    assert "Slide Regions" in titles, f"panel not built at all: {titles}"
-    assert titles.index("Slide Regions") == titles.index("Fit Accuracy & Laser Spot") + 1
+    assert "Slide Wells" in titles, f"panel not built at all: {titles}"
+    assert titles.index("Slide Wells") == titles.index("Fit Accuracy & Laser Spot") + 1
 
 
 def test_append_is_greyed_out_until_a_cell_has_actually_been_measured(_app):

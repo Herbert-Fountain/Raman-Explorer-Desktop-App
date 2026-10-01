@@ -110,6 +110,14 @@ def _export_self(tmp_path, cell_ids, blank_ids, *, npts):
     # The REAL band_results setter, so what the loader reports and what the analysis holds are the
     # same object rather than two independent claims.
     ns._set_band_results = lambda res: targeting_window.TargetingWindow._set_band_results(ns, res)
+    # ...and the REAL point placement, for the same reason (2026-09-27). The band writer now calls
+    # `self._cached_sample_points` — the same injected sampler the band preview and the on-screen dots
+    # use, carrying the µm/px in force — so a MagicMock standing in for it silently yielded no points
+    # and the band wrote an empty file. Stubbing it here would put the harness, not the writer, in
+    # charge of where the band's points go, which is the thing the writer was just fixed to stop doing.
+    import functools
+    for _name in ("_measurement_um_per_px", "_cached_sample_points", "_band_shortfall_text"):
+        setattr(ns, _name, functools.partial(getattr(targeting_window.TargetingWindow, _name), ns))
     return ns
 
 
@@ -274,3 +282,120 @@ def test_loading_a_band_enables_export_remaining_targets():
     assert any(id(c) not in guarded for c in calls), (
         "_refresh_cov_counts is only reached inside a conditional -- a run whose labels or band plan "
         "are absent would still show no coverage tally")
+
+
+# --------------------------------------------------------------------------- #
+# the PLANNED PIXEL of every exported point (2026-09-23)                       #
+# --------------------------------------------------------------------------- #
+#
+# The export knew where in the image each point was going — it computes `_px, _py` per point, converts
+# them to stage µm, and threw the pixels away. So a returned spectrum could be traced to its CELL but
+# never to its PLACE IN the cell, and a within-cell map had nothing to draw. These pin the recording at
+# the source: the export writes `{c{id}_p{k}: (x_px, y_px)}` into the session, the ONE importer feeds
+# that map to the merge as its sidecar, and the merge keys it back by (cell_id, sub_point).
+
+
+def _real_sidecar(ns):
+    """Bind the REAL planned-sidecar method on the stand-in (the MagicMock default answers with an
+    empty map, which would make every assertion below vacuous)."""
+    ns._sensor_placement_sample_points = lambda: None
+    ns._planned_sample_points = lambda: targeting_window.TargetingWindow._planned_sample_points(ns)
+    return ns
+
+
+def test_the_export_records_the_planned_pixel_of_every_point_it_writes(tmp_path):
+    cell_ids = [739, 740, 746]
+    ns = _real_sidecar(_export_self(tmp_path, cell_ids, [6], npts=4))
+    _msg, names = _exported_names(ns)
+    rec = ns._state.get("exported_point_px")
+    assert rec, "the export recorded no planned pixels"
+    # One entry per written CELL point, keyed by the canonical (gate- and well-untagged) export name —
+    # the very key merge_band_results joins the sidecar on.
+    assert sorted(rec) == sorted(f"c{c}_p{k}" for c in cell_ids for k in range(4))
+    assert len([n for n in names if parse_point_name(n).kind == "cell"]) == len(rec)
+    # The recorded pixel is the planner's own point, in the cell's (image) frame — not a stage µm and
+    # not the centroid repeated. The transform in this harness is scale 2 + offset, so a recorded value
+    # equal to the stage coordinate would be caught by the range check, and each cell's four points
+    # must be DISTINCT.
+    cells = {int(c["id"]): c for c in ns._state["band_plan"]["cells"]}
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    for cid in cell_ids:
+        want = _sample_points_for_cell(cells[cid], 4)
+        got = [rec[f"c{cid}_p{k}"] for k in range(4)]
+        assert got == [(float(x), float(y)) for x, y in want]
+        assert len({tuple(g) for g in got}) == 4, (cid, got)
+    # A blank has no cell to be inside, so it is not in the map.
+    assert not [k for k in rec if k.startswith("blank")]
+
+
+def test_a_returned_band_carries_the_recorded_positions_into_the_merged_result(tmp_path):
+    """End to end on the ONE pair of buttons: export a band, hand its own names back through the ONE
+    importer, and the merged result knows where every spectrum was measured."""
+    cell_ids = [11, 12]
+    ns = _real_sidecar(_export_self(tmp_path, cell_ids, [7], npts=4))
+    _msg, names = _exported_names(ns)
+    rec = dict(ns._state["exported_point_px"])
+    _write_witec_band_result(tmp_path / "b.csv", names, newline="\n")
+    _load_back(ns, tmp_path / "b.csv")
+
+    sp = ns._state["band_results"].sample_points
+    assert set(sp) == set(cell_ids), sp
+    for cid in cell_ids:
+        assert sorted(sp[cid]) == [0, 1, 2, 3]
+        for k in range(4):
+            assert sp[cid][k] == rec[f"c{cid}_p{k}"]
+    # The control: the SAME round trip with nothing recorded records nothing — the merge does not
+    # invent positions, so a session acquired before this feature stays honestly empty.
+    ns2 = _real_sidecar(_export_self(tmp_path, cell_ids, [7], npts=4))
+    _msg2, names2 = _exported_names(ns2)
+    ns2._state["exported_point_px"] = {}
+    _write_witec_band_result(tmp_path / "b2.csv", names2, newline="\n")
+    _load_back(ns2, tmp_path / "b2.csv")
+    assert ns2._state["band_results"].sample_points == {}
+
+
+def test_the_recorded_positions_survive_the_session_npz_and_reach_the_art(tmp_path):
+    """The whole chain in one test: export -> import -> merged result -> the npz a saved session
+    holds -> reopened -> ``art["point_xy"]``. Every link is the production code path."""
+    from raman.analysis.analysis_ingest import build_art_from_merged
+    from raman.analysis.build_recipe import from_parts
+    from raman.imaging.preprocess import RamanPreprocessor
+    from raman.session.pointlist_results import read_merged_npz, write_merged_npz
+
+    cell_ids = [11, 12]
+    ns = _real_sidecar(_export_self(tmp_path, cell_ids, [], npts=4))
+    _msg, names = _exported_names(ns)
+    # A real Raman axis inside the app preprocessor's crop range, so the build is the real one.
+    _write_witec_band_result(tmp_path / "b.csv", names, newline="\n", n_wn=400)
+    _load_back(ns, tmp_path / "b.csv")
+    res = ns._state["band_results"]
+    assert res.sample_points, "nothing to round-trip"
+
+    write_merged_npz(res, tmp_path / "s.npz")
+    back = read_merged_npz(tmp_path / "s.npz")
+    assert back.sample_points == res.sample_points, "the npz lost the positions"
+
+    labels = np.zeros((300, 300), dtype=np.int32)
+    labels[50:70, 30:60] = 11
+    labels[150:170, 130:160] = 12
+    art = build_art_from_merged(from_parts(
+        back.cell_ids, back.wavenumbers, back.spectra, back.point_spectra, back.groups, labels,
+        None, RamanPreprocessor(despike_enabled=False), sample_points=back.sample_points))
+    assert set(art["point_xy"]) == set(cell_ids)
+    for cid in cell_ids:
+        assert art["point_xy"][cid] == {k: res.sample_points[cid][k] for k in range(4)}
+
+
+def test_the_export_records_which_segmentation_its_positions_belong_to(tmp_path):
+    """A re-segmentation after the export relocates every cell outline. The recorded positions are
+    immune (they are values, not a recipe), but anything RECOMPUTED from the outlines is not — so the
+    export also stamps the segmentation its points were planned against, which is the only thing that
+    can tell the two cases apart later."""
+    from raman.core.sample_pts_cache import seg_signature
+    ns = _real_sidecar(_export_self(tmp_path, [11, 12], [], npts=3))
+    ns._state["mosaic_cells"] = ns._state["band_plan"]["cells"]
+    _exported_names(ns)
+    assert ns._state.get("exported_point_seg") == seg_signature(ns._state["mosaic_cells"])
+    # ... and it moves when the segmentation does (the control for the assertion above).
+    moved = [dict(c, x=float(c["x"]) + 7.0) for c in ns._state["mosaic_cells"]]
+    assert seg_signature(moved) != ns._state["exported_point_seg"]

@@ -188,6 +188,65 @@ def landmarks_pixels_only(landmarks):
     return [{**lm, "stage": None, "z": None} for lm in (landmarks or [])]
 
 
+def landmarks_shifted(landmarks, ox, oy):
+    """Return COPIES of ``landmarks`` with every PIXEL coordinate moved into the frame whose origin is
+    ``(ox, oy)`` (``pixel = [x - ox, y - oy]``), and ``label``, ``stage`` and ``z`` untouched. The
+    nested ``pixel`` and ``stage`` lists are rebuilt too, not aliased, so a well's copy can be edited
+    in place without moving the slide's own fiducial.
+
+    The landmark sibling of ``raman.session.capture_split._translated_cell``. When one image's
+    segmentation is cut into per-crop frames, the landmarks that calibrate it must be cut the same way:
+    the fit maps pixel -> stage, and a constant offset between the landmarks and the cells is absorbed
+    by the fit's TRANSLATION instead of appearing as residual, so a mismatched frame shifts every
+    exported coordinate while the fit RMS stays 0.
+
+    ``stage`` is a physical stage position and a crop does not move the stage, so it must not change;
+    ``z`` is a focus height, likewise. A landmark with no placed pixel keeps ``None``.
+
+    A pixel that falls OUTSIDE the crop is kept, negative or past the far edge. One slide's landmarks
+    are shifted into every well's frame, so a landmark clicked in a neighbouring well is still a
+    correctly placed constraint on the same global fit; dropping it would leave every well that holds
+    no fiducial of its own with too few landmarks to fit at all."""
+    out = []
+    for lm in (landmarks or []):
+        px = lm.get("pixel")
+        shifted = {**lm, "pixel": ([float(px[0]) - float(ox), float(px[1]) - float(oy)]
+                                   if px else None)}
+        # The stage list is rebuilt as well, because ONE slide's landmark list is shifted into EVERY
+        # well: sharing the list object would let a later in-place edit in one well move the slide's
+        # own fiducial and every other well's copy of it. Rebuilt only when it is there, so a landmark
+        # that arrived without a stage key keeps exactly the keys it arrived with.
+        if shifted.get("stage"):
+            shifted["stage"] = list(shifted["stage"])
+        out.append(shifted)
+    return out
+
+
+def crop_origin_or_none(raw):
+    """``(x, y)`` floats for a bundle's recorded crop origin, or ``None`` when it is absent or
+    malformed, so a junk value read out of an old manifest is "unknown" rather than an exception in
+    the middle of a session restore — the restore reads this ABOVE the try that swallows a malformed
+    landmark record, because the origin has to be assigned on every path, so anything raised here
+    would abort the cells, the gates, the flat-field and the display along with it.
+
+    The shape is checked before :func:`_coerce_pt` rather than leaning on its exception set, which
+    covers only TypeError/ValueError/IndexError: a manifest whose origin is a JSON object raises
+    KeyError instead, and a bare ``"45"`` indexes happily and would be read as the real origin
+    ``(4.0, 5.0)`` — the one value that switches the export's frame interlock off.
+
+    Returns a TUPLE, unlike every other coordinate pair in this module, because this value is not a
+    landmark field: it is ``state["crop_origin"]``, which its one producer — the slide split in
+    ``capture_split.write_slide_wells`` — writes as a tuple of floats.
+    ``(45.0, 5.0) == [45.0, 5.0]`` is False, so a restore that handed back the manifest's JSON list
+    would make a freshly cut well and the same well reopened hold values that compare unequal — and
+    the one representation is what lets a caller compare them at all. ``(0.0, 0.0)`` is a REAL origin
+    (a well at the parent's top-left corner) and is distinct from ``None``: test with ``is not None``."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None
+    pt = _coerce_pt(raw)
+    return None if pt is None else (pt[0], pt[1])
+
+
 def landmark_pixel_z_arrays(landmarks):
     """``(xy_pixel (N,2), z (N,))`` float arrays over the Z-complete landmarks, in order — the BF-PIXEL
     frame sibling of :func:`landmark_xyz_arrays`. Feed to ``height_map.HeightMap.fit_pixel_frame`` so

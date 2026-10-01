@@ -25,9 +25,14 @@ _log = _get_logger("session")
 # The session-bundle schema this app writes and knows how to read. `read_session` records the loaded
 # bundle's version and flags a FORWARD-incompatible load (a session written by a newer app) so the caller
 # can warn instead of silently mis-decoding. Older versions are read best-effort (all sub-datasets are
-# already optional + guarded); a real migration chain would branch here on version once the layout
-# changes.
-_KNOWN_SCHEMA_VERSION = 3
+# already optional + guarded). v4 (2026-09-14) stores fluorescence per color ("fluorescence_channels");
+# the reader branches on the version there — v3 and older migrate through
+# `fl_slots.migrate_v3_fluorescence` — and nowhere else yet. v5 (2026-09-21) lets a well cut from a
+# slide REFERENCE its image files in the experiment's kept capture instead of embedding them
+# (`shared_capture.REFERENCE_SCHEMA_VERSION`); only a bundle that holds such a reference is stamped 5,
+# so every embedding writer (`targeting_common._SESSION_SCHEMA_VERSION`, `slide_bundle._SCHEMA_VERSION`)
+# still stamps 4 and an older build keeps opening those.
+_KNOWN_SCHEMA_VERSION = 5
 
 
 # ---------------------------------------------------------------------------------------------
@@ -191,6 +196,306 @@ def _drop_all_scratch():
         _scratch_dir = None
 
 
+# ---------------------------------------------------------------------------------------------
+# Fluorescence colors on OPEN (schema v4; v3 and older migrate into the same bundle shape).
+#
+# A v4 manifest lists one entry per color in "fluorescence_channels"; a v3 manifest holds one
+# "fluorescence" block. Which one a bundle is decided by its schema_version — never by which keys
+# happen to be present — and the three steps below are shared by both:
+#   1. _fl_decode_plan: the distinct color files present in the zip, with how each became one plane;
+#   2. _decode_fl_channels: decode them ONE AT A TIME (a whole-slide RGB color can transiently hold
+#      several GB while it is read and resampled; decoding colors in parallel multiplies that);
+#   3. _assemble_fl_bundle: bundle["fl_channels"] = [{"meta", "res", "error", "path", "in_bundle"}] +
+#      "fl_gate_channel" + "fl_display". Every color's metadata is kept whether or not its file decoded,
+#      so a missing or unreadable file leaves a metadata-only color that still owns its readouts and
+#      gate — and a color whose member was streamed out but did not decode keeps that extract's "path",
+#      so a later Save re-embeds the original instead of deleting it from the bundle.
+# ---------------------------------------------------------------------------------------------
+
+def _extract_member(z, name, directory, suffix):
+    """Stream one zip member into a new file in ``directory`` and return its path. The member is copied
+    in chunks, so a multi-GB image is never held in memory whole.
+
+    A copy that fails (the member's CRC check at the end of the stream, a full disk) raises, and its
+    PARTIAL file is removed first. That file is not one of the load-bearing extracts the scratch note
+    describes — no path to it is ever returned, so nothing can re-read it — and after a disk-full
+    failure it is exactly what is filling the disk."""
+    tmp = _tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=directory)
+    try:
+        with z.open(name) as src:
+            _shutil.copyfileobj(src, tmp, 8 * 1024 * 1024)
+    except BaseException:
+        tmp.close()
+        try:
+            _os.remove(tmp.name)
+        except OSError as exc:
+            _log.warning("could not remove the partial extract %s: %s", tmp.name, exc)
+        raise
+    finally:
+        tmp.close()
+    return tmp.name
+
+
+def _v4_fluorescence_entries(manifest):
+    """The valid color entries of a v4 manifest, and warnings for the ones that are not.
+
+    An entry whose ``cid`` is not a color, whose ``slot`` contradicts its id, or that repeats an id
+    already listed is IGNORED with a warning. It is never re-guessed onto another color: any readouts
+    or gate keyed to it stay on the cells untouched, just without a row."""
+    from raman.imaging import fl_slots as _fls
+    raw = manifest.get("fluorescence_channels")
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["this session's fluorescence_channels block is not a list, so no fluorescence "
+                    "image or color settings were restored"]
+    entries, seen, warnings = [], set(), []
+    for i, e in enumerate(raw):
+        cid = str(e.get("cid")) if isinstance(e, dict) else None
+        slot = _fls.SLOT_BY_CID.get(cid)
+        if slot is None or e.get("slot") != slot.key:
+            warnings.append(f"fluorescence entry {i} (color id {cid!r}) is malformed and was ignored")
+            continue
+        if cid in seen:
+            warnings.append(f"fluorescence entry {i} repeats the {slot.label} color and was ignored")
+            continue
+        seen.add(cid)
+        entries.append(dict(e))
+    return entries, warnings
+
+
+def _kept_key(cid):
+    """The decode-plan key of a colour read from the experiment's kept capture. Never a member name: a
+    kept colour has no member (its ``stored_as`` is None)."""
+    return f"<kept capture: colour {cid}>"
+
+
+def _verified_kept_files(bundle_path, manifest, v4_entries):
+    """``{"bf": item | None, "fl": {cid: item}}`` — every file this bundle REFERENCES in its
+    experiment's kept capture (schema 5, :mod:`raman.session.shared_capture`), each item
+    ``{"ref": the manifest reference, "path": the verified absolute path}``.
+
+    Every reference is resolved and fingerprinted (size, then SHA-256 over every byte) HERE, before the
+    caller extracts or decodes anything; the first file that is missing or altered raises
+    :class:`~raman.session.shared_capture.SharedCaptureError` and the open is refused whole. A partial
+    open is not offered: a colour left metadata-only would be saved without its reference, and the
+    well would silently lose its image. A bundle below schema 5 has no references and returns empty."""
+    from raman.imaging import fl_slots as _fls
+    from raman.session import shared_capture as _shc
+    out = {"bf": None, "fl": {}}
+    bf_ref = _shc.reference_of(manifest.get("bright_field"), manifest)
+    if bf_ref is not None:
+        out["bf"] = {"ref": dict(bf_ref), "path": _shc.verify(bundle_path, bf_ref, "bright field")}
+    for e in v4_entries or ():
+        ref = _shc.reference_of(e, manifest)
+        if ref is not None:
+            cid = str(e["cid"])
+            what = f"{_fls.SLOT_BY_CID[cid].label} fluorescence"
+            out["fl"][cid] = {"ref": dict(ref), "path": _shc.verify(bundle_path, ref, what)}
+    return out
+
+
+def _fl_decode_plan(manifest, is_v4, v4_entries, names, kept=None):
+    """``[{"stored_as", "rot", "collapse", "slot"}]`` — one per DISTINCT color file that is present in
+    the zip, plus one per colour read from the experiment's kept capture (``kept``, from
+    :func:`_verified_kept_files`), keyed :func:`_kept_key` and carrying its verified path as
+    ``"kept"``. A v3 block is the legacy per-pixel max-merge (``collapse "max"``); its row is decided
+    later by the migration and does not affect how its pixels decode."""
+    kept = kept or {}
+    if is_v4:
+        src = v4_entries
+    else:
+        blk = manifest.get("fluorescence")
+        src = ([{"stored_as": blk.get("stored_as"), "rot": blk.get("rot"), "collapse": "max",
+                 "slot": "blue"}] if isinstance(blk, dict) else [])
+    plan, seen = [], set()
+    for e in src:
+        if is_v4 and str(e.get("cid")) in kept:
+            cid = str(e.get("cid"))
+            plan.append({"stored_as": _kept_key(cid), "rot": e.get("rot"), "collapse": e.get("collapse"),
+                         "slot": e.get("slot"), "kept": kept[cid]["path"]})
+            continue
+        sa = e.get("stored_as")
+        if not sa or sa in seen or sa not in names:
+            continue
+        seen.add(sa)
+        plan.append({"stored_as": sa, "rot": e.get("rot"), "collapse": e.get("collapse"),
+                     "slot": e.get("slot")})
+    return plan
+
+
+def _bundle_bf_window(manifest, bf_file):
+    """``(roi, warning)``: the ``(x, y, w, h)`` window a CROP well occupies inside its bundled bright
+    field, or ``roi=None`` when the bundled image already is the well.
+
+    A well cut from a slide (``slide_bundle.write_well_bundle``) embeds the WHOLE capture's file and
+    records the crop's shape as ``bright_field.shape`` and the crop's origin as ``crop_origin``; its
+    cells, labels and landmark pixels are all in the crop's own frame. Decoding the bundled image whole
+    showed the whole slide under the well's cells and handed every pixel reader (Remove Debris, a
+    re-segmentation, the contrast percentiles) the slide's top-left corner instead of the well: measured
+    2026-09-21, 833 objects of well A5 judged on the wrong pixels. So the window is cut at decode, the
+    way a never-saved crop well is read (``WellSwapDriver._build_fresh``), and exactly by the rule
+    ``view_repair._well_roi`` cuts the comparison record with: a window only when the recorded shape
+    DIFFERS from the bundled image's, at the recorded origin, never clipped.
+
+    Nothing is cut without a recorded origin: a bundle whose image is its own well records none, and a
+    shape mismatch with no origin does not say where the window is. A window that would run off the
+    bundled image is refused rather than clipped (a clipped crop would still be read at the recorded
+    origin, shifting every coordinate derived from it) and ``warning`` says so and what to do. The
+    bundled image's size is read from its header, so nothing is decoded twice.
+    """
+    from raman.core.landmarks import crop_origin_or_none
+    origin = crop_origin_or_none(manifest.get("crop_origin"))
+    shape = (manifest.get("bright_field") or {}).get("shape")
+    if origin is None or not shape or len(shape) < 2:
+        return None, None
+    h, w = int(shape[0]), int(shape[1])
+    from raman.imaging.image_probe import image_shape
+    full_h, full_w = (int(n) for n in image_shape(bf_file)[:2])   # a colour BF is channels-last
+    if (h, w) == (full_h, full_w):
+        return None, None
+    # FLOORED, never rounded: Save Slide Wells cut this well's bright field, labels and view record at
+    # int(origin) (capture_split.assign_regions stores the roi the same way), and a dragged coverslip
+    # box has a fractional origin — rounding put the window a row away from the labels saved with it.
+    import math as _math
+    x, y = _math.floor(origin[0]), _math.floor(origin[1])
+    if x < 0 or y < 0 or x + w > full_w or y + h > full_h:
+        return None, (f"This well's bundle records a {w}x{h} window at ({x}, {y}) that falls outside its "
+                      f"{full_w}x{full_h} bright field, so the whole image is shown and its cells may be "
+                      f"drawn in the wrong place. Open the slide and press Save Slide Wells again to "
+                      f"rewrite this well.")
+    return (x, y, w, h), None
+
+
+def _colour_is_the_well(path, well_hw, parent_hw):
+    """Is this colour file of a crop well already in the WELL's frame rather than the capture's?
+
+    Decided from the file's header alone: exactly the capture's size, or the capture's shape at another
+    resolution, is the capture (Save Slide Wells always writes the capture's own files); exactly the
+    well's size, or only the well's shape at another resolution, is the well. When both shapes match —
+    a crop that happens to share the slide's aspect ratio — it is read as the capture, the file a
+    slide-cut well is written with. An unreadable header is left to the reader (the capture path)."""
+    from raman.imaging import fl_channels as _flc
+    from raman.imaging.image_probe import image_shape
+    try:
+        shape = image_shape(path)
+    except Exception:
+        return False
+    if _flc.fl_fits_bf(parent_hw, shape):
+        return False
+    if _flc.fl_fits_bf(well_hw, shape):
+        return True
+    return (_flc.same_field_scale(parent_hw, shape) is None
+            and _flc.same_field_scale(well_hw, shape) is not None)
+
+
+def _decode_fl_channels(plan, paths, bf_hw, read_fl_arrays, read_fl_channel, crop=None):
+    """Decode each planned color file SEQUENTIALLY → ``{stored_as: (res, error)}``.
+
+    ``collapse "plane"`` → ``read_fl_channel(path, bf_hw, rot, slot)`` (the color's own RGB plane);
+    ``"max"`` → ``read_fl_arrays(path, bf_hw, rot)`` (the legacy max-merge a v3 session was measured on).
+    A "plane" color is never handed to the max-merge reader when no channel reader was injected — that
+    would silently change its pixel values — it gets an error and stays metadata-only. Any failure
+    (a dims mismatch, a MemoryError on a huge file, an unknown rule) is recorded for that color alone.
+
+    ``crop`` is ``{"roi", "parent_hw"}`` for a well cut from a larger capture (its files are the whole
+    capture): both are handed to the reader, which fits the colour's illumination over the whole
+    parent plane before it cuts the well's window — the never-saved crop well's read, exactly. A colour
+    file that already IS the well (:func:`_colour_is_the_well`: one added inside the opened well from a
+    well-sized export) is read as it is, without a window."""
+    out = {}
+    for e in plan:
+        name = e["stored_as"]
+        kw = (dict(crop) if crop and not _colour_is_the_well(paths.get(name), bf_hw, crop["parent_hw"])
+              else {})
+        try:
+            rot = int(e.get("rot") or 0) % 4
+            rule = e.get("collapse")
+            if rule == "max":
+                res = read_fl_arrays(paths[name], bf_hw, rot, **kw)
+            elif rule == "plane":
+                if read_fl_channel is None:
+                    raise RuntimeError("no per-color fluorescence reader was provided, so this "
+                                       "color's own plane cannot be read")
+                res = read_fl_channel(paths[name], bf_hw, rot, e.get("slot"), **kw)
+            else:
+                raise ValueError(f"unknown fluorescence collapse rule {rule!r}")
+            if res is None:
+                raise ValueError("the fluorescence reader returned nothing")
+            out[name] = (res, None)
+        except Exception as exc:
+            _log.warning("fluorescence member %s not decoded: %s", name, exc)
+            out[name] = (None, f"{type(exc).__name__}: {exc}")
+    return out
+
+
+def _assemble_fl_bundle(bundle, manifest, is_v4, v4_entries, decoded, names, extracted=None,
+                        kept=None):
+    """Fill ``bundle["fl_channels"]`` / ``["fl_gate_channel"]`` / ``["fl_display"]`` (and, for a v3
+    session, re-key ``bundle["cells"]`` / ``["gates"]``) from the manifest and the decoded files.
+
+    Each item is ``{"meta", "res", "error", "path", "in_bundle"}``. ``in_bundle`` is True when THIS
+    color's member is in the zip; ``path`` is that member's scratch extract (``extracted[stored_as]``),
+    or None when it was not streamed out. Both are set whether or not the file decoded: a color whose
+    embedded original is on disk but did not decode must keep it, or the next Save — which rewrites
+    the same zip — would delete the bundle's only copy.
+
+    A colour read from the experiment's kept capture (``kept[cid]``, schema 5) has no member:
+    ``in_bundle`` is False, ``path`` is the kept file and the item carries ``"shared"`` (the reference
+    and that path) — the same reason as above: the next Save must write the reference back.
+
+    The v3 re-keying runs HERE, exactly once, gated on schema_version: the restore side never migrates
+    again, because ``migrate_fl_identity`` applied to a v4 key set drops or MERGES non-contiguous ids."""
+    from raman.imaging import fl_slots as _fls
+    if is_v4:
+        entries = v4_entries
+        _gc = manifest.get("fl_gate_channel")
+        gate_channel = str(_gc) if _gc is not None else None
+        disp = manifest.get("display") if isinstance(manifest.get("display"), dict) else {}
+        _per = disp.get("fl_channels") if isinstance(disp.get("fl_channels"), dict) else {}
+        fl_display = {"fl_channels": {str(k): dict(v) for k, v in _per.items() if isinstance(v, dict)},
+                      "fl_opacity": disp.get("fl_opacity", 70)}
+    else:
+        mig = _fls.migrate_v3_fluorescence(manifest.get("fluorescence"), manifest.get("display"),
+                                           bundle.get("cells"), bundle.get("gates"))
+        entries = mig["channels"]
+        bundle["cells"] = mig["cells"]
+        bundle["gates"] = mig["gates"] or None
+        gate_channel = mig["gate_channel"]
+        fl_display = mig["display"]
+        bundle["warnings"].extend(mig["warnings"])
+    extracted = extracted or {}
+    kept = kept or {}
+    items, used = [], set()
+    for e in entries:
+        label = _fls.SLOT_BY_CID[str(e["cid"])].label
+        sa = e.get("stored_as")
+        res, path, in_bundle = None, None, False
+        shared = kept.get(str(e["cid"])) if is_v4 else None
+        if shared is not None:
+            sa, path = _kept_key(str(e["cid"])), shared["path"]
+            res, err = decoded.get(sa, (None, "its image was not decoded"))
+        elif not sa:
+            err = "no image file was saved for this color"
+        elif sa in used:
+            err = f"its image file {sa!r} is already used by another color"
+        elif sa not in names:
+            err = f"its image file {sa!r} is missing from the session bundle"
+        else:
+            used.add(sa)
+            in_bundle, path = True, extracted.get(sa)
+            res, err = decoded.get(sa, (None, "its image was not decoded"))
+        if sa and res is None:
+            bundle["skipped"].append(f"{label} fluorescence image")
+        item = {"meta": dict(e), "res": res, "error": err, "path": path, "in_bundle": in_bundle}
+        if shared is not None:
+            item["shared"] = shared
+        items.append(item)
+    bundle["fl_channels"] = items
+    bundle["fl_gate_channel"] = gate_channel
+    bundle["fl_display"] = fl_display
+
+
 def _gif_manifest_bytes(store):
     import json as _json
     from raman.session.gif_store import gif_member
@@ -339,15 +644,129 @@ def validate_acquisition_sessions(sessions):
     return sessions
 
 
+def _array_sha256(arr) -> str:
+    """SHA-256 of an array's C-order bytes followed by ``repr(shape)`` and ``repr(dtype)``.
+
+    Byte-identical to the historical ``sha256(a.tobytes() + repr(a.shape).encode() +
+    repr(a.dtype).encode())`` — hashes stored in existing sessions are compared against it — but the
+    array's own buffer is fed to the hash in place. The old spelling built two full copies first
+    (``tobytes`` and the ``+``): 8 bytes per pixel for an int32 label mask, a 2,075 MB transient on a
+    9569 x 27100 slide at every save and every reopen (measured 2026-09-15)."""
+    import hashlib as _hashlib
+    a = _np.ascontiguousarray(arr)
+    h = _hashlib.sha256()
+    h.update(a.reshape(-1).view(_np.uint8))
+    h.update(repr(a.shape).encode())
+    h.update(repr(a.dtype).encode())
+    return h.hexdigest()
+
+
 def labels_sha256(labels) -> str:
     """Canonical content hash of a segmentation-label array — the ONE recipe used at both the
     ``labels.npz`` member ``source_hash`` (copy-forward) and the top-level ``manifest["labels_sha256"]``
     frozen-labels invariant (Task 1.7). Covers the raw bytes plus shape+dtype so a reshape/retype
-    changes the hash. Kept identical to the historical inline recipe."""
-    import hashlib as _hashlib
-    _lab = _np.ascontiguousarray(labels)
-    return _hashlib.sha256(
-        _lab.tobytes() + repr(_lab.shape).encode() + repr(_lab.dtype).encode()).hexdigest()
+    changes the hash. Kept identical to the historical inline recipe (see :func:`_array_sha256`)."""
+    return _array_sha256(labels)
+
+
+def fl_stored_name(slot_key, source_path) -> str:
+    """The bundle member a color's original file is embedded as: ``fluorescence_<slot><ext>``, keeping
+    the operator's extension (lower-cased; ``.tif`` when there is none). One member per color, so the
+    three names can never collide."""
+    ext = _os.path.splitext(str(source_path))[1].lower() or ".tif"
+    return f"fluorescence_{slot_key}{ext}"
+
+
+def fl_channel_manifest_entry(channel_state, *, stored_as, shape, readout_flatfield, sha256=None,
+                              shared=None) -> dict:
+    """One color's schema-v4 manifest entry, from its persisted ``FLChannelState``.
+
+    ``filename`` is the color's ORIGINAL file name (``orig_name``); ``stored_as`` is None for a
+    metadata-only color whose file is gone; ``shape`` is the ``[H, W]`` of the plane the readouts were
+    measured on (for a color without a decoded plane, the shape its bundle recorded, or None);
+    ``readout_flatfield`` is THIS color's provenance record (or
+    None); ``sha256`` is stamped by ``write_session_zip`` when the member is embedded. ``shared`` is the
+    reference to the experiment's kept copy of this colour's file (schema 5): the entry then records it
+    and that file's own ``sha256``, and ``stored_as`` is None."""
+    d = channel_state.to_dict()
+    entry = {"cid": d["cid"], "slot": d["slot"], "filename": d["orig_name"], "stored_as": stored_as,
+             "sha256": (str(shared["sha256"]) if shared else sha256), "rot": d["rot"],
+             "offset": d["offset"], "name": d["name"],
+             "mode": d["mode"], "collapse": d["collapse"],
+             "shape": ([int(n) for n in shape] if shape is not None else None),
+             "readout_flatfield": (dict(readout_flatfield) if readout_flatfield else None)}
+    if shared:
+        entry["shared"] = dict(shared)
+    return entry
+
+
+def fl_save_block(fl, *, file_exists=None, target_zip=None) -> dict:
+    """The fluorescence half of a session save (schema v4), from the runtime ``_state["fl"]`` dict.
+
+    Returns ``{"channels": [manifest entry per color], "members": [{"cid", "path", "stored_as"}],
+    "gates": {cid: gate}, "gate_channel": cid | None, "warnings": [str]}``.
+
+    Every color the session holds gets an entry — loaded OR metadata-only — so a color's name, mode,
+    alignment and readout provenance survive even when its file is gone; its readouts and gate were
+    never tied to the file. A color is embedded whenever its record names a file that still exists,
+    WITH OR WITHOUT a decoded plane: a color reopened from a bundle whose embedded original did not
+    decode keeps that original's scratch extract as its ``path`` (see ``_restore_fl_channel``), and
+    this save rewrites the same zip, so leaving it out would delete the bundle's only copy. Its entry
+    then records the shape the bundle recorded (the record's ``saved_shape``). A color whose file has
+    vanished, or whose embedded original could not be read out of the bundle it was opened from
+    (``embedded_unreadable``), is saved metadata-only and named in ``warnings`` — never dropped
+    silently. Pure apart from the existence check (``file_exists``, default ``os.path.exists``), so it
+    is unit-testable without a window.
+
+    A colour opened from a well that REFERENCES its experiment's kept capture carries that reference
+    (``rec["shared"]``, :mod:`raman.session.shared_capture`). When the bundle being written,
+    ``target_zip``, reaches the very file the colour holds through that reference — a save back into
+    the same experiment — the reference is written again and nothing is embedded; anywhere else (a
+    Save As out of the experiment) the file is embedded as before, so the saved bundle stands alone."""
+    from raman.core import app_state as _as
+    from raman.imaging import fl_slots as _fls
+    from raman.session import shared_capture as _shc
+    exists = file_exists or _os.path.exists
+    fl = fl if isinstance(fl, dict) else {}
+    present = _fls.present_cids(fl)
+    typed = _as.FLState.from_dict({"channels": {c: _fls.channel(fl, c) for c in present},
+                                   "gates": fl.get("gates"), "gate_channel": fl.get("gate_channel")})
+    provenance = fl.get("readout_flatfield") or {}
+    channels, members, warnings = [], [], []
+    for cid in present:
+        rec = _fls.channel(fl, cid)
+        st = typed.channels[cid]
+        plane = rec.get("plane")
+        src = rec.get("path")
+        label = _fls.SLOT_BY_CID[cid].label
+        stored = None
+        kept = rec.get("shared") or {}
+        ref = kept.get("ref") if _shc.reference_holds(target_zip, kept.get("ref"), src) else None
+        if ref is not None:
+            pass                                # the experiment keeps this file: reference it again
+        elif src and exists(src):
+            stored = fl_stored_name(st.slot, src)
+            members.append({"cid": cid, "path": str(src), "stored_as": stored})
+        elif plane is not None or src:
+            warnings.append(
+                f"{label} fluorescence: its file is no longer at {src}, so the session was saved without "
+                "that image. Its per-cell readouts and gate were kept. Adding the file again with Add Tiff File embeds it on the "
+                "next save, but discards those readouts and that gate: compute per-cell readouts and set the "
+                "gate again afterwards.")
+        elif rec.get("embedded_unreadable"):
+            warnings.append(
+                f"{label} fluorescence: the image embedded in the session this was opened from could not "
+                f"be read out of it ({rec['embedded_unreadable']}), so the session was saved without that "
+                "image. Its per-cell readouts and gate were kept. Adding the file again with Add Tiff File embeds it on the "
+                "next save, but discards those readouts and that gate: compute per-cell readouts and set the "
+                "gate again afterwards.")
+        channels.append(fl_channel_manifest_entry(
+            st, stored_as=stored,
+            shape=(list(plane.shape[:2]) if plane is not None else rec.get("saved_shape")),
+            readout_flatfield=provenance.get(cid), shared=ref))
+    persisted = typed.to_dict()
+    return {"channels": channels, "members": members, "gates": persisted["gates"],
+            "gate_channel": persisted["gate_channel"], "warnings": warnings}
 
 
 def write_session_zip(data):
@@ -360,17 +779,43 @@ def write_session_zip(data):
     import json as _json, os as _os, io as _io, hashlib as _hashlib
     from raman.session import session_incremental as _si
     manifest = data["manifest"]
-    with open(data["bf_path"], "rb") as _f:
-        bf_bytes = _f.read()
-    _bf_h = _hashlib.sha256(bf_bytes).hexdigest()
-    manifest["bright_field"]["sha256"] = _bf_h
-    fl_bytes = None; _fl_h = None
-    if data.get("fl_path"):
-        with open(data["fl_path"], "rb") as _ff:
-            fl_bytes = _ff.read()
-        _fl_h = _hashlib.sha256(fl_bytes).hexdigest()
-        if manifest.get("fluorescence"):
-            manifest["fluorescence"]["sha256"] = _fl_h
+    if data.get("fl_path") or data.get("fl_stored"):
+        raise ValueError(
+            "write_session_zip: 'fl_path' / 'fl_stored' were retired by session schema v4 — pass "
+            "'fl_members' ([{cid, path, stored_as}]) with matching manifest 'fluorescence_channels' "
+            "entries. Refusing rather than silently leaving the fluorescence image out of the bundle.")
+    # A bright field REFERENCED in the experiment's kept capture (schema 5, shared_capture) is not a
+    # member: nothing is hashed or copied for it, and exactly one of the two must be given, so a bundle
+    # can never both claim a reference and carry bytes the reader would then ignore.
+    _bf_ref = manifest["bright_field"].get("shared")
+    if (data.get("bf_path") is None) == (_bf_ref is None) or (
+            _bf_ref is not None and manifest["bright_field"].get("stored_as")):
+        raise ValueError(
+            "write_session_zip: give EITHER bf_path (the bright field is embedded) OR a bright_field "
+            "'shared' reference with stored_as None (it is kept in the experiment's captures folder)")
+    # Hash every embedded original by STREAMING it: the manifest is written FIRST, so each hash is needed
+    # before any member is, but a ~1 GB whole-slide bright field or color file is never held in memory.
+    # The copy into the zip streams too and re-checks the hash (session_incremental file entries).
+    if _bf_ref is None:
+        _bf_h = _si.file_sha256(data["bf_path"])
+        manifest["bright_field"]["sha256"] = _bf_h
+    _fl_entries = {e.get("stored_as"): e for e in (manifest.get("fluorescence_channels") or [])
+                   if isinstance(e, dict) and e.get("stored_as")}
+    _fl_files = []
+    for _m in data.get("fl_members") or []:
+        _fe = _fl_entries.get(_m.get("stored_as"))
+        if _fe is None or str(_fe.get("cid")) != str(_m.get("cid")):
+            raise ValueError(
+                f"fluorescence member {_m.get('stored_as')!r} (color {_m.get('cid')!r}) has no matching "
+                "manifest entry — refusing to embed an image the session could not attribute to a color")
+        _fl_h = _si.file_sha256(_m["path"])
+        _fe["sha256"] = _fl_h
+        _fl_files.append((_m["stored_as"], _m["path"], _fl_h))
+    _missing = sorted(set(_fl_entries) - {_n for _n, _p, _h in _fl_files})
+    if _missing:
+        raise ValueError(
+            f"the manifest names fluorescence member(s) {_missing} but no file was given for them — "
+            "the saved session would point at images it does not contain")
 
     entries = []
 
@@ -379,14 +824,20 @@ def write_session_zip(data):
                         "source_hash": source_hash, "stored": stored,
                         "copyforward": copyforward})
 
+    def _add_file(name, source_path, sha256):
+        # Streamed from disk in chunks; `sha256` MUST be the file's own hash (the copy re-verifies it).
+        entries.append({"name": name, "source_path": source_path, "source_hash": sha256,
+                        "stored": True, "copyforward": False})
+
     def _file_bytes(path):
         with open(path, "rb") as _f2:
             return _f2.read()
 
-    # Big already-compressed binaries → STORED (skip wasteful re-DEFLATE).
-    _add(data["bf_stored"], (lambda _b=bf_bytes: _b), _bf_h, stored=True)
-    if fl_bytes is not None and data.get("fl_stored"):
-        _add(data["fl_stored"], (lambda _b=fl_bytes: _b), _fl_h, stored=True)
+    # Big already-compressed binaries → STORED (skip wasteful re-DEFLATE), streamed, one per color.
+    if _bf_ref is None:
+        _add_file(data["bf_stored"], data["bf_path"], _bf_h)
+    for _fl_name, _fl_src, _fl_h in _fl_files:
+        _add_file(_fl_name, _fl_src, _fl_h)
     # labels: the big copy-forward win — hash the array cheaply, run the
     # expensive np.savez_compressed only when the labels actually changed.
     if data.get("labels") is not None:
@@ -405,9 +856,7 @@ def write_session_zip(data):
     # savez_compressed only when it actually changed.
     if data.get("nucleus_mask") is not None:
         _nm = _np.ascontiguousarray(data["nucleus_mask"])
-        _nm_h = _hashlib.sha256(
-            _nm.tobytes() + repr(_nm.shape).encode()
-            + repr(_nm.dtype).encode()).hexdigest()
+        _nm_h = _array_sha256(_nm)
 
         def _produce_nucleus(_m=_nm):
             _mb = _io.BytesIO()
@@ -418,9 +867,7 @@ def write_session_zip(data):
     # Hand-drawn nucleus mask (bool, sub-project C part 2): same scheme.
     if data.get("nucleus_manual_mask") is not None:
         _mm = _np.ascontiguousarray(data["nucleus_manual_mask"])
-        _mm_h = _hashlib.sha256(
-            _mm.tobytes() + repr(_mm.shape).encode()
-            + repr(_mm.dtype).encode()).hexdigest()
+        _mm_h = _array_sha256(_mm)
 
         def _produce_nuc_manual(_m=_mm):
             _mb = _io.BytesIO()
@@ -492,6 +939,10 @@ def write_session_zip(data):
                           ("nucleus_cell_status.json", "nucleus_cell_status"),
                           ("scale_bar.json", "scale_bar"),
                           ("tsne_animation.json", "tsne_animation"),
+                          # The Cell Spectra Figure tab's settings — the METHOD an exported figure was
+                          # drawn with (baseline, smoothing, stacking, crop, marks), so redrawing it
+                          # next month from the same session gives the same processing.
+                          ("cell_spectra_figure.json", "cell_spectra_figure"),
                           # Cross-session re-acquisition: the per-round session list + append-only
                           # calibration records travel as plain JSON alongside the other sub-datasets.
                           ("acquisition_sessions.json", "acquisition_sessions"),
@@ -585,7 +1036,7 @@ def write_session_zip(data):
 
 
 def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path,
-                 progress_cb=None):
+                 read_fl_channel=None, progress_cb=None):
     """Qt-free half of a session open: read the zip, decode the BF/FL images, and parse every
     sub-dataset into a plain bundle (see `_read_session_impl` for the body).
 
@@ -604,18 +1055,20 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
         return _read_session_impl(
             path, read_bf_arrays=read_bf_arrays, read_fl_arrays=read_fl_arrays,
             exclusions_log_path=exclusions_log_path, results_embcache_path=results_embcache_path,
-            progress_cb=progress_cb)
+            read_fl_channel=read_fl_channel, progress_cb=progress_cb)
     except BaseException:
         _current_session_path = _prev_session_path
         raise
 
 
 def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path,
-                       progress_cb=None):
+                       read_fl_channel=None, progress_cb=None):
     # Injected builder helpers (were closures over the app config in TargetingWindow); rebind to the
-    # names the verbatim body below uses.
+    # names the verbatim body below uses. `read_fl_arrays` is the per-file max-merge reader (v3 colors,
+    # collapse "max"); `read_fl_channel` the per-color plane reader (collapse "plane").
     _read_bf_arrays = read_bf_arrays
     _read_fl_arrays = read_fl_arrays
+    _read_fl_channel = read_fl_channel
     _exclusions_log_path = exclusions_log_path
     _results_embcache_path = results_embcache_path
 
@@ -653,58 +1106,97 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             bundle["warnings"].append(_w)
             _log.warning("%s", _w)
 
-        # BF (required) + FL (optional): extract both from the zip, then
-        # DECODE them in PARALLEL on worker threads. numpy/tifffile release
-        # the GIL during decode, so the two overlap; the small sub-datasets
-        # below also parse while the decodes run. bf_hw is taken from the
-        # manifest so the FL decode needn't wait on the BF decode.
+        # BF (required) + fluorescence colors (optional): stream them out of the zip, then DECODE on
+        # worker threads — the BF on one, the colors on another ONE AT A TIME (a color's decode can
+        # transiently hold a full-resolution RGB file plus its resample, so decoding colors in parallel
+        # would multiply the peak). numpy/tifffile release the GIL during decode, so the BF and the
+        # current color overlap; the small sub-datasets below also parse while the decodes run. bf_hw
+        # is taken from the manifest so the colors needn't wait on the BF decode.
         import threading as _threading
+        # Which fluorescence layout this bundle has is decided by its schema version, never by which
+        # keys are present (see the note above _extract_member).
+        _fl_is_v4 = isinstance(_sv, int) and _sv >= 4
+        _fl_v4_entries = []
+        if _fl_is_v4:
+            _fl_v4_entries, _fl_warn = _v4_fluorescence_entries(manifest)
+            bundle["warnings"].extend(_fl_warn)
+        # Files a well cut from a slide REFERENCES in its experiment's kept capture (schema 5): each is
+        # found and fingerprinted BEFORE anything is extracted or decoded, and a missing or altered one
+        # refuses the whole open (SharedCaptureError names the file and where it was looked for), so
+        # nothing is loaded and no window is ever cut out of a different image.
+        _kept = _verified_kept_files(path, manifest, _fl_v4_entries)
         # Everything extracted below outlives this call (the apply half and a later Save re-read
         # these paths), so it goes into a directory whose lifetime we manage rather than loose
         # `delete=False` temps nobody ever collects. See the scratch note at the top of the module.
         _scr = _begin_session_scratch()
-        bf_stored = manifest["bright_field"]["stored_as"]
-        _suffix = _os.path.splitext(bf_stored)[1] or ".png"
-        _tmp = _tf.NamedTemporaryFile(delete=False, suffix=_suffix, dir=_scr)
-        _tmp.write(z.read(bf_stored)); _tmp.close()
-
-        _flm = manifest.get("fluorescence")
-        _fl_tmp = None; _fl_rot = 0; _fl_offset = None
-        if _flm and _flm.get("stored_as") in names:
-            _fls = _flm["stored_as"]
-            _sfx = _os.path.splitext(_fls)[1] or ".tif"
-            _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx, dir=_scr)
-            _tmpf.write(z.read(_fls)); _tmpf.close()
-            _fl_tmp = _tmpf.name
-            _fl_rot = int(_flm.get("rot", 0))
-            # The FL-to-BF alignment nudge is a DISPLAY concern (not part of the pixel decode like rot),
-            # so it is carried through the bundle and applied by _restore_fl. None for pre-nudge sessions.
-            _fl_offset = _flm.get("offset")
+        if _kept["bf"] is not None:
+            _bf_tmp = _kept["bf"]["path"]          # read in place: the kept copy IS the capture's file
+        else:
+            bf_stored = manifest["bright_field"]["stored_as"]
+            _suffix = _os.path.splitext(bf_stored)[1] or ".png"
+            _bf_tmp = _extract_member(z, bf_stored, _scr, _suffix)
+        _fl_plan = _fl_decode_plan(manifest, _fl_is_v4, _fl_v4_entries, names, kept=_kept["fl"])
+        # Each color is streamed out in its OWN error isolation, exactly as it is decoded: a bit-rotted
+        # member (the zip's CRC check raises BadZipFile at the end of the stream) or an OSError while
+        # copying a multi-GB color out (a full scratch disk) costs THAT color — it opens metadata-only
+        # with the error — never the bright field, the cells, the gates or the other colors.
+        _fl_paths, _fl_unextracted = {}, {}
+        for _pe in _fl_plan:
+            _sa = _pe["stored_as"]
+            if _pe.get("kept"):                    # a kept copy is read where it is, never extracted
+                _fl_paths[_sa] = _pe["kept"]
+                continue
+            try:
+                _fl_paths[_sa] = _extract_member(z, _sa, _scr, _os.path.splitext(_sa)[1] or ".tif")
+            except Exception as _xe:
+                _log.warning("fluorescence member %s not extracted: %s", _sa, _xe)
+                _fl_unextracted[_sa] = (None, f"{type(_xe).__name__}: {_xe}")
+        _fl_plan = [_pe for _pe in _fl_plan if _pe["stored_as"] in _fl_paths]
 
         _bf_shape = manifest["bright_field"].get("shape")
         _bf_hw_hint = ((int(_bf_shape[0]), int(_bf_shape[1]))
                        if _bf_shape and len(_bf_shape) >= 2 else None)
 
         # Intentional exception to the unified qt_worker.run_task scheme: this is a parallel fan-out with
-        # a synchronous join() barrier inside a blocking load (BF + FL decode in parallel, then both are
-        # awaited before the bundle is assembled) — a different shape than a single-fn Task, and it must
-        # stay synchronous to the caller. Kept as raw threads on purpose.
+        # a synchronous join() barrier inside a blocking load (BF + the colors decode in parallel, then
+        # both are awaited before the bundle is assembled) — a different shape than a single-fn Task, and
+        # it must stay synchronous to the caller. Kept as raw threads on purpose.
         _dec = {}
+        # A crop well's bundle carries the whole capture: decode only the well's window of it, so the
+        # bright field shown and read is in the same frame as the well's cells (_bundle_bf_window).
+        try:
+            _bf_roi, _bf_warn = _bundle_bf_window(manifest, _bf_tmp)
+        except Exception as _we:                   # an unreadable header: the decode below reports it
+            _log.warning("could not read the bundled bright field's size: %s", _we)
+            _bf_roi, _bf_warn = None, None
+        if _bf_warn:
+            bundle["warnings"].append(_bf_warn)
+        # ...and each colour's window with it, read the way a never-saved crop well reads its colours
+        # (WellSwapDriver._read_fl_colours): the WHOLE colour file, resampled to the parent bright
+        # field's size, its illumination model fitted over that whole parent plane, and only then this
+        # well's window cut out. Without the parent a colour was checked against the crop's size and
+        # refused — or, for a crop whose aspect ratio happened to match the slide's, the whole slide's
+        # fluorescence would have been resampled onto the well's cells.
+        _fl_crop = None
+        if _bf_roi is not None:
+            from raman.imaging.image_probe import image_shape as _image_shape
+            _fl_crop = {"roi": _bf_roi,
+                        "parent_hw": tuple(int(n) for n in _image_shape(_bf_tmp)[:2])}
+
         def _decode_bf():
             try:
-                _dec["bf"] = _read_bf_arrays(_tmp.name)
+                _dec["bf"] = (_read_bf_arrays(_bf_tmp, roi=_bf_roi) if _bf_roi is not None
+                              else _read_bf_arrays(_bf_tmp))
             except Exception as _e:
                 _dec["bf_err"] = _e
         _t_bf = _threading.Thread(target=_decode_bf, name="sess-bf-decode")
         _t_bf.start()
 
         _t_fl = None
-        if _fl_tmp is not None and _bf_hw_hint is not None:
+        if _fl_plan and _bf_hw_hint is not None:
             def _decode_fl():
-                try:
-                    _dec["fl"] = _read_fl_arrays(_fl_tmp, _bf_hw_hint, _fl_rot)
-                except Exception as _e:
-                    _dec["fl_err"] = _e
+                _dec["fl"] = _decode_fl_channels(_fl_plan, _fl_paths, _bf_hw_hint,
+                                                 _read_fl_arrays, _read_fl_channel, crop=_fl_crop)
             _t_fl = _threading.Thread(target=_decode_fl, name="sess-fl-decode")
             _t_fl.start()
 
@@ -885,6 +1377,21 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                     _prov = (r.get("provenance") or "").strip().lower()
                     cell["provenance"] = (_prov if _prov in
                                           ("auto", "manual") else "auto")
+                    # The EVIDENCE behind a debris exclusion: the cell's own metrics and the policy
+                    # record that judged them. Restored so `debris_exclusion.redecide` can RE-DERIVE
+                    # the verdict after a reopen instead of answering "cannot be re-derived" — which
+                    # keeps the exclusion (safe) but makes a later scale change unable to revisit it,
+                    # and repeats an orange warning on every gate recompute. Absent (None, for a
+                    # session saved before these columns) and empty read alike: the cell simply loads
+                    # without a record and still fails closed. One unparsable record costs that cell
+                    # its evidence, never the whole table.
+                    for _dk in ("debris_metrics", "debris_policy"):
+                        _ds = r.get(_dk)
+                        if _ds:
+                            try:
+                                cell[_dk] = _json_mc2.loads(_ds)
+                            except Exception as _de:
+                                _log.debug("cell %s %s parse skipped: %s", i, _dk, _de)
                     return cell
                 bundle["cells"] = [_row_to_cell(i, r)
                                    for i, r in enumerate(_rows)]
@@ -975,6 +1482,14 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _te:
                 bundle["skipped"].append("tsne_animation")
                 _log.warning("tsne_animation parse skipped: %s", _te)
+        bundle["cell_spectra_figure"] = None
+        if "cell_spectra_figure.json" in names:
+            try:
+                bundle["cell_spectra_figure"] = _json.loads(
+                    z.read("cell_spectra_figure.json").decode())
+            except Exception as _cse:
+                bundle["skipped"].append("cell_spectra_figure")
+                _log.warning("cell_spectra_figure parse skipped: %s", _cse)
         bundle["tsne_gifs_meta"] = []
         if "tsne_gifs.json" in names:
             try:
@@ -1041,30 +1556,23 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
         if "bf_err" in _dec:
             raise _dec["bf_err"]          # BF is required → propagate
         bundle["bf"] = _dec["bf"]
+        if _kept["bf"] is not None and isinstance(bundle["bf"], dict):
+            bundle["bf"]["shared"] = _kept["bf"]      # what a later Save writes back as the reference
 
-        bundle["fl"] = None
         if _t_fl is not None:
             _t_fl.join()
-            if "fl" in _dec:
-                bundle["fl"] = _dec["fl"]
-        elif _fl_tmp is not None:
-            # No manifest shape to seed bf_hw → decode FL now that BF is done.
+        elif _fl_plan:
+            # No manifest shape to seed bf_hw → decode the colors now that the BF is done.
             try:
                 _hw = (int(bundle["bf"]["img"].shape[0]),
                        int(bundle["bf"]["img"].shape[1]))
-                _dec["fl"] = _read_fl_arrays(_fl_tmp, _hw, _fl_rot)
-                bundle["fl"] = _dec["fl"]
+                _dec["fl"] = _decode_fl_channels(_fl_plan, _fl_paths, _hw,
+                                                 _read_fl_arrays, _read_fl_channel)
             except Exception as _e:
-                _dec["fl_err"] = _e
-        if bundle["fl"] is not None:
-            bundle["fl_rot"] = _fl_rot
-            bundle["fl_offset"] = _fl_offset
-            bundle["fl_channel_names"] = _flm.get("channel_names") or []
-            bundle["fl_orig_name"] = _flm.get("filename")
-            # Per-channel readout flat-field provenance (None for pre-provenance sessions).
-            bundle["fl_readout_flatfield"] = _flm.get("readout_flatfield")
-        elif _fl_tmp is not None and "fl_err" in _dec:
-            bundle["skipped"].append("FL image")
-            _log.warning("FL image read skipped: %s", _dec['fl_err'])
+                _dec["fl"] = {_pe["stored_as"]: (None, f"{type(_e).__name__}: {_e}")
+                              for _pe in _fl_plan}
+        _assemble_fl_bundle(bundle, manifest, _fl_is_v4, _fl_v4_entries,
+                            {**(_dec.get("fl") or {}), **_fl_unextracted}, names, extracted=_fl_paths,
+                            kept=_kept["fl"])
     _pcb(1.0)
     return bundle

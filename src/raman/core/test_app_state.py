@@ -42,59 +42,111 @@ def test_appstate_has_display():
     assert isinstance(s.display, app_state.DisplayState)
 
 
-# --- Slice 2: FLState -------------------------------------------------------
+# --- Slice 2: FLState (per-color, session schema v4) ------------------------------------------------
+# Distinct values per color everywhere: a field bound to the wrong color cannot pass for a right one.
+
+def _green(**over):
+    d = {"cid": "1", "slot": "green", "name": "LaminB1", "mode": "object", "rot": 3,
+         "offset": [4, -6], "orig_name": "LaminB1_Green.tif", "collapse": "plane"}
+    d.update(over)
+    return d
+
 
 def test_fl_defaults():
     f = app_state.FLState()
-    assert f.rot == 0
-    assert f.channel_names == []
-    assert f.orig_name is None
-    assert f.gates == {}
-    assert f.offset == [0, 0]
+    assert f.channels == {} and f.gates == {} and f.gate_channel is None
 
 
 def test_fl_new_state_dict_is_canonical_default_and_fresh():
+    # One record per color lives under "channels" (cid -> record); gates and flat-field provenance are
+    # cid-keyed; gate_channel names the one color whose gate drives targeting (None = no fluorescence gate).
     a = app_state.FLState.new_state_dict()
-    assert a == {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
+    assert a == {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}
     b = app_state.FLState.new_state_dict()
-    b["channels"].append("x")          # must not leak into the next default
-    assert app_state.FLState.new_state_dict()["channels"] == []
+    b["channels"]["1"] = {"cid": "1"}          # none of these may leak into the next default
+    b["gates"]["1"] = {"thresholds": [1.0]}
+    b["readout_flatfield"]["1"] = {"applied": True}
+    b["gate_channel"] = "1"
+    assert app_state.FLState.new_state_dict() == {"channels": {}, "gates": {}, "gate_channel": None,
+                                                  "readout_flatfield": {}}
 
 
-def test_fl_offset_roundtrips_and_from_dict_sanitizes():
-    # The FL-to-BF alignment nudge survives save/load as a clean [dx, dy] int pair.
-    f = app_state.FLState(offset=[4, -6])
-    assert f.to_dict()["offset"] == [4, -6]
-    assert app_state.FLState.from_dict(f.to_dict()).offset == [4, -6]
+def test_fl_channel_offset_roundtrips_and_from_dict_sanitizes():
+    # Each color's FL-to-BF alignment nudge survives save/load as a clean [dx, dy] int pair.
+    ch = app_state.FLChannelState.from_dict(_green(offset=[4, -6]))
+    assert ch.to_dict()["offset"] == [4, -6]
+    assert app_state.FLChannelState.from_dict(ch.to_dict()).offset == [4, -6]
     # ...and a corrupt / missing / over-range offset degrades safely rather than shifting the FL to nowhere.
-    assert app_state.FLState.from_dict({}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": None}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": ["x", "y"]}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": [3]}).offset == [0, 0]
-    assert app_state.FLState.from_dict({"offset": [1e9, -1e9]}).offset == [100000, -100000]
-    assert app_state.FLState.from_dict({"offset": [2.9, -3.9]}).offset == [2, -3]   # truncated to int
+    for bad, want in (({}, [0, 0]), ({"offset": None}, [0, 0]), ({"offset": ["x", "y"]}, [0, 0]),
+                      ({"offset": [3]}, [0, 0]), ({"offset": [1e9, -1e9]}, [100000, -100000]),
+                      ({"offset": [2.9, -3.9]}, [2, -3])):
+        d = _green(); d.pop("offset"); d.update(bad)
+        assert app_state.FLChannelState.from_dict(d).offset == want, bad
 
 
-def test_fl_to_from_dict_roundtrip():
-    f = app_state.FLState(
-        rot=2,
-        channel_names=["DAPI", "GFP"],
-        orig_name="scan.tif",
-        gates={"GFP": {"thresholds": [12.5],
-                       "groups": [{"name": "neg", "exclude": True, "target": False},
-                                  {"name": "pos", "exclude": False, "target": True}]}},
-    )
-    back = app_state.FLState.from_dict(f.to_dict())
-    assert back.to_dict() == f.to_dict()
-    assert back.rot == 2 and back.channel_names == ["DAPI", "GFP"]
-    assert back.orig_name == "scan.tif"
+def test_fl_to_from_dict_roundtrip_keeps_every_colors_own_fields():
+    f = app_state.FLState.from_dict({
+        "channels": {
+            "0": {"cid": "0", "slot": "blue", "name": "EdU", "mode": "intensity", "rot": 1,
+                  "offset": [1, 2], "orig_name": "LaminB1_Blue.tif", "collapse": "max"},
+            "1": _green(),
+            "2": {"cid": "2", "name": "Actin", "rot": 2, "offset": [-9, 8],
+                  "orig_name": "LaminB1_Red.tif"}},
+        "gates": {"1": {"thresholds": [12.5],
+                        "groups": [{"name": "neg", "exclude": True, "target": False},
+                                   {"name": "pos", "exclude": False, "target": True}]}},
+        "gate_channel": "1"})
+    d = f.to_dict()
+    assert app_state.FLState.from_dict(d).to_dict() == d
+    assert d["channels"]["0"] == {"cid": "0", "slot": "blue", "name": "EdU", "mode": "intensity",
+                                  "rot": 1, "offset": [1, 2], "orig_name": "LaminB1_Blue.tif",
+                                  "collapse": "max"}
+    assert d["channels"]["1"] == _green()
+    assert d["channels"]["2"] == {"cid": "2", "slot": "red", "name": "Actin", "mode": "intensity",
+                                  "rot": 2, "offset": [-9, 8], "orig_name": "LaminB1_Red.tif",
+                                  "collapse": "plane"}
+    assert d["gate_channel"] == "1" and list(d["gates"]) == ["1"]
 
 
-def test_fl_from_dict_normalizes_rot_mod_4_and_tolerates_missing():
-    f = app_state.FLState.from_dict({"rot": 5})
-    assert f.rot == 1                  # 5 % 4
-    assert f.channel_names == [] and f.orig_name is None and f.gates == {}
+def test_fl_channel_from_dict_normalizes_and_tolerates_missing():
+    ch = app_state.FLChannelState.from_dict({"cid": "2", "rot": 5, "mode": "bogus", "collapse": "mean"})
+    assert (ch.slot, ch.rot, ch.mode, ch.collapse) == ("red", 1, "intensity", "plane")   # 5 % 4
+    assert ch.name == "" and ch.orig_name is None and ch.offset == [0, 0]
     assert app_state.FLState.from_dict(None).to_dict() == app_state.FLState().to_dict()
+
+
+def test_fl_channel_reads_a_v4_manifest_entrys_filename_as_its_original_name():
+    ch = app_state.FLChannelState.from_dict({"cid": "0", "slot": "blue", "filename": "EdU_Blue.tif"})
+    assert ch.orig_name == "EdU_Blue.tif"
+
+
+def test_fl_channel_refuses_an_id_that_is_not_a_color_or_a_slot_that_contradicts_it():
+    import pytest
+    for bad in ({"cid": "3"}, {"cid": None}, {}, {"cid": "0", "slot": "red"}):
+        with pytest.raises(ValueError):
+            app_state.FLChannelState.from_dict(bad)
+    with pytest.raises(ValueError):                         # stored under Green, claims Red
+        app_state.FLState.from_dict({"channels": {"1": {"cid": "2"}}})
+
+
+def test_fl_gate_channel_names_a_gated_color_or_nothing():
+    gate = {"thresholds": [3.0], "groups": []}
+    assert app_state.FLState.from_dict({"gates": {"2": gate}, "gate_channel": "2"}).gate_channel == "2"
+    assert app_state.FLState.from_dict({"gates": {"2": gate}, "gate_channel": "1"}).gate_channel is None
+    assert app_state.FLState.from_dict({"gates": {}, "gate_channel": "2"}).gate_channel is None
+    stale = app_state.FLState(gates={"2": gate}, gate_channel="0")   # constructed, then serialized
+    assert stale.to_dict()["gate_channel"] is None
+
+
+def test_fl_state_ignores_the_runtime_only_members_of_a_channel_record():
+    # A runtime channel record carries the plane, its scratch path, per-color display levels, the
+    # capture-scoped illumination model and a failed-compute message; none of it may reach the saved form.
+    rec = dict(_green(), plane=object(), path="C:/scratch/tmp1.tif", base_levels=(10.0, 250.0),
+               capture_field={"model": object()}, file_missing=False,
+               readout_error="Green readout failed: no cells")
+    assert app_state.FLChannelState.from_dict(rec).to_dict() == _green()
+    d = app_state.FLState.from_dict({"channels": {"1": rec}}).to_dict()
+    assert d["channels"]["1"] == _green()                  # no plane / path / levels / model / error
 
 
 def test_sanitize_gates_coerces_nested_shape_and_types():
@@ -330,17 +382,18 @@ def test_appstate_routes_layer_display_and_scale_bar_to_display_and_round_trips(
     assert reloaded["scale_bar"]["visible"] is True
 
 
-def test_appstate_routes_fl_base_levels_to_fl_runtime():
-    # A4c-ii: fl_base_levels (runtime FL contrast (lo,hi)) routes to FLState but is NOT persisted (excluded
-    # from to_dict — the analog of ImageState.bf_base_levels). Read via the dynamic key in _levels_for.
+def test_fl_display_levels_are_per_color_runtime_state_and_never_persisted():
+    # The FL display contrast levels (lo, hi) used to be ONE routed key (fl_base_levels) for the one FL
+    # image. Each color now keeps its own, on its channel record inside the "fl" dict — runtime-only, so the
+    # routed key and the FLState field are gone and nothing about display levels can reach the saved form.
     s = app_state.AppState()
-    assert s.get("fl_base_levels") is None                # runtime, default None
-    s["fl_base_levels"] = (10.0, 250.0)                   # dict-write -> typed field
-    assert s.fl.fl_base_levels == (10.0, 250.0)
-    assert "fl_base_levels" not in s._extra               # routed, not the _extra bag
-    assert "fl_base_levels" not in s.fl.to_dict()         # runtime-only: never serialized
-    s.fl.fl_base_levels = None                            # typed-write -> dict-read
-    assert s.get("fl_base_levels") is None
+    assert "fl_base_levels" not in app_state.AppState._ROUTED
+    assert not hasattr(app_state.FLState(), "fl_base_levels")
+    assert "base_levels" not in repr(app_state.FLState().to_dict())
+    fl = s.setdefault("fl", app_state.FLState.new_state_dict())
+    fl["channels"]["2"] = {"cid": "2", "base_levels": (10.0, 250.0)}
+    app_state.reset_well_state(s)                          # a well change drops every color's levels
+    assert not s.get("fl")
 
 
 def test_appstate_routes_bf_overview_ds_and_stitch_to_image():
@@ -642,7 +695,9 @@ def _seeded_state():
     s["landmarks"] = [{"label": "TL"}]
     s["band_results"] = "A1-bands"
     s["measured_ids"] = [1, 2]
-    s["fl"] = {"stack": "A1-fl"}
+    s["fl"] = {"channels": {"1": {"cid": "1", "plane": "A1-green-plane", "orig_name": "A1_Green.tif"}},
+               "gates": {"1": {"thresholds": [7.0], "groups": []}}, "gate_channel": "1",
+               "readout_flatfield": {"1": {"applied": True}}}
     s["experiment_meta"] = {"name": "old plate"}
     s["ml_runs"] = [{"run": 1}]
     return s
@@ -673,6 +728,22 @@ def test_reset_well_state_clears_the_calibration_which_is_not_even_savable():
     assert "um_per_px" not in app_state.SAVABLE_KEYS
     app_state.reset_well_state(s)
     assert s.get("um_per_px") is None
+
+
+def test_reset_well_state_clears_the_crop_origin_the_landmark_pixels_are_relative_to():
+    """A well cut out of a capture or a slide records the origin its landmark PIXELS are measured from.
+    Left resident, that origin describes the PREVIOUS well's frame while the new well's pixels are on
+    screen, and every stage coordinate exported from the new well is off by the difference between the
+    two crops — which on Herb's slide layout is up to tens of millimetres.
+
+    `crop_origin` is a non-routed `_extra` key, so membership in SAVABLE_KEYS is the only thing that
+    puts it in `well_scoped_keys()` and hence in the reset. Asserted here, not just in the reset, so
+    dropping it from the savable set fails on the reason rather than only on the symptom."""
+    s = _seeded_state()
+    s["crop_origin"] = (10.0, 20.0)
+    assert "crop_origin" in app_state.SAVABLE_KEYS
+    app_state.reset_well_state(s)
+    assert s.get("crop_origin") is None
 
 
 def test_reset_well_state_restores_list_defaults_not_none():
@@ -717,3 +788,39 @@ def test_the_reset_surface_is_derived_from_the_routing_table_not_hand_copied():
     assert routed_data <= keys
     flag_keys = {k for k, sub in app_state.AppState._ROUTED.items() if sub == "flags"}
     assert not (flag_keys & keys), "in-flight flags must not be in the reset surface"
+
+
+def test_the_well_shapes_are_savable_and_mark_the_session_dirty():
+    """A circle is the well's TRUTH (the crop box is derived from it and clipped), so losing it on
+    reopen would leave the slide split by boxes whose corners are not in any well. Being in
+    SAVABLE_KEYS is also what arms the unsaved-changes hook and what puts the key on the
+    well-reset surface, both of which are derived from this set and never hand-copied."""
+    assert "slide_region_wells" in app_state.SAVABLE_KEYS
+    assert "slide_region_wells" in app_state.well_scoped_keys()
+    marked = []
+    s = app_state.AppState()
+    s._dirty_cb = marked.append
+    s["slide_region_wells"] = {"A1": {"kind": "circle", "cx": 1.0, "cy": 1.0, "r": 5.0}}
+    assert marked == ["slide_region_wells"]
+
+
+def test_savable_revision_counts_every_edit_to_saved_work():
+    """The number a save compares across the gap between gathering its data and finishing the write.
+
+    Counted on the STATE, not on the window, and without needing a dirty callback: the write runs on a
+    worker for minutes on a real session, and the only question that matters at the end is whether the
+    file holds what is on screen now. Suspended writes (the load/save brackets) are not edits, and a
+    key that is not saved is not an edit to saved work.
+    """
+    s = app_state.AppState()
+    start = s.savable_revision()
+    s["labels"] = "one"
+    after_edit = s.savable_revision()
+    assert after_edit != start, "an edit to a savable key must move the revision"
+    s["_glue_flag"] = True                       # not in SAVABLE_KEYS
+    assert s.savable_revision() == after_edit, "only saved work counts"
+    with s.suspend_dirty():                      # what a load / a save-time fold brackets itself with
+        s["labels"] = "two"
+    assert s.savable_revision() == after_edit, "a suspended write is not an operator edit"
+    s["labels"] = "three"
+    assert s.savable_revision() != after_edit

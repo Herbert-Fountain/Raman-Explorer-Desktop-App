@@ -28,16 +28,70 @@ SAVABLE_KEYS = frozenset({
     "bf_img", "bf_path", "bf_orig_name", "fl", "landmarks", "avg_cell_diam_px", "mosaic_cells",
     "seg_params",   # the Cellpose settings that produced mosaic_cells; part of the method
     "labels", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status", "region_polys",
-    "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
-    "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
+    "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar",
+    "stitch",      # persisted only when it carries a "plan" (session_io.write_session_zip), so a
+                   # plan-less stitch dict marks the session unsaved and is then not stored. Recorded
+                   # here rather than changed: the 2026-09-28 review's probe value was synthetic, so
+                   # whether an operator edit can ever produce one is a question for the stitch path.
+    "scan_path",   # persisted only while the file it names still exists (targeting_session), and
+                   # re-applied on load only if it still parses as a scan.
+    "point_list_path", "band_results_npz", "band_results", "bands_exported",
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
+    "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its
+                                                 # segmentation identity (see targeting_session)
     "group_stats_result", "field_reconstruction_result", "ask_results", "ml_runs", "subtract_background",
+    "fit_um_per_px",   # the landmark fit's SCALE (never its registration) — the one number that made
+                       # every area in Herb's well A5 4.04x too small by not being saved at all
+                       # (2026-09-23). Savable so a fit placed in a well is still the scale its areas
+                       # are reported at after the session is closed and reopened, and so placing a fit
+                       # marks the session dirty.
+    "cell_spectra_figure",   # the Cell Spectra Figure tab's settings (baseline, smoothing, stacking,
+                             # crop, annotation marks, the second image). Savable because they are the
+                             # figure's METHOD: a figure re-drawn next month from the same session has
+                             # to come out of the same processing, and the exported sidecar names these
+                             # values as what made the file. Written only through
+                             # cell_spectra_figure.restore_settings / read through settings_in.
     "experiment_meta", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",
+    "image_layout",    # ONE_WELL / SLIDE / UNANSWERED / None: what the OPERATOR said the bright field
+                       # is (raman.session.image_layout). Savable for two reasons — a reopened well
+                       # bundle has to know it IS one well without re-deriving that from four invisible
+                       # pieces of state (the 2026-09-28 report), and answering the question is an edit
+                       # to the session, so it must mark it dirty like any other.
     "slide_regions",   # {well_id: (x, y, w, h)} in PARENT px — the multi-coverslip split. Saved
                        # because Raman acquisition spans sittings: without it, reopening a session
                        # loses the coverslip boxes and re-locks per-coverslip segmentation.
+    "slide_region_wells",   # {well_id: {"kind": "circle", cx, cy, r, fit, detector}} in PARENT px —
+                            # the SHAPE of each region; absent = rectangle. Saved for the same reason
+                            # slide_regions is, and one more: the crop box is DERIVED from the circle
+                            # and clipped to the image, so a session that kept the boxes and lost the
+                            # circles would judge membership by boxes whose corners are outside every
+                            # well. Being here also puts it on the well-reset surface, which is
+                            # derived from this set (well_scoped_keys), never hand-listed.
+    "crop_origin",     # (x, y) in PARENT px: where this session's image was cut out of the slide it
+                       # belongs to — written ONLY when this session's `landmarks` PIXELS were measured
+                       # in that parent's frame rather than in this image's own. It is therefore a
+                       # CLAIM about the landmarks, not a general record of where the image came from,
+                       # and targeting_export's frame interlock reads it as one: an origin stands the
+                       # geometric landmark-frame check down, so (0.0, 0.0) means a well AT the
+                       # parent's top-left corner and never "no parent".
+                       # Exactly one producer makes that claim — capture_split.write_slide_wells,
+                       # which re-injects one slide's landmarks shifted into every well's frame — and
+                       # targeting_session._restore_landmarks re-establishes it from the bundle
+                       # manifest on every session open. The crop swap in well_swap deliberately
+                       # writes nothing: its well reset clears the landmarks and the operator then
+                       # clicks them on the crop itself, so they are in THIS image's frame and the
+                       # interlock has to stay on.
+                       # Because the key is SAVED, whatever reads it back out of a bundle
+                       # must coerce the list JSON hands it to a tuple again: (45.0, 5.0) does not
+                       # equal [45.0, 5.0], so a freshly cut well and the same well reopened would
+                       # otherwise hold values that compare unequal.
+                       # Savable because nothing else in a well carries it — a crop's shape says
+                       # how big the well is, never where it came from — and being savable is also
+                       # what puts it in `well_scoped_keys()`, so the well reset clears it: carrying
+                       # one well's origin into the next would offset every stage coordinate exported
+                       # from that next well by the difference between the two.
 })
 
 
@@ -130,52 +184,132 @@ def _clean_offset(v) -> list:
     return [max(-lim, min(lim, dx)), max(-lim, min(lim, dy))]
 
 
+#: How a fluorescence channel's per-cell readouts are measured (only "intensity" is computed today).
+_FL_MODES = ("intensity", "object")
+#: How a color's file became ONE plane: "plane" = that color's own RGB plane (every new load since
+#: schema v4), "max" = the per-pixel max over planes that a schema-v3 session was measured on.
+_FL_COLLAPSE_RULES = ("plane", "max")
+
+
 @dataclass
-class FLState:
-    """Persisted fluorescence concern. Models the four fields of ``_state['fl']`` that round-trip
-    through a session; the runtime-only members (``stack`` ndarray, ``channels`` Qt-widget refs,
-    ``combine_export``) stay plain ``_state['fl']`` keys — see the E11 slice-2 sub-plan."""
+class FLChannelState:
+    """The persisted half of ONE fluorescence color (spec 2026-09-14 §4.2).
+
+    ``cid`` is the color's FIXED id — Blue ``"0"``, Green ``"1"``, Red ``"2"`` — and ``slot`` is always
+    derived from it, so a record can never claim one color's id and another color's plane. The runtime
+    record ``_state["fl"]["channels"][cid]`` carries more (the plane array, its path, contrast levels,
+    the capture-scoped illumination model, a failed-compute ``readout_error``); none of that is
+    persisted, so none of it is modelled here. ``collapse`` is part of the method: a v3 session's
+    readouts were measured on the per-pixel max of its planes, and re-deriving that color with the plane
+    rule would no longer reproduce them."""
+    cid: str
+    slot: str
+    name: str = ""
+    mode: str = "intensity"
     rot: int = 0
-    channel_names: list = field(default_factory=list)
-    orig_name: str | None = None
-    gates: dict = field(default_factory=dict)
-    # Operator FL-to-BF alignment shift [dx, dy] in full-res pixels (the FL and BF are separate
-    # acquisitions/stitches of one field, so a few-pixel channel offset is normal). Applied to the FL
-    # overlay AND to per-cell readout sampling, so [0, 0] is a no-op.
+    # FL-to-BF alignment shift [dx, dy] in full-res pixels for THIS color: applied to its overlay and to
+    # its per-cell readout sampling (readouts sample at x - dx), so [0, 0] is a no-op.
     offset: list = field(default_factory=lambda: [0, 0])
-    # A4c-ii runtime-only: FL display contrast levels (lo, hi), recomputed from the FL stack on load — the
-    # analog of ImageState.bf_base_levels. Deliberately absent from to_dict (never persisted); read via
-    # _state.get("fl_base_levels") (default None) through the dynamic key in targeting_display._levels_for.
-    fl_base_levels: object = None
+    orig_name: str | None = None
+    collapse: str = "plane"
 
     def to_dict(self) -> dict:
         return {
+            "cid": str(self.cid),
+            "slot": str(self.slot),
+            "name": str(self.name or ""),
+            "mode": (self.mode if self.mode in _FL_MODES else "intensity"),
             "rot": int(self.rot) % 4,
-            "channel_names": [str(n) for n in self.channel_names],
-            "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
-            "gates": sanitize_gates(self.gates),
             "offset": _clean_offset(self.offset),
+            "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
+            "collapse": (self.collapse if self.collapse in _FL_COLLAPSE_RULES else "plane"),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "FLChannelState":
+        """Build from a persisted dict, a runtime channel record, or a v4 manifest entry (which names the
+        original file ``filename``). Unknown ``mode``/``collapse`` fall back to the defaults and a bad
+        rotation/offset to the identity; an id that is not a color, or a ``slot`` that contradicts the
+        id, raises ``ValueError`` — guessing a color there would put one stain's data on another."""
+        from raman.imaging.fl_slots import SLOT_BY_CID
+        d = d or {}
+        cid = str(d.get("cid"))
+        slot = SLOT_BY_CID.get(cid)
+        if slot is None:
+            raise ValueError(f"{d.get('cid')!r} is not a fluorescence color id "
+                             f"(expected one of {sorted(SLOT_BY_CID)})")
+        if d.get("slot") not in (None, slot.key):
+            raise ValueError(f"fluorescence color {cid!r} is the {slot.key} row, not {d.get('slot')!r}")
+        _orig = d.get("orig_name") if "orig_name" in d else d.get("filename")
+        try:
+            _rot = int(d.get("rot") or 0) % 4
+        except (TypeError, ValueError):
+            _rot = 0
+        _mode, _collapse = d.get("mode"), d.get("collapse")
+        return cls(
+            cid=cid, slot=slot.key, name=str(d.get("name") or ""),
+            mode=(_mode if _mode in _FL_MODES else "intensity"),
+            rot=_rot, offset=_clean_offset(d.get("offset")),
+            orig_name=(str(_orig) if _orig is not None else None),
+            collapse=(_collapse if _collapse in _FL_COLLAPSE_RULES else "plane"),
+        )
+
+
+@dataclass
+class FLState:
+    """Persisted fluorescence concern (session schema v4): one :class:`FLChannelState` per color the
+    session holds — loaded, or metadata-only when its file could not be read — plus the cid-keyed gates
+    and ``gate_channel``, the ONE color whose gate WITEC targeting uses (spec 2026-09-14 decision 3).
+
+    ``gate_channel`` names a color that HAS a gate or is None, on the way in and on the way out: a
+    pointer to a gate that does not exist must never be able to select cells for the laser.
+
+    The runtime ``_state["fl"]`` dict (``new_state_dict``) also carries ``readout_flatfield`` — per-color
+    provenance recorded when readouts are computed — which the session save writes into each color's
+    manifest entry rather than through this class."""
+    channels: dict = field(default_factory=dict)        # cid -> FLChannelState
+    gates: dict = field(default_factory=dict)
+    gate_channel: str | None = None
+
+    def to_dict(self) -> dict:
+        gates = sanitize_gates(self.gates)
+        chans = {}
+        for ch in (self.channels or {}).values():
+            st = ch if isinstance(ch, FLChannelState) else FLChannelState.from_dict(ch)
+            chans[st.cid] = st.to_dict()
+        gc = self.gate_channel
+        return {
+            "channels": {c: chans[c] for c in sorted(chans)},
+            "gates": gates,
+            "gate_channel": (str(gc) if gc is not None and str(gc) in gates else None),
         }
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "FLState":
         d = d or {}
-        _orig = d.get("orig_name")
-        return cls(
-            rot=int(d.get("rot") or 0) % 4,
-            channel_names=[str(n) for n in (d.get("channel_names") or [])],
-            orig_name=(str(_orig) if _orig is not None else None),
-            gates=sanitize_gates(d.get("gates")),
-            offset=_clean_offset(d.get("offset")),
-        )
+        raw = d.get("channels") or {}
+        pairs = raw.items() if isinstance(raw, dict) else ((None, item) for item in raw)
+        chans = {}
+        for key, item in pairs:
+            st = FLChannelState.from_dict(item)
+            if key is not None and str(key) != st.cid:
+                raise ValueError(f"fluorescence channel stored under {key!r} claims color {st.cid!r}")
+            chans[st.cid] = st
+        gates = sanitize_gates(d.get("gates"))
+        gc = d.get("gate_channel")
+        return cls(channels=chans, gates=gates,
+                   gate_channel=(str(gc) if gc is not None and str(gc) in gates else None))
 
     @staticmethod
     def new_state_dict() -> dict:
         """The canonical default runtime ``_state['fl']`` dict (a fresh copy each call).
 
-        Replaces the ``{"stack": None, "rot": 0, "channels": []}`` literal duplicated at
-        napari_explorer.py:7540 / :11303 / :11386."""
-        return {"stack": None, "rot": 0, "channels": [], "offset": [0, 0]}
+        One record per color slot lives under ``channels`` (``{cid: record}``, see
+        ``raman.imaging.fl_slots.new_channel``) — each record carries its own plane, rotation,
+        offset, display levels and capture-scoped illumination model, so no color's state can
+        leak into another's. ``gates`` / ``readout_flatfield`` are cid-keyed; ``gate_channel`` is
+        the one color whose gate drives WITec targeting (None = no fluorescence gate)."""
+        return {"channels": {}, "gates": {}, "gate_channel": None, "readout_flatfield": {}}
 
 
 @dataclass
@@ -241,11 +375,67 @@ class ImageState:
     the ~40 legacy ``_state["bf_img"]`` accesses keep working unchanged (dict-view shim)."""
     bf_img: object = None            # (H, W) float grayscale ndarray
     bf_path: object = None           # str path
+    # {"ref": manifest reference, "path": verified absolute path} when bf_path is the experiment's KEPT
+    # copy of a slide capture (a well opened from a schema-5 bundle, raman.session.shared_capture), so a
+    # Save writes the reference back instead of re-embedding the whole capture; None for any other load.
+    # Runtime only, written with bf_path by _apply_bf_loaded; routed so the well reset clears it.
+    bf_shared: object = None
     bf_orig_name: object = None      # original filename for display
     bf_base_levels: object = None    # (lo, hi) contrast levels computed at load
-    um_per_px: object = None         # microns per pixel (from the scan / calibration)
+    # THE REGISTRATION SCALE: microns per pixel as measured by the WITec landmark fit
+    # (abs(cal.transform.a)), or None when no fit stands. It is NOT "the best known pixel size" —
+    # four safety interlocks read `um_per_px is None` to mean "this mount is not registered, block
+    # the export" (targeting_export.reopen_export_block_reason / apply_reopen_safe_state,
+    # targeting_acquisition round-append, targeting_session._restore_acquisition_sessions). A scale
+    # that did not come from landmarks must therefore NEVER be written here: it would unblock the
+    # laser on a re-mounted slide. Put it in `image_um_per_px` below and read it back through
+    # image_scale.measurement_scale().
+    um_per_px: object = None
+    # THE FITTED SCALE, KEPT AS A MEASUREMENT: the same abs(cal.transform.a) as `um_per_px`, in a slot
+    # NO export interlock reads. `um_per_px` answers two questions ("how big is a pixel", "is this mount
+    # registered") and the second answer has to be withdrawable without the first: a committed well
+    # reopened has its registration stood down (apply_reopen_safe_state), and that also threw away the
+    # operator's measurement of this image's pixel, so every area in the well silently reverted to the
+    # objective's table value. MEASURED 2026-09-23 on well A5 of Herb's Doxo slide: a 20-landmark fit at
+    # 1.5182 µm/px against a recorded 0.754884, every area 4.04x too small, and the debris rule's 450 µm²
+    # floor applied as 1821 µm² — 231 real objects discarded as debris. Written by the landmark fit and
+    # by a session restore; cleared ONLY by a new bright field, because unmounting a slide does not
+    # change how big a pixel is. Read through image_scale.fit_scale / measurement_scale and NEVER by
+    # reopen_export_block_reason or any other interlock: putting it there would re-arm the laser on a
+    # re-mounted slide, which is the whole reason there are two fields.
+    fit_um_per_px: object = None
+    # THE CAPTURE'S MEASURED SCALE, and the provenance of the well it was measured in: the same
+    # abs(cal.transform.a), obtained in ANOTHER WELL of the same capture. A capture is one image covering N
+    # wells, its id IS that image's SHA-256, and a crop does not change µm/px — so a fit placed in any one
+    # well measures every well cut from it (Herb's decision, 2026-09-23: use the Raman measured coordinates
+    # for the pixel size wherever they exist). MEASURED on the Doxo slide: A5's 20 landmarks fit at
+    # 1.518191 µm/px while its 14 siblings carry unpaired landmark rows and reported the objective table's
+    # 0.754884, so one plate table pooled µm² converted at two scales 2.011x apart. A SIBLING of
+    # fit_um_per_px and never a substitute for it: the well's OWN fit always wins, this reports under its
+    # own provenance tag (image_scale.SCALE_SOURCE_CAPTURE_FIT) so a well with no landmarks never claims a
+    # fit, and NO export interlock reads it — only the fit's MAGNITUDE travels between wells, never its
+    # pixel->stage map, so an unregistered well's areas become measured while its export stays refused.
+    # Derived per open from the experiment index (raman.session.capture_scale), so it is NOT savable;
+    # written only by image_scale.remember_capture_fit; routed so a well swap cannot carry it.
+    capture_fit_um_per_px: object = None
+    capture_fit_provenance: object = None
+    # THE IMAGE'S OWN SCALE: microns per pixel that is a property of the OPTICS and the FILE, not of
+    # the mount — the tiff's embedded metadata (BioTek ImageWidthMicrons / pixel width) or the
+    # operator's objective pick. Survives a re-mount, because nothing about unmounting a slide
+    # changes how big a pixel is. Legitimate for MEASUREMENTS (cell area in µm², µm gating, the
+    # laser-spot overlay); never for a stage coordinate, which needs the registration above.
+    image_um_per_px: object = None
+    image_um_per_px_source: object = None   # image_scale.SCALE_SOURCE_* naming that origin, or None
     bf_overview_ds: object = 1       # A4c-i: overview downsample factor; read as .get(..., 1) -> 1 default
     stitch: object = None            # A4c-i: stitch-montage config (overview_factor/plan/tiles); .get-read
+    # WHAT THIS IMAGE IS, as the operator ANSWERED it: raman.session.image_layout.ONE_WELL (one
+    # already-cropped well, filed under the open well) / SLIDE (a slide holding several coverslips,
+    # kept as a slide and cut by Find Wells) / UNANSWERED (the question was put and could not be
+    # answered) / None (never asked — every image in every experiment that predates the question, and
+    # the value that makes floppy_save.classify fall through to exactly what it did before).
+    # Read and written ONLY through raman.session.image_layout; savable, so a reopened bundle knows
+    # what it is without re-deriving it from pixels, and so answering marks the session dirty.
+    image_layout: object = None
 
 
 @dataclass
@@ -267,6 +457,18 @@ class SegmentationState:
     nucleus_sel_mask: object = None    # current nucleus-edit selection mask
     nucleus_point_disp: object = None  # acquired nucleus-point display list
     nucleus_mask_disp: object = None   # nucleus-mask display layer
+    # True once THIS image's well-slide segmentation defaults (tick "Segment each well separately",
+    # 90 px) have been offered — they are offered once per image, never pushed back. Runtime-only.
+    # Routed here, rather than left in _extra, so the well reset clears it with the image it belongs
+    # to (well_scoped_keys derives from _ROUTED); _apply_bf_loaded clears it too. Kept for the whole
+    # process, a second well slide opened in the same run never got the defaults.
+    _well_slide_defaults_offered: object = None
+    # True while THIS image's well-slide cell diameter is still OWED: the defaults were offered with no
+    # trusted scale in force, so the diameter was left at auto, and it is paid at the first moment one
+    # is (targeting_segmentation._pay_owed_well_slide_diameter) — unless the operator chooses a diameter
+    # first. Routed and cleared per image for the same reason as the key above: a debt to one slide is
+    # not owed to the next.
+    _well_slide_diameter_owed: object = None
 
 
 @dataclass
@@ -477,6 +679,10 @@ class AppState(MutableMapping):
     # their handlers; Explore-side edits that never touch state use a bridge callback.
     _dirty_cb: object = None
     _dirty_depth: int = 0
+    # How many edits to saved work this state has seen (see :meth:`savable_revision`). A save
+    # compares it against what it held when the data was gathered, because "the operator pressed
+    # Save" is not evidence that what is on screen NOW is in the file.
+    _savable_edits: int = 0
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
     # (DisplayState scalars are a follow-on). Today: AnalysisState + the image/segmentation concerns.
@@ -489,19 +695,31 @@ class AppState(MutableMapping):
             "group_stats_result", "field_reconstruction_result", "ask_results", "band_results",
             "background_spectrum")},
         **{k: "image" for k in (
-            "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px",
+            "bf_img", "bf_path", "bf_shared", "bf_orig_name", "bf_base_levels", "um_per_px",
+            # The fitted scale kept as a measurement: routed for the same reason as um_per_px, so a
+            # well swap cannot carry well A's fitted pixel size into well B.
+            "fit_um_per_px",
+            # The CAPTURE's measured scale and where it was measured, routed for the same reason: it is a
+            # fact about ONE capture's image, and carrying it into a well cut from a different one would
+            # report that well's areas at another image's pixel size.
+            "capture_fit_um_per_px", "capture_fit_provenance",
+            # Well-scoped for free (well_scoped_keys derives from _ROUTED): carrying image A's
+            # microns-per-pixel into image B is exactly the corruption 7769bbf fixed for um_per_px.
+            "image_um_per_px", "image_um_per_px_source",
             # A4c-i: bf_overview_ds (default 1) + stitch (default None). Runtime BF-derived — ImageState has no
             # to_dict, so stitch persists via the ad-hoc save's `.get` read, not here. Route-safe: reads are
             # `.get(k[, 1])`/`.get(k) or {}`, writes are `_state[k]=`, no del/pop; the "stitch not in _state"
             # test uses a plain-dict `_state` stand-in, so routing does not touch it.
-            "bf_overview_ds", "stitch")},
-        # A4c-ii: fl_base_levels (runtime FL contrast levels) -> the FLState slice. Route-safe: read via
-        # _state.get("fl_base_levels") (default None, through the dynamic key in _levels_for), written via
-        # _state["fl_base_levels"]=; no del/pop. Runtime-only -> excluded from FLState.to_dict (never persisted).
-        **{k: "fl" for k in ("fl_base_levels",)},
+            "bf_overview_ds", "stitch",
+            # What the operator SAID this image is (raman.session.image_layout). Routed under "image"
+            # for the same reason its neighbours are — it is a fact about ONE image — which also puts
+            # it on the well-reset surface for free, so a well swap cannot carry the previous image's
+            # answer into the next one and file a slide as a well.
+            "image_layout")},
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
-            "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp")},
+            "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp",
+            "_well_slide_defaults_offered", "_well_slide_diameter_owed")},
         # E11 display slice (view_* scalars 2026-07-12; layer_display/scale_bar dicts 2026-07-12, A1): the
         # DisplayState fields already existed with to_dict/from_dict, but the runtime accesses went to _extra
         # — a duplicate source of truth. Route them so DisplayState is the single source. Verified route-safe:
@@ -588,11 +806,32 @@ class AppState(MutableMapping):
         # Mark the session unsaved when a persisted input changes. Guarded to a WHOLE-VALUE write of a
         # savable key; navigation/refresh writes derived/transient keys (not in SAVABLE_KEYS), and
         # load/save suppress themselves via _dirty_depth, so this does not false-fire.
-        if self._dirty_cb is not None and self._dirty_depth == 0 and key in SAVABLE_KEYS:
-            try:
-                self._dirty_cb(key)
-            except Exception:
-                pass
+        if self._dirty_depth == 0 and key in SAVABLE_KEYS:
+            self.note_savable_edit()
+            if self._dirty_cb is not None:
+                try:
+                    self._dirty_cb(key)
+                except Exception:
+                    pass
+
+    def note_savable_edit(self) -> None:
+        """Count one edit to saved work. Called from :meth:`__setitem__` for a whole-value write of a
+        savable key, and from the window's ``_mark_dirty`` for the nested in-place mutations
+        (``landmarks.append`` and friends) that never reach ``__setitem__`` at all."""
+        self._savable_edits += 1
+
+    def savable_revision(self) -> int:
+        """A counter that changes whenever saved work is edited — the evidence a save needs.
+
+        A save gathers its data on the main thread and writes it on a worker; on Herb's ~1.5 GB
+        sessions that write takes minutes, during which the operator goes on working. Everything the
+        save is about to report — the dirty flag, the title bar — describes the state as it is when
+        the write LANDS, not as it was when the data was read. Comparing this number across the two
+        moments is what tells the difference, so a save can clear the unsaved-changes flag only when
+        the file really does hold what is on screen. Monotonic and never reset: only equality is ever
+        asked of it.
+        """
+        return self._savable_edits
 
     @contextmanager
     def suspend_dirty(self):

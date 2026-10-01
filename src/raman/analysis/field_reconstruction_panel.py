@@ -22,6 +22,7 @@ import pyqtgraph as pg
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.core import qt_worker as _qw
+from raman.core.rgba_overlay import RGBA_LEVELS
 from raman.analysis import sensor_power as _pw
 
 _logger = _get_logger("field_recon_panel")
@@ -683,9 +684,13 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             try:
                 crop = np.ascontiguousarray(np.asarray(bf_img)[y0:y1, x0:x1])
                 p = _add_map_plot(map_glw, col, "Brightfield")
-                bf_item = pg.ImageItem(crop, axisOrder="row-major")
+                bf_item = pg.ImageItem(axisOrder="row-major")
                 if bf_levels:
-                    bf_item.setLevels((float(bf_levels[0]), float(bf_levels[1])))
+                    bf_item.setImage(crop, levels=(float(bf_levels[0]), float(bf_levels[1])))
+                else:
+                    # No measured levels exist for this crop, so pyqtgraph's own min/max stretch IS
+                    # the display rule here — the same documented fallback as the overview above.
+                    bf_item.setImage(crop)
                 bf_item.setRect(float(x0), float(y0), float(x1 - x0), float(y1 - y0))
                 p.addItem(bf_item)
                 col += 1
@@ -696,7 +701,13 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             ex = f["extent"]
             rgba = _rgba_from_field(f["raster"], lo, hi, cmap)
             p = _add_map_plot(map_glw, col, f"{f['center']:g} cm⁻¹")
-            img = pg.ImageItem(rgba, axisOrder="row-major")
+            # Constructed EMPTY and then drawn with the shared byte-range levels. pg.ImageItem's
+            # CONSTRUCTOR auto-levels to the array's own min/max just as a bare setImage does —
+            # measured on pyqtgraph 0.14.0, ImageItem(rgba_with_alpha_190).levels comes back
+            # [0, 190] — so a dim field whose brightest byte is well under 255 was painted brighter
+            # and more opaque than the colorbar beside it states.
+            img = pg.ImageItem(axisOrder="row-major")
+            img.setImage(rgba, levels=RGBA_LEVELS)
             img.setRect(float(ex[0]), float(ex[1]), float(ex[2]), float(ex[3]))
             p.addItem(img)
             try:

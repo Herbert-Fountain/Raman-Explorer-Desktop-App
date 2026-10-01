@@ -1,0 +1,60 @@
+"""The levels every RGBA overlay in this app is drawn with — one constant, for every module.
+
+An RGBA array is ALREADY in display bytes: its levels are the byte range, full stop. Left to itself
+pyqtgraph auto-levels an ``ImageItem`` to the array's own min/max on every ``setImage``, which for an
+overlay means the picture is stretched by 255/brightest-byte-present — so the colour on screen is not
+the colour the code wrote, while the colorbar beside it does not move. The operator then reads a
+colour off a scale the pixel was never drawn on.
+
+It was measured in both windows that draw such overlays. In Explore's Measured Points reading the
+array holds only ``(0, 0, 0, 0)`` and ``(120, 120, 120, 55)``, so the levels became ``[0, 120]`` and
+the 26-grey footprint was painted 116-grey at more than twice the opacity asked for; a well-scoped
+gradient whose cells all sit low on the slide-wide scale was painted 1.8x too bright and fully
+opaque. In the Results window the measured-cell fills are ``(0, 110, 0, 150)`` and the group colours
+peak at 190, so ``ResultsWindow._cov`` auto-levelled to ``[0, 150]`` or ``[0, 190]`` depending on
+which groups happened to be named — the same defect, on a window whose overlay is read as "which
+cells are in which group".
+
+This constant lives in ``raman.core`` rather than in either window so that both import the SAME
+levels, and so that the static guard in :mod:`raman.core.test_rgba_overlay` can hold every module in
+the package to it rather than only the one it was first found in.
+"""
+from __future__ import annotations
+
+#: The levels EVERY RGBA overlay is drawn with: the byte range.
+RGBA_LEVELS = (0, 255)
+
+
+#: The fluorescence overlay colours, ``name -> (r, g, b)``. Here rather than in
+#: :mod:`raman.targeting.targeting_common`, where it used to live, so that a module which is not part of
+#: the Targeting layer can draw the same overlay in the same colour: imports point DOWN the layer order
+#: (app -> targeting/analysis -> imaging -> session -> core), so a figure built in ``raman.analysis``
+#: cannot reach into ``raman.targeting`` for a colour. ``targeting_common._FL_COLORS`` is now an alias
+#: bound to THIS object, so the two cannot drift apart and no existing reader had to change.
+FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
+             "magenta": (230, 0, 230), "cyan": (0, 210, 210),
+             "red": (255, 40, 40), "gray": (235, 235, 235)}
+
+
+def fl_lut(color_name):
+    """The 256 x 4 uint8 lookup table a fluorescence channel is drawn through: constant hue, alpha
+    proportional to intensity.
+
+    Lifted out of ``TargetingDisplay._fl_lut``, unchanged, because the Targeting canvas is no longer the
+    only thing that draws a fluorescence channel — the exported cell figure draws one too, and an
+    operator comparing the two must be comparing the same mapping. An unknown name falls back to blue,
+    as it always did: a missing colour is a display question, not a data one.
+
+    Alpha ramping with intensity is what makes this a LUT lookup rather than a colour: a dim pixel is
+    transparent and a bright one is opaque, so the stain's shape reads over the bright field. It is also
+    why the RGBA the lookup produces must be drawn with :data:`RGBA_LEVELS` — the brightest byte present
+    in a dim field is nowhere near 255, and pyqtgraph would stretch to it.
+    """
+    import numpy as _np
+    r, g, b = FL_COLORS.get(color_name, FL_COLORS["blue"])
+    lut = _np.zeros((256, 4), dtype=_np.ubyte)
+    lut[:, 0] = r
+    lut[:, 1] = g
+    lut[:, 2] = b
+    lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha proportional to intensity
+    return lut

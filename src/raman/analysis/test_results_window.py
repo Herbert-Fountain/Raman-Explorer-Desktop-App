@@ -187,3 +187,184 @@ def test_no_bf_build_is_safe(_app):
 def test_rehydrate_stub_is_safe(_app):
     rw, _ = _mk_window(_app)
     assert rw.rehydrate({"top": 1}) is False
+
+
+# --------------------------------------------------------------------------------------------------
+# the BF overlay is painted the colour the code wrote (the levels defect, in THIS window)
+# --------------------------------------------------------------------------------------------------
+
+def _black_bf_window(app, **kw):
+    """The same fixture over a BLACK brightfield, so an overlay pixel composites to exactly
+    ``rgba * alpha`` and the canvas can be compared with the RGBA the code wrote."""
+    rw, m = _mk_window(app, **kw)
+    m.bridge.state["bf_img"] = np.zeros((10, 10), dtype=np.float32)
+    rw.open(rebuild=True)
+    rw._reveal_results()                  # release the build-time paint hold (setUpdatesEnabled(False))
+    rw._redraw_bf()
+    return rw, m
+
+
+def _painted(rw, ix, iy, view=(0.0, 10.0), size=400):
+    """``(r, g, b)`` the Results CANVAS actually shows at image pixel ``(ix, iy)``.
+
+    Read off the widget's own rendering rather than off the array handed to ``setImage``: pyqtgraph's
+    ``ImageItem`` applies its ``levels`` between the two, so the array cannot show this defect at all.
+    ``setFixedSize`` (not ``resize``) because the plot lives in a layout that has not been shown."""
+    from qtpy.QtCore import QPointF
+    rw._bf_plot.setUpdatesEnabled(True)
+    rw._bf_plot.setFixedSize(size, size)
+    vb = rw._bf_plot.getViewBox()
+    vb.setRange(xRange=view, yRange=view, padding=0)
+    QApplication.instance().processEvents()
+    img = rw._bf_plot.grab().toImage()
+    dpr = float(img.devicePixelRatio() or 1.0)
+    pt = vb.mapViewToScene(QPointF(float(ix) + 0.5, float(iy) + 0.5))
+    px, py = int(round(pt.x() * dpr)), int(round(pt.y() * dpr))
+    assert 0 <= px < img.width() and 0 <= py < img.height(), (px, py, img.width(), img.height())
+    col = img.pixelColor(px, py)
+    return (col.red(), col.green(), col.blue())
+
+
+def _over_black(rgba):
+    a = float(rgba[3]) / 255.0
+    return tuple(int(round(float(rgba[k]) * a)) for k in range(3))
+
+
+def test_the_group_overlay_is_painted_the_colour_the_code_wrote(_app):
+    """`_redraw_bf` wrote (180, 30, 30, 160) for a group-A cell into an array whose brightest byte is
+    190, so an auto-levelled ImageItem stretched the whole overlay by 255/190 and drew it at 1.34x the
+    colour and 1.34x the opacity asked for. The group colours are what this window is read for."""
+    rw, _m = _black_bf_window(_app)
+    wrote = tuple(int(v) for v in rw._cov.image[2, 2])
+    assert wrote == (180, 30, 30, 160), wrote           # group A, from the Explore gating
+    assert max(wrote) < 255, "the fixture's brightest byte is 255; the test would prove nothing"
+    assert _painted(rw, 2, 2) == _over_black(wrote), \
+        "the Results canvas is not painted the colour the code wrote"
+
+
+def test_the_selection_outlines_levels_are_pinned_rather_than_merely_lucky(_app):
+    """The window's second overlay, the red membrane of the selected cell(s), is the case where this
+    defect HIDES: every border pixel is written (255, 0, 0, 255), so the array's own maximum is already
+    255 and auto-levelling happens to be a no-op today. Pinned anyway — an outline drawn at less than
+    full opacity later would stretch silently — and its real cover is the static guard in
+    ``raman/core/test_rgba_overlay.py``, exactly as for Explore's selection outline."""
+    rw, _m = _black_bf_window(_app)
+    rw._sel.add(1)
+    rw._redraw_bf()
+    assert rw._sel_cov.image is not None
+    assert int(np.asarray(rw._sel_cov.image)[..., 3].max()) == 255,         "the outline is no longer fully opaque; this test's reasoning needs revisiting"
+    assert tuple(int(v) for v in rw._sel_cov.levels) == (0, 255)
+
+
+def test_both_results_overlays_pin_the_shared_byte_range_levels(_app):
+    """Whatever happens to be in the picture, the levels are the byte range — with the plain green
+    measured fills alone (brightest byte 150), with a named group (190) and with a selection (255)."""
+    from raman.core.rgba_overlay import RGBA_LEVELS
+    rw, _m = _black_bf_window(_app)
+    rw._grp_a.clear()
+    rw._grp_b.clear()
+    rw._redraw_bf()                                     # green fills only: max byte 150
+    assert tuple(int(v) for v in rw._cov.levels) == tuple(RGBA_LEVELS), rw._cov.levels
+    rw._grp_a.add(2)
+    rw._redraw_bf()                                     # a group colour: max byte 190
+    assert tuple(int(v) for v in rw._cov.levels) == tuple(RGBA_LEVELS), rw._cov.levels
+    rw._sel.add(1)
+    rw._redraw_bf()
+    assert tuple(int(v) for v in rw._cov.levels) == tuple(RGBA_LEVELS), rw._cov.levels
+    assert tuple(int(v) for v in rw._sel_cov.levels) == tuple(RGBA_LEVELS), rw._sel_cov.levels
+
+
+# --------------------------------------------------------------------------------------------------
+# a bright-field click reaches EVERY consumer, not only whoever claimed print_diag last
+# --------------------------------------------------------------------------------------------------
+
+def _click_at(rw, x, y):
+    """Drive ``_on_bf_click`` at an image pixel, bypassing the viewport transform of an unshown view."""
+    rw._bf_plot.getViewBox().mapSceneToView = lambda pos: types.SimpleNamespace(
+        x=lambda: float(x), y=lambda: float(y))
+
+    class _Ev:
+        def scenePos(self):
+            return None
+
+        def accept(self):
+            pass
+
+    rw._on_bf_click(_Ev())
+
+
+def test_a_bright_field_click_reaches_both_consumers(_app):
+    """``ctx.print_diag`` is ONE slot, so a second consumer gets a LIST — and both must fire.
+
+    ``print_diag`` is claimed by the clustering panel's shared spectrum viewer and read by
+    ``embedding_scatter``; ``_show_selected_spectrum`` swallows exceptions, so a panel that reassigned
+    the hook would take the spectrum viewer away with nothing said anywhere. The two consumers here
+    record DISTINCT values, so the test cannot pass by finding one consumer's record twice, and the
+    CONTROL — print_diag alone — runs first, so a harness that never reaches the handler at all would
+    fail before the interesting assert.
+    """
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    seen = []
+
+    # The control: the pre-existing single consumer, on its own.
+    rw._ctx.print_diag = lambda cid: seen.append(("spectrum viewer", cid))
+    _click_at(rw, 3.0, 3.0)
+    assert seen == [("spectrum viewer", 1)], "the control failed: print_diag never fired"
+
+    # The list is the SAME object on the ctx and on the window, so a panel built later can append.
+    assert rw._ctx.cell_listeners is rw._cell_listeners
+    seen.clear()
+    rw._ctx.cell_listeners.append(lambda cid: seen.append(("figure tab", cid)))
+    _click_at(rw, 7.0, 7.0)                                  # cell 2, freshly selected
+    assert ("spectrum viewer", 2) in seen, "the existing consumer stopped being told"
+    assert ("figure tab", 2) in seen, "the new listener was never told which cell was clicked"
+    assert len(seen) == 2
+
+    # Deselecting the same cell clears BOTH consumers rather than leaving a stale cell on the figure.
+    seen.clear()
+    _click_at(rw, 7.0, 7.0)
+    assert sorted(seen) == [("figure tab", None), ("spectrum viewer", None)]
+
+
+def test_one_raising_consumer_does_not_silence_the_others(_app):
+    """Each consumer is isolated: a panel mid-teardown must not stop the next one being told."""
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    seen = []
+    rw._ctx.print_diag = lambda cid: seen.append(("spectrum viewer", cid))
+    rw._cell_listeners.append(lambda cid: (_ for _ in ()).throw(RuntimeError("panel is gone")))
+    rw._cell_listeners.append(lambda cid: seen.append(("figure tab", cid)))
+    _click_at(rw, 3.0, 3.0)
+    assert seen == [("spectrum viewer", 1), ("figure tab", 1)]
+
+
+def test_a_rebuild_drops_the_previous_build_s_listeners(_app):
+    """Results rebuilds its panel whenever the token changes; a listener from the old build points at
+    widgets that no longer exist, so the list is re-seeded exactly as ``_scatters`` is."""
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    stale = []
+    rw._cell_listeners.append(lambda cid: stale.append(cid))
+    rw.open(rebuild=True)
+    assert rw._cell_listeners == []
+    assert rw._ctx.cell_listeners is rw._cell_listeners
+    _click_at(rw, 3.0, 3.0)
+    assert stale == [], "a listener from the previous build was still being called"
+
+
+def test_the_clicked_pixel_is_the_floor_not_the_rounded_neighbour(_app):
+    """Pixel (r, c) covers [c, c+1) x [r, r+1), so the pixel under the cursor is the FLOOR.
+
+    ``round()`` picks the NEIGHBOUR for the far half of every pixel. The fixture's cell 1 occupies
+    columns/rows 2 and 3, so a click at 3.6 is inside cell 1 and rounds to 4, which is background — the
+    one-pixel error that matters to a full-resolution single-cell consumer of this click, and which
+    Explore already resolves this way (``explore_window._on_bf_click``).
+    """
+    rw, _m = _mk_window(_app)
+    rw.open(rebuild=True)
+    seen = []
+    rw._cell_listeners.append(lambda cid: seen.append(cid))
+    _click_at(rw, 3.6, 3.6)
+    assert rw._sel == {1}, "the click at 3.6 did not land in the cell that covers pixel 3"
+    assert seen == [1]

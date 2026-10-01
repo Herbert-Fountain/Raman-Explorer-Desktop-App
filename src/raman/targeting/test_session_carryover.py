@@ -289,20 +289,41 @@ def test_restore_gates_installs_the_incoming_blank_spots_over_the_previous(_app)
 
 
 def test_restore_gates_clears_the_previous_sessions_fl_gates_when_absent(_app):
-    ns = _ns(fl={"gates": _GATE_A})
+    ns = _ns(fl={"gates": _GATE_A, "gate_channel": "0"})
     SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
     assert ns._state["fl"]["gates"] == {}, (
         "the previously-loaded session's FL gates survived — a gate decides which cells are included "
         "or excluded, so THIS session's cells would be selected by the OTHER session's thresholds "
         "and every downstream statistic would run on the wrong cell set")
+    assert ns._state["fl"]["gate_channel"] is None, (
+        "the previously-loaded session's TARGETING gate color survived a session with no gates")
 
 
 def test_restore_gates_installs_the_incoming_fl_gates_over_the_previous(_app):
-    ns = _ns(fl={"gates": _GATE_A})
+    ns = _ns(fl={"gates": _GATE_A, "gate_channel": "0"})
     SessionMixin._restore_gates_and_overlays(
-        ns, {"gates": _GATE_B, "fl_channel_names": ["Fixable Blue", "Second"]}, {}, [], "wellB.zip")
+        ns, {"gates": _GATE_B, "fl_gate_channel": "1"}, {}, [], "wellB.zip")
     assert list(ns._state["fl"]["gates"]) == ["1"]
     assert ns._state["fl"]["gates"]["1"]["thresholds"] == [999.0]
+    assert ns._state["fl"]["gate_channel"] == "1"
+
+
+def test_restore_gates_never_points_targeting_at_a_gate_the_session_does_not_carry(_app):
+    ns = _ns(fl={"gates": _GATE_A, "gate_channel": "0"})
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"gates": _GATE_B, "fl_gate_channel": "2"}, {}, [], "wellB.zip")   # names Red, gates Green
+    assert ns._state["fl"]["gate_channel"] is None
+    assert any(c.kwargs.get("color") == "orange" and "Red gate" in c.args[0]
+               for c in ns._log.call_args_list), ns._log.call_args_list
+
+
+def test_restore_gates_does_not_remigrate_a_lone_red_gate_onto_blue(_app):
+    # migrate_fl_identity with a single channel maps ANY key to "0" (its rule d); a v4 session's ids
+    # are authoritative, so the Red gate must stay Red.
+    ns = _ns(fl={"gates": {}})
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"gates": {"2": _GATE_B["1"]}, "fl_gate_channel": "2"}, {}, [], "wellB.zip")
+    assert list(ns._state["fl"]["gates"]) == ["2"] and ns._state["fl"]["gate_channel"] == "2"
 
 
 def test_restore_gates_survives_a_missing_or_empty_fl_slot(_app):
@@ -313,6 +334,17 @@ def test_restore_gates_survives_a_missing_or_empty_fl_slot(_app):
         ns = _ns(**_slot)
         SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
         assert ns._state["fl"]["gates"] == {}
+        assert ns._state["fl"]["gate_channel"] is None
+
+
+def test_restore_cells_does_not_remigrate_v4_readouts(_app):
+    # A lone Red readout: the old restore ran migrate_fl_identity with the bundle's (absent) names and
+    # dropped it; with one name it would have re-keyed it onto Blue. v4 ids are authoritative.
+    cells = [{"id": 402, "x": 9.0, "y": 8.0, "fl": {"2": 7.5}, "fl_raw": {"2": 9.5}}]
+    ns = _ns(mosaic_cells=_CELLS_A)
+    SessionMixin._restore_cells(ns, {"cells": cells}, {}, [], "wellB.zip")
+    assert ns._state["mosaic_cells"][0]["fl"] == {"2": 7.5}
+    assert ns._state["mosaic_cells"][0]["fl_raw"] == {"2": 9.5}
 
 
 def test_restore_point_list_clears_the_previous_sessions_point_list_path(_app):
@@ -331,38 +363,178 @@ def test_restore_point_list_installs_the_incoming_path_over_the_previous(_app):
     assert ns._state["point_list_path"] == "/data/wellB_points.csv"
 
 
-def test_restore_fl_clears_the_previous_sessions_fl_rotation_when_no_image_is_carried(_app):
-    """`fl['rot']` is not inert without an image: the interactive FL load READS it and decodes the new
-    tiff at that rotation. So a session that carries no FL must not leave the previous session's
-    rotation resident, or the next "Add Tiff File" silently lands the overlay 90/180/270° off the
-    brightfield — and the per-cell FL readouts are then sampled at the wrong pixels."""
-    ns = _ns(fl={"rot": 1, "stack": None, "channels": []})
-    SessionMixin._restore_fl(ns, {}, {}, [], "wellB.zip")
-    assert ns._state["fl"]["rot"] == 0
+# --- fluorescence colors: records, rotation, offset, provenance (schema v4) ----------------------------
+#
+# Each color's rotation and offset ride on its channel record, and "Add Tiff File" on a row whose
+# record survived is a REPLACE that keeps the record's rotation. So the restore must replace the WHOLE
+# set of records, every session. Values are distinct per color and per session.
+
+def _fl_ns(**seed):
+    """_ns with the REAL per-color restore bound (a MagicMock method would silently restore nothing)."""
+    from raman.core.app_state import FLState
+    seed.setdefault("fl", FLState.new_state_dict())
+    ns = _ns(**seed)
+    for _m in ("_restore_fl", "_restore_fl_channel"):
+        setattr(ns, _m, types.MethodType(getattr(SessionMixin, _m), ns))
+    return ns
 
 
-def test_restore_fl_restores_the_saved_rotation_when_an_image_is_carried(_app):
-    # The control: a session that DID save a rotated FL still gets its rotation back.
-    ns = _ns(fl={"rot": 1, "stack": None, "channels": []})
-    SessionMixin._restore_fl(ns, {"fl": {"stack": None}, "fl_rot": 3}, {}, [], "wellB.zip")
-    assert ns._state["fl"]["rot"] == 3
+def _item(cid, *, rot=0, offset=(0, 0), name="", mode="intensity", res=True, error=None, prov=None):
+    slot = {"0": "blue", "1": "green", "2": "red"}[cid]
+    meta = {"cid": cid, "slot": slot, "filename": f"{name or slot}.tif",
+            "stored_as": f"fluorescence_{slot}.tif", "sha256": None, "rot": rot,
+            "offset": list(offset), "name": name, "mode": mode, "collapse": "plane",
+            "shape": [4, 6], "readout_flatfield": prov}
+    return {"meta": meta,
+            "res": ({"path": f"C:/scratch/{slot}.tif", "plane": np.zeros((4, 6), np.uint16),
+                     "collapse": "plane"} if res else None),
+            "error": error}
 
 
-def test_restore_fl_clears_the_previous_sessions_fl_offset_when_no_image_is_carried(_app):
-    """The FL-to-BF alignment nudge has the same carry-over hazard as the rotation: _apply_fl_loaded
-    reads the RESIDENT offset, so a session carrying no FL must reset it to [0, 0] or the next
-    "Add Tiff File" lands the overlay pre-nudged by the PREVIOUS well's alignment — and the per-cell
-    readouts are then sampled at the wrong pixels."""
-    ns = _ns(fl={"offset": [5, 7], "stack": None, "channels": []})
-    SessionMixin._restore_fl(ns, {}, {}, [], "wellB.zip")
-    assert ns._state["fl"]["offset"] == [0, 0]
+def test_restore_fl_leaves_no_color_record_behind_when_the_session_has_no_fluorescence(_app):
+    from raman.imaging import fl_slots
+    ns = _fl_ns()
+    SessionMixin._restore_fl(ns, {"fl_channels": [_item("1", rot=1, offset=(7, -5), name="LaminB1",
+                                                        prov={"applied": True, "method": "local"})]},
+                             {}, [], "wellA.zip")
+    green = fl_slots.channel(ns._state["fl"], "1")
+    assert green is not None and green["rot"] == 1 and green["offset"] == [7, -5]   # control: A took
+    assert ns._state["fl"]["readout_flatfield"] == {"1": {"applied": True, "method": "local"}}
+    SessionMixin._restore_fl(ns, {}, {}, [], "wellB.zip")                          # B: no fluorescence
+    assert fl_slots.present_cids(ns._state["fl"]) == [], (
+        "session A's Green record survived a session with no fluorescence — Add Tiff File on Green would "
+        "then be a REPLACE that keeps A's quarter turn and A's alignment offset")
+    assert ns._state["fl"]["readout_flatfield"] == {}, "session A's Green provenance survived into B"
 
 
-def test_restore_fl_restores_the_saved_offset_when_an_image_is_carried(_app):
-    # The control: a session that DID save an FL nudge still gets its offset back.
-    ns = _ns(fl={"offset": [5, 7], "stack": None, "channels": []})
-    SessionMixin._restore_fl(ns, {"fl": {"stack": None}, "fl_offset": [4, -6]}, {}, [], "wellB.zip")
-    assert ns._state["fl"]["offset"] == [4, -6]
+def test_adding_green_after_a_session_without_fluorescence_starts_unrotated_and_un_nudged(_app):
+    """The operator-visible consequence of the test above: session A had Green nudged [7, -5] and turned
+    a quarter; session B has no fluorescence; the operator then adds Green. The new record must start
+    at rotation 0 and offset [0, 0] — not at A's alignment."""
+    from raman.imaging import fl_slots
+    ns = _fl_ns()
+
+    def _apply(res, cid, **kw):          # stands in for the display apply: the color's plane is loaded
+        fl_slots.ensure_channel(ns._state["fl"], cid)["plane"] = res["plane"]
+        return True
+    ns._apply_fl_channel_loaded.side_effect = _apply
+    SessionMixin._restore_fl(ns, {"fl_channels": [_item("0", rot=1, offset=(2, 2)),
+                                                  _item("1", rot=1, offset=(7, -5))]}, {}, [], "A.zip")
+    assert fl_slots.initial_rot(ns._state["fl"]) == 1       # control: in A both loaded colors share rot 1
+    SessionMixin._restore_fl(ns, {}, {}, [], "B.zip")
+    fl = ns._state["fl"]
+    assert fl_slots.initial_rot(fl) == 0                    # what a NEW color's load is decoded at
+    added = fl_slots.ensure_channel(fl, "1")                # what Add Tiff File creates for Green
+    assert added["rot"] == 0 and added["offset"] == [0, 0]
+
+
+def test_restore_fl_restores_each_colors_own_rotation_offset_and_provenance(_app):
+    from raman.imaging import fl_slots
+    ns = _fl_ns()
+    prov_b = {"applied": True, "method": "polynomial", "scope": "image", "rot": 2, "offset": [3, 4]}
+    prov_r = {"applied": False, "method": None, "scope": "image", "rot": 3, "offset": [-6, 1]}
+    SessionMixin._restore_fl(ns, {"fl_channels": [
+        _item("0", rot=2, offset=(3, 4), name="EdU", prov=prov_b),
+        _item("2", rot=3, offset=(-6, 1), name="Actin", prov=prov_r)]}, {}, [], "wellB.zip")
+    fl = ns._state["fl"]
+    assert fl_slots.present_cids(fl) == ["0", "2"]
+    b, r = fl_slots.channel(fl, "0"), fl_slots.channel(fl, "2")
+    assert (b["rot"], b["offset"], b["name"]) == (2, [3, 4], "EdU")
+    assert (r["rot"], r["offset"], r["name"]) == (3, [-6, 1], "Actin")
+    assert fl["readout_flatfield"] == {"0": prov_b, "2": prov_r}
+    assert [c.args[1] for c in ns._apply_fl_channel_loaded.call_args_list] == ["0", "2"]
+    assert all(c.kwargs.get("restoring") is True for c in ns._apply_fl_channel_loaded.call_args_list)
+    placed = [c.args[0] for c in ns._place_fl_channel_items.call_args_list]
+    assert placed == ["0", "2"], "each applied color must be re-placed at its restored offset"
+
+
+def test_restore_fl_replaces_a_three_color_session_with_a_one_color_one(_app):
+    from raman.imaging import fl_slots
+    ns = _fl_ns()
+    SessionMixin._restore_fl(ns, {"fl_channels": [
+        _item("0", rot=1, offset=(1, 1), prov={"applied": True, "method": "local"}),
+        _item("1", rot=2, offset=(2, 2), prov={"applied": True, "method": "local"}),
+        _item("2", rot=3, offset=(3, 3), prov={"applied": True, "method": "local"})]}, {}, [], "A.zip")
+    prov_b = {"applied": False, "method": None}
+    SessionMixin._restore_fl(ns, {"fl_channels": [_item("0", offset=(9, -9), prov=prov_b)]},
+                             {}, [], "B.zip")
+    fl = ns._state["fl"]
+    assert fl_slots.present_cids(fl) == ["0"]
+    assert fl_slots.channel(fl, "0")["offset"] == [9, -9] and fl_slots.channel(fl, "0")["rot"] == 0
+    assert fl["readout_flatfield"] == {"0": prov_b}, "A's Green/Red provenance survived into B"
+    cleared = {c.args[0] for c in ns._clear_fl_channel_items.call_args_list}
+    assert cleared >= {"0", "1", "2"}, "every color's overlay must be taken down before the restore"
+
+
+def test_restore_fl_keeps_a_color_whose_file_is_missing_as_a_metadata_only_row(_app):
+    from raman.imaging import fl_slots
+    ns = _fl_ns()
+    prov = {"applied": True, "method": "polynomial"}
+    SessionMixin._restore_fl(ns, {"fl_channels": [
+        _item("1", rot=1, offset=(5, 6), name="LaminB1", res=False,
+              error="its image file 'fluorescence_green.tif' is missing from the session bundle",
+              prov=prov)]}, {}, [], "wellB.zip")
+    g = fl_slots.channel(ns._state["fl"], "1")
+    assert g["file_missing"] is True and g["plane"] is None and g["path"] is None
+    assert (g["name"], g["rot"], g["offset"]) == ("LaminB1", 1, [5, 6])
+    assert ns._state["fl"]["readout_flatfield"] == {"1": prov}
+    ns._apply_fl_channel_loaded.assert_not_called()
+    assert any(c.kwargs.get("color") == "orange" and "Green" in c.args[0] and "missing" in c.args[0]
+               for c in ns._log.call_args_list), ns._log.call_args_list
+
+
+def test_restore_fl_keeps_the_metadata_when_the_image_does_not_apply(_app):
+    """Defensive branch only. The per-colour applier returns True or raises (Section 2a); a False would
+    be a contract break and is handled defensively: the colour still lands as a metadata-only row. The
+    real failure mode — a raise — is pinned by the next test."""
+    from raman.imaging import fl_slots
+    ns = _fl_ns()
+    ns._apply_fl_channel_loaded.return_value = False           # a contract break, not a real outcome
+    SessionMixin._restore_fl(ns, {"fl_channels": [_item("2", rot=3, name="Actin")]}, {}, [], "B.zip")
+    r = fl_slots.channel(ns._state["fl"], "2")
+    assert r["file_missing"] is True and r["name"] == "Actin" and r["rot"] == 3 and r["plane"] is None
+    ns._clear_fl_channel_items.assert_any_call("2")
+
+
+@pytest.mark.parametrize("stored_first", [False, True],
+                         ids=["raises_before_storing", "raises_after_storing_the_plane"])
+def test_restore_fl_keeps_a_color_whose_image_raises_on_apply_as_a_metadata_only_row(_app, stored_first):
+    """The REAL failure mode of the apply: the per-colour applier returns True or raises (Section 2a).
+    The raise must be caught inside `_restore_fl_channel`. If it escaped, `_restore_fl`'s catch-all
+    would skip the metadata write — Red would have no row, so its per-cell readouts and gate would sit
+    on nothing — and its generic message names no colour. `stored_first` is a raise AFTER the applier
+    already stored the plane (e.g. drawing it failed): the restore must still take that plane away.
+    Blue's readouts ride along as a control that the failed colour's handling touches no other colour."""
+    from raman.imaging import fl_slots
+    cells = [{"id": 402, "x": 9.0, "y": 8.0, "fl": {"0": 3.25, "2": 7.5}, "fl_raw": {"0": 4.25, "2": 9.5}}]
+    ns = _fl_ns(mosaic_cells=cells)
+    fl = ns._state["fl"]
+    fl["gates"] = {"2": _GATE_B["1"]}
+    fl["gate_channel"] = "2"
+
+    def _apply(res, cid, **kw):
+        if stored_first:
+            fl_slots.ensure_channel(ns._state["fl"], cid).update(plane=res["plane"], path=res["path"])
+        raise ValueError("dims")
+    ns._apply_fl_channel_loaded.side_effect = _apply
+    prov = {"applied": True, "method": "polynomial", "scope": "image", "rot": 3, "offset": [-6, 1]}
+    SessionMixin._restore_fl(ns, {"fl_channels": [
+        _item("2", rot=3, offset=(-6, 1), name="Actin", mode="object", prov=prov)]}, {}, [], "B.zip")
+    assert ns._apply_fl_channel_loaded.call_count == 1          # control: the apply really was attempted
+    r = fl_slots.channel(fl, "2")
+    assert r is not None, ("the apply's exception escaped _restore_fl_channel: Red has no row, so its "
+                           "per-cell readouts and gate are orphaned")
+    assert r["file_missing"] is True and r["plane"] is None and r["path"] is None
+    assert (r["name"], r["mode"], r["rot"], r["offset"]) == ("Actin", "object", 3, [-6, 1])
+    got = ns._state["mosaic_cells"][0]
+    assert got["fl"] == {"0": 3.25, "2": 7.5} and got["fl_raw"] == {"0": 4.25, "2": 9.5}
+    assert fl["gates"] == {"2": _GATE_B["1"]} and fl["gate_channel"] == "2"
+    assert fl["readout_flatfield"] == {"2": prov}
+    ns._place_fl_channel_items.assert_not_called()
+    ns._clear_fl_channel_items.assert_any_call("2")
+    assert any(c.kwargs.get("color") == "orange" and "Red" in c.args[0] and "ValueError: dims" in c.args[0]
+               and "could not be applied" in c.args[0]
+               for c in ns._log.call_args_list), ns._log.call_args_list
 
 
 def test_restore_display_clears_both_acquired_point_caches(_app):
@@ -510,3 +682,214 @@ def test_apply_bf_loaded_still_loads_the_image_it_was_given(_app):
     _res = _bf_res()
     DisplayMixin._apply_bf_loaded(ns, _res)
     assert ns._state["bf_img"] is _res["img"] and ns._state["bf_path"] == "/data/wellB_bf.tif"
+
+
+# --- the PIXEL SCALE of a new bright field (2026-09-07) ------------------------------------------
+#
+# The same bug class as the four above, with a key added on 2026-08-05/06 (the µm/px work): the
+# metadata scale was assigned only `if _sc and _sc.get("um_per_px")`. `_apply_bf_loaded` is the
+# NEW-IMAGE path, so an image whose file carries no embedded scale did not "keep the saved value" —
+# it kept the PREVIOUS IMAGE's, silently. `um_per_px` is not persisted precisely because it is
+# re-derived per image (`well_scoped_keys`: "carrying well A's microns-per-pixel into well B would
+# corrupt every coordinate in it"), and it decides whether `analysis_ingest` reports cell area in
+# µm² or px², what the Explore Cell-Area axis means, and — through the pixel-size widget — the
+# diameter in pixels that Cellpose is given and the length the scale bar draws.
+#
+# The conditional was written for the SESSION path, where `bundle["bf"]` legitimately carries no
+# "scale" (it is decoded bytes, not a file with metadata). That path does not need the guard: the
+# restore order re-establishes both values BEHIND this apply — `_restore_landmarks` (step 2) writes
+# `um_per_px` on BOTH branches of `_refresh_fit_accuracy` (the fit, or None when under three
+# landmarks), and `_restore_params` (step 4) puts `manifest["pixel_size_um"]` back into the widget.
+# The last test here pins that, so the clear cannot quietly cost a session its saved scale.
+
+_SCALE_A = {"um_per_px": 0.511, "objective": "20X", "source": "biotek_metadata"}   # image A's metadata
+_SCALE_B = {"um_per_px": 0.698, "objective": "10X", "source": "biotek_metadata"}   # image B's (distinct)
+_PXSZ_SHIPPED_DEFAULT = 0.363     # the hidden widget's shipped value — a default, never a measurement
+
+
+def _bf_scale_ns(**seed):
+    """`_bf_ns` plus a REAL pixel-size spin box, so the assertions see the widget's own semantics
+    (its range and 3 decimals) rather than a mock's recorded call. The scale LABEL stays a mock:
+    an unparented QLabel reports `isVisible()` False whatever it was set to, so the call is the
+    only honest probe of it."""
+    from qtpy.QtWidgets import QDoubleSpinBox
+    ns = _bf_ns(**seed)
+    spin = QDoubleSpinBox()                      # mirrors _build_pipeline_params_section
+    spin.setRange(0.001, 100.0)
+    spin.setDecimals(3)
+    spin.setValue(_PXSZ_SHIPPED_DEFAULT)
+    ns._pxsz_spin = spin
+    return ns
+
+
+def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_um_per_px(_app):
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
+    assert ns._state["image_um_per_px"] == pytest.approx(0.511), "control: image A's scale was read"
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())          # image B: no embedded scale
+    assert ns._state["image_um_per_px"] is None, (
+        "the PREVIOUS image's µm/px survived a bright-field load — every cell area in this image "
+        "would be reported in µm² computed at the other image's scale, with no error")
+    assert ns._state["image_um_per_px_source"] is None, "the provenance outlived its value"
+    # The scale moved to image_um_per_px when the SCALE was split from the REGISTRATION (a metadata
+    # µm/px must not satisfy the export interlocks that read um_per_px). um_per_px is now None after
+    # any load, with or without metadata — a bright field never establishes a registration.
+    assert ns._state["um_per_px"] is None
+
+
+def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_pixel_size_widget(_app):
+    # The widget is the second half of the same value: it is what the scale bar draws from and what
+    # the µm→px cell-diameter sync hands Cellpose. Clearing state alone would leave both on image A.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
+    assert ns._pxsz_spin.value() == pytest.approx(0.511), "control: image A's scale reached the widget"
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    assert ns._pxsz_spin.value() == pytest.approx(_PXSZ_SHIPPED_DEFAULT), (
+        "the previous image's µm/px stayed in the pixel-size widget — the scale bar would keep "
+        "drawing at image A's scale and Cellpose would keep receiving image A's cell diameter")
+
+
+def test_a_new_bright_field_with_no_scale_takes_down_the_from_metadata_readout(_app):
+    # Control for a counterpart that was already right: the green "Scale: … (from image metadata)"
+    # line must not keep asserting a measurement for an image that carries none.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    # Through the ONE funnel since 2026-09-23: _show_image_scale(None, ...) takes the readout down, and
+    # that is what this stand-in can see. The rendered label is pinned on a real window by
+    # test_the_scale_in_force_is_stated_where_it_is_read.
+    ns._show_image_scale.assert_called_once_with(None, "from image metadata", push_widget=False)
+
+
+def test_a_new_bright_field_that_carries_a_scale_still_overrides_the_previous_one(_app):
+    # Control: the clear must not have cost the block its actual job. B's scale wins over A's, and
+    # DISTINCT values are used so a wrong binding cannot masquerade as a right one.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns()
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
+    DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_B))
+    assert ns._state["image_um_per_px"] == pytest.approx(0.698)
+    assert ns._state["image_um_per_px_source"] == "image_metadata"
+    assert ns._state["um_per_px"] is None            # still never a registration
+    assert ns._pxsz_spin.value() == pytest.approx(0.698)
+    assert ns._show_image_scale.call_args.args[0] == pytest.approx(0.698)
+
+
+def test_a_session_restore_puts_its_saved_pixel_size_back_after_the_bf_load_clears_it(_app, monkeypatch):
+    """The clear runs at step 1 of every session open too, so the restore order has to re-establish
+    the scale behind it. `_restore_bf` and `_restore_params` run for REAL here; the rest stay no-op
+    mocks. Without this, making the assignment unconditional would fix the carryover by silently
+    resetting every reopened session's pixel size to the shipped default."""
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = _bf_scale_ns()
+    for _m in ("_restore_bf", "_restore_params"):
+        setattr(ns, _m, types.MethodType(getattr(SessionMixin, _m), ns))
+    manifest = {"bright_field": {"stored_as": "bf.tif", "filename": "wellB_bf.tif"},
+                "pixel_size_um": 0.62}
+    SessionMixin._apply_session(ns, _bundle(manifest=manifest, bf=_bf_res()))
+    assert ns._pxsz_spin.value() == pytest.approx(0.62), (
+        "the session's saved pixel size did not survive the bright-field load's clear")
+
+
+# --- the CROP ORIGIN of a reopened slide well (2026-09-17) ---------------------------------------
+#
+# The same clear-then-restore pairing as the pixel scale above, and the same reason for pinning it at
+# the orchestrator rather than at the leaf: `_apply_bf_loaded` clears `crop_origin` for a new image
+# (a stale origin would switch `targeting_export.landmark_frame_block_reason` off for an image that
+# never had a crop), and `_restore_landmarks` puts the bundle's origin back. So the SESSION path
+# depends on `_restore_bf` running before `_restore_landmarks`. Swap those two lines and every
+# reopened slide well comes back with no origin, the geometric frame check switches ON for landmarks
+# that legitimately sit outside that well's crop, and the export is refused with a message blaming
+# the landmarks. The equivalent invariant on the well-swap and slide-split paths is already pinned;
+# this is the third one.
+#
+# Only the ORDER is pinned here. The complement — a plain session coming back with no origin — is
+# covered twice over at the leaf (`test_crop_frame_interlock` pins the unconditional restore and the
+# bare-BF clear separately), and an end-to-end repeat of it was measured to survive either of those
+# two statements being mutated, precisely because each covers for the other. It would read as a guard
+# while guarding nothing, so it is deliberately not written.
+
+_CROP_A = (11.0, 12.0)        # previously-open well's crop origin, in the parent capture's pixels
+_CROP_B = (45.0, 5.0)         # the incoming well's, deliberately elsewhere
+
+
+def _crop_ns(**seed):
+    """`_bf_scale_ns` with the three methods this invariant spans bound for REAL: the orchestrator's
+    two steps AND `_apply_bf_loaded` underneath `_restore_bf`, which is where the clear actually
+    happens. Binding only the two `_restore_*` leaves the clear mocked out, and the test then passes
+    with the order swapped — measured, not assumed."""
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_scale_ns(**seed)
+    ns._apply_bf_loaded = types.MethodType(DisplayMixin._apply_bf_loaded, ns)
+    for _m in ("_restore_bf", "_restore_landmarks"):
+        setattr(ns, _m, types.MethodType(getattr(SessionMixin, _m), ns))
+    return ns
+
+
+def test_a_reopened_slide_wells_crop_origin_survives_the_bright_field_loads_clear(_app, monkeypatch):
+    """`_restore_bf` and `_restore_landmarks` run for REAL here; the rest stay no-op mocks. The
+    previously-open well's origin is seeded as a DISTINCT value, so the assertion cannot be satisfied
+    by a leftover that merely happens to be non-None."""
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = _crop_ns(crop_origin=_CROP_A)
+    manifest = {"bright_field": {"stored_as": "bf.tif", "filename": "A2_bf.tif"},
+                # A JSON list, as a real manifest carries it, restored to the one tuple representation.
+                "crop_origin": [45.0, 5.0],
+                "landmarks": [{"label": "A", "pixel": [5.0, 7.0], "stage": [1.0, 2.0], "z": None}]}
+    SessionMixin._apply_session(ns, _bundle(manifest=manifest, bf=_bf_res()))
+    assert ns._state["crop_origin"] == _CROP_B, (
+        "the reopened well lost the frame its landmark PIXELS are measured in — the export interlock "
+        "would refuse it for landmarks that legitimately sit outside this well's crop")
+
+
+# --- the Cell Spectra Figure tab's settings -----------------------------------------------------
+# Written through cell_spectra_figure.restore_settings rather than as a string-keyed assignment (the
+# repository's subscript counter is at its ceiling), which means src/test_no_conditional_state_restore
+# — a STRUCTURAL guard that recognises only the literal assignment form — cannot see this restore at
+# all. The discipline is therefore pinned behaviourally here, with DISTINCT values, and with the
+# control (an incoming payload really arriving) run alongside so a restorer that wrote nothing at all
+# could not pass.
+_FIGURE_A = {"trace_spacing": 4.75, "outline_color": "#123456"}   # previous session's figure tuning
+_FIGURE_B = {"trace_spacing": 0.31, "outline_color": "#00FF00"}   # incoming session's, both different
+
+
+def test_restore_gates_clears_the_previous_sessions_cell_figure_settings_when_absent(_app):
+    from raman.analysis import cell_spectra_figure as csf
+    ns = _ns()
+    csf.restore_settings(ns._state, _FIGURE_A)          # session A tuned the figure
+    SessionMixin._restore_gates_and_overlays(ns, {}, {}, [], "wellB.zip")
+    got = csf.settings_in(ns._state)
+    assert got is not None, "the key must be WRITTEN on every restore, not left absent"
+    assert got["trace_spacing"] == csf.default_settings()["trace_spacing"], (
+        "the previously-loaded session's stacking step survived — the figure this session exports "
+        "would be drawn, and its sidecar labelled, with the OTHER session's method")
+    assert got["outline_color"] == csf.default_settings()["outline_color"]
+
+
+def test_restore_gates_installs_the_incoming_cell_figure_settings_over_the_previous(_app):
+    """The control: a restorer that simply wrote the defaults every time would pass the test above."""
+    from raman.analysis import cell_spectra_figure as csf
+    ns = _ns()
+    csf.restore_settings(ns._state, _FIGURE_A)
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"cell_spectra_figure": _FIGURE_B}, {}, [], "wellB.zip")
+    got = csf.settings_in(ns._state)
+    assert got["trace_spacing"] == _FIGURE_B["trace_spacing"]
+    assert got["outline_color"] == _FIGURE_B["outline_color"]
+
+
+def test_restore_gates_sanitizes_the_incoming_cell_figure_settings(_app):
+    """The restore is the one path that does not come from a spin box, so it is where a hand-edited
+    file lands. asPLS at 1e4 removes 42-53 % of the C-H band and inflates the very across-trace
+    amplitude ratio the figure exists to show; the floor has to run here."""
+    from raman.analysis import cell_spectra_figure as csf
+    ns = _ns()
+    SessionMixin._restore_gates_and_overlays(
+        ns, {"cell_spectra_figure": {"baseline_method": "aspls", "baseline_lam_exponent": 4}},
+        {}, [], "wellB.zip")
+    got = csf.settings_in(ns._state)
+    assert got["baseline_lam_exponent"] >= csf.ASPLS_MIN_EXPONENT

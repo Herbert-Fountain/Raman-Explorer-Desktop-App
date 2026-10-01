@@ -22,6 +22,25 @@ else:
 #: a second press, and the log could not tell a second run from a first — so the count is recorded.
 _SEG_RUN_COUNT = 0
 
+#: Smallest halo, in pixels, around a segmentation block — the overlap that lets a cell straddling two
+#: blocks still be measured whole.
+#:
+#: ``segment_mosaic_iter`` keeps a cell only when its centroid falls in its block's CORE, and a cell
+#: clipped in every block that sees it is dropped from the table with nothing but a log line. So the
+#: halo has to clear the longest cell the segmenter can produce.
+#:
+#: RAISED FROM 128 TO 256 ON 2026-09-28, and **only because the niter lift made it necessary** — the
+#: order matters, because "the halo is why large cells go missing" was measured and REFUTED first: at
+#: cellpose's own niter 200 nothing reached the halo, and margins 128 / 256 / 512 gave 1340 / 1300 /
+#: 1339 cells on the real well, which is no size-biased loss. Once
+#: :data:`~raman.imaging.segment_mosaic.AUTO_DIAMETER_NITER` lets cells reach 524 px it becomes a real
+#: cause: at block 1024 — what ``choose_block_size`` returns with 2-4 GiB free — margin 128 drops 11 of
+#: 2061 cells, Feret median 323, while margin 256 drops 0 at every block size for both populations.
+#:
+#: These two constants are ONE change. Lifting the iteration count without this would trade a ceiling
+#: for a silent, hardware-dependent loss that appears only on a busy GPU.
+MIN_SEGMENTATION_MARGIN_PX = 256
+
 
 def _seg_run_note(knobs, diam, W, H):
     """Write the "a segmentation is starting" breadcrumb, from the worker thread, before any heavy
@@ -44,6 +63,76 @@ def _seg_run_note(knobs, diam, W, H):
             f"cellprob={knobs.get('cellprob_threshold')} image={W}x{H}")
     except Exception:
         _logger.debug("could not write the segmentation start breadcrumb", exc_info=True)
+
+
+#: What the operator reads beside "Apply to": which lever finds a well's missed cells. The diameter figures
+#: are the 2026-09-17 blind scoring of the 18-well slide (notebook, "Circular PDMS wells on one slide");
+#: the sensitivity figures are the same misses re-scored per knob (notebook 2026-09-21, "Find More Cells in
+#: one chosen well").
+SCOPE_TOOLTIP = (
+    "Which wells Segment Cells, Find More Cells, Find Fewer Cells, Remove Debris and Restore Debris "
+    "Exclusions act on. All wells: every well, as before. One well: only that well is segmented again, with "
+    "the cell diameter and sensitivity in the boxes above — its cells are replaced, and every other well's "
+    "cells are kept exactly as they are. Choosing a well puts the settings that made its cells into the "
+    "boxes. You can also click a well's name in the Slide Wells panel.\n\n"
+    "Missing cells? Try the cell diameter first. On the 18-well slide a 90 px diameter recovered 59% of the "
+    "blind-verified missed cells whole (Cellpose's auto estimate: 9%); the sensitivity settings Find More "
+    "Cells steps through recovered fewer, mostly in pieces (detection threshold -3 alone: 31%; shape "
+    "tolerance 0.8 alone: 41%, with 3.5 times the debris).")
+
+
+def chosen_well(win):
+    """The well "Apply to" names, or ``None`` for All wells. Read with ``getattr``: the headless stand-ins
+    for the window have no chooser, and anything that is not a well id counts as All wells."""
+    combo = getattr(win, "_seg_scope_combo", None)
+    try:
+        well = combo.currentData() if combo is not None else None
+    except Exception:
+        return None
+    return well if isinstance(well, str) and well else None
+
+
+def _scope_record(win, well):
+    """The record of the settings that made the cells in scope: the chosen well's own, when it was segmented
+    again on its own, else the slide-wide record it inherited (``capture_split.well_seg_params``)."""
+    from raman.session.capture_split import well_seg_params
+    rec = win._state.get("seg_params") or {}
+    return well_seg_params(rec, well) if well else rec
+
+
+def cells_of_well(win, well):
+    """The cells filed under ``well`` on this slide — the ones segmenting it again replaces."""
+    from raman.session.capture_split import cells_in_well
+    st = win._state
+    return cells_in_well(st.get("mosaic_cells") or [], well, st.get("slide_regions"),
+                         st.get("slide_region_wells"))
+
+
+def _discarded_for_another_well(win, for_well):
+    """True — and said — when a segmentation started for ``for_well`` lands after another well was opened."""
+    active = win._state.get("active_well_id")
+    if not (for_well and active and for_well != active):
+        return False
+    win._log(f"Discarded a segmentation computed for well {for_well} — well {active} is "
+             f"open now. Re-run it on {active} if you still want it.", color="orange")
+    _logger.warning("dropped stale segmentation: computed for %s, active is %s", for_well, active)
+    return True
+
+
+def _next_cell_id(state):
+    """One past the highest cell id this slide has EVER used: the ids on screen, the measured ones, and the
+    high-water mark a per-well re-segmentation records (``last_cell_id``), which remembers the ids of cells
+    it replaced. So a new cell never takes an id an old record — an exclusion, a verdict, an audit row, a
+    readout, a spectrum — still names."""
+    ids = []
+    for i in ([c.get("id") for c in (state.get("mosaic_cells") or [])]
+              + list(state.get("measured_ids") or ())
+              + [(state.get("seg_params") or {}).get("last_cell_id")]):
+        try:
+            ids.append(int(i))
+        except (TypeError, ValueError):
+            continue                     # no id, or an unreadable one: it names no cell
+    return max(ids, default=0) + 1
 
 
 class SegmentationMixin(_Base):
@@ -74,9 +163,10 @@ class SegmentationMixin(_Base):
                 labels = None
         return labels
 
-    def _apply_segmentation_result(self, cells, for_well=None):
+    def _apply_segmentation_result(self, cells, for_well=None, seg_input=None):
         """Install a fresh segmentation result into state, invalidating everything keyed to the OLD
-        cell numbering.
+        cell numbering. ``seg_input`` is which image the run segmented, captured when it was launched
+        (see :meth:`_record_segmentation_params`).
 
         Extracted from the ``_finish_ok`` closure inside ``_on_segment_mosaic`` so the invalidation
         set is a single testable unit — as a nested closure it could not be exercised without
@@ -97,17 +187,12 @@ class SegmentationMixin(_Base):
         ``group=``, so the swap's worker quiesce never reached it. This stamp holds regardless of how
         the well changed, including routes added later.
         """
-        active = self._state.get("active_well_id")
-        if for_well and active and for_well != active:
-            self._log(f"Discarded a segmentation computed for well {for_well} — well {active} is "
-                      f"open now. Re-run it on {active} if you still want it.", color="orange")
-            _logger.warning("dropped stale segmentation: computed for %s, active is %s",
-                            for_well, active)
+        if _discarded_for_another_well(self, for_well):
             return
         self._state["mosaic_cells"] = cells
         # Record the settings alongside the cells they produced. Without this the next session cannot
         # tell what made them, and "find more cells" steps from Cellpose's defaults instead.
-        self._record_segmentation_params(len(cells))
+        self._record_segmentation_params(len(cells), seg_input)
         self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
         # The label MASK is keyed on cell id too, and is the one that bites hardest: consumers do
         # `labels[y, x] -> cid` (the Results BF click handler) and `labels == cid` (the BF overlays),
@@ -132,11 +217,127 @@ class SegmentationMixin(_Base):
         # "Exclude cells with no nucleus". The nucleus MASK itself is a pixel mask and stays
         # spatially valid — only the id-keyed status has to be re-derived.
         self._state["nucleus_cell_status"] = None
+        # A FOCAL-BAND PLAN is keyed on the old cells as well: it holds their records and ids ("cells",
+        # "cell_ids", "band_cells"), so after the renumbering an Export of the still-selected band writes
+        # the previous cells under ids that now name different ones. Measured on the Add Tiff File route
+        # (A3's 21 cells written into slide_after_band_00_z+104.7.csv) and withdrawn there and on the
+        # one-well path; withdrawn here the same way, and said — logged before the repaint, so the
+        # operator is told even if the repaint fails.
+        if self._state.get("band_plan") is not None:
+            self._state["band_plan"] = None
+            self._state["selected_band"] = None
+            self._state.analysis.invalidate()          # the band field + fill belonged to that plan
+            _msg = ("The cells were segmented again, so the focal bands computed over the previous "
+                    "cells no longer name them — press Compute Bands again.")
+            self._log(f"[bands] {_msg}", color="orange")
+            try:
+                self._lbl_fb_status.setText("⚠ " + _msg)
+                self._refresh_band_list()                # -> the time estimate -> the export preview
+                self._refresh_band_overlay()
+            except Exception:
+                _logger.debug("repainting the withdrawn focal bands failed", exc_info=True)
         # New cell IDs → manual excludes are gone, but the spatial gates
         # (include/exclude polygons) still apply; re-derive them.
         self._recompute_spatial_gates()
         self._show_mosaic_cells()
         self._refresh_readouts_indicator()   # new cells → readouts now stale
+        # ...and the Remove Debris group's line, for the same reason as everything else invalidated here:
+        # it is a statement about the LAST PRESS, and this run renumbers every cell from 1, so a sentence
+        # like "6 of 18 object(s) are already excluded as debris" now names cells that no longer exist.
+        # Measured in the real window on 2026-09-28 (scene T6).
+        self._set_debris_reason(None)
+
+    def _apply_one_well_result(self, well, cells, for_well=None, seg_input=None):
+        """Install a segmentation of ONE well ("Apply to"): that well's cells replaced, nothing else touched.
+
+        The cells filed under ``well`` — by the rule the export and Save Slide Wells use
+        (``capture_split.cells_in_well``) — go, and the new ones come in with NEW ids
+        (``capture_split.replace_well_cells`` from :func:`_next_cell_id`). Every other cell stays the very
+        object it was: same id, outline, exclusion and verdict. So the invalidation of
+        :meth:`_apply_segmentation_result` applies only to what the replaced ids carried:
+
+        * their manual, debris and no-nucleus exclusions are WITHDRAWN with them — said, and written to the
+          exclusion audit log, one row per cell and one for the well;
+        * the label mask is keyed on every id, so it is cleared for the lazy rebuild, as after any run;
+        * the replaced ids' nucleus status is dropped; every other well's is kept;
+        * a focal-band plan is withdrawn: it was computed over the cells before, so it holds cells that are
+          gone and none of the new ones (the withdrawal a change of Maximum cells per well makes);
+        * the new cells carry no fluorescence readouts, so a gate targets none of them until Compute Per-Cell
+          Readouts runs again: the log line says so when any cell had readouts, the readouts indicator counts
+          them (``fl_slots.cells_missing_readout``: "Blue missing for N cells", never ✓), and the export's gate
+          warning names how many and in which wells.
+
+        The settings are recorded as THIS well's (``seg_params["per_well"]``). Discarded, and said, when the
+        run belongs to a well swapped away from, or ``well`` is no longer one of the slide's wells.
+        """
+        from raman.imaging import debris_exclusion as _dbx
+        from raman.session.capture_split import replace_well_cells
+        if _discarded_for_another_well(self, for_well):
+            return
+        regions = self._state.get("slide_regions") or {}
+        if well not in regions:
+            self._log(f"Discarded the new segmentation of well {well}: it is no longer one of this slide's "
+                      f"wells, so there is nowhere to put its cells. Choose the well again in the Slide Wells "
+                      f"panel, then press Segment Cells.", color="orange")
+            return
+        first = _next_cell_id(self._state)
+        merged, removed, added = replace_well_cells(
+            self._state.get("mosaic_cells") or [], well, cells, regions,
+            self._state.get("slide_region_wells"), first_id=first)
+        last = first + len(added) - 1
+        # Audited while the replaced cells still carry their reasons: one row per withdrawn decision.
+        withdrawn = [c for c in removed if c.get("excluded")
+                     and c.get("excl_reason") in ("manual", _dbx.REASON, "no_nucleus")]
+        self._append_exclusion_logs(withdrawn, "withdrawn_well_resegmented")
+        self._state["mosaic_cells"] = merged
+        self._record_segmentation_params(len(added), seg_input, well=well, last_cell_id=last)
+        self._invalidate_sample_pts_cache()
+        self._state.segmentation.labels = None
+        gone = {str(c.get("id")) for c in removed}
+        status = self._state.get("nucleus_cell_status")
+        if status:
+            self._state.segmentation.nucleus_cell_status = {
+                k: v for k, v in status.items() if str(k) not in gone}
+        n = {r: sum(1 for c in withdrawn if c.get("excl_reason") == r)
+             for r in ("manual", _dbx.REASON, "no_nucleus")}
+        parts = [f"{k} {what}{'' if k == 1 else 's'}" for k, what in (
+            (n["manual"], "manual exclusion"), (n[_dbx.REASON], "debris verdict"),
+            (n["no_nucleus"], "no-nucleus exclusion")) if k]
+        said = (f"Well {well} segmented again: {len(removed)} cell{'' if len(removed) == 1 else 's'} replaced "
+                f"by {len(added)}" + (f" (new ids {first}–{last})" if added else "") + ".")
+        if parts:
+            said += (f" Its {', '.join(parts[:-1]) + ' and ' if len(parts) > 1 else ''}{parts[-1]} "
+                     f"{'was' if len(withdrawn) == 1 else 'were'} withdrawn with them"
+                     + (" — press Remove Debris again for this well." if n[_dbx.REASON] else "."))
+        measured = set(self._state.get("measured_ids") or ())
+        n_meas = sum(1 for c in removed if c.get("id") in measured)
+        if n_meas:
+            said += (f" {n_meas} of the replaced cells had Raman measured; those spectra now name no cell "
+                     f"on screen.")
+        if added and any(v is not None for c in removed + merged for v in (c.get("fl") or {}).values()):
+            said += (" Its new cells have no fluorescence readouts, so a fluorescence gate targets none of "
+                     "them — press Compute Per-Cell Readouts.")
+        said += " Every other well's cells are unchanged."
+        if self._state.get("band_plan") is not None:
+            self._state.acquisition.band_plan = None
+            self._state.analysis.selected_band = None
+            self._state.analysis.invalidate()
+            said += " The focal bands were computed over the cells before: press Compute Bands again."
+            try:
+                self._lbl_fb_status.setText(f"⚠ Well {well} was segmented again — press Compute Bands "
+                                            f"again.")
+                self._refresh_band_list()
+                self._refresh_band_overlay()
+            except Exception:
+                _logger.debug("repainting the withdrawn focal bands failed", exc_info=True)
+        self._append_region_log(
+            f"well_resegmented {well} ({len(removed)} cells replaced by {len(added)}"
+            + (f", new ids {first}-{last}" if added else "") + f"; {n['manual']} manual, "
+            f"{n[_dbx.REASON]} debris and {n['no_nucleus']} no_nucleus exclusions dropped)", None)
+        self._recompute_spatial_gates()      # the new cells answer to the wells and the polygons
+        self._show_mosaic_cells()
+        self._refresh_readouts_indicator()   # the new cells carry no readouts: "missing for N cells"
+        self._log(said)
 
     def _point_on_cell(self, x, y):
         """True if (x, y) full-res px falls inside any cell outline."""
@@ -180,8 +381,10 @@ class SegmentationMixin(_Base):
         # manifest stored neither number, so reopening it left the knobs at Cellpose's defaults. This
         # button then stepped to rung 1 (0.5 / -1.0) — LESS sensitive than what made those cells —
         # re-segmented, and replaced 9941 with 6059. "Find more" delivered fewer.
+        # With a well chosen under "Apply to", all of it is about THAT well: its record, its cells.
+        well = chosen_well(self)
         knobs = self._segmentation_baseline()
-        before = len(self._state.get("mosaic_cells") or [])
+        before = len(cells_of_well(self, well) if well else (self._state.get("mosaic_cells") or []))
         nxt = next_sensitivity_step(knobs["flow_threshold"], knobs["cellprob_threshold"])
         if nxt is None:
             from raman.imaging.segment_mosaic import LADDER_EXHAUSTED_HINT
@@ -194,7 +397,8 @@ class SegmentationMixin(_Base):
         # session that carries no record, and even if restoring the parameters ever regresses.
         if before and (step["cellprob_threshold"] > knobs["cellprob_threshold"]
                        or step["flow_threshold"] < knobs["flow_threshold"]):
-            self._log(f"Refusing to re-segment: the {before} cells on screen were found at a MORE "
+            self._log(f"Refusing to re-segment: the {before} cells "
+                      f"{f'in well {well}' if well else 'on screen'} were found at a MORE "
                       f"sensitive setting (shape tolerance {knobs['flow_threshold']}, detection "
                       f"{knobs['cellprob_threshold']}) than this would use. Running it would find "
                       f"fewer cells, not more.", color="orange")
@@ -202,8 +406,10 @@ class SegmentationMixin(_Base):
         self._seg_flow_thr.setValue(float(step["flow_threshold"]))
         self._seg_prob_thr.setValue(float(step["cellprob_threshold"]))
         self._refresh_sensitivity_label()
-        self._log(f"Segmenting again, {step['label']}"
-                  + (f" (was {before} cells)." if before else "."), color="gray")
+        self._log(f"Segmenting {f'well {well} ' if well else ''}again, {step['label']}"
+                  + (f" (was {before} cells)." if before else ".")
+                  + (" If its cells are missed whole rather than in pieces, the cell diameter is the "
+                     "better lever — see the tooltip on “Apply to”." if well else ""), color="gray")
         self._on_segment_mosaic()
 
     def _on_find_fewer_cells(self):
@@ -234,11 +440,12 @@ class SegmentationMixin(_Base):
             self._refresh_sensitivity_label()
             return
         _idx, step = prev
-        before = len(self._state.get("mosaic_cells") or [])
+        well = chosen_well(self)             # "Apply to": the baseline above was this well's record
+        before = len(cells_of_well(self, well) if well else (self._state.get("mosaic_cells") or []))
         self._seg_flow_thr.setValue(float(step["flow_threshold"]))
         self._seg_prob_thr.setValue(float(step["cellprob_threshold"]))
         self._refresh_sensitivity_label()
-        self._log(f"Segmenting again, one rung back — {step['label']}"
+        self._log(f"Segmenting {f'well {well} ' if well else ''}again, one rung back — {step['label']}"
                   + (f" (was {before} cells)." if before else "."), color="gray")
         self._on_segment_mosaic()
 
@@ -255,9 +462,13 @@ class SegmentationMixin(_Base):
         Falls back to the widgets when there is no record (a fresh well, or a session saved before
         these were persisted) and when there are no cells to protect — in both cases there is nothing
         the record could tell us that the widgets do not.
+
+        With a well chosen under "Apply to" the record is THAT well's: its own, once it was segmented on its
+        own, else the slide-wide one it inherited. A well pressed twice steps from its own last run, and a
+        well never re-run steps from what made its cells — not from another well's settings.
         """
         knobs = self._segmentation_knobs()
-        rec = self._state.get("seg_params") or {}
+        rec = _scope_record(self, chosen_well(self))
         if not (self._state.get("mosaic_cells") or []):
             return knobs
         try:
@@ -270,18 +481,40 @@ class SegmentationMixin(_Base):
         return {"flow_threshold": max(flow, knobs["flow_threshold"]),
                 "cellprob_threshold": min(prob, knobs["cellprob_threshold"])}
 
-    def _record_segmentation_params(self, n_cells):
-        """Remember what produced this cell set, so a later session can step forward from it."""
+    def _record_segmentation_params(self, n_cells, seg_input=None, well=None, last_cell_id=None):
+        """Remember what produced this cell set, so a later session can step forward from it.
+
+        ``well`` names the ONE well a run segmented ("Apply to"). The record is then that well's own, under
+        ``per_well``, beside the slide-wide record the other wells' cells were made with, which stays as it
+        was; and ``last_cell_id`` (the highest cell id issued) is kept with it, so no later cell reuses the id
+        of one this run replaced. Two wells can now have been made with different settings, and each has to
+        be able to say which. Without ``well`` the run made every cell, so its record replaces the lot.
+
+        ``seg_input`` (from the launch) adds WHICH image Cellpose saw: ``input`` ("bf" | "fl" | "both") and,
+        for fluorescence, ``fl_cid``, ``fl_name``, ``fl_offset`` and ``fl_rot``. That is part of the method as
+        much as the knobs are: the manifest and the slide / coverslip bundles copy only this record, and a cell
+        set cut from a fluorescence stain is biased toward the cells that stain marks, so without it a reopened
+        well could not say whether its cells came from bright field, Blue or Green, or at what offset. Absent
+        (a caller that does not know) records the knobs alone, as before."""
         knobs = self._segmentation_knobs()
         _combo = getattr(self, "_seg_model_combo", None)
         _model = _combo.currentData() if _combo is not None else "cpsam"
-        self._state["seg_params"] = {
+        rec = {
             "flow_threshold": float(knobs["flow_threshold"]),
             "cellprob_threshold": float(knobs["cellprob_threshold"]),
             "diameter_px": float(self._seg_mosaic_diam.value()),
             "model": _model if isinstance(_model, str) else "cpsam",  # cpsam | cyto3 — segmentation provenance
             "n_cells": int(n_cells),
         }
+        # Fresh lists: the record is saved state and must not alias the launch's capture.
+        rec.update({k: (list(v) if isinstance(v, (list, tuple)) else v) for k, v in (seg_input or {}).items()})
+        if well is not None:
+            whole = dict(self._state.get("seg_params") or {})
+            whole["per_well"] = {**(whole.get("per_well") or {}), str(well): rec}
+            if last_cell_id is not None:
+                whole["last_cell_id"] = int(last_cell_id)
+            rec = whole
+        self._state["seg_params"] = rec
 
     def _refresh_sensitivity_label(self):
         """Say which rung is in use, or 'custom' once the knobs no longer match one.
@@ -326,19 +559,143 @@ class SegmentationMixin(_Base):
                 # sent them to ask why the button had stopped working.
                 lbl.setText(lbl.text() + " — this is the maximum; see the button's tooltip")
 
+    # --- "Apply to": one well, or every well -----------------------------------------------------------
+    def _sync_seg_scope_combo(self):
+        """List "Apply to": All wells, then each well named on the slide (``slide_regions``), in order.
+
+        Runs on every change to the wells (``_refresh_slide_regions_summary``). A choice stands while its
+        well does. A well that stops being one — un-named, renamed or removed — takes the choice back to All
+        wells, and that is SAID, because the next press of Find More Cells then acts on every well. The row
+        is hidden on an image with no wells, where there is nothing to choose between.
+        """
+        combo = getattr(self, "_seg_scope_combo", None)
+        if combo is None:
+            return
+        wells = sorted((self._state or {}).get("slide_regions") or {})
+        chosen = chosen_well(self)
+        if [combo.itemData(i) for i in range(combo.count())] != ["", *wells]:
+            combo.blockSignals(True)          # re-listing is not the operator choosing
+            try:
+                combo.clear()
+                combo.addItem("All wells", "")
+                for well in wells:
+                    combo.addItem(f"Well {well}", well)
+                combo.setCurrentIndex(combo.findData(chosen) if chosen in wells else 0)
+            finally:
+                combo.blockSignals(False)
+            if chosen and chosen not in wells:
+                self._log(f"“Apply to” named well {chosen}, which is no longer one of this slide's wells, so "
+                          f"it is back to All wells: Segment Cells, Find More Cells, Find Fewer Cells and "
+                          f"Remove Debris now act on every well.", color="orange")
+                self._show_seg_record(_scope_record(self, None))
+        row = getattr(self, "_seg_scope_row", None)
+        if row is not None:
+            row.setVisible(bool(wells))
+
+    def _on_seg_scope_chosen(self, *_a):
+        """The operator chose under "Apply to": put the settings that made THAT choice's cells into the boxes.
+
+        So the boxes describe the well about to be segmented, and Find More Cells steps from what they show:
+        a well segmented on its own shows its own record, any other well the slide-wide one. With nothing
+        recorded yet the boxes are left as they are."""
+        well = chosen_well(self)
+        shown = self._show_seg_record(_scope_record(self, well))
+        if well:
+            n = len(cells_of_well(self, well))
+            self._log(f"Apply to: well {well} ({n} cell{'' if n == 1 else 's'}). Segment Cells, Find More "
+                      f"Cells, Find Fewer Cells and Remove Debris now act on this well only; every other well "
+                      f"is kept as it is." + (f" The boxes show what made its cells: {shown}." if shown else ""))
+        else:
+            self._log("Apply to: all wells. Segment Cells, Find More Cells, Find Fewer Cells and Remove Debris "
+                      "act on every well." + (f" The boxes show the slide's settings: {shown}." if shown else ""))
+
+    def _choose_seg_scope(self, well):
+        """Choose ``well`` under "Apply to" — what a click on its name in the Slide Wells panel does. Refused
+        with the next step when the well is not one of the slide's, or while a segmentation runs."""
+        combo = getattr(self, "_seg_scope_combo", None)
+        idx = combo.findData(well) if (combo is not None and well) else -1
+        if idx < 0:
+            self._log("That outline has no well chosen yet, so it cannot be segmented on its own. Choose its "
+                      "well in its row first.", color="orange")
+            return
+        if not combo.isEnabled():
+            self._log("A segmentation is running — choose the well again when it has finished.",
+                      color="orange")
+            return
+        combo.setCurrentIndex(idx)            # the choice's own handler fills the boxes and says so
+
+    def _show_seg_record(self, rec):
+        """Put a segmentation record's settings into the boxes, signals blocked (this restates a record; it
+        is not the operator choosing a diameter), and return them in words — ``""`` when there is none."""
+        try:
+            flow, prob = float(rec["flow_threshold"]), float(rec["cellprob_threshold"])
+        except (KeyError, TypeError, ValueError):
+            return ""
+        try:
+            diam = int(round(float(rec.get("diameter_px"))))
+        except (TypeError, ValueError):
+            diam = None
+        for widget, value in ((self._seg_flow_thr, flow), (self._seg_prob_thr, prob),
+                              (self._seg_mosaic_diam, diam)):
+            if value is None:
+                continue
+            widget.blockSignals(True)
+            try:
+                widget.setValue(value)
+            finally:
+                widget.blockSignals(False)
+        self._sync_um_diam_from_px()
+        self._refresh_sensitivity_label()
+        size = "cell diameter unrecorded" if diam is None else (
+            f"cell diameter {diam} px" if diam else "cell diameter auto")
+        return f"{size}, shape tolerance {flow:.2f}, detection threshold {prob:.2f}"
+
     def _default_cell_diam_px(self):
         # Fallback until cellpose has measured real cells (e.g. Load-CSV
         # path before any Run): assume a ~15 µm cell.
-        px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.5
-        return 15.0 / px
+        # Through the scale IN FORCE, for the reason spelled out at _seg_pixel_size_um: converting a
+        # physical cell size at the hidden widget's placeholder made a 15 µm cell 41 px where the fit
+        # says 10 px.
+        px = self._seg_pixel_size_um()
+        return 15.0 / (px if px > 0 else 0.5)
 
     # --- Cell-diameter: physical (µm) ⇄ pixels ---------------------------------------------------
     # The operator sizes cells in µm (what they know); segmentation needs pixels. µm is the anchor and
     # the pixel spinbox — the value Cellpose actually receives — is derived from it through the pixel
     # size. Every setter blocks the OTHER widget's signal so the two updates never ping-pong. 0 in
     # either means "auto" (let Cellpose estimate), and 0 maps to 0 so auto is preserved both ways.
+    # A well slide's measured default is a physical size too (_apply_well_slide_seg_defaults), so it
+    # follows the same rule.
     def _seg_pixel_size_um(self):
-        """Current µm/px, or 0 if the pixel-size widget is not up yet."""
+        """The µm/px this µm↔px conversion uses: the scale IN FORCE, else the pixel-size widget.
+
+        ``image_scale.measurement_scale`` — the landmark fit, else the image's own scale — exactly as the
+        drawn scale bar and ``_offer_well_slide_diameter`` already do. It read the hidden pixel-size
+        WIDGET until 2026-09-23, and the widget is the one number in this window that no measurement ever
+        writes: it ships at ``PIXEL_SIZE_DEFAULT_UM`` = 0.363 and only the objective/metadata loaders
+        push it. MEASURED in the real window with a 1.3700 µm/px fit standing: typing 20 µm gave 26 px,
+        so Cellpose was asked for 35.6 µm cells while the panel displayed "20 µm" and "26 px" together as
+        though they agreed — a 1.81x error in the size that decides which objects are found at all, on a
+        screen where the areas, the debris cutoff and the scale bar were all using the fit (review
+        finding, 2026-09-23).
+
+        The widget stays as the FALLBACK, for a window with no scale from any source: the conversion has
+        to produce something rather than divide by zero, and 0.363 is at least a number the operator can
+        see and change. Already-recorded segmentations do not move — ``seg_params`` stores
+        ``diameter_px``, which is what Cellpose received and what ``_restore_seg_params`` puts back.
+
+        What this deliberately does NOT do is re-derive the DISPLAYED pair the moment a fit arrives. The
+        widget's own ``valueChanged`` already re-derives it whenever the image's scale changes (every
+        image-scale writer pushes the widget), and re-deriving it on a fit change as well would fire
+        during a session restore — where ``_restore_seg_params`` runs BEFORE the scale is put back — and
+        overwrite the recorded diameter of a segmentation that has already happened. So a bare fit change
+        leaves the pair as it stands and the operator's next edit of either field converts correctly."""
+        from raman.imaging.image_scale import measurement_scale
+        # getattr, because this conversion is also exercised over a bare stand-in that has no state at
+        # all; measurement_scale(None) is (None, None), which falls through to the widget below.
+        upp = measurement_scale(getattr(self, "_state", None))[0]
+        if upp:
+            return float(upp)
         spin = getattr(self, "_pxsz_spin", None)
         return spin.value() if spin is not None else 0.0
 
@@ -361,17 +718,211 @@ class SegmentationMixin(_Base):
         self._seg_mosaic_diam_um.blockSignals(False)
 
     def _on_seg_diam_um_changed(self, *_a):
+        self._diameter_chosen_by_operator()
         self._sync_px_diam_from_um()
 
     def _on_seg_diam_px_changed(self, *_a):
+        self._diameter_chosen_by_operator()
         self._sync_um_diam_from_px()
 
+    def _diameter_chosen_by_operator(self):
+        """A change that reached the diameter's own handlers — the operator typing either field, or a
+        model's reset to its defaults — makes the cell diameter the operator's.
+
+        So a well-slide default still owed to this image is settled and never paid over their choice,
+        a deliberate auto included (``_pay_owed_well_slide_diameter``), and the diameter is no longer
+        the app's to take back on a new image (``_return_well_slide_diameter_to_auto``). Every
+        programmatic write blocks these handlers except the default's own, which marks itself again
+        right after (``_offer_well_slide_diameter``).
+        """
+        st = getattr(self, "_state", None)       # the diameter pair is built before a state exists
+        if st is not None and st.get("_well_slide_diameter_owed"):
+            self._state["_well_slide_diameter_owed"] = None
+        self._seg_diam_is_well_default = False
+
+    def _return_well_slide_diameter_to_auto(self):
+        """A new image: a cell diameter the APP set as a well slide's default goes back to auto (0).
+
+        That default is a cell size converted at the OLD image's scale, and the new image has not been
+        offered its own. Left standing, the new bright field's pixel-size push re-derived it through
+        whatever that push held — on a slide with no scale, the 0.363 µm/px placeholder: measured in the
+        running app, 83.8 µm became 231 px, 2.5x the validated cell, with no scale in force, nothing in
+        the log and a µm field that read as measured. A diameter the operator chose is theirs and
+        carries. Signals blocked: the app taking its own value back is not the operator choosing auto.
+        """
+        if not getattr(self, "_seg_diam_is_well_default", False):
+            return
+        self._seg_diam_is_well_default = False
+        spin = getattr(self, "_seg_mosaic_diam", None)
+        was = spin.value() if spin is not None else 0
+        for widget in (spin, getattr(self, "_seg_mosaic_diam_um", None)):
+            if widget is None:
+                continue
+            widget.blockSignals(True)
+            try:
+                widget.setValue(0)
+            finally:
+                widget.blockSignals(False)
+        self._log(f"  Cell diameter back to auto (0): the {was} px the app set was the well-slide "
+                  f"default converted at the previous image's pixel size.")
+
     def _on_pixel_size_changed_for_diam(self, *_a):
-        """A new pixel size (objective picked / metadata read) keeps the PHYSICAL cell size fixed and
-        re-derives the pixel diameter, so a diameter chosen in µm stays correct across objectives."""
+        """A new pixel size (objective picked / metadata read / well diameter entered / a pixel-size
+        edit) keeps the PHYSICAL cell size fixed and re-derives the pixel diameter, so a diameter chosen
+        in µm stays correct across objectives — the well slide's measured default included, which is a
+        physical size (84 µm) and not the 90 px it was once held at: held in pixels, a default offered at
+        the objective's 0.755 µm/px became a different cell the moment the wells' scale arrived."""
         um = getattr(self, "_seg_mosaic_diam_um", None)
         if um is not None and um.value() > 0:
             self._sync_px_diam_from_um()
+
+    def _apply_well_slide_seg_defaults(self):
+        """On a slide of circular wells, offer the MEASURED segmentation defaults — once per image.
+
+        Two defaults (spec §3.2). "Segment each well separately" is ticked, because the whole-slide
+        pass neither uses the per-well crops the diameter was validated on nor drops a detection
+        outside a well's circle. And the cell diameter starts at the measured cell size — only if it is
+        still 0 (auto), so a diameter the operator entered is never overwritten
+        (:meth:`_offer_well_slide_diameter`). With no scale in force that diameter is OWED, and paid
+        by a later call once there is one (:meth:`_pay_owed_well_slide_diameter`).
+
+        ONCE per image, because the panel refresh that calls this runs on every box drag: pushing
+        either back at an operator who deliberately undid it would be the same defect as Find More
+        Cells stepping backwards. The one-shot is a routed state key that a new bright field and the
+        well reset both clear, so a second slide opened in the same run is offered them again.
+
+        NEVER over a recorded segmentation. ``seg_params`` records the settings that made the cells
+        on screen, and a session open puts them back into the widgets (_restore_seg_params) just
+        before the region restore refreshes this panel. Overriding them there would make the widgets
+        misreport the method, and the next Segment or Find More Cells run would use settings that
+        made none of these cells.
+        """
+        if not (self._state.get("slide_region_wells") or {}):
+            return                                   # coverslips: the 90 px was measured on 6 mm wells
+        if self._state.get("seg_params") is not None:
+            return                                   # a recorded segmentation: its settings stand
+        spin = getattr(self, "_seg_mosaic_diam", None)
+        if spin is None:
+            return
+        if self._state.get("_well_slide_defaults_offered"):
+            self._pay_owed_well_slide_diameter(spin)     # offered already: only a debt is still paid
+            return
+        self._state["_well_slide_defaults_offered"] = True   # routed: cleared with every new image
+        said = [self._offer_well_slide_diameter(spin)] if spin.value() == 0 else []
+        chk = getattr(self, "_chk_seg_by_region", None)
+        if chk is not None:
+            chk.setChecked(True)
+            said.append("“Segment each well separately” is ticked: each well is segmented on its own "
+                        "box, and a detection outside its circle is dropped.")
+        if said:
+            self._log("Well slide: " + " ".join(said))
+
+    def _pay_owed_well_slide_diameter(self, spin):
+        """Pay the well-slide cell diameter this image is still owed, at the first trusted scale in force.
+
+        Owed when the defaults were offered with no scale (:meth:`_offer_well_slide_diameter`) — which is
+        the order gui_flows.flow_slide_wells itself uses: Find Wells, name the wells, then enter the
+        diameter. Decided once, it stayed auto for the image: measured in a fresh app, 0 px with 0.9244
+        µm/px in force, where on the 18-well slide the validated 90 px captured 59% of the missed cells
+        against auto's 9%. Every write of the scale re-renders the Slide Wells summary, whose sync lands
+        here, so the moment is the scale's own — the well diameter entered, the objective picked, the
+        landmark fit. (A file's metadata scale arrives with its image, before any offer, so it is simply
+        the scale the offer converts at.) A diameter the operator chose meanwhile settled the debt
+        (:meth:`_diameter_chosen_by_operator`). Only a MEASURED scale pays it; the objective pick does not.
+
+        The other direction too: the app's own default, standing, when the scale in force stops being a
+        measured one — the objective re-picked over the wells' scale. The pixel-size push has just
+        re-derived the default through the objective's table value, which is exactly what the offer refuses
+        to do, so the default goes back to auto and is owed again, and the log says so.
+        """
+        from raman.imaging.image_scale import MEASURED_SCALE_SOURCES, measurement_scale
+        measured = measurement_scale(self._state)[1] in MEASURED_SCALE_SOURCES
+        if getattr(self, "_seg_diam_is_well_default", False) and not measured:
+            self._seg_diam_is_well_default = False
+            was = spin.value()
+            for widget in (spin, getattr(self, "_seg_mosaic_diam_um", None)):
+                if widget is not None:
+                    widget.blockSignals(True)            # the app taking its own value back, not a choice
+                    try:
+                        widget.setValue(0)
+                    finally:
+                        widget.blockSignals(False)
+            self._state["_well_slide_diameter_owed"] = True
+            self._log(f"Well slide: cell diameter back to auto (0). The {was} px the app set was the measured "
+                      f"cell size converted at a measured pixel size, and the pixel size in force now is not "
+                      f"a measured one (the imaging objective's table value, or none at all). It is set again "
+                      f"the moment a measured one is in force: enter the well diameter.", color="orange")
+            return
+        if not self._state.get("_well_slide_diameter_owed"):
+            return
+        if not measured:
+            return                                   # still no measured scale: still owed
+        self._state["_well_slide_diameter_owed"] = None
+        self._log("Well slide: " + self._offer_well_slide_diameter(spin))
+
+    def _offer_well_slide_diameter(self, spin):
+        """Set the measured well-slide cell size at the scale IN FORCE, and return the sentence saying so.
+
+        The measurement was 90 px on an image at 0.933 µm/px — a cell of 84 µm — so this image is given
+        84 µm in ITS pixels (``segment_mosaic.well_slide_diameter_px``). Held at 90 px it asked the
+        2026-09-20 culture array for cells of another size: 2,821 objects against 4,021 at auto, 30%
+        fewer, with the edge wells near empty. Only a MEASURED scale converts it
+        (``image_scale.MEASURED_SCALE_SOURCES``: the file's metadata, the well diameter entered, the
+        landmark fit). The objective pick is not one: it is the Keyence table's number, which on these
+        exports has been the least trustworthy in the chain — 0.755 µm/px on the 18-well slide whose wells
+        measure ~0.93 — and through it the culture array's default was 111 px, the size that found fewest
+        (2,154 objects against 2,821 at 90 px and 4,021 at auto). With no measured scale the diameter stays
+        0 and Cellpose estimates it, the log says why, and the diameter is recorded as OWED to the image,
+        to be set when a measured scale comes into force.
+
+        Sets the PIXEL spin, which is what segmentation reads; its valueChanged drives the µm field,
+        and from then on the ordinary rule holds: a later scale change keeps the µm and re-derives the
+        pixels (_on_pixel_size_changed_for_diam) — unless the scale that arrives is not measured, when the
+        default is taken back to auto (:meth:`_pay_owed_well_slide_diameter`). It is marked as the APP's
+        diameter, which a new image takes back (:meth:`_return_well_slide_diameter_to_auto`).
+        """
+        from raman.imaging.image_scale import (
+            MEASURED_SCALE_SOURCES, SCALE_SOURCE_OBJECTIVE, SCALE_SOURCE_WORDS, measurement_scale,
+        )
+        from raman.imaging.segment_mosaic import (
+            WELL_SLIDE_DIAMETER_PX, WELL_SLIDE_DIAMETER_UM,
+            WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX as _VAL_SCALE, well_slide_diameter_px,
+        )
+        upp, source = measurement_scale(self._state)
+        evidence = (f"The default is a cell size, {WELL_SLIDE_DIAMETER_UM:.0f} µm: {WELL_SLIDE_DIAMETER_PX} "
+                    f"px at the {_VAL_SCALE} µm/px it was measured at on 2026-09-17, where it captured "
+                    f"59% of 69 blind-verified missed cells (Cellpose's auto estimate: 9%) and cut 18 "
+                    f"wells from 26 min to 7.5 min.")
+        # Appended, not replaced: the existing tooltip says what the field IS, which still holds.
+        # Appended once, and the same on every slide: the default is offered again on each new one.
+        base = spin.toolTip()
+        note = (f"This app's measured default for a slide of circular wells is a cell size of "
+                f"{WELL_SLIDE_DIAMETER_UM:.0f} µm ({WELL_SLIDE_DIAMETER_PX} px at {_VAL_SCALE} µm/px), "
+                f"converted at a MEASURED pixel size — the image's own metadata, the well diameter you "
+                f"entered, or the landmark fit; never the objective's table value — or, with none yet, the "
+                f"moment there is one. Change it freely — it is set once per slide, and never put back.")
+        if note not in base:
+            spin.setToolTip((f"{base}\n\n" if base else "") + note)
+        if source not in MEASURED_SCALE_SOURCES:     # no measured scale: the default is owed, not guessed
+            self._state["_well_slide_diameter_owed"] = True    # routed: cleared with every new image
+            if source == SCALE_SOURCE_OBJECTIVE:
+                return (f"cell diameter left at auto (0): the pixel size in force, {float(upp):.4f} µm/px, is "
+                        f"the imaging objective's table value, not a measurement of this image, and on these "
+                        f"exports it has been the least trustworthy number in the chain (0.755 µm/px against "
+                        f"the 18-well slide's measured ~0.93, 24% off). Converting the validated cell size "
+                        f"through it would be a guess, so Cellpose estimates the diameter instead. {evidence} "
+                        f"It is set the moment this image has a measured pixel size: enter the well diameter "
+                        f"in the Slide Wells panel. A diameter you set yourself is kept.")
+            return (f"cell diameter left at auto (0) for now — no measured pixel size is in force, so there "
+                    f"is no way to turn a cell size into pixels. {evidence} It is set the moment one is: "
+                    f"enter the well diameter in the Slide Wells panel (the imaging objective's table value "
+                    f"does not set it). A diameter you set yourself before then is kept.")
+        px = well_slide_diameter_px(upp)
+        spin.setValue(px)                            # drives the µm field through its signal
+        self._seg_diam_is_well_default = True        # after the setValue, whose handler clears it
+        return (f"cell diameter set to {px} px — {px * float(upp):.0f} µm at {float(upp):.4f} µm/px, the "
+                f"pixel size from {SCALE_SOURCE_WORDS[source]}. {evidence} Change it if your cells are a "
+                f"different size.")
 
     def _on_seg_model_changed(self, *_a):
         """Switching the segmentation model resets the sensitivity + diameter knobs to THAT model's
@@ -393,14 +944,35 @@ class SegmentationMixin(_Base):
                   f"{d['flow_threshold']:.2f}, detection {d['cellprob_threshold']:.2f}, {diam_txt}.")
 
     def _refresh_readouts_indicator(self):
+        """Per-color readout status (fl_slots.readout_status_text): ✓ / out of date / missing for N cells /
+        failed / not (re)computed (Object mode) / not computed / not loaded / file missing for Blue, Green and
+        Red. Orange when any loaded color is out of date, its last compute failed, it holds readouts that
+        Compute no longer updates (Object mode), or kept cells added since its compute have none; green when
+        every loaded color is current, gray otherwise. The line is VISIBLE only while it asks something of
+        the operator (fl_slots.readout_line_needed). Also re-syncs the two dropdowns that list colors
+        ("Fluorescence channel" for segmentation, "Gate used for targeting") — this refresher already runs
+        after every per-color load, remove, restore and well swap (well_swap.OVERLAY_REFRESHERS)."""
+        from raman.imaging import fl_slots as _fls
         cells = self._state.get("mosaic_cells") or []
-        n = sum(1 for c in cells if c.get("fl"))
-        if n:
-            self._lbl_readouts.setText(f"✓ Readout Computed: {n} Cells")
+        fl = self._state.get("fl") or {}
+        text = _fls.readout_status_text(fl, cells)
+        self._lbl_readouts.setText(text)
+        loaded = _fls.loaded_cids(fl)
+        stale = _fls.stale_readout_cids(fl, cells)
+        if stale:
+            self._lbl_readouts.setStyleSheet("color: #c65d00; font-weight: bold;")
+        elif loaded and "✓" in text and "not computed" not in text:
             self._lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
         else:
-            self._lbl_readouts.setText("Readout Not Computed")
             self._lbl_readouts.setStyleSheet("color: gray;")
+        # Shown only when it asks the operator for something (stale, never computed, file missing);
+        # hidden when nothing is loaded or every loaded color is current. The text above is set either way.
+        self._lbl_readouts.setVisible(_fls.readout_line_needed(fl, cells))
+        # The readouts' flat-field provenance counts toward "in use" for the advanced options, and this
+        # runs after every compute, restore and well swap.
+        self._sync_fl_advanced_options()
+        self._refresh_seg_fl_channel_combo()
+        self._refresh_gate_channel_combo()
 
     def _show_mosaic_cells(self):
         """Overlay segmented cells on the BF in overview coords: included =
@@ -439,8 +1011,17 @@ class SegmentationMixin(_Base):
                if not c.get("excluded") and int(c.get("id", -1)) not in _measured]
         exc = [c for c in shown if c.get("excluded")           # purple = manual
                and c.get("excl_reason") == "manual"]
-        exr = [c for c in shown if c.get("excluded")           # grey = region / outside-include
-               and c.get("excl_reason") in ("region", "outside_include")]
+        # Grey = every AUTOMATIC exclusion: a gate polygon, the include filter, the debris rule, or a
+        # missing nucleus. The reason must be listed here or the cell is in NO bucket and VANISHES
+        # from the image (measured: region dots ([], []), excluded dots ([], []) for a debris cell) —
+        # so a count of "195 excluded as debris" would have nothing behind it to look at. Both
+        # "debris" and "no_nucleus" were missing; cell_fill.cell_status already colours any
+        # non-manual reason 5, so the vector status fills were right and only the dots were not.
+        # "outside_wells" (a cell outside every well on a well slide) is automatic too, and listed here
+        # for the same reason: missing, the PDMS objects it excludes would vanish instead of greying.
+        from raman.session.capture_split import OUTSIDE_WELLS as _OUT
+        exr = [c for c in shown if c.get("excluded")
+               and c.get("excl_reason") in ("region", "outside_include", "debris", "no_nucleus", _OUT)]
 
         def _outline_xy(subset):
             # Concatenate each cell polygon (closed) with a NaN break between
@@ -456,8 +1037,17 @@ class SegmentationMixin(_Base):
                 ox.append(float("nan")); oy.append(float("nan"))          # break
             return _np.array(ox, dtype=float), _np.array(oy, dtype=float)
 
-        self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
-                                   [c["y"] / fac for c in inc])
+        # On a well slide each kept cell's dot is drawn in ITS WELL's colour — the colour the Slide Wells
+        # panel gives that well's circle and row — so which well a cell is counted into can be checked by
+        # eye. None off a well slide, and then the call is exactly what it always was.
+        from raman.targeting.targeting_slide_regions import well_dot_brushes as _wdb
+        _brushes = _wdb(self, inc)
+        if _brushes is None:
+            self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
+                                            [c["y"] / fac for c in inc])
+        else:
+            self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
+                                            [c["y"] / fac for c in inc], brush=_brushes)
         self._mosaic_excl_dots_item.setData([c["x"] / fac for c in exc],
                                        [c["y"] / fac for c in exc])
         self._mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
@@ -472,9 +1062,10 @@ class SegmentationMixin(_Base):
         self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
         self._mosaic_measured_outlines_item.setData(*_outline_xy(meas))
         _n_exc = sum(1 for c in cells if c.get("excluded"))
-        self._lbl_seg_count.setText(
-            f"{len(cells)} cells segmented"
-            + (f" ({_n_exc} excluded)" if _n_exc else ""))
+        _n_out = sum(1 for c in cells if c.get("excluded") and c.get("excl_reason") == _OUT)
+        _excl_said = (f" ({_n_exc} excluded"
+                      + (f", {_n_out} of them outside every well" if _n_out else "") + ")")
+        self._lbl_seg_count.setText(f"{len(cells)} cells segmented" + (_excl_said if _n_exc else ""))
         self._lbl_seg_count.setStyleSheet("color: black;")
         # Live cell-count changed (exclude / restore / region / include) →
         # refresh the acquisition time estimate's no-bands fallback count.
@@ -578,7 +1169,10 @@ class SegmentationMixin(_Base):
     def _set_segmentation_running(self, running: bool):
         """Mark the run and reflect it on every button that can start one."""
         self._seg_running = bool(running)
-        for name in ("_btn_segment_mosaic", "_btn_find_more_cells", "_btn_find_fewer_cells"):
+        # "Apply to" too: choosing a well puts ITS settings into the boxes, and the run's record is read from
+        # the boxes when the run lands — a choice made mid-run would record settings the run never used.
+        for name in ("_btn_segment_mosaic", "_btn_find_more_cells", "_btn_find_fewer_cells",
+                     "_seg_scope_combo"):
             btn = getattr(self, name, None)
             if btn is not None:
                 btn.setEnabled(not running)
@@ -610,6 +1204,13 @@ class SegmentationMixin(_Base):
                       color="orange")
             return
         import numpy as _np
+        # "Apply to": ONE well, or None for every well. Every guard above and below still applies to it.
+        _one = chosen_well(self)
+        if _one and _one not in (self._state.get("slide_regions") or {}):
+            self._log(f"Well {_one} is not one of this slide's wells any more, so there is nothing to segment "
+                      f"for it. Choose a well under “Apply to”, or All wells, then press Segment Cells "
+                      f"again.", color="red")
+            return
         _has_raman = (self._state.get("band_results") is not None
                       or bool(self._state.get("measured_ids")))
         if _has_raman:
@@ -620,15 +1221,20 @@ class SegmentationMixin(_Base):
                 "Raman data has already been collected for the current "
                 "segmentation"
                 + (f" ({_n_meas} measured cell(s))" if _n_meas else "")
-                + ".\n\nRe-segmenting renumbers every cell, which BREAKS the link "
-                "between the acquired spectra and the cells: the measured Raman can "
-                "no longer be matched to the new cells, and all manual exclusions "
-                "are discarded. This cannot be undone.\n\nRe-segment anyway?",
+                + (f".\n\nSegmenting well {_one} again replaces its cells with new ones, which BREAKS "
+                   f"the link between the spectra acquired in {_one} and its cells: that Raman can no "
+                   f"longer be matched to the new cells, and the well's manual exclusions are "
+                   f"discarded. The other wells are not touched. This cannot be undone.\n\n"
+                   f"Segment well {_one} again anyway?" if _one else
+                   ".\n\nRe-segmenting renumbers every cell, which BREAKS the link "
+                   "between the acquired spectra and the cells: the measured Raman can "
+                   "no longer be matched to the new cells, and all manual exclusions "
+                   "are discarded. This cannot be undone.\n\nRe-segment anyway?"),
                 destructive=True):
                 self._log("Re-segmentation cancelled — acquired Raman data preserved.")
                 return
-        _prev_exc = sum(1 for c in (self._state.get("mosaic_cells") or [])
-                        if c.get("excluded"))
+        _prev_exc = 0 if _one else sum(1 for c in (self._state.get("mosaic_cells") or [])
+                                       if c.get("excluded"))   # one well: said when its cells land
         if _prev_exc:
             self._log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
                  f"cells are renumbered. (The exclusions_log.csv history is "
@@ -659,13 +1265,12 @@ class SegmentationMixin(_Base):
         # pixel frame as BF (they are, being acquired/stitched together).
         _mode = self._seg_input_combo.currentData()          # "bf" | "fl" | "both"
         _fl2d = None
+        _seg_input = {"input": _mode}                        # recorded with the cells (seg_params)
         if _mode in ("fl", "both"):
-            _flstack = (self._state.get("fl") or {}).get("stack")
-            if _flstack is not None and len(_flstack):
-                _fl2d = _np.asarray(_flstack[0])
+            _fl2d = self._segmentation_fl_plane()           # the chosen color, in the BF frame
             if _fl2d is None:
-                self._log("Segment on fluorescence needs a fluorescence image loaded first.", color="red")
                 return
+            _seg_input.update(self._segmentation_fl_source())   # captured NOW: the plane just taken
             if _bf is not None and tuple(_fl2d.shape[:2]) != (int(_bf.shape[0]), int(_bf.shape[1])):
                 self._log(f"Bright field {tuple(_bf.shape[:2])} and fluorescence {tuple(_fl2d.shape[:2])} "
                           f"are different sizes; they must match to segment on fluorescence.", color="red")
@@ -676,7 +1281,16 @@ class SegmentationMixin(_Base):
         # slide, so block seams and per-block contrast normalisation never cross the gaps between
         # coverslips. Needs the loaded slide ARRAY (not a composited mosaic) and the regions drawn.
         _regions = self._state.get("slide_regions") or None
+        # Each region's SHAPE, when it has one. A circular well is judged by its DISC: the crop is its
+        # clipped box, but a detection in that box's corner is on the PDMS, not in the well.
+        _shapes = self._state.get("slide_region_wells") or None
         _by_region = bool(self._chk_seg_by_region.isChecked())
+        if _one:
+            # ONE well, on its own box and judged by its own circle — the same per-well engine, handed one
+            # well. Whatever the checkbox says: one well segmented on the whole slide would be the slide.
+            _regions = {_one: _regions[_one]}
+            _shapes = {_one: _shapes[_one]} if (_shapes and _one in _shapes) else None
+            _by_region = True
         # CLAHE contrast enhancement, applied to the BRIGHT-FIELD channel only (FL is already high
         # contrast) — SEGMENTATION ONLY; the raw images still drive the display and every readout.
         _enhance = None
@@ -700,6 +1314,12 @@ class SegmentationMixin(_Base):
                 self._log("Segment on fluorescence/combined needs the loaded images; this restored "
                           "mosaic has only bright field — segmenting bright field.", color="orange")
                 _mode = "bf"; _mode_label = "bright field"
+                _seg_input = {"input": "bf"}
+            if _one:
+                self._log(f"Segmenting well {_one} on its own needs the loaded slide image, and this restored "
+                          f"mosaic has none. Choose All wells under “Apply to”, or load the slide's bright "
+                          f"field, then press Segment Cells again.", color="red")
+                return
             if _by_region:
                 self._log("Per-coverslip segmentation needs the loaded slide image — segmenting the "
                           "whole mosaic instead.", color="orange")
@@ -716,7 +1336,13 @@ class SegmentationMixin(_Base):
         else:
             # Single loaded image(s): build the source array for the chosen channel(s).
             if _by_region and not _regions:
-                self._log("Place a box over each coverslip first (Slide Regions), then re-run to "
+                # A slide of circles is told what to do on IT: the circles are on screen, so "place a
+                # box over each coverslip" sent the operator looking for a step that does not apply.
+                self._log("No circle on this slide has a well chosen, so there is no well to segment "
+                          "inside. Press Find Wells to pick each circle's well by its position, or "
+                          "choose them in the Slide Wells panel, then press Segment Cells again."
+                          if self._slide_has_circles() else
+                          "Place a box over each coverslip first (Slide Wells), then re-run to "
                           "segment each coverslip separately.", color="red")
                 return
             _bfc = _np.asarray(_bf).astype(_np.float32) if _bf is not None else None
@@ -764,10 +1390,39 @@ class SegmentationMixin(_Base):
         # gpu / free-VRAM aren't known until the worker reports them via the
         # sentinel yield. Block size is chosen dynamically and verified by a
         # measured probe that backs off on GPU out-of-memory.
-        margin = max(128, int(round(diam))) if diam else 128
-        if _by_region:
-            self._log(f"Segmenting each of {len(_regions)} coverslip(s) on its own — Cellpose sees one "
-                      f"coverslip at a time, never the whole slide.")
+        margin = (max(MIN_SEGMENTATION_MARGIN_PX, int(round(diam))) if diam
+                  else MIN_SEGMENTATION_MARGIN_PX)
+        _unit = "well" if _shapes else "coverslip"       # a slide of circles holds wells, not coverslips
+        self._lock_well_outlines_for_segmentation()     # a drag inside a well must not move it from here on
+        _own = sorted(((self._state.get("seg_params") or {}).get("per_well") or {}))
+        if not _one and _own and self._state.get("mosaic_cells"):
+            self._log(f"This replaces the cells of every {_unit}, {', '.join(_own)} included — "
+                      f"{'it was' if len(_own) == 1 else 'they were'} segmented again on "
+                      f"{'its' if len(_own) == 1 else 'their'} own. To change one {_unit} only, choose it "
+                      f"under “Apply to”.", color="orange")
+        if _one:
+            self._log(f"Segmenting {_unit} {_one} only, at cell diameter "
+                      f"{f'{int(diam)} px' if diam else 'auto'}, shape tolerance "
+                      f"{seg_knobs['flow_threshold']:.2f} and detection threshold "
+                      f"{seg_knobs['cellprob_threshold']:.2f}: its cells will be replaced, and every other "
+                      f"{_unit}'s cells are kept as they are.")
+        elif _by_region:
+            self._log(f"Segmenting each of {len(_regions)} {_unit}(s) on its own — Cellpose sees one "
+                      f"{_unit} at a time, never the whole slide.")
+            # The per-well pass covers the NAMED outlines only; the rest are said by the label on their
+            # row, never left to be noticed as a well with no cells (and never a reason to refuse).
+            _left_out = self._outlines_left_out()
+            if _left_out:
+                self._log("Not segmented: " + "; ".join(f"{lbl} — {why}" for lbl, why in _left_out)
+                          + ". Choose each one's well in the Slide Wells panel and press Segment Cells "
+                            "again to include it.", color="orange")
+        elif self._slide_has_circles():
+            # A cell found on the PDMS is excluded as "outside_wells" by the gate recompute, and the export
+            # never writes one untagged (targeting_slide_regions.well_outlines), so the line says exactly
+            # that — "would be exported" was true only before that exclusion existed.
+            self._log("Segmenting the whole slide, not each well: cells outside the wells will be found "
+                      "on the PDMS too, and they will be excluded from export. Tick “Segment each well "
+                      "separately” to segment inside the wells only.", color="orange")
         # Name the model in the loading message: cyto3 loads in the sidecar (subprocess start + cellpose 3
         # + the model, a few seconds longer than the in-app model), so "Loading Cellpose model" alone
         # reads as a hang. Only cyto3 differs from the shipped model, so it is the one worth naming. The
@@ -781,8 +1436,17 @@ class SegmentationMixin(_Base):
         dlg = _dialogs.make_progress(
             self, _dlg_msg, title="Segmenting cells",
             cancel_label="Cancel", minimum=0, maximum=0)
+        # ONE dialog for the whole run, taken down only by _teardown. Qt's default resets and hides a
+        # progress dialog the moment its bar reaches the maximum; per well the block counter restarts,
+        # so the dialog vanished at the end of every well and came back on the next one's first block.
+        dlg.setAutoReset(False)
+        dlg.setAutoClose(False)
         dlg.setValue(0)
         t0 = _t.time()
+        # Per well, the bar counts WELLS completed, with the current well's blocks as the fraction
+        # between them — one run, one bar, never backwards. _WELL_STEPS is its resolution per well.
+        _WELL_STEPS = 1000
+        _wells = {"total": len(_regions) if (_by_region and _regions) else 0, "done": 0}
 
         def _fmt_dur(s):
             """Human-readable duration: s -> '45s' / '3m 05s' / '2h 11m'."""
@@ -797,6 +1461,16 @@ class SegmentationMixin(_Base):
 
         def _upd(done, total):
             el = _t.time() - t0
+            n = _wells["total"]
+            if n:
+                # The whole run's fraction: wells finished, plus how far the current one has got.
+                frac = (_wells["done"] + (done / total if total else 0.0)) / n
+                eta = (el / frac * (1.0 - frac)) if frac > 0 else 0.0
+                dlg.setMaximum(n * _WELL_STEPS)
+                dlg.setLabelText(f"{_unit.capitalize()}s completed: {_wells['done']} of {n}"
+                                 f"   elapsed {_fmt_dur(el)}   about {_fmt_dur(eta)} left")
+                dlg.setValue(min(n * _WELL_STEPS, int(round(frac * n * _WELL_STEPS))))
+                return
             eta = (el / done * (total - done)) if done else 0.0
             dlg.setMaximum(total)
             dlg.setLabelText(f"Block {done}/{total}   elapsed {_fmt_dur(el)}"
@@ -804,7 +1478,10 @@ class SegmentationMixin(_Base):
             dlg.setValue(done)
 
         def _finish_ok(cells):
-            self._apply_segmentation_result(cells, for_well=seg_for_well)
+            if _one:                                # ONE well: its cells replaced, and nothing else
+                self._apply_one_well_result(_one, cells, for_well=seg_for_well, seg_input=_seg_input)
+                return
+            self._apply_segmentation_result(cells, for_well=seg_for_well, seg_input=_seg_input)
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
@@ -858,22 +1535,24 @@ class SegmentationMixin(_Base):
             # suppressed the callback that unlocks the UI.
             is_cancelled = cancel_ev.is_set
             on_region = lambda w, i, n, c: task.report(("region", w, i, n, c))
+            on_dropped = lambda w, n: task.report(("dropped", w, n))
             if _model == "cyto3":
                 # cyto3 can't run in this interpreter (cellpose 4) — hand the whole job to the cellpose-3
                 # sidecar process. The raw _src + the enhance SPEC cross the boundary (the closure can't);
                 # the child rebuilds the enhancement and runs the SAME segment_mosaic engine under cyto3.
                 from raman.imaging import cellpose3_worker as _cp3w
                 res = _cp3w.run_cellpose3_segmentation(
-                    _cp3_py, _src, W, H, by_region=_by_region, regions=_regions,
+                    _cp3_py, _src, W, H, by_region=_by_region, regions=_regions, shapes=_shapes,
                     diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance_spec,
                     on_start=on_start, on_plan=on_plan, progress=progress,
-                    on_region=(on_region if _by_region else None), is_cancelled=is_cancelled)
+                    on_region=(on_region if _by_region else None),
+                    on_dropped=(on_dropped if _by_region else None), is_cancelled=is_cancelled)
                 return _seg.CANCELLED if res is _cp3w.CANCELLED else res
             if _by_region:
                 return _seg.run_segmentation_by_regions(
-                    _src, _regions, diameter=diam, knobs=seg_knobs, margin=margin, enhance=_enhance,
-                    on_start=on_start, on_plan=on_plan, progress=progress,
-                    on_region=on_region, is_cancelled=is_cancelled)
+                    _src, _regions, shapes=_shapes, diameter=diam, knobs=seg_knobs, margin=margin,
+                    enhance=_enhance, on_start=on_start, on_plan=on_plan, progress=progress,
+                    on_region=on_region, on_dropped=on_dropped, is_cancelled=is_cancelled)
             return _seg.run_segmentation_job(
                 read_block, W, H, diameter=diam, knobs=seg_knobs, margin=margin,
                 on_start=on_start, on_plan=on_plan, progress=progress, is_cancelled=is_cancelled)
@@ -884,8 +1563,14 @@ class SegmentationMixin(_Base):
                 _on_plan(msg[1], msg[2], msg[3])
             elif kind == "region":
                 _, well_id, index, count, n_cells = msg
-                self._log(f"  Coverslip {well_id} ({index}/{count}): {n_cells} cell(s).")
-                dlg.setLabelText(f"Segmenting coverslip {well_id} ({index}/{count})…")
+                self._log(f"  {_unit.capitalize()} {well_id} ({index}/{count}): {n_cells} cell(s).")
+                _wells["total"] = int(count) or _wells["total"]
+                _wells["done"] = int(index)
+                _upd(0, 0)                       # the bar and the count land exactly on this well
+            elif kind == "dropped":
+                _, well_id, n = msg
+                self._log(f"  {well_id}: {n} detection(s) outside the well's circle were dropped "
+                          f"(the crop is the circle's box; its corners are not in the well).")
             else:
                 _upd(int(msg[1]), int(msg[2]))
 
@@ -953,6 +1638,88 @@ class SegmentationMixin(_Base):
             # own class of fatal error.
             on_quit=cancel_ev.set)
 
+    def _segmentation_fl_plane(self):
+        """The fluorescence plane "Segment on: Fluorescence" (or "Bright field + Fluorescence") hands
+        Cellpose: the color chosen in "Fluorescence channel", shifted into the bright-field frame by that
+        color's alignment offset (fl_slots.shift_plane_to_bf — the same x-dx, y-dy convention the
+        readouts use), so the cells are cut where the operator aligned the fluorescence, not in the raw
+        file frame. Returns the 2-D plane, or None after logging why (nothing chosen / not loaded)."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        combo = getattr(self, "_seg_fl_channel_combo", None)
+        cid = combo.currentData() if combo is not None and combo.count() else None
+        plane = _fls.plane(fl, cid) if cid is not None else None
+        if plane is None:
+            self._log("Segment on fluorescence needs a fluorescence image loaded first — add a color, "
+                      "then choose it in 'Fluorescence channel'.", color="red")
+            return None
+        chosen = getattr(self, "_seg_fl_choice", None)
+        if chosen is not None and chosen != cid:
+            # The operator's color is not loaded in this well, so the dropdown fell back to another one.
+            # Said in orange: a cell set cut from a different stain is not comparable with the last one.
+            self._log(f"{_fls.channel_label(fl, chosen)}, the color chosen for segmentation, is not loaded "
+                      f"— segmenting on {_fls.channel_label(fl, cid)} instead.", color="orange")
+        dx, dy = self._fl_offset(cid)
+        if round(dx) or round(dy):
+            self._log(f"Segmenting on {_fls.channel_label(fl, cid)}, shifted by its alignment offset "
+                      f"({int(round(dx)):+d}, {int(round(dy)):+d}) px into the bright-field frame.")
+        else:
+            self._log(f"Segmenting on {_fls.channel_label(fl, cid)}.")
+        return _fls.shift_plane_to_bf(plane, (dx, dy))
+
+    def _segmentation_fl_source(self):
+        """Which fluorescence plane "Segment on" handed Cellpose, for the method record (seg_params): the color
+        shown in "Fluorescence channel", its stain name (display_name), and the alignment offset and rotation its
+        plane was in. Called at launch right after :meth:`_segmentation_fl_plane` succeeded, on the GUI thread,
+        so it describes that plane — a nudge or a re-pick while Cellpose runs must not rewrite the record."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        cid = self._seg_fl_channel_combo.currentData()
+        dx, dy = self._fl_offset(cid)
+        return {"fl_cid": cid, "fl_name": _fls.display_name(fl, cid), "fl_offset": [int(dx), int(dy)],
+                "fl_rot": int((_fls.channel(fl, cid) or {}).get("rot") or 0)}
+
+    def _on_seg_fl_channel_chosen(self):
+        """The operator picked a color in "Fluorescence channel": remember it as THE choice, apart from the
+        dropdown's contents. A well swap, session open or bright-field load clears every color — emptying
+        the dropdown for a moment — and re-adds the new well's colors Blue first, so a choice kept only in
+        the dropdown came back as Blue while "Segment on:" stayed on Fluorescence, and the next Segment
+        Cells ran on another stain. Wired to ``activated`` as well as ``currentIndexChanged``: deliberately
+        re-picking the color already shown (a fallback) is a choice too."""
+        combo = getattr(self, "_seg_fl_channel_combo", None)
+        cid = combo.currentData() if combo is not None and combo.count() else None
+        if cid is not None:
+            self._seg_fl_choice = cid
+
+    def _refresh_seg_fl_channel_combo(self):
+        """Re-list the loaded colors in "Fluorescence channel" and show the row only when "Segment on:" uses
+        fluorescence. Selects the operator's chosen color (``_seg_fl_choice``) whenever it is loaded — even
+        after the list was emptied in between — else keeps the color shown, else the first loaded one; a
+        fallback never replaces the choice. Signals blocked: a refresh is never an operator choice."""
+        from raman.imaging import fl_slots as _fls
+        combo = getattr(self, "_seg_fl_channel_combo", None)
+        if combo is None:
+            return
+        fl = self._state.get("fl") or {}
+        prev = combo.currentData() if combo.count() else None
+        chosen = getattr(self, "_seg_fl_choice", None)
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for cid in _fls.loaded_cids(fl):
+                combo.addItem(_fls.channel_label(fl, cid), cid)
+            idx = -1
+            for want in (chosen, prev):
+                if want is not None and idx < 0:
+                    idx = combo.findData(want)
+            combo.setCurrentIndex(idx if idx >= 0 else (0 if combo.count() else -1))
+        finally:
+            combo.blockSignals(False)
+        combo.setEnabled(combo.count() > 0)
+        row = combo.parentWidget()
+        if row is not None:
+            row.setVisible(self._seg_input_combo.currentData() in ("fl", "both"))
+
     def _on_flatfield_method_changed(self, *_):
         """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it
         can absorb a real large-scale staining gradient — and revert to the safe default if declined.
@@ -973,29 +1740,51 @@ class SegmentationMixin(_Base):
                     self._ff_method_combo.setCurrentIndex(_pi)
                 self._ff_method_combo.blockSignals(False)
                 return
+        from raman.imaging import fl_slots as _fls
         if (self._chk_flatfield.isChecked() and self._state.get("mosaic_cells")
-                and (self._state.get("fl") or {}).get("stack") is not None):
+                and _fls.loaded_cids(self._state.get("fl") or {})):
+            self._on_compute_readouts()
+
+    def _on_flatfield_toggled(self, *_):
+        """"Apply Flatfield Correction" toggled: the readout units change, so recompute every loaded
+        Intensity color — but only once cells and at least one color are loaded (otherwise a no-op)."""
+        from raman.imaging import fl_slots as _fls
+        if self._state.get("mosaic_cells") and _fls.loaded_cids(self._state.get("fl") or {}):
             self._on_compute_readouts()
 
     def _on_compute_readouts(self):
+        """Compute per-cell readouts for every LOADED color whose mode is Intensity, each from its own
+        plane, with its own alignment offset and its own capture-scoped illumination model. The flat-field
+        checkbox and method are global. Other colors' stored readouts, and Object-mode colors, are left
+        exactly as they were (per-cid merge). A color whose compute raises keeps its earlier readouts but
+        is marked failed (``readout_error`` on its record), so the indicator never shows ✓ for it."""
         from raman.imaging import fl_channels as _flc
+        from raman.imaging import fl_slots as _fls
         cells = self._state.get("mosaic_cells") or []
-        stack = self._state["fl"]["stack"]
+        fl = self._state.get("fl") or {}
         if not cells:
             self._log("Segment cells first.", color="red")
             return
-        if stack is None:
-            self._log("Load an FL tiff first.", color="red")
+        loaded = _fls.loaded_cids(fl)
+        if not loaded:
+            _missing = [_fls.channel_label(fl, c) for c in _fls.present_cids(fl)]
+            self._log("Load a fluorescence tiff into a color row first."
+                      + (f" ({', '.join(_missing)}: file not found — add it again.)" if _missing else ""),
+                      color="red")
             return
         if self._state.get("_readouts_running"):
             return                                   # ignore re-entrant calls
-        chans = [(ch["index"],
-                  ch["name_w"].text().strip() or f"ch{ch['index']}")
-                 for ch in self._state["fl"]["channels"]
-                 if ch["mode_w"].currentData() == "intensity"]
+        chans = [cid for cid in loaded if _fls.measures_intensity(fl, cid)]
         if not chans:
-            self._log("No intensity channels configured.", color="red")
+            self._log("No loaded color is set to Intensity — set a color's mode to Intensity to compute "
+                      "its readouts.", color="red")
             return
+        _skipped = [_fls.channel_label(fl, cid) for cid in loaded if cid not in chans]
+        if _skipped:
+            # Said, not silent: a skipped color keeps readouts from an earlier compute (from before any cell
+            # edit or flat-field change since), a cell added since has none, and its gate may still target.
+            self._log(f"Not recomputed (Object mode): {', '.join(_skipped)} — earlier readouts, if any, are "
+                      f"kept as they were. Set a color's mode to Intensity to compute it.", color="orange")
         # Computed on the MAIN thread on purpose. A background-threaded version
         # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
         # worker thread isn't reliably safe and can segfault (no catchable
@@ -1023,49 +1812,69 @@ class SegmentationMixin(_Base):
         # indicator is painted first. It was briefly placed before it.
         labels = self._ensure_blank_labels()
         cmask = (labels > 0) if labels is not None else None
+        _failed = []
         try:
-            for idx, name in chans:
-                img = stack[idx]
-                # Keep BOTH the raw and the (optionally) flat-field-corrected readout, and
-                # record the modification — the raw is never discarded (data traceability).
-                # A well cropped from a shared multi-well capture carries the model fitted over that
-                # whole capture. Passing it makes the wells comparable; refitting per crop would
-                # leave the between-well illumination difference entirely uncorrected.
-                raw, active, prov = _flc.compute_readouts_dual(
-                    cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method,
-                    field=self._state.get("fl_capture_field"), offset=self._fl_offset())
+            for cid_key in chans:
+                ch = _fls.channels(fl).get(cid_key)
+                name = _fls.channel_label(fl, cid_key)
+                try:
+                    # Keep BOTH the raw and the (optionally) flat-field-corrected readout, and record the
+                    # modification — the raw is never discarded (data traceability). Each color brings
+                    # its OWN plane, its OWN alignment offset (readouts sample at x-dx, y-dy; the
+                    # flat-field lookup stays at the unshifted centroid — 2026-08-06) and its OWN
+                    # capture-scoped illumination model: one color's model must never divide another
+                    # color's intensities. A well cropped from a shared multi-well capture carries the
+                    # model fitted over that whole capture; refitting per crop would leave the
+                    # between-well illumination difference uncorrected. The ONE bright-field cell mask
+                    # is shared by every color (built above via _ensure_blank_labels).
+                    raw, active, prov = _flc.compute_readouts_dual(
+                        cells, ch["plane"], flatfield_on=flatfield_on, cell_mask=cmask, method=method,
+                        field=ch.get("capture_field"), offset=self._fl_offset(cid_key))
+                except Exception as _exc:
+                    # Per color: earlier readouts (if any) stay, but the color is marked failed so the
+                    # indicator and the export preview never present them as a current ✓.
+                    ch["readout_error"] = f"{type(_exc).__name__}: {_exc}"
+                    _failed.append(name)
+                    self._log(f"ERROR computing {name} readouts: {_exc} — its earlier readouts, if any, "
+                              f"are kept and marked failed.", color="red")
+                    continue
                 if prov["applied"] and prov.get("scope") == "capture":
-                    self._log(f"Channel '{name}': flat-field corrected using the model fitted over "
+                    self._log(f"{name}: flat-field corrected using the model fitted over "
                               f"the whole capture (comparable across its wells).", color="gray")
                 elif prov["applied"]:
-                    self._log(f"Channel '{name}': flat-field corrected (per image).",
-                              color="gray")
+                    self._log(f"{name}: flat-field corrected (per image).", color="gray")
                 elif flatfield_on:
-                    self._log(f"Channel '{name}': flat-field skipped — too little "
-                              "background.", color="orange")
-                cid_key = _flc.cid(idx)
+                    self._log(f"{name}: flat-field skipped — too little background.", color="orange")
+                # The alignment the values were sampled at: a later rotate/nudge of this color makes
+                # them "out of date" (fl_slots.readouts_out_of_date) instead of silently current.
+                prov = dict(prov, rot=int(ch.get("rot") or 0),
+                            offset=list(ch.get("offset") or [0, 0]))
                 for c in cells:
-                    # Key per-cell readouts by the STABLE channel id (plane index), not the
-                    # mutable name, so a later rename never orphans them. `name` is kept for
-                    # the log lines / flat-field messages only. `fl` = the active (corrected
-                    # when applied) value the app uses; `fl_raw` = the always-preserved raw.
-                    cid = c.get("id")
-                    c.setdefault("fl", {})[cid_key] = active.get(cid)
-                    c.setdefault("fl_raw", {})[cid_key] = raw.get(cid)
-                # Per-channel readout provenance, recorded at compute time (more robust than
-                # the display-toggle flag, which can drift from the stored values).
-                self._state["fl"].setdefault("readout_flatfield", {})[cid_key] = prov
+                    # Keyed by the color's FIXED slot cid, merged per cid: recomputing Green never
+                    # touches Blue's or Red's stored values. `fl` = the active (corrected when applied)
+                    # value the app uses; `fl_raw` = the always-preserved raw.
+                    _id = c.get("id")
+                    c.setdefault("fl", {})[cid_key] = active.get(_id)
+                    c.setdefault("fl_raw", {})[cid_key] = raw.get(_id)
+                fl.setdefault("readout_flatfield", {})[cid_key] = prov
+                ch.pop("readout_error", None)
                 vals = [v for v in active.values() if v == v]  # drop NaN
                 if vals:
-                    self._log(f"Channel '{name}': readout range "
-                         f"[{min(vals):.1f}, {max(vals):.1f}] over "
-                         f"{len(vals)} cells.")
+                    self._log(f"{name}: readout range [{min(vals):.1f}, {max(vals):.1f}] over "
+                              f"{len(vals)} cells.")
         except Exception as _exc:
             self._log(f"ERROR computing readouts: {_exc}", color="red")
         finally:
             self._state["_readouts_running"] = False
             self._hide_loading()
+        if _failed:
+            self._log(f"Readouts failed for {', '.join(_failed)} — see the errors above. The other "
+                      f"colors were computed.", color="red")
         self._refresh_readouts_indicator()
+        try:                                          # the targeting gate selects by these readouts, and its
+            self._refresh_export_preview()            # "out of date" / "failed" warning follows this compute
+        except Exception as _pe:                      # display-only: never hide the readouts just computed
+            self._log(f"Could not refresh the export preview: {_pe}", color="orange")
 
     def _nucleus_cell_footprint(self):
         """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
@@ -1390,6 +2199,8 @@ class SegmentationMixin(_Base):
             self._rerender_coverage()
         except Exception:
             _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
+        self._refresh_readouts_indicator()      # a drawn cell has no readout: "missing for 1 cell"
+        self._refresh_export_gate_warning()
 
     def _commit_cell_draw(self, dx=None, dy=None):
         from raman.imaging import cell_edit as _ce
@@ -1417,7 +2228,12 @@ class SegmentationMixin(_Base):
             _tgt["provenance"] = "manual"
             self._log(f"Redrew cell {_sel} (now manual).")
         else:
-            _nc = _ce.make_manual_cell(_verts, _ce.next_cell_id(_cells))
+            # Past every id EVER used, not just the ones on screen: a cell a per-well run replaced is still
+            # named by an audit row, a verdict or a spectrum. The high-water mark then holds it too.
+            _nc = _ce.make_manual_cell(_verts, _next_cell_id(self._state))
+            _rec = self._state.get("seg_params")
+            if isinstance(_rec, dict):           # no record, no segmentation: no id was ever replaced
+                self._state["seg_params"] = dict(_rec, last_cell_id=_nc["id"])
             _cells.append(_nc)
             self._state["cell_edit_selected"] = _nc["id"]
             self._log(f"Added manual cell {_nc['id']} "

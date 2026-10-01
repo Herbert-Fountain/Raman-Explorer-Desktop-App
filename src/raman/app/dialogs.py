@@ -228,6 +228,35 @@ def confirm(owner, text, *, destructive=True, default_no=True):
     return _message_box(owner, kind, text, _YES | _NO, default) == _YES
 
 
+def save_discard_cancel(owner, text, *, save_label="Save It First, Then Switch",
+                        discard_label="Discard It And Switch"):
+    """An unsaved-work warning with THREE ways out -> ``"save"`` / ``"discard"`` / ``"cancel"``.
+
+    :func:`confirm` offers Yes/No, and for a warning whose Yes is UNRECOVERABLE that is one answer too
+    few: the operator who wants to keep their work has only "No", which leaves them exactly where they
+    were with no way forward. This is the same Warning box, with the two standard destructive/affirmative
+    roles spelled out in the operator's own words and **Cancel as the default**, so a reflexive Enter (and
+    Escape) takes the answer that changes nothing.
+
+    Qt's Save / Discard / Cancel standard buttons are used rather than three custom ones so the roles —
+    which button Escape maps to, and where each sits on the platform's button bar — come from Qt and not
+    from us; only their TEXT is ours (spelled-out, capitalized: the house label style).
+    """
+    box = _build_message_box(owner, "Warning", text,
+                             QMessageBox.StandardButton.Save
+                             | QMessageBox.StandardButton.Discard
+                             | QMessageBox.StandardButton.Cancel,
+                             QMessageBox.StandardButton.Cancel)
+    box.button(QMessageBox.StandardButton.Save).setText(save_label)
+    box.button(QMessageBox.StandardButton.Discard).setText(discard_label)
+    chosen = box.exec_()
+    if chosen == QMessageBox.StandardButton.Save:
+        return "save"
+    if chosen == QMessageBox.StandardButton.Discard:
+        return "discard"
+    return "cancel"                    # Cancel, Escape, or a box closed any other way
+
+
 def question(owner, text, *, default_no=False):
     """Non-destructive Yes/No question → ``True`` for Yes.
 

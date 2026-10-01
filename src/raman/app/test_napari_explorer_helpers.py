@@ -283,6 +283,258 @@ def test_save_slide_wells_refuses_without_an_experiment_folder(monkeypatch):
     assert ctrl.save_slide_wells() is None and warned
 
 
+_SLIDE_HW = (60, 90)
+_SLIDE_REGIONS = {"A1": (0, 0, 40, 30), "A2": (45, 5, 40, 30)}
+
+
+def _slide_controller(tmp_path, monkeypatch):
+    """A real experiment controller over a real AppState and a real experiment folder, with the warning
+    dialog recorded. Returns ``(ctrl, state, warned)``."""
+    _qapp()
+    import types as _t
+    import raman.app.dialogs as _dlg
+    from raman.core.app_state import AppState
+    from raman.session import session_io as _sio
+    warned = []
+    monkeypatch.setattr(_dlg, "warn", lambda *a, **k: warned.append(a))
+    # The bootstrap experiment is read from the module-global current session path, which an earlier
+    # test in the same run can leave pointing at a saved session; its A1 then arrives "holding
+    # measurements" and the coverslip commit is refused. Start from no open session.
+    monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+    state = AppState()
+    deps, _ = _experiment_controller_deps()
+    deps["targeting_window"] = _t.SimpleNamespace(_state=state, _targeting_shared={})
+    ctrl = ne._make_experiment_controller(**deps)
+    ctrl.new_experiment(str(tmp_path / "E.rexp"), name="E")
+    return ctrl, state, warned
+
+
+def _slide_with_colours(tmp_path, state):
+    """A loaded slide: a bright field and all three colours, each colour's plane holding a distinct value
+    inside each coverslip box (Blue 100/200, Green 1100/2200, Red 11/22 as uint8), each colour with its
+    own per-colour RGB file on disk."""
+    import tifffile
+    from raman.imaging import fl_slots
+    bf = tmp_path / "slide_BF.tif"
+    tifffile.imwrite(str(bf), np.zeros(_SLIDE_HW, np.uint16))
+    state["bf_img"] = np.zeros(_SLIDE_HW, np.float32)
+    state["bf_path"] = str(bf)
+    fl = {"channels": {}, "gates": {}, "gate_channel": None,
+          "readout_flatfield": {"0": {"applied": True, "method": "poly", "scope": "image"}}}
+    base = {"0": (100, np.uint16), "1": (1100, np.uint16), "2": (11, np.uint8)}
+    for slot in fl_slots.SLOTS:
+        level, dtype = base[slot.cid]
+        plane = np.zeros(_SLIDE_HW, dtype)
+        for j, (x, y, w, h) in enumerate(_SLIDE_REGIONS.values()):
+            plane[y:y + h, x:x + w] = level * (j + 1)
+        rgb = np.zeros(_SLIDE_HW + (3,), dtype)
+        rgb[..., slot.rgb_index] = plane
+        path = tmp_path / f"slide_{slot.label}.tif"
+        tifffile.imwrite(str(path), rgb, photometric="rgb")
+        fl_slots.ensure_channel(fl, slot.cid).update(plane=plane, path=str(path),
+                                                     name=f"Stain {slot.label}")
+    state["fl"] = fl
+    state["slide_regions"] = dict(_SLIDE_REGIONS)
+    state["mosaic_cells"] = [{"id": 1, "x": 10.0, "y": 10.0, "area_px": 5,
+                              "fl": {"0": 3.0, "2": 4.0}, "fl_raw": {"0": 3.5, "2": 4.5}}]
+    return fl
+
+
+def test_save_slide_wells_cuts_every_colour_and_records_each_colours_file(tmp_path, monkeypatch):
+    """Distinct values per colour AND per coverslip, so a colour cut from the wrong box, a colour left
+    out, or a colour filed under another colour lands on a different number."""
+    import json
+    import zipfile
+    from raman.session.well_view import read_view_record
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    fl = _slide_with_colours(tmp_path, state)
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    (cap,) = ctrl.get_experiment().captures.values()
+    files = {c: fl["channels"][c]["path"] for c in ("0", "1", "2")}
+    assert cap["fl_channels"] == files
+    assert cap["fl"] == files["0"], "the legacy path is the first colour's file"
+    for j, well in enumerate(_SLIDE_REGIONS):
+        rec = read_view_record(str(tmp_path / "E.rexp" / "views" / f"{well}.npz"))
+        assert list(rec["fl_image_cids"]) == ["0", "1", "2"], well
+        for k, level in enumerate((100, 1100, 11)):
+            plane = rec["fl_image"][k]
+            assert float(plane.min()) == float(plane.max()) == float(level * (j + 1)), (well, k)
+        with zipfile.ZipFile(str(tmp_path / "E.rexp" / "wells" / f"{well}.zip")) as zf:
+            man = json.loads(zf.read("manifest.json"))
+            members = set(zf.namelist())
+        # Each colour's file is kept ONCE in the experiment folder and referenced, never embedded
+        # (2026-09-21): the reference names that colour's own file, byte for byte.
+        assert not [m for m in members if m.startswith("fluorescence")], members
+        by_cid = {e["cid"]: e for e in man["fluorescence_channels"]}
+        for cid, path in files.items():
+            ref = by_cid[cid]["shared"]
+            kept = tmp_path / "E.rexp" / ref["path"]
+            assert kept.read_bytes() == open(path, "rb").read(), (well, cid)
+        assert by_cid["0"]["readout_flatfield"] == {"applied": True, "method": "poly", "scope": "image"}
+        assert by_cid["1"]["readout_flatfield"] is None
+        assert by_cid["2"]["name"] == "Stain Red"
+
+
+def test_save_slide_wells_refuses_a_rotated_colour_and_commits_nothing(tmp_path, monkeypatch):
+    """Coverslip wells are cut out of each colour's file as saved, and a crop is never rotated, so a
+    rotated colour's coverslips would be cut from the wrong pixels on every reopen. Refused out loud."""
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    fl = _slide_with_colours(tmp_path, state)
+    fl["channels"]["1"]["rot"] = 1
+    assert ctrl.save_slide_wells() is None
+    assert warned and "Green" in str(warned[-1]), warned
+    assert ctrl.get_experiment().captures == {}
+
+
+def test_save_slide_wells_writes_each_wells_landmarks_in_its_own_frame(tmp_path, monkeypatch):
+    """End to end through the real controller: the bundle an operator later reopens and exports from
+    must hold WELL-LOCAL landmark pixels plus the origin they are relative to. A1's origin is (0, 0)
+    and A2's is (45, 5), so a single shared list cannot satisfy both — the control and the case."""
+    import json
+    import zipfile
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    slide_lms = [{"label": "L1", "pixel": [12.0, 8.0], "stage": [1012.0, 2008.0], "z": 4.5},
+                 {"label": "L2", "pixel": [60.0, 25.0], "stage": [1060.0, 2025.0], "z": None}]
+    state["landmarks"] = slide_lms
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    for well, (ox, oy, _w, _h) in _SLIDE_REGIONS.items():
+        with zipfile.ZipFile(str(tmp_path / "E.rexp" / "wells" / f"{well}.zip")) as zf:
+            man = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert man["crop_origin"] == [float(ox), float(oy)], well
+        assert [lm["pixel"] for lm in man["landmarks"]] == \
+            [[12.0 - ox, 8.0 - oy], [60.0 - ox, 25.0 - oy]], well
+        assert [lm["stage"] for lm in man["landmarks"]] == \
+            [[1012.0, 2008.0], [1060.0, 2025.0]], f"{well}: a crop does not move the stage"
+        assert [lm["z"] for lm in man["landmarks"]] == [4.5, None], well
+    assert slide_lms[0]["pixel"] == [12.0, 8.0], "the live slide landmarks must not be mutated"
+
+
+def test_save_slide_wells_gives_every_well_the_slides_measurement_scale(tmp_path, monkeypatch):
+    """End to end on the route the cell size columns were added for: the scale reaches every record.
+
+    A PDMS well slide carries no fiducials, so no well this writes has a landmark fit and the slide's
+    own measurement scale — the operator's objective pick, or the file's metadata — is the only scale
+    those wells' cell areas can be reported at. Without it on the record, all four area columns in
+    Gate and Counts are blank for every well of the slide, and the footer's advice ("Pick the imaging
+    objective") names a fix that cannot reach them, because the field is well-scoped and is not
+    inherited when a well is opened. 0.75488 µm/px is the Keyence 10x objective.
+    """
+    from raman.session.well_gate import gate_wells
+    from raman.session.well_view import read_view_record
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    state["image_um_per_px"] = 0.75488
+    state["image_um_per_px_source"] = "objective"
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    recs = [read_view_record(str(tmp_path / "E.rexp" / "views" / f"{w}.npz")) for w in _SLIDE_REGIONS]
+    for rec, well in zip(recs, _SLIDE_REGIONS):
+        assert not np.isfinite(float(rec["um_per_px"])), f"{well}: control — no landmarks were fitted"
+        assert float(rec["image_um_per_px"]) == pytest.approx(0.75488), well
+        assert str(rec["um_per_px_source"]) == "objective", well
+    assert gate_wells(recs, threshold=0.0)["wells_without_scale"] == [], \
+        "no well of the slide may be reported as having no pixel size"
+
+
+def test_save_slide_wells_records_the_origin_the_split_wrote_not_the_region_box(tmp_path, monkeypatch):
+    """Both writers per well must read the origin ``write_slide_wells`` RECORDED beside the landmark
+    pixels it shifted by it, never re-derive it from the region box — equal values would hide a wrong
+    binding, so the split is stubbed to record a DISTINCT origin that is neither well's box (A1 is
+    (0, 0), A2 is (45, 5)). Only a read of the recorded value can produce (7, 9) for both wells."""
+    import json
+    import zipfile
+    from raman.session import capture_split as _cs
+    from raman.session.well_view import read_view_record
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+
+    def _fake_split(work, *, regions, materialize, save_well, **_kw):
+        for well in sorted(regions):
+            materialize(well)
+            work["crop_origin"] = (7.0, 9.0)      # neither region box: only a READ of this can match
+            save_well(well)
+        return {"by_well": {w: 0 for w in regions}, "unassigned": 0}
+
+    monkeypatch.setattr(_cs, "write_slide_wells", _fake_split)
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    for well in _SLIDE_REGIONS:
+        with zipfile.ZipFile(str(tmp_path / "E.rexp" / "wells" / f"{well}.zip")) as zf:
+            man = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert man["crop_origin"] == [7.0, 9.0], f"{well}: the bundle must record what was written"
+        rec = read_view_record(str(tmp_path / "E.rexp" / "views" / f"{well}.npz"))
+        assert [int(v) for v in rec["origin"]] == [7, 9], f"{well}: so must the comparison record"
+
+
+def test_save_slide_wells_refuses_to_guess_an_unrecorded_crop_origin(tmp_path, monkeypatch):
+    """A well written without its crop origin recorded is a bundle whose landmark pixels state no
+    frame, which is the one thing a later reopen cannot recover. It fails loudly here rather than
+    substituting a second source for the same fact."""
+    from raman.session import capture_split as _cs
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+
+    def _split_without_the_origin(work, *, regions, materialize, save_well, **_kw):
+        for well in sorted(regions):
+            materialize(well)
+            save_well(well)          # the origin was never recorded: no silent fallback may cover it
+        return {"by_well": {w: 0 for w in regions}, "unassigned": 0}
+
+    monkeypatch.setattr(_cs, "write_slide_wells", _split_without_the_origin)
+    with pytest.raises(KeyError, match="crop_origin"):
+        ctrl.save_slide_wells()
+
+
+# A1's well as the detector records it: a disc inside A1's box (0, 0, 40, 30), with numbers distinct
+# from the box's so a source record that took the box's values instead cannot pass.
+_A1_DISC = {"kind": "circle", "cx": 20.0, "cy": 15.0, "r": 14.0,
+            "fit": {"rms_px": 0.5, "inlier_frac": 0.97, "radius_fixed": False},
+            "detector": "well_detection/1"}
+
+
+def test_save_slide_wells_records_a_circle_wells_shape_on_its_source(tmp_path, monkeypatch):
+    """Save Slide Wells is the one place the app files a slide's wells into the experiment, so it is
+    where each circular well's shape has to reach the well's source record. Driven through the real
+    controller and read back from the experiment index ON DISK, which is what the next session opens.
+    A2 stays a rectangle in the same capture, the control: its source carries no shape key."""
+    from raman.session import experiment_store as _store
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    state["slide_region_wells"] = {"A1": dict(_A1_DISC)}
+    assert ctrl.save_slide_wells() is not None and not warned, warned
+    for exp in (ctrl.get_experiment(), _store.load_experiment(str(tmp_path / "E.rexp"))):
+        a1 = exp.well("A1").source
+        assert a1["roi"] == list(_SLIDE_REGIONS["A1"]), "the crop is still the box"
+        assert (a1.get("shape") or {}).get("kind") == "circle", (
+            f"Save Slide Wells filed a circular well as a rectangle: {a1}")
+        assert a1["shape"] == _A1_DISC
+        assert "shape" not in exp.well("A2").source, "a rectangle states no shape"
+
+
+def test_save_slide_wells_leaves_a_cell_in_a_circle_wells_corner_out_of_the_well(tmp_path, monkeypatch):
+    """A circular well's box corners are PDMS, not sample. A cell there sits inside the box and
+    outside the disc, and must not be written into the well: it is kept as unassigned, and the
+    well's own bundle holds only the cell inside the disc."""
+    from raman.session import capture_split as _cs
+    from raman.session.view_repair import bundle_cells
+    ctrl, state, warned = _slide_controller(tmp_path, monkeypatch)
+    _slide_with_colours(tmp_path, state)
+    state["mosaic_cells"] = [
+        {"id": 1, "x": 21.0, "y": 16.0, "area_px": 5},   # near A1's centre: in its box AND its disc
+        {"id": 2, "x": 2.0, "y": 2.0, "area_px": 5},     # A1's top-left box corner, off its disc
+        {"id": 3, "x": 60.0, "y": 20.0, "area_px": 5},   # in A2, a rectangle
+    ]
+    # The control, run first: judged by the box alone the corner cell IS in A1, so the split below
+    # has to be reading the disc to leave it out.
+    assert _cs.region_of_point(_SLIDE_REGIONS, 2.0, 2.0) == "A1"
+    state["slide_region_wells"] = {"A1": dict(_A1_DISC)}
+    report = ctrl.save_slide_wells()
+    assert not warned, warned
+    assert report == {"by_well": {"A1": 1, "A2": 1}, "unassigned": 1}, (
+        f"the cell in A1's box corner was counted into the well: {report}")
+    a1_ids = [int(c["id"]) for c in bundle_cells(str(tmp_path / "E.rexp" / "wells" / "A1.zip"))]
+    assert a1_ids == [1], f"A1's bundle holds a cell from outside the well: {a1_ids}"
+
+
 def test_make_experiment_controller_hydrates_metadata_from_the_session(monkeypatch):
     """A loaded session carrying ``experiment_meta`` re-hydrates the Experiment container: plate defaults
     cascade and per-well overrides re-appear (the load side of the persistence round-trip)."""
@@ -1778,33 +2030,48 @@ class TestTheSaveButtonSavesWhatIsInFront:
     The rule these tests pin: the floppy saves a session only when a session HOLDS something. With no
     bright field loaded there is nothing a .zip could contain, and the question is about a workflow
     the operator is not in.
+
+    Since 2026-09-22 the floppy never asks which well at all (``raman.app.floppy_save``; the real-object
+    tests are ``test_floppy_saves_the_experiment``). ``aimed`` counts any well prompt, which is now
+    always zero; it is kept so these tests still say out loud that no prompt happened.
     """
 
     @staticmethod
     def _ops(*, bf_loaded, experiment_open=True):
+        import types as _t
         calls = {"opened": 0, "aimed": 0, "session_saved": 0, "experiment_saved": 0}
         shared = {"state": {"bf_img": object()}} if bf_loaded else {"state": {}}
+        slide_saves = []
+
+        class _Window:                   # the slide save goes through the window's one session writer
+            def _save_session(self, save_as=False, *, into=None):
+                slide_saves.append(into)
+
+            def _log(self, *_a, **_k):
+                pass
 
         def _open():
             calls["opened"] += 1
-
-        def _aim():
-            calls["aimed"] += 1
-            return True
 
         session_ops = {"save": lambda save_as=False: calls.__setitem__(
             "session_saved", calls["session_saved"] + 1)}
 
         class _Ctl:
+            targeting_window = _Window()
+
             def experiment_folder(self):
                 return "/somewhere.rexp" if experiment_open else None
+
+            def get_experiment(self):
+                return _t.SimpleNamespace(folder="/somewhere.rexp", active_well_id=None, wells={})
 
             def save_experiment(self):
                 calls["experiment_saved"] += 1
                 return {"saved": True, "note": "written"}
 
         save, save_as = ne._make_session_toolbar_ops(
-            _open, session_ops, {"fn": _aim}, targeting_shared=shared, controller=_Ctl())
+            _open, session_ops, targeting_shared=shared, controller=_Ctl())
+        save.slide_saves = slide_saves
         return save, save_as, calls
 
     def test_with_no_images_loaded_the_floppy_does_not_ask_which_well_was_imaged(self):
@@ -1827,13 +2094,27 @@ class TestTheSaveButtonSavesWhatIsInFront:
         save()
         assert calls["experiment_saved"] == 1
 
-    def test_with_images_loaded_the_session_save_is_unchanged(self):
-        """THE CONTROL. The whole point of the floppy is still the session; a guard that saved the
-        experiment always would pass every test above and delete the feature."""
+    def test_with_images_loaded_and_no_experiment_the_session_save_is_unchanged(self):
+        """THE CONTROL. With no experiment open the floppy is still the session save; a guard that saved
+        the experiment always would pass every test above and delete the feature."""
+        save, _save_as, calls = self._ops(bf_loaded=True, experiment_open=False)
+        save()
+        assert calls["opened"] == 1 and calls["session_saved"] == 1
+        assert calls["experiment_saved"] == 0, "it saved an experiment that is not open"
+
+    def test_with_an_unfiled_image_in_an_experiment_it_saves_the_experiment_and_asks_nothing(self):
+        """CHANGED 2026-09-22 (was: "the session save is unchanged", which asked which well). An image
+        that is neither a named slide nor the well opened from the plate is filed under NO well by
+        guess: the experiment's index is saved and — changed again the same day — the image is saved as
+        a SLIDE of the experiment, through the window's session writer aimed by the experiment (no file
+        prompt, the prompting session save is not called). Real-object tests:
+        test_floppy_saves_the_slide."""
+        from raman.app.slide_files import SlideSave
         save, _save_as, calls = self._ops(bf_loaded=True)
         save()
-        assert calls["opened"] == 1 and calls["aimed"] == 1 and calls["session_saved"] == 1
-        assert calls["experiment_saved"] == 0, "it saved the experiment instead of the session"
+        assert calls["experiment_saved"] == 1
+        assert calls["session_saved"] == 0 and calls["aimed"] == 0
+        assert [type(j) for j in save.slide_saves] == [SlideSave]
 
     def test_with_no_images_and_no_experiment_nothing_is_invented(self):
         save, _save_as, calls = self._ops(bf_loaded=False, experiment_open=False)

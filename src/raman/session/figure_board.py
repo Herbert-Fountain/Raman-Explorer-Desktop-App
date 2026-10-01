@@ -61,7 +61,12 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
-from raman.session.well_compare import fl_comparability
+from raman.session.well_compare import (
+    comparable_by_construction,
+    fl_comparability,
+    flat_colour_picture,
+    missing_picture_note,
+)
 from raman.session.well_gate import QUANTITIES, gate_wells
 
 _logger = _get_logger("figure_board")
@@ -397,7 +402,7 @@ def pooled_display_range(arrays, *, percentiles=DEFAULT_PERCENTILES,
                         (low_p, high_p), n_panels, total, width, True, "")
 
 
-def record_pixels(record, channel: int = 0):
+def record_pixels(record, channel: int | None = None):
     """The fluorescence plane the board draws for one view record, or ``None`` when it has none.
 
     The channel rule lives here rather than in a widget, because it is a rule about the data.
@@ -406,17 +411,55 @@ def record_pixels(record, channel: int = 0):
     three pixel tall one cannot be told apart by shape. So the channel is indexed off axis 0 and
     nothing here guesses which axis is which. A record with no fluorescence, or one asked for a
     channel it does not carry, answers ``None`` rather than a plane of something else.
+
+    ``channel`` left ``None`` is the plane of the colour the record's NUMBERS are
+    (:func:`raman.session.well_compare.flat_colour_picture`), because the board draws the gate rings and
+    prints the counts of that colour over it. Plane 0 is the first LOADED colour, which is a different
+    stain whenever a loaded colour has no readouts; and when the numbers' colour has no picture the
+    answer is ``None``, not another colour's plane.
     """
     img = record.get("fl_image")
     if img is None:
         return None
     arr = np.asarray(img)
+    if channel is None:
+        channel = flat_colour_picture(record)["index"]
+        if channel is None:
+            return None
     if arr.ndim != 3 or not 0 <= int(channel) < arr.shape[0]:
         return None
     return arr[int(channel)]
 
 
-def board_display_range(records, *, channel: int = 0,
+#: Said instead of a range when the panels being ranged are different colours.
+_MIXED_COLOURS = ("These panels show different colours, and two stains are not one brightness scale, so "
+                  "there is no one range for them. Each colour is ranged on its own.")
+
+
+def colour_display_ranges(pairs, *, percentiles=DEFAULT_PERCENTILES) -> dict:
+    """``{colour: DisplayRange}``, each pooled over the planes of ONE colour only.
+
+    ``pairs`` is ``[(colour, plane), ...]`` with the colour keys of
+    :func:`raman.session.well_compare.flat_colour_picture`; a ``None`` plane is skipped. Keys come back
+    in the order they are first seen. With no plane at all the answer is one entry under ``None``
+    holding :func:`pooled_display_range`'s own "nothing to range" note, so a caller still has a reason
+    to print.
+
+    A range is never pooled across colours: the colours are different stains on different detectors
+    (a Red 131 beside a Blue 40000 in native units), and a range stretched over both would darken one
+    stain's panels by the other stain's brightness, which reads as a difference between wells.
+    """
+    groups = {}
+    for colour, plane in pairs:
+        if plane is not None:
+            groups.setdefault(colour, []).append(plane)
+    if not groups:
+        return {None: pooled_display_range([], percentiles=percentiles)}
+    return {colour: pooled_display_range(planes, percentiles=percentiles)
+            for colour, planes in groups.items()}
+
+
+def board_display_range(records, *, channel: int | None = None,
                         percentiles=DEFAULT_PERCENTILES) -> DisplayRange:
     """The one range for a board of view records: :func:`pooled_display_range` over their
     fluorescence thumbnails.
@@ -424,8 +467,18 @@ def board_display_range(records, *, channel: int = 0,
     A well with no fluorescence is counted as a panel and contributes no pixels, which is the right
     way round. It is on the board and the operator can see it, so it belongs in ``n_panels``; it has
     nothing to say about brightness, so it must not pull the range towards zero.
+
+    With ``channel`` left ``None`` each record contributes the plane of its numbers' colour
+    (:func:`record_pixels`). When those are different colours there is no ONE range, and an unusable
+    range carrying the reason is returned rather than a range pooled over two stains; range each colour
+    with :func:`colour_display_ranges` instead.
     """
     recs = list(records)
+    if channel is None:
+        colours = {flat_colour_picture(r)["colour"] for r in recs if record_pixels(r) is not None}
+        if len(colours) > 1:
+            pct = (float(percentiles[0]), float(percentiles[1]))
+            return DisplayRange(0.0, 0.0, pct, len(recs), 0, 0.0, True, _MIXED_COLOURS)
     return pooled_display_range(lambda: (record_pixels(r, channel) for r in recs),
                                 percentiles=percentiles)
 
@@ -610,7 +663,9 @@ PER_CELL_COLUMNS = ("Well", "Cell", "Fluorescence", "Quantity", "Threshold", "Ga
 
 
 def _verdict_text(verdict) -> tuple:
-    label = _TIER_A_LABEL if (verdict or {}).get("comparable") else _TIER_B_LABEL
+    # Not ``comparable`` alone: two stains from one exposure are not a comparable pair, and a row that
+    # says "Comparable" is what a reader filtering this column acts on.
+    label = _TIER_A_LABEL if comparable_by_construction(verdict) else _TIER_B_LABEL
     note = str((verdict or {}).get("reason") or "")
     caveat = (verdict or {}).get("caveat")
     if caveat:
@@ -846,6 +901,9 @@ class FullPanel:
     bright_field: np.ndarray | None = None      # (H, W)
     um_per_px: float | None = None
     obs: dict | None = None                     # the per cell table, in FULL frame coordinates
+    #: Why ``fluorescence`` is ``None`` when the loader knows (the numbers' colour has no file), so the
+    #: rendered panel can say it rather than show a bright field with no explanation.
+    note: str = ""
 
 
 @dataclass(frozen=True, eq=False)
@@ -955,7 +1013,7 @@ def _render_panel(plan: ExportPlan, panel: Panel, source: FullPanel) -> Rendered
                          native_px=native, rendered_px=rendered, step=step,
                          enlarged=(native[0] < plan.panel_px[0] or native[1] < plan.panel_px[1]),
                          display=plan.display_for(panel.well_id), overlay=overlay, bar=bar,
-                         note=" ".join(s for s in (note, overlay_note) if s))
+                         note=" ".join(s for s in (source.note, note, overlay_note) if s))
 
 
 def stream_export(plan: ExportPlan, load_panel, sink) -> ExportReport:
@@ -1005,27 +1063,59 @@ def stream_export(plan: ExportPlan, load_panel, sink) -> ExportReport:
     return report
 
 
+def _full_panel_cid(zf, manifest, prior, cid=None):
+    """Which colour a full resolution panel draws, or ``None`` when the bundle holds no file for it.
+
+    ``cid`` wins when the caller names one the bundle carries. Otherwise the default is the colour of
+    the record's NUMBERS (``fl_flat_cid``), which is the colour the board draws and the colour of the
+    per cell table written beside the figure. When the bundle has no file of that colour the answer is
+    ``None``: the first picture plane, or the first file in the bundle, would be another stain under
+    those numbers. A record with no flat colour (no readouts at all, or written before colours were
+    tracked) falls back to the board's first plane (``fl_image_cids[0]``), then to the first colour in
+    slot order whose file is in the bundle. A bundle written before per colour files has one channel,
+    ``"0"``.
+    """
+    from raman.session.view_repair import _bundle_channel_member, _bundle_fl_entries
+    present = [str(e.get("cid")) for e in _bundle_fl_entries(manifest)
+               if _bundle_channel_member(zf, manifest, e)]
+    if cid is not None:
+        return str(cid) if str(cid) in present else None
+    flat = str(prior.get("fl_flat_cid") or "")
+    if flat:
+        return flat if flat in present else None
+    shown = tuple(prior.get("fl_image_cids") or ())
+    if shown and shown[0] in present:
+        return shown[0]
+    return present[0] if present else None
+
+
 def read_full_panel(bundle_path: str, view_path: str | None = None, *,
-                    well_id: str = "") -> FullPanel:
+                    well_id: str = "", cid: str | None = None) -> FullPanel:
     """One well at full resolution, cut out of its saved bundle.
 
     Defers to :mod:`raman.session.view_repair` for the reading, and that is not laziness. Cutting a
     well out of a bundle is subtle in exactly one case and it is the case this project has: a well
-    cropped from a shared multi well capture re embeds the WHOLE capture in both channels, so the
+    cropped from a shared multi well capture re embeds the WHOLE capture in every channel, so the
     bundled image is the plate and not the well. Getting the order of operations wrong there puts a
     picture of six wells under one well's name. That sequence is already written down once, with the
     reasoning, and a second copy here would drift from it.
 
-    ``view_path`` supplies the four things a bundle cannot know: which capture the well came from,
-    where in it, its pixel size, and its per cell table. Without it the bundle is read whole, which is
-    correct for a one file well and wrong for a crop, so the caller is expected to pass it.
+    ``view_path`` supplies the things a bundle cannot know: which capture the well came from, where in
+    it, its pixel size, its per cell table, and which colour the board's thumbnail shows. Without it the
+    bundle is read whole, which is correct for a one file well and wrong for a crop, so the caller is
+    expected to pass it.
 
-    A KNOWN COST: for a crop well this decodes the entire parent capture before cutting the window
-    out, so peak residency during a load is one capture rather than one well. That is the same cost
-    the repair pass pays, and the alternative is a second tiff reader that reads a window.
+    ONE COLOUR, NOT EVERY COLOUR. A bundle may embed a file per colour and a panel draws one plane, so
+    only the chosen colour is decoded (:func:`_full_panel_cid`) and ``fluorescence`` is that colour's
+    ``(1, H, W)``, or ``None`` when the bundle has no file for it.
+
+    A KNOWN COST: for a crop well this decodes the chosen colour's entire parent capture before cutting
+    the window out, so peak residency during a load is one capture plane rather than one well. That is
+    the same cost the repair pass pays, and the alternative is a second tiff reader that reads a window.
     """
-    from raman.session.view_repair import (_bundle_fl_stack, _bundle_well_frame,
-                                           _existing_provenance, _manifest_um_per_px)
+    from raman.session.view_repair import (_bundle_fl_planes, _bundle_well_frame,
+                                           _capture_fit_um_per_px, _existing_provenance,
+                                           _manifest_um_per_px)
     from raman.session.well_view import read_view_obs
 
     prior = _existing_provenance(view_path) if view_path and os.path.exists(view_path) else {}
@@ -1034,19 +1124,34 @@ def read_full_panel(bundle_path: str, view_path: str | None = None, *,
         bf, roi, manifest, parent_hw = _bundle_well_frame(zf, origin, prior.get("full_shape"))
         if bf is None:
             raise ValueError(f"{bundle_path} has no bright field, so there is nothing to render")
-        fl = _bundle_fl_stack(zf, np.asarray(bf).shape[:2], manifest,
-                              parent_hw=parent_hw, roi=roi)
+        chosen = _full_panel_cid(zf, manifest, prior, cid)
+        fluorescence = None
+        if chosen is not None:
+            bundled = _bundle_fl_planes(zf, np.asarray(bf).shape[:2], manifest,
+                                        parent_hw=parent_hw, roi=roi, cids=(chosen,))
+            plane = bundled["planes"].get(chosen)
+            fluorescence = None if plane is None else plane[None, ...]
     um_per_px = prior.get("um_per_px")
     if um_per_px is None:
-        um_per_px = _manifest_um_per_px(manifest)
+        # This bundle's own fit, then the one measured in another well of its CAPTURE: a crop does
+        # not change um/px, so a sibling of a well that was calibrated gets a scale bar off the
+        # same measurement rather than none at all. The capture record's long-standing "um_per_px"
+        # (via ResolvedSource, the thumbnail bar above) is deliberately NOT read here: it carries no
+        # provenance and no residual and is null on the real index.
+        um_per_px = _manifest_um_per_px(manifest) or _capture_fit_um_per_px(bundle_path)
     obs = None
     if view_path and os.path.exists(view_path):
         try:
             obs = read_view_obs(view_path)
         except Exception:
             _logger.info("could not read the per cell table of %s", view_path, exc_info=True)
-    return FullPanel(well_id=str(well_id), fluorescence=fl, bright_field=np.asarray(bf),
-                     um_per_px=um_per_px, obs=obs)
+    note = ""
+    if chosen is None and cid is None and prior.get("fl_flat_cid"):
+        # The numbers name a colour the bundle has no file for. Said, because the panel that renders
+        # instead is a bright field and a reader would otherwise take it for an unstained well.
+        note = missing_picture_note(obs if obs is not None else prior, holder="bundle")
+    return FullPanel(well_id=str(well_id), fluorescence=fluorescence, bright_field=np.asarray(bf),
+                     um_per_px=um_per_px, obs=obs, note=note)
 
 
 def bundle_panel_loader(folder: str):

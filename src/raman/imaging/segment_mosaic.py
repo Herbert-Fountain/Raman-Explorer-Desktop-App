@@ -20,6 +20,8 @@ the original tiles via the stitch plan).
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 try:
@@ -400,6 +402,66 @@ MODEL_DEFAULTS = {
     "cyto3": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
 }
 
+#: Flow-following iterations for an AUTO-diameter cellpose-SAM run, replacing cellpose's own 200.
+#:
+#: MEASURED 2026-09-28 on Herb's 40x well B5, after "we are missing large cells". Cellpose assembles a
+#: mask by following its flow field for ``niter`` steps, so no pixel may travel further than that toward
+#: its own cell's centre; with the diameter on auto, ``image_scaling`` is None and cellpose sets
+#: ``niter = int(200/1) = 200`` (4.1.1 ``models.py:326-328``). That is a hard ceiling on cell EXTENT, and
+#: the fingerprint is unmistakable: 0 of 1340 recorded objects exceed 348.4 px max-Feret, and 0 of 2066
+#: detections over six independent crops exceed 346 px. A size distribution does not stop dead at the
+#: same number twice.
+#:
+#: At 800 the maximum reaches 524.1 px and cells over 350 px go from 0 to 35, for +1.1% runtime; it
+#: saturates by 800-1600. **It is a trade, not a free win**: tolerance-free containment scoring over six
+#: real crops puts genuine loss at 44/2066 (2.13%, Feret median 160) against genuine gain at 38/2061
+#: (1.84%, Feret median 251) — net +4 of 1340 whole-image, about 15 detections churning per net cell
+#: gained. What improves unambiguously is completeness: segmented area +6.09%. It is not fusing cells
+#: (objects holding >=2 prior centroids: 3/2061 = 0.15%, control 0/2066).
+#:
+#: AUTO DIAMETER ONLY, and cellpose-SAM only: with a diameter set, cellpose derives niter from it
+#: (200*d/30), so a fixed 800 would CAP rather than lift — :func:`well_slide_diameter_px` returns 445 px
+#: at 0.188721 µm/px, whose cellpose-chosen niter is 2,966. The v3 (cyto3) path is untouched; it was not
+#: measured here and has its own size model. Raising this REQUIRES the margin floor to rise with it
+#: (``targeting_segmentation.MIN_SEGMENTATION_MARGIN_PX``) — see that constant.
+AUTO_DIAMETER_NITER = 800
+
+#: Cellpose diameter, in PIXELS, for a slide of circular PDMS wells. MEASURED 2026-09-17 on the real
+#: 18-well slide, against Cellpose's own auto estimate: 59% of 69 blind-verified missed cells were
+#: captured whole (auto: 9%), cells already captured went 85% -> 90%, 18 wells took 7.5 min instead
+#: of 26, and debris-sized objects fell from 177 to 16. Two blind judges, 93% agreement.
+#:
+#: Recorded in PIXELS because pixels are what was measured, beside the scale they were measured at. The
+#: app does not apply the pixel count to another image: it converts the cell size it stands for
+#: (:data:`WELL_SLIDE_DIAMETER_UM`) at the scale in force (:func:`well_slide_diameter_px`), which is 90
+#: again at the validated scale. NOT yet shown to generalise — item 3 of the spec's "what must be
+#: measured before this is done".
+WELL_SLIDE_DIAMETER_PX = 90
+
+#: The µm/px the constant above was validated at (the fitted-well scale, not the objective formula).
+WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX = 0.933
+
+#: What the two constants above MEASURED: a cell size, 84 µm. That, and not the pixel count, is what
+#: carries to another image — on the 2026-09-20 culture array a fixed 90 px gave 30% fewer objects than
+#: auto and near-empty edge wells, because its pixels are not this slide's.
+WELL_SLIDE_DIAMETER_UM = WELL_SLIDE_DIAMETER_PX * WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX
+
+
+def well_slide_diameter_px(um_per_px):
+    """The measured well-slide cell size in THIS image's pixels, or 0 (Cellpose's auto) with no scale.
+
+    ``um_per_px`` is the scale in force; give it only a trusted one (``image_scale.SCALE_SOURCE_WORDS``).
+    At the validated 0.933 µm/px it returns the shipped 90 exactly. With no usable scale it returns 0
+    rather than 90: a pixel count is a cell size only through a pixel size, and guessing one would hand
+    Cellpose a diameter nobody measured for this image."""
+    try:
+        upp = float(um_per_px)
+    except (TypeError, ValueError):
+        return 0
+    if not (math.isfinite(upp) and upp > 0):
+        return 0
+    return int(round(WELL_SLIDE_DIAMETER_UM / upp))
+
 
 def model_defaults(model):
     """The recommended (flow, cellprob, diameter) starting knobs for ``model``, falling back to
@@ -547,9 +609,9 @@ def run_segmentation_job(read_block, W, H, *, diameter, knobs, margin,
             return CANCELLED
 
 
-def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
+def run_segmentation_by_regions(image, regions, *, shapes=None, diameter, knobs, margin,
                                 enhance=None, on_start=None, on_plan=None, progress=None,
-                                on_region=None, is_cancelled=None):
+                                on_region=None, on_dropped=None, is_cancelled=None):
     """Segment each coverslip on its OWN — Cellpose is handed one region's crop at a time and never
     sees the whole slide.
 
@@ -563,10 +625,21 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
     ``image``    — the 2-D slide bright field (parent frame).
     ``regions``  — ``{well_id: (x, y, w, h)}`` from the drawn slide regions; visited in sorted well
                    order for a deterministic combined id sequence.
+    ``shapes``   — optional ``{well_id: {"kind": "circle", cx, cy, r}}`` (``slide_region_wells``).
+                   A well it names is cut from its CLIPPED box, as stored, and every detection whose
+                   centroid falls outside the CIRCLE is dropped: the box's corners are PDMS, outside
+                   the sample by construction, and a detection there would be counted, targeted and
+                   measured as a cell of that well. A well it does not name is a rectangle and every
+                   detection is kept, exactly as before. The map is cleaned through
+                   :func:`~raman.session.capture_split.normalize_well_shapes` first, like every other
+                   shape reader: an entry it cannot read is a rectangle, never a crash mid-run.
     ``enhance``  — optional per-crop transform (e.g. CLAHE) applied to each coverslip's crop BEFORE it
                    is segmented, so each coverslip's contrast is stretched within its own area.
     ``on_region(well_id, index, count, n_cells)`` — after each coverslip, its own cell count, so the
                    operator can compare per-section performance.
+    ``on_dropped(well_id, n)`` — how many the circle removed, per well. Reported rather than silent:
+                   it is the difference between the boxes and the wells, and an operator comparing
+                   counts against a whole-slide pass has to be able to see it.
 
     ``on_start``/``on_plan``/``progress``/``is_cancelled`` mirror :func:`run_segmentation_job`.
     ``on_start`` fires once, before any GPU work; ``on_plan`` reports the first coverslip's block plan;
@@ -577,7 +650,9 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
     Returns the combined slide-frame cell list (each coverslip's cells translated back by its region
     origin and the ids renumbered into one sequence), ready to install exactly like a whole-slide run.
     """
-    from raman.session.capture_split import combine_region_segmentations
+    from raman.session.capture_split import (
+        combine_region_segmentations, in_circle, normalize_well_shapes,
+    )
     from raman.session.well_source import apply_roi
 
     def _stop():
@@ -587,6 +662,9 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
             _logger.debug("cancellation check failed; continuing", exc_info=True)
             return False
 
+    # Cleaned once, so an unreadable entry (a malformed record from an old session) reads as "this
+    # well is a rectangle" instead of raising a KeyError after the earlier wells were segmented.
+    shapes = normalize_well_shapes(shapes)
     if on_start is not None:
         on_start()
     items = sorted(regions.items())
@@ -605,6 +683,17 @@ def run_segmentation_by_regions(image, regions, *, diameter, knobs, margin,
             progress=progress, is_cancelled=is_cancelled)
         if cells is CANCELLED:
             return CANCELLED
+        shape = shapes.get(well_id)
+        if shape is not None:
+            # The circle in the CROP's own frame — the frame this well's cells came back in. The box
+            # is clipped and the circle is not, so the shift is the box origin, never the circle's.
+            local = {"kind": "circle", "cx": float(shape["cx"]) - float(roi[0]),
+                     "cy": float(shape["cy"]) - float(roi[1]), "r": float(shape["r"])}
+            kept = [c for c in cells if in_circle(local, c.get("x"), c.get("y"))]
+            n_dropped = len(cells) - len(kept)
+            cells = kept
+            if n_dropped and on_dropped is not None:
+                on_dropped(well_id, n_dropped)
         region_cells[well_id] = cells
         if on_region is not None:
             on_region(well_id, index, len(items), len(cells))
@@ -662,7 +751,7 @@ def _capture_auto_diameter(out, prev):
 
 
 def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
-                         cellprob_threshold=None, normalize=None, min_size=None):
+                         cellprob_threshold=None, normalize=None, min_size=None, niter=None):
     """Load Cellpose (GPU if available) and return (run_seg, gpu_flag).
     Mirrors the app's v3/v4 API handling (cyto3 vs cellpose-SAM).
 
@@ -718,6 +807,13 @@ def make_cellpose_runner(diameter: float = 0.0, *, flow_threshold=None,
             # Cellpose-SAM is channel-generic; it just needs to be told which axis holds the channels,
             # or it reads a (H,W,C) image as a Z stack.
             extra = {"channel_axis": 2} if multichannel else {}
+            # THE LARGE-CELL CEILING (2026-09-28). Only on the AUTO diameter, where cellpose would use
+            # a flat 200 and truncate anything whose half-length exceeds ~200 px; with a diameter set it
+            # derives niter from that diameter and a fixed value here would CAP it. `niter=0` is this
+            # app's established "let the library decide" sentinel, as it is for the diameter.
+            _n = niter if niter is not None else (AUTO_DIAMETER_NITER if d is None else None)
+            if _n:
+                extra["niter"] = int(_n)
             out = model.eval(img, diameter=d, **extra, **_tuned)
         # (A) Estimate the auto diameter ONCE: reuse the value cyto3 estimated on the first cell-bearing
         # tile for the rest, so the size model does not re-run on every block.

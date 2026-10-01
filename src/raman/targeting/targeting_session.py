@@ -6,6 +6,7 @@ Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_c
 from __future__ import annotations
 
 from raman.targeting.targeting_common import (
+    default_opacity,
     _logger,
     _SESSION_SCHEMA_VERSION,
     _exclusions_log_path,
@@ -17,6 +18,69 @@ if _TC:  # runtime base stays object -> MRO/behaviour unchanged; mypy sees the f
     from raman.targeting.targeting_surface import _TargetingSurface as _Base
 else:
     _Base = object
+
+
+def _clamp_pct(value, default) -> int:
+    """A saved opacity as an int percent in 0..100; ``default`` when absent or unreadable."""
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def acquisition_settings(window) -> dict:
+    """The acquisition settings the Targeting window holds now, under the session manifest's keys.
+
+    Named ONCE because two writers record them: File > Save (``_save_session``) for the open session,
+    and Save Slide Wells (``slide_bundle.write_well_bundle``) for every well cut from the slide, which
+    starts from the settings the slide had when the button was pressed. The second used to write fixed
+    numbers instead (Points per cell 1, Blanks 0, Integration 0 s, Accumulations 1, Laser power 0,
+    Maximum cells per well 0), so every opened well silently collected one spectrum per cell at the raw
+    centroid. ``_restore_params`` reads the same keys back on open.
+
+    A module function taking the window rather than a method, so the save's test doubles (a
+    ``MagicMock`` standing in for the window) still reach their spin boxes through it.
+    """
+    return {
+        "blanks": int(window._blank_spin.value()),
+        "points_per_cell": int(window._pts_per_cell_spin.value()),
+        # The per-well sample size the run was bounded by (0 = every cell). Saved because the
+        # per-well export route reopens a bundle per well: without it the box reverts to "All
+        # cells" on every reopen, so whether a well was bounded would depend on the operator
+        # retyping the number once per coverslip, and the session would hold no record that a
+        # bound was ever in force.
+        "max_cells_per_well": int(window._max_per_well_spin.value()),
+        # Acquisition provenance + time-estimate inputs (Target Setup
+        # "Acquisition & time estimate" section).
+        "laser_power_mw": float(window._laser_power_spin.value()),
+        "acq_objective": window._acq_obj_combo.currentText(),
+        "acq_integration_s": float(window._integration_spin.value()),
+        "acq_accumulations": int(window._accum_spin.value()),
+    }
+
+
+def _with_per_well_records(parsed, rec):
+    """``parsed`` (the slide-wide record read from ``rec``, or None) with the record of each well that was
+    segmented again ON ITS OWN (``rec["per_well"]``), each checked the way the slide-wide one is. Kept when
+    the slide-wide record is unreadable or absent — a slide whose only recorded run is one well's — together
+    with ``last_cell_id``, the highest cell id ever issued, which keeps the next well's new ids unused. A well
+    record that cannot be read is dropped, and that well then inherits the slide-wide record."""
+    per = {}
+    raw = rec.get("per_well") if isinstance(rec, dict) else None
+    for well, r in (raw.items() if isinstance(raw, dict) else ()):
+        try:
+            per[str(well)] = dict(r, flow_threshold=float(r["flow_threshold"]),
+                                  cellprob_threshold=float(r["cellprob_threshold"]))
+        except (KeyError, TypeError, ValueError):
+            _logger.debug("session carried an unusable record for well %r: %r", well, r)
+    if parsed is None:
+        if not per:
+            return None
+        parsed = {k: rec[k] for k in ("last_cell_id",) if rec.get(k) is not None}
+    parsed.pop("per_well", None)
+    if per:
+        parsed["per_well"] = per
+    return parsed
 
 
 class SessionMixin(_Base):
@@ -40,16 +104,47 @@ class SessionMixin(_Base):
     # bookkeeping (rebuilds, refreshes, navigation) too and would flicker "unsaved" when nothing the
     # operator did actually changed the saved data.
     def _mark_dirty(self):
-        """Record that the session has unsaved changes and refresh the title bar."""
+        """Record that the session has unsaved changes, count the edit, and refresh the title bar.
+
+        The title is refreshed on EVERY dirtying edit, not only the first one. It used to be refreshed
+        only when the flag was not already set, and ``_load_bf_async`` marks dirty BEFORE ``bf_img``
+        exists — so that single refresh computed the title for a state with no image, the branch
+        written for "an image in no file yet" was never reached, and the title went on reading "Saved"
+        over an experiment folder holding nothing but its index while 25 cells and 3 blanks sat in
+        memory (measured 2026-09-28). ``_update_window_title`` only touches the viewer when the text
+        actually changes, so the unconditional call costs a few dict reads.
+        """
+        _note = getattr(self._state, "note_savable_edit", None)
+        if callable(_note):                  # a plain-dict state stand-in has no counter
+            _note()
         if not self._state.get("_dirty"):
             self._state["_dirty"] = True
-            self._update_window_title()
+        self._update_window_title()
 
     def _mark_clean(self):
         """Clear the unsaved-changes flag (successful save / fresh load) and refresh the title."""
         if self._state.get("_dirty") or self._state.get("_title_shown") is None:
             self._state["_dirty"] = False
             self._update_window_title()
+
+    def _savable_revision(self):
+        """:meth:`raman.core.app_state.AppState.savable_revision`, or ``None`` for a dict stand-in."""
+        _rev = getattr(self._state, "savable_revision", None)
+        return _rev() if callable(_rev) else None
+
+    def _mark_clean_if_unedited(self, since) -> bool:
+        """Clear the unsaved-changes flag ONLY if nothing savable was written since ``since``.
+
+        ``since`` is what :meth:`_savable_revision` read when a save gathered its data. A save writes
+        what it gathered, so an edit that arrived afterwards is NOT in that file: clearing the flag for
+        it would be the app saying "Saved" about work on disk nowhere, and the next well swap would
+        then discard it without asking (measured 2026-09-28: a 4th blank placed during the write
+        existed in no file and was gone with no warning). Returns True when the flag was cleared.
+        """
+        if self._savable_revision() != since:
+            return False
+        self._mark_clean()
+        return True
 
     def _settle_launch_state(self):
         """Clear the dirty flag left by construction-time defaulting, so a freshly launched app does
@@ -102,10 +197,21 @@ class SessionMixin(_Base):
             if _well:
                 _parts.append(f"Well {_well}")
                 _parts.append("Unsaved changes" if _dirty else "Saved")
-            elif self._state.get("experiment_saved") is True:
-                _parts.append("Saved")
             elif self._state.get("experiment_saved") is False:
                 _parts.append("NOT SAVED")
+            elif (self._state.get("bf_img") is not None
+                  and (_dirty or not self._state.get("_slide_session_path"))):
+                # An image with no well open (a slide, or one not filed yet) is in NO file until Save
+                # As — saving its wells does not store the slide itself — so "Saved" would be false.
+                # It is in a file of THIS experiment only once a slide session of it holds it, which is
+                # what ``_slide_session_path`` records (set by the floppy's save and by Open Slide,
+                # cleared by every fresh bright-field load). Without that second half the title read
+                # "Saved" for a folder holding only its index whenever some OTHER save — a standalone
+                # session zip written beside the experiment — had cleaned the flag (measured
+                # 2026-09-28, the `mid` scenario).
+                _parts.append("Unsaved changes")
+            elif self._state.get("experiment_saved") is True:
+                _parts.append("Saved")
             _title = "Raman Cell Explorer — " + " — ".join(_parts)
         elif _p:
             _title = (f"Raman Cell Explorer — {_os.path.basename(_p)} — "
@@ -114,13 +220,28 @@ class SessionMixin(_Base):
             _title = "Raman Cell Explorer — Untitled session — Unsaved changes"
         else:
             _title = "Raman Cell Explorer"
+        if self._state.get("_title_shown") == _title:
+            return              # unchanged: _mark_dirty refreshes on every edit, so this is the norm
         self._state["_title_shown"] = _title
         try:
             _v.title = _title
         except Exception:
             _logger.debug("updating the window title failed", exc_info=True)
 
-    def _save_session(self, save_as=False):
+    def _save_session(self, save_as=False, *, into=None):
+        """Save the session: to its own file (asking for a name only the first time, or on Save As), or —
+        with ``into`` — to a file an EXPERIMENT names, decided off the UI thread.
+
+        ``into`` (the floppy's slide save, :class:`raman.app.slide_files.SlideSave`) has
+        ``busy_label``, ``prepare(data)`` and ``done(result_or_exception)``. Nothing is asked; the data is
+        gathered here exactly as for any save, then ``prepare`` runs ON THE WORKER before the write: it
+        names the file from the image's content, refuses an overwrite that would lose work, keeps the
+        images once in the experiment and turns them into references (``data["zip_path"]`` is set
+        there). ``done`` runs on the UI thread afterwards and decides whether the title may read Saved
+        (only once everything the floppy saved has landed, and only if nothing was edited while the
+        write ran — ``into.gathered_revision``, stamped below). One writer of the session format either
+        way.
+        """
         from raman.app import dialogs
         import json as _json, os as _os, io as _io, datetime as _dt
 
@@ -143,7 +264,15 @@ class SessionMixin(_Base):
         # set on load (_read_session) and, now, after a successful save (_on_done), so it persists across
         # re-saves within a run.
         _existing = self._state.get("session_path")
-        if save_as or not _existing:
+        from raman.session.experiment_store import in_slides_folder as _in_slides
+        if into is None and _in_slides(_existing):
+            # After a slide save or Open Slide the session's file is the experiment's slide file, and it
+            # survives a new bright field. Only the floppy writes there (named from the image, images by
+            # reference, never over work not on screen), so this save asks for a place of its own.
+            _existing = None
+        if into is not None:
+            path = None                     # named on the worker, from the image's content (prepare)
+        elif save_as or not _existing:
             _stem = _os.path.splitext(
                 self._state.get("bf_orig_name") or _os.path.basename(bf_path))[0]
             _default = (_existing
@@ -154,6 +283,14 @@ class SessionMixin(_Base):
                 return
             if not path.lower().endswith(".zip"):
                 path += ".zip"
+            if _in_slides(path):
+                _msg = ("Nothing was saved: that is the experiment's slides folder, which holds each "
+                        "slide's own session and is written only by Save (the floppy), so a saved slide "
+                        "is never replaced by work that is not on screen and its images are never stored "
+                        "twice. Choose a place outside the slides folder.")
+                self._log(_msg, color="orange")
+                dialogs.warn(self, _msg)
+                return
         else:
             path = _existing
 
@@ -164,57 +301,41 @@ class SessionMixin(_Base):
         # (landmark stage coords are saved in the manifest 'landmarks' below)
         bf_ext = _os.path.splitext(bf_path)[1].lower() or ".png"
         bf_stored = "bright_field" + bf_ext
+        # A well cut from a slide whose image is KEPT ONCE in its experiment folder (schema 5) is saved
+        # back into that experiment as the same reference, never as a fresh copy of the whole capture;
+        # saved anywhere its reference would not reach (a Save As out of the experiment) it embeds the
+        # bytes as before, so that bundle stands alone. shared_capture.reference_holds decides both.
+        from raman.session import shared_capture as _shc
+        _bf_kept = self._state.get("bf_shared") or {}
+        _bf_ref = (_bf_kept.get("ref")
+                   if path and _shc.reference_holds(path, _bf_kept.get("ref"), bf_path) else None)
 
-        _fl_path = (self._state.get("fl") or {}).get("path")
-        from raman.core import app_state as _app_state
-        # The persisted FL concern (rot / channel_names / orig_name / gates) round-trips
-        # through the typed FLState — one place for the rot % 4 + gate-shape normalization.
-        # Built unconditionally so the gates key below is typed even when no FL image path
-        # exists (gates persist independently of the image).
-        _fl_typed = _app_state.FLState(
-            rot=int((self._state.get("fl") or {}).get("rot", 0)),
-            channel_names=[ch["name_w"].text().strip()
-                           for ch in (self._state.get("fl") or {}).get("channels", [])],
-            orig_name=(_os.path.basename(_fl_path) if _fl_path else None),
-            gates=(self._state.get("fl") or {}).get("gates"),
-            offset=(self._state.get("fl") or {}).get("offset") or [0, 0],
-        ).to_dict()
-        fl_stored = None; fl_manifest = None
-        if _fl_path and _os.path.exists(_fl_path):
-            _fl_ext = _os.path.splitext(_fl_path)[1].lower() or ".tif"
-            fl_stored = "fluorescence" + _fl_ext
-            _fl_stack = self._state["fl"].get("stack")
-            fl_manifest = {
-                "filename": _os.path.basename(_fl_path),
-                "stored_as": fl_stored,
-                "sha256": None,                 # filled by the worker
-                "rot": _fl_typed["rot"],
-                "offset": _fl_typed["offset"],  # FL-to-BF alignment nudge (display + readout sampling)
-                "channel_names": _fl_typed["channel_names"],
-                "shape": (list(_fl_stack.shape)
-                          if _fl_stack is not None else None),
-                # Per-channel readout provenance {cid: {"applied", "method"}} — recorded when
-                # readouts were computed, so a loaded session knows exactly which stored `fl`
-                # values are flat-field corrected (independent of the display toggle).
-                "readout_flatfield": (self._state.get("fl") or {}).get("readout_flatfield") or None,
-            }
-        else:
-            _fl_path = None
+        # Fluorescence (schema v4): one manifest entry per color the session holds — loaded OR
+        # metadata-only — so each color's name, mode, alignment and readout provenance survive even
+        # when its file is gone; one embedded member per color whose file is still on disk. Each
+        # entry's filename is the color's ORIGINAL name, never the basename of its path (after a
+        # reopen that path is a session-scratch extract). The builder is Qt-free and unit-tested.
+        from raman.session import session_io as _sio_fl
+        _fl_block = _sio_fl.fl_save_block(self._state.get("fl"), target_zip=path)
+        _references = _bf_ref is not None or any(e.get("shared") for e in _fl_block["channels"])
+        for _flw in _fl_block["warnings"]:
+            self._log(f"⚠ {_flw}", color="orange")
 
         from raman.core import sample_pts_cache as _spc_s
-        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig
+        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig + scale variant
             self._state.get("sample_pts_cache") or {},
-            int(self._pts_per_cell_spin.value()), self._state.get("mosaic_cells"))
+            int(self._pts_per_cell_spin.value()), self._state.get("mosaic_cells"),
+            variant=self._measurement_um_per_px())
         from raman.core import app_state as _app_state
         # The display orientation + bg-subtract flags round-trip through the typed
         # DisplayState (one place for the view_rot % 360 + bool normalization).
         _disp_state = _app_state.DisplayState.from_dict(self._state)
         display_manifest = {
             "bf_visible": bool(self._tgl_bf.isChecked()),
-            "fl_visible": bool(self._tgl_fl.isChecked()),
-            "fl_color": self._fl_color_combo.currentData(),
-            "fl_opacity": int(self._sld_fl_opacity.value()),
-            "bc": {"bf": list(self._bc_vals["bf"]), "fl": list(self._bc_vals["fl"])},
+            # Per color {cid: {"visible", "bc", "opacity"}} (schema v4; opacity per color since 2026-09-22).
+            **self._fl_display_manifest(),
+            "bc": {"bf": list(self._bc_vals["bf"])},
+            "bf_opacity": int(self._opacity_pct("bf")),
             "flatfield": bool(self._chk_flatfield.isChecked()),
             "flatfield_method": self._ff_method_combo.currentData() or "local",
             "view_flip_h": _disp_state.view_flip_h,
@@ -229,6 +350,14 @@ class SessionMixin(_Base):
             "focal_band_tolerance_um": float(self._band_tol_spin.value()),
             "focal_bands_computed": self._state.get("band_plan") is not None,
             "show_bands": bool(self._chk_show_bands.isChecked()),
+            # The two slide-wells ticks, so a slide reopened from its saved session is as it was left:
+            # outlines locked after segmenting (a drag then pans instead of moving a well and re-filing
+            # its cells), and whether each well is segmented on its own. A bright-field load resets both.
+            **self._well_ticks_manifest(),
+            # What the Imaging objective / Camera binning / Zoom boxes and Expected wells read, so a
+            # reopened slide does not show "20x" beside the 10x scale it restored (display only: the
+            # scale itself is image_um_per_px + its source, restored by _restore_image_scale).
+            **self._imaging_controls_manifest(),
             # Banded analysis source: reference the merged npz so a reopened
             # session rehydrates the Explore/Results Raman analysis (the npz
             # lives in the output dir, not the bundle; None if it moved away).
@@ -267,6 +396,14 @@ class SessionMixin(_Base):
             # per-band points/cell (operator may vary it band-to-band)
             "band_npts": {str(k): int(v) for k, v in
                           (self._state.get("band_npts") or {}).items()},
+            # The PLANNED PIXEL of every point the band exports wrote, keyed by the canonical export
+            # point name, plus the segmentation those points were planned against. Persisted because
+            # acquisition spans sittings: a band exported today is measured overnight and loaded back
+            # tomorrow, and without these the returned spectra would arrive with no positions -- which
+            # is the state every round collected before 2026-09-23 is in. JSON-native.
+            "exported_point_px": {str(k): [float(v[0]), float(v[1])] for k, v in
+                                  (self._state.get("exported_point_px") or {}).items()},
+            "exported_point_seg": self._state.get("exported_point_seg"),
             "band_timestamps": {
                 str(k): v for k, v in
                 (self._state.get("band_timestamps") or {}).items()},
@@ -290,15 +427,45 @@ class SessionMixin(_Base):
             "collected_band_snapshot": self._state.get("collected_band_snapshot") or None,
         }
 
+        # The image scale IN FORCE, and where it came from — saved so a reopen puts back that scale and
+        # no other (_restore_image_scale). Never as the landmark fit (um_per_px).
+        # A wells scale is saved as its SOURCE only WHEN THIS MANIFEST CAN RE-DERIVE IT — a stated well
+        # diameter over a RULER on the image reproduces the number exactly, so it lives in one place.
+        # When it cannot, the number is saved too: a well cut from a PDMS slide carries the slide's
+        # wells scale, and without the number a well opened, saved and reopened lost the slide's scale
+        # (Remove Debris then refused, or converted its 450 µm² cutoff at another scale).
+        #
+        # The ruler is what ``_apply_well_geometry_scale`` divides the millimetres by, so all four parts
+        # of it are required here: a well_geometry scale, a stated diameter, the circles, AND a FITTED
+        # mean radius (``_fitted_mean_radius``). A cut well has the first three and not the fourth — its
+        # bundle carries its own circle but no ``slide_regions``, so the reopened well has no region row
+        # and no fitted circle, and the millimetres have nothing to divide. Measured on a real window at
+        # a derived 0.9322 µm/px: well B2 saved with the diameter it inherited from its slide reopened at
+        # no scale at all. Since the diameter travels into every cut well (slide_bundle), the radius is
+        # the only part of the test that tells a slide from a well cut out of it.
+        from raman.imaging import image_scale as _iscale_save
+        from raman.session import image_layout as _img_layout_save
+        from raman.imaging.image_scale import SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC
+        _img_src = self._state.get("image_um_per_px_source")
+        _img_upp = self._state.get("image_um_per_px")
+        _rederivable = (_img_src == _WELL_SRC
+                        and float(self._slide_wells_diameter_mm.value()) > 0
+                        and bool(self._state.get("slide_region_wells"))
+                        and self._fitted_mean_radius() is not None)
+        _img_upp = None if (_img_upp is None or _rederivable) else float(_img_upp)
+
         manifest = {
-            "schema_version": _SESSION_SCHEMA_VERSION,
+            "schema_version": (_shc.REFERENCE_SCHEMA_VERSION if _references
+                               else _SESSION_SCHEMA_VERSION),
             "app": "raman_cell_explorer.targeting_setup",
             "created": _dt.datetime.now().isoformat(timespec="seconds"),
             "bright_field": {
                 "filename": self._state.get("bf_orig_name") or _os.path.basename(bf_path),
-                "stored_as": bf_stored,
-                "sha256": None,                 # filled by the worker
+                "stored_as": None if _bf_ref else bf_stored,
+                # Filled by the worker for an embedded file; a kept file's is its recorded one.
+                "sha256": _bf_ref["sha256"] if _bf_ref else None,
                 "shape": list(self._state["bf_img"].shape),
+                **({"shared": dict(_bf_ref)} if _bf_ref else {}),
             },
             "landmarks": [
                 {"label": lm.get("label"),
@@ -307,14 +474,25 @@ class SessionMixin(_Base):
                  "z": lm.get("z")}     # focus Z round-trips (restore coerces it)
                 for lm in self._state["landmarks"]],
             "pixel_size_um": float(self._pxsz_spin.value()),
-            "blanks": int(self._blank_spin.value()),
-            "points_per_cell": int(self._pts_per_cell_spin.value()),
-            # Acquisition provenance + time-estimate inputs (Target Setup
-            # "Acquisition & time estimate" section).
-            "laser_power_mw": float(self._laser_power_spin.value()),
-            "acq_objective": self._acq_obj_combo.currentText(),
-            "acq_integration_s": float(self._integration_spin.value()),
-            "acq_accumulations": int(self._accum_spin.value()),
+            # THE LANDMARK FIT'S SCALE, and the only manifest key that means it. `pixel_size_um` above
+            # is the hidden pixel-size WIDGET, which the fit never touches and which ships at
+            # image_scale.PIXEL_SIZE_DEFAULT_UM = 0.363 — so on Herb's well A5 a bundle holding 20
+            # complete landmarks that fit at 1.5182 µm/px recorded 0.363 as its pixel size and NO fitted
+            # scale at all. Every area in that well was then computed at the objective's 0.754884,
+            # 4.04x too small, and the debris rule's 450 µm² floor was applied as 1821 µm², which
+            # discarded 231 real objects (measured 2026-09-23). Written from the STATE and never from a
+            # widget, so a placeholder can never land in a field that means "measured".
+            "fit_um_per_px": _iscale_save.fit_scale(self._state),
+            # WHAT THE OPERATOR SAID THIS IMAGE IS: one already-cropped well, or a slide holding several
+            # coverslips (raman.session.image_layout). One string, and the reason a reopened well bundle
+            # knows it IS one well without re-deriving that from four pieces of state nobody can see —
+            # the 2026-09-28 report, where the same gesture filed correctly on one route and as an
+            # unfiled slide on another. Additive: a bundle written before the question existed carries
+            # no key, restores to "never answered", and classifies exactly as it always did.
+            "image_layout": _img_layout_save.answer_in(self._state),
+            # Blanks, points per cell, the per-well sample size and the acquisition provenance, named
+            # once for this save and for Save Slide Wells (see acquisition_settings).
+            **acquisition_settings(self),
             "focal_tile_um": int(self._focal_tile_spin.value()),
             "output_csv": self._out_csv_edit.text().strip()
                           or self._out_csv_edit.placeholderText().strip(),
@@ -328,6 +506,30 @@ class SessionMixin(_Base):
             # so it round-trips as lists; every consumer indexes [0..3] rather than unpacking a tuple
             # type, and capture_split coerces with int()/float() at the boundary.
             "slide_regions": self._state.get("slide_regions") or None,
+            # Each region's SHAPE, when it has one: {well_id: {"kind": "circle", cx, cy, r, fit,
+            # detector}}. A sibling of slide_regions rather than a fifth roi number, because
+            # well_source._roi_tuple refuses a 5-element roi and assign_regions cannot unpack one.
+            # Additive: no schema bump (_SESSION_SCHEMA_VERSION is bumped only when the READER has to
+            # branch, as it does for v4's per-colour fluorescence), and a session without this key
+            # restores to {} = "every region is a rectangle".
+            "slide_region_wells": self._state.get("slide_region_wells") or None,
+            # The well diameter the operator STATED, in millimetres (the Slide Wells entry). The µm/px
+            # derived from it is NOT saved: it is re-derived on reopen from these millimetres over the
+            # circles above, which reproduces the same number exactly. Without the entry that re-derive
+            # happened at the 6.00 mm default instead, silently rescaling every cell area on the slide.
+            # 0.0 is the entry's "Not set" (WELL_DIAMETER_MM_NOT_SET): it reopens to no wells scale.
+            "well_diameter_mm": float(self._slide_wells_diameter_mm.value()),
+            # ...and WHETHER that scale was the one in force. The entry alone cannot say: it stays set
+            # beside the objective the operator re-picked, and it carries over from the previous image
+            # with nothing using it. Measured without these two keys, both reopened with the wells in
+            # force — 0.7549 µm/px became 0.9244 (every area x1.50), and a slide with no scale got one.
+            "image_um_per_px_source": _img_src,
+            "image_um_per_px": _img_upp,
+            # The origin this session's landmark PIXELS are relative to, when its image is a crop of a
+            # larger capture. Carried through the ordinary save too: a slide well reopened, edited and
+            # re-saved would otherwise come back with no origin, and the frame interlock would then
+            # apply to landmarks that legitimately sit outside its crop.
+            "crop_origin": self._state.get("crop_origin") or None,
             "roi_source": str(self._cfg.get("targeting", {}).get("roi_source", "polygon")),
             "scan": (
                 {"filename": _os.path.basename(self._state["scan_path"]),
@@ -335,7 +537,8 @@ class SessionMixin(_Base):
                 if (self._state.get("scan_path") and _os.path.exists(self._state["scan_path"]))
                 else None
             ),
-            "fluorescence": fl_manifest,
+            "fluorescence_channels": _fl_block["channels"],
+            "fl_gate_channel": _fl_block["gate_channel"],
             "display": display_manifest,
             # Cross-session re-acquisition: the monotonic session revision (bumped on a round commit;
             # 0 for a fresh well). read_session exposes it so a later commit can arm the concurrent-
@@ -353,10 +556,14 @@ class SessionMixin(_Base):
         _mc = self._state.get("mosaic_cells")
         if _mc:
             import csv as _csv_mc, json as _json_mc
+            # The header and the two debris-evidence fields come from slide_bundle, which is the OTHER
+            # writer of this same member. Each used to spell the columns out for itself, which is how
+            # the debris metrics and policy could be added to a cell and reach neither writer.
+            from raman.session.slide_bundle import CELL_COLUMNS as _CELL_COLUMNS
+            from raman.session.slide_bundle import debris_columns as _debris_columns
             _mcb = _io.StringIO()
             _wm = _csv_mc.writer(_mcb)
-            _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                          "excluded", "excl_reason", "fl", "fl_raw", "provenance"])
+            _wm.writerow(list(_CELL_COLUMNS))
             for _c in _mc:
                 _ol = _c.get("outline")
                 _ol_s = _json_mc.dumps(
@@ -372,7 +579,8 @@ class SessionMixin(_Base):
                               "true" if _c.get("excluded") else "false",
                               _c.get("excl_reason", ""),
                               _fl_s, _flr_s,
-                              _c.get("provenance", "auto")])
+                              _c.get("provenance", "auto"),
+                              *_debris_columns(_c)])
             mosaic_cells_csv = _mcb.getvalue()
 
         # Results snapshot (small arrays; computed on the main thread).
@@ -396,11 +604,12 @@ class SessionMixin(_Base):
         _plp = self._state.get("point_list_path")
         _sp = self._state.get("scan_path")
         _bpx = self._state.get("blank_px")
+        from raman.analysis import cell_spectra_figure as _csf_save
         data = {
             "zip_path": path,
             "manifest": manifest,
-            "bf_path": bf_path, "bf_stored": bf_stored,
-            "fl_path": _fl_path, "fl_stored": fl_stored,
+            "bf_path": None if _bf_ref else bf_path, "bf_stored": bf_stored,
+            "fl_members": _fl_block["members"],
             "labels": self._state.get("labels"),
             "nucleus_mask": self._state.get("nucleus_mask"),
             "nucleus_manual_mask": self._state.get("nucleus_manual_mask"),
@@ -412,7 +621,7 @@ class SessionMixin(_Base):
                             if (self._state.get("stitch")
                                 and self._state["stitch"].get("plan")) else None),
             "mosaic_cells_csv": mosaic_cells_csv,
-            "gates": _fl_typed["gates"] or None,
+            "gates": _fl_block["gates"] or None,
             "region_polys": self._state.get("region_polys") or None,
             "include_polys": self._state.get("include_polys") or None,
             "blank_px": ([[float(x), float(y)] for x, y in _bpx] if _bpx else None),
@@ -428,6 +637,9 @@ class SessionMixin(_Base):
                                     else None),
             "scale_bar": self._state.get("scale_bar") or None,
             "tsne_animation": self._state.get("tsne_animation") or None,
+            # The Cell Spectra Figure tab's settings, read through the feature's own accessor so the
+            # key is spelled in one place (cell_spectra_figure.STATE_KEY) rather than here as well.
+            "cell_spectra_figure": _csf_save.settings_in(self._state) or None,
             "tsne_gifs": self._state.get("tsne_gif_store") or None,
             "results_emb_path": results_emb_path,
             "results_snapshot": results_snapshot,
@@ -448,14 +660,27 @@ class SessionMixin(_Base):
         }
 
         # ---- Write the zip on a worker thread behind the busy dialog ------
+        # Everything above gathered what goes in the file. Remember the edit count as of NOW: the
+        # write runs on a worker (minutes, on a real session), the operator goes on working, and only
+        # this number can tell afterwards whether the file holds what is on screen. Carried on the
+        # ``into`` job so the floppy's own ``done`` can ask the same question (slide_files).
+        _gathered_revision = self._savable_revision()
+        if into is not None:
+            into.gathered_revision = _gathered_revision
         self._state["_saving"] = True
-        self._show_loading(f"Saving {_os.path.basename(path)} …")
+        _saved_bf = self._state.get("bf_path")
+        self._show_loading(into.busy_label if into is not None
+                           else f"Saving {_os.path.basename(path)} …")
         def _on_done(res):
             self._state["_saving"] = False
             self._hide_loading()
             if isinstance(res, Exception):
+                if into is not None:
+                    into.done(res)              # it reports the failure (red) or the refusal (orange)
+                    return
                 self._log(f"ERROR saving session: {res}", color="red")
                 return
+            path = data["zip_path"]
             # Point the GIF store's lazy reads at the just-written zip (it now holds every member),
             # so a subsequent Save As — or moving/deleting the originally-loaded session — can't
             # break viewing/re-saving previously-loaded animations.
@@ -468,15 +693,104 @@ class SessionMixin(_Base):
             # Remember the file we just wrote as THIS session's name, so a later Save re-saves to it
             # without re-prompting, and drive the title bar's name + saved indicator off it.
             self._state["session_path"] = path
-            self._mark_clean()
+            self._state["_session_bf_path"] = _saved_bf     # the image that file now holds
+            if into is not None:
+                into.done(res)                  # the title waits for everything the floppy saved
+                return
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
+            if not self._mark_clean_if_unedited(_gathered_revision):
+                self._log(f"{_os.path.basename(path)} holds the session as it was when the save "
+                          f"started; what you changed while it was being written is not in it — save "
+                          f"again to put it in the file.", color="orange")
+
+        def _write():
+            if into is not None:
+                into.prepare(data)              # names the file, keeps the images, makes them references
+            return self._write_session_zip(data)
 
         from raman.core import qt_worker as _qw
         self._state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
-            lambda: self._write_session_zip(data), _on_done, name="session-save")
+            _write, _on_done, name="session-save")
 
-    def _restore_display_settings(self, disp):
+    def _well_ticks_manifest(self):
+        """``{"well_outlines_locked", "segment_each_region_separately"}`` for the display block."""
+        _seg = getattr(self, "_chk_seg_by_region", None)
+        return {"well_outlines_locked": bool(self._well_outlines_locked()),
+                "segment_each_region_separately": bool(_seg is not None and _seg.isChecked())}
+
+    def _imaging_controls_manifest(self):
+        """``{"imaging_objective", "imaging_binning", "imaging_zoom", "slide_wells_expected"}`` for the
+        display block: what those boxes read when the session was saved."""
+        out = {}
+        for key, name, read in (("imaging_objective", "_imaging_obj_combo", lambda w: w.currentText()),
+                                ("imaging_binning", "_imaging_bin_spin", lambda w: int(w.value())),
+                                ("imaging_zoom", "_imaging_zoom_spin", lambda w: float(w.value())),
+                                ("slide_wells_expected", "_slide_wells_expected",
+                                 lambda w: int(w.value()))):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                out[key] = read(widget)
+        return out
+
+    def _restore_imaging_controls(self, disp):
+        """Put back what :meth:`_imaging_controls_manifest` saved, SIGNALS BLOCKED: the boxes are made to
+        read what was picked, and the scale in force (already restored from the manifest, with its
+        source) is not re-derived from them. A session saved before they were recorded keeps what the
+        boxes read."""
+        for key, name, put in (("imaging_objective", "_imaging_obj_combo",
+                                lambda w, v: w.setCurrentText(str(v))),
+                               ("imaging_binning", "_imaging_bin_spin", lambda w, v: w.setValue(int(v))),
+                               ("imaging_zoom", "_imaging_zoom_spin", lambda w, v: w.setValue(float(v))),
+                               ("slide_wells_expected", "_slide_wells_expected",
+                                lambda w, v: w.setValue(int(v)))):
+            widget = getattr(self, name, None)
+            if widget is None or disp.get(key) is None:
+                continue
+            widget.blockSignals(True)
+            try:
+                put(widget, disp[key])
+            except (TypeError, ValueError):
+                _logger.debug("restoring %s skipped", key, exc_info=True)
+            finally:
+                widget.blockSignals(False)
+        _sync = getattr(self, "_sync_imaging_scale_rows", None)
+        if callable(_sync):                       # a binning or zoom other than 1 shows its row
+            _sync()
+
+    def _restore_well_ticks(self, disp):
+        """Put back the two ticks :meth:`_well_ticks_manifest` saved, after the boxes are on the image
+        (the bright-field load unlocked them). A session saved before they were recorded keeps what the
+        load left: unlocked, and the segment-by-well default."""
+        _seg = getattr(self, "_chk_seg_by_region", None)
+        if _seg is not None and disp.get("segment_each_region_separately") is not None:
+            _seg.setChecked(bool(disp["segment_each_region_separately"]))
+        _lock = getattr(self, "_chk_lock_wells", None)
+        if _lock is not None and disp.get("well_outlines_locked") is not None:
+            _lock.blockSignals(True)
+            try:
+                _lock.setChecked(bool(disp["well_outlines_locked"]))
+            finally:
+                _lock.blockSignals(False)
+            self._apply_well_lock()
+
+    def _fl_display_manifest(self):
+        """The per-color display part of a save: ``{"fl_channels": {cid: {"visible", "bc", "opacity"}}}``
+        for every color the session holds (loaded or metadata-only). Each color's brightness/contrast and
+        opacity are its own (``_bc_vals`` / ``_opacity_vals["fl<cid>"]``) — never another color's.
+
+        The single ``"fl_opacity"`` of earlier saves is no longer written: no reader of a session saved
+        from here needs it (each color carries its own), and one value beside three differing ones would
+        be a second, contradictory answer. The restore still reads it from OLD sessions, as the opacity
+        of every color."""
+        from raman.imaging import fl_slots as _fls
+        _fl = self._state.get("fl") or {}
+        return {"fl_channels": {_c: {"visible": bool(self._tgl_fl_channels[_c].isChecked()),
+                                     "bc": list(self._bc_vals["fl" + _c]),
+                                     "opacity": int(self._opacity_pct("fl" + _c))}
+                                for _c in _fls.present_cids(_fl)}}
+
+    def _restore_display_settings(self, disp, fl_display=None):
         """Re-apply a session's saved display settings — and, first and separately, the one saved value
         in that block which is not a display setting at all.
 
@@ -494,8 +808,20 @@ class SessionMixin(_Base):
 
         If the saved display block is corrupt enough that it cannot even be parsed, the flag is left
         exactly as it was and the failure is logged loudly, rather than being quietly defaulted.
+
+        ``fl_display`` is the per-color block ``session_io`` assembled —
+        ``{"fl_channels": {cid: {"visible", "bc", "opacity"}}, "fl_opacity"}``, already migrated for a
+        schema-v3 session — so this method never reads the retired single-image keys (``fl_color``,
+        ``fl_visible``, ``bc.fl``). It runs after ``_restore_fl``, so a color's toggle is enabled exactly
+        when that color has an image; every color's brightness/contrast is reset, so a color this
+        session lacks cannot keep the previous session's (never cross-applied, 2026-06-23).
+
+        Opacity is per image (2026-09-22). A color without its own ``"opacity"`` — every session saved
+        before then — takes the old shared ``"fl_opacity"`` (default 70); the bright field takes
+        ``disp["bf_opacity"]``, else 100. Display only: no readout depends on it.
         """
         from raman.core import app_state as _app_state
+        from raman.imaging import fl_slots as _fls
         _disp_state = None
         try:
             _disp_state = _app_state.DisplayState.from_dict(disp)
@@ -509,14 +835,21 @@ class SessionMixin(_Base):
         try:
             _bcv = disp.get("bc") or {}
             self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
-            self._bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
-            _cix = self._fl_color_combo.findData(disp.get("fl_color", "blue"))
-            if _cix >= 0:
-                self._fl_color_combo.setCurrentIndex(_cix)
-            self._sld_fl_opacity.setValue(int(disp.get("fl_opacity", 70)))
+            _fld = fl_display if isinstance(fl_display, dict) else {}
+            _per_color = _fld.get("fl_channels") if isinstance(_fld.get("fl_channels"), dict) else {}
+            _shared_op = _fld.get("fl_opacity", default_opacity("fl0"))
+            for _slot in _fls.SLOTS:
+                _cd = _per_color.get(_slot.cid) if isinstance(_per_color.get(_slot.cid), dict) else {}
+                self._bc_vals["fl" + _slot.cid] = list(_cd.get("bc") or [0, 0])
+                self._opacity_vals["fl" + _slot.cid] = _clamp_pct(_cd.get("opacity", _shared_op),
+                                                                  default_opacity("fl" + _slot.cid))
+                self._apply_opacity("fl" + _slot.cid)
+                _tg = self._tgl_fl_channels[_slot.cid]
+                if _tg.isEnabled():
+                    _tg.setChecked(bool(_cd.get("visible", True)))
+            self._opacity_vals["bf"] = _clamp_pct(disp.get("bf_opacity"), default_opacity("bf"))
+            self._apply_opacity("bf")
             self._tgl_bf.setChecked(bool(disp.get("bf_visible", True)))
-            if self._tgl_fl.isEnabled():
-                self._tgl_fl.setChecked(bool(disp.get("fl_visible", True)))
             # Flat-field setting — block signals so restoring it doesn't
             # kick off a recompute (the readouts already came back from
             # mosaic_cells.csv).
@@ -529,6 +862,7 @@ class SessionMixin(_Base):
             self._chk_flatfield.blockSignals(True)
             self._chk_flatfield.setChecked(bool(disp.get("flatfield", False)))
             self._chk_flatfield.blockSignals(False)
+            self._sync_fl_advanced_options()      # a restored flat-field ON keeps its options shown
             # View mirroring — genuinely display-only: both end at `vb.invertX` / a canvas rotation.
             _fh = _disp_state.view_flip_h
             _fv = _disp_state.view_flip_v
@@ -676,18 +1010,46 @@ class SessionMixin(_Base):
         # never wrong points). mosaic_cells was set + the cache cleared in step 10.
         try:
             from raman.core import sample_pts_cache as _spc_r
+            # ...and the SCALE it was computed at, alongside the segmentation signature: the
+            # sampler converts its optical floor and its spot-sized edge margin with the µm/px in
+            # force, so a session reopened at a different pixel size must recompute rather than
+            # reuse. A committed well reopened has its registration withdrawn, which is exactly
+            # when this differs.
             self._state["sample_pts_cache"] = _spc_r.deserialize(
-                _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"))
+                _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"),
+                variant=self._measurement_um_per_px())
         except Exception as _spce:
             _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
-            self._restore_display_settings(_disp)
+            self._restore_display_settings(_disp, bundle.get("fl_display"))
+            try:
+                self._restore_well_ticks(_disp)
+            except Exception:
+                _logger.debug("restoring the slide-wells ticks failed", exc_info=True)
+            try:
+                self._restore_imaging_controls(_disp)
+            except Exception:
+                _logger.debug("restoring the imaging objective boxes failed", exc_info=True)
 
         # Focal Z-banding: bring the bands + overlay back automatically (no
         # manual "Compute bands"). The plan holds a fitted surface that can't be
         # serialised, but it is deterministic from the restored landmark Z +
         # cells + tolerance, so we recompute it (fast) and restore the toggle.
+        #
+        # UNCONDITIONAL, and ABOVE the try: the band plan, its layout signature and the selected band
+        # belong to the image they were computed on, and the recompute below runs only when this bundle
+        # says bands were computed — a well cut from a slide never does. Left alone, the previously-open
+        # well's plan stayed resident with its band still selected, so one press of Export wrote THAT
+        # well's cells under this well's name (measured 2026-09-21: B3's band file held A3's 21 cells and
+        # none of B3's). Above the try because anything in it that raises (a malformed tolerance) would
+        # otherwise skip the clear. The cached band field and fill are the same plan's pictures and go
+        # with it, as do the status line and focus-surface readout, its words ("3 bands · surface: 6
+        # landmarks used"); the recompute puts back whatever THIS session's plan says.
+        for _bk in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
+            self._state[_bk] = None
         try:
+            self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
+            self._refresh_focus_accuracy(None)
             _tol = _disp.get("focal_band_tolerance_um")
             if _tol is not None:
                 self._band_tol_spin.blockSignals(True)
@@ -703,6 +1065,12 @@ class SessionMixin(_Base):
             self._state["band_npts"] = {
                 int(k): int(v) for k, v in
                 (_disp.get("band_npts") or {}).items()}
+            # Planned per-point pixels + the segmentation they belong to (see the save side). Restored
+            # as tuples, the shape merge_band_results' sidecar expects.
+            self._state["exported_point_px"] = {
+                str(k): (float(v[0]), float(v[1])) for k, v in
+                (_disp.get("exported_point_px") or {}).items()}
+            self._state["exported_point_seg"] = _disp.get("exported_point_seg") or None
             self._state["band_timestamps"] = {
                 int(k): v for k, v in
                 (_disp.get("band_timestamps") or {}).items()}
@@ -779,25 +1147,12 @@ class SessionMixin(_Base):
         # manual-cell-draw path appends to whatever this key hands back.
         self._state["mosaic_cells"] = bundle.get("cells") or []
         if bundle.get("cells") is not None:
-            # Migrate name-keyed per-cell FL readouts from a pre-Phase-2 session to the stable
-            # channel id (cid). New sessions are already cid-keyed -> a no-op (migrate is
-            # idempotent). This keeps c["fl"] keys consistent with the id-keyed gates so a
-            # later recompute can't leave a stale name-keyed value that resolve_gates reads.
-            from raman.imaging import fl_channels as _flc_mig
-            _fl_names_mig = bundle.get("fl_channel_names") or []
-            _all_fl_keys = set()
-            for _c in self._state["mosaic_cells"]:
-                if _c.get("fl"):
-                    _all_fl_keys |= set(_c["fl"].keys())
-            if _all_fl_keys:
-                _, _unmapped = _flc_mig.migrate_fl_identity(
-                    {k: None for k in _all_fl_keys}, _fl_names_mig, report=True)
-                if _unmapped:
-                    self._log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
-                         f"a channel id and were dropped: {_unmapped}", color="orange")
-                for _c in self._state["mosaic_cells"]:
-                    if _c.get("fl"):
-                        _c["fl"] = _flc_mig.migrate_fl_identity(_c["fl"], _fl_names_mig)
+            # The per-cell fluorescence readouts arrive ALREADY keyed by color id. For a schema-v3
+            # session the Qt-free read re-keyed them exactly once (fl_slots.migrate_v3_fluorescence,
+            # gated on the manifest's schema_version, with any key it could not place reported as a
+            # load warning); for v4 the ids are authoritative. Nothing here migrates again:
+            # migrate_fl_identity on a v4 key set drops or MERGES non-contiguous ids — a lone Red
+            # readout "2" would land on Blue's "0" — putting one stain's values on another.
             self._log(f"  restored {len(bundle['cells'])} segmented cells")
         # UNCONDITIONAL: clear the in-memory preview cache the instant the
         # cell list is replaced, independent of whether a display manifest
@@ -824,7 +1179,7 @@ class SessionMixin(_Base):
     def _restore_gates_and_overlays(self, bundle, manifest, names, path):
         # 11/12/13. Gates / region polys / blanks
         from raman.core import app_state as _app_state
-        from raman.imaging import fl_channels as _flc_mig2
+        from raman.imaging import fl_slots as _fls
         # isinstance rather than setdefault: the gate write below now runs on EVERY load, not just on
         # a session that carries gates, so an `fl` slot that is missing OR None (which setdefault
         # would hand straight back — `_apply_bf_loaded` reads it defensively for the same reason)
@@ -837,13 +1192,24 @@ class SessionMixin(_Base):
         # per-cell FL readouts it is applied to come back from THIS session's mosaic_cells.csv even
         # when no FL image does — so an inherited gate silently selects this session's cells by the
         # other session's thresholds, and every downstream statistic runs on the wrong cell set.
-        # `{}` is the established empty value (FLState's default, and what a genuinely-new FL load
-        # resets gates to in _apply_fl_loaded).
-        # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
-        # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
+        # `{}` is the established empty value (FLState's default). The gates arrive keyed by color id —
+        # a schema-v3 session's were re-keyed once by session_io — so they are only normalised here,
+        # never migrated again (see _restore_cells for why a second migration would move a gate onto
+        # another stain).
         _gm = _app_state.sanitize_gates(bundle.get("gates") or {})
-        self._state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
-            _gm, bundle.get("fl_channel_names") or [])
+        self._state["fl"]["gates"] = _gm
+        # UNCONDITIONAL too: which ONE color's gate WITEC targeting uses. It may only name a color that
+        # HAS a gate — a stale pointer from the previous session, or one naming a gate this session
+        # does not carry, must never select cells for the laser. (Alias write: the carryover AST guard
+        # cannot see it; test_session_carryover.py pins it behaviourally.)
+        _gc = bundle.get("fl_gate_channel")
+        _gc = str(_gc) if _gc is not None else None
+        _fl_state = self._state.get("fl")
+        _fl_state["gate_channel"] = _gc if _gc in _gm else None
+        if _gc is not None and _gc not in _gm:
+            _lbl = _fls.SLOT_BY_CID[_gc].label if _gc in _fls.SLOT_BY_CID else _gc
+            self._log(f"⚠ This session named the {_lbl} gate for targeting, but no {_lbl} gate was "
+                      "saved — targeting uses no fluorescence gate.", color="orange")
         if bundle.get("gates"):
             self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
         if bundle.get("region_polys") is not None:
@@ -939,6 +1305,17 @@ class SessionMixin(_Base):
         if bundle.get("tsne_animation") is not None:
             from raman.core import tsne_animation as _tanim
             self._state["tsne_animation"] = _tanim.sanitize(bundle["tsne_animation"])
+        # UNCONDITIONAL, and through the feature's accessor (which sanitizes, so the asPLS stiffness
+        # floor runs on a hand-edited file too). A session that saved no figure settings must land on
+        # the DEFAULTS, never on what the previously-open session left in the key — the cross-session
+        # carryover bug class. That guard (src/test_no_conditional_state_restore) recognises only a
+        # literal string-keyed assignment into the state mapping, so it cannot see a write made through
+        # an accessor; the contract is asserted BEHAVIOURALLY instead, in test_cell_spectra_figure and
+        # in test_session_carryover. (Writing it as a subscript here is not an option either: the
+        # stringly-keyed-state counter is at its ceiling, and it counts TEXT — a comment spelling the
+        # idiom out costs one, which is how this comment came to be worded this way.)
+        from raman.analysis import cell_spectra_figure as _csf_restore
+        _csf_restore.restore_settings(self._state, bundle.get("cell_spectra_figure"))
         # Absence of saved GIFs must read as absence: clear any carryover from a previously-open
         # session BEFORE rehydrating this one. Without this, loading session A (with GIFs) then
         # session B (none) would leave A's store live in _state, so B's gallery would show A's GIFs
@@ -1012,12 +1389,18 @@ class SessionMixin(_Base):
             _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
 
     def _restore_landmarks(self, bundle, manifest, names, path):
+        from raman.core import landmarks as _lmk
+        # The frame this session's landmark PIXELS are in, from the bundle that recorded it
+        # (slide_bundle.build_well_bundle_manifest). The ASSIGNMENT is what has to sit up here, above
+        # the try below: _extra is one dict for the whole run, so an assign-only-if-present would keep
+        # the PREVIOUSLY-OPEN well's origin and switch targeting_export.landmark_frame_block_reason
+        # off for an image that never had a crop.
+        self._state["crop_origin"] = _lmk.crop_origin_or_none(manifest.get("crop_origin"))
         # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
         #    legacy corner_pixel_pts + stage_coords_um for old sessions.
         #    Guarded: a malformed landmark record must NEVER abort the rest of
         #    the restore (cells, gates, flat-field all come later) — mirrors
         #    the try/except every other step already has.
-        from raman.core import landmarks as _lmk
         try:
             if manifest.get("landmarks"):
                 self._state["landmarks"] = _lmk.sanitize_landmarks(
@@ -1205,10 +1588,21 @@ class SessionMixin(_Base):
         # 4. Params
         if manifest.get("pixel_size_um") is not None:
             self._pxsz_spin.setValue(float(manifest["pixel_size_um"]))
+        self._restore_fit_scale(manifest, path)
+        self._restore_image_layout(manifest)
         if manifest.get("blanks") is not None:
             self._blank_spin.setValue(int(manifest["blanks"]))
         if manifest.get("points_per_cell") is not None:
             self._pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
+        # UNCONDITIONAL, for the reason spelled out at the Output CSV restore below: one window serves
+        # the whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN
+        # well's sample size" — well B1 would then be bounded by a number chosen for coverslip A1.
+        # Junk is read as the default rather than raised: this restore sits above the cells, gates,
+        # fluorescence and slide-region restores, and an exception here would abort all of them.
+        try:
+            self._max_per_well_spin.setValue(int(manifest.get("max_cells_per_well") or 0))
+        except (TypeError, ValueError):
+            self._max_per_well_spin.setValue(0)
         # Acquisition provenance + time-estimate inputs (setters' valueChanged
         # refresh the estimate; the objective combo does not, so refresh once).
         if manifest.get("laser_power_mw") is not None:
@@ -1222,17 +1616,354 @@ class SessionMixin(_Base):
         _acb = self._state.get("_update_acq_estimate")
         if _acb:
             _acb()
+        # Right after the settings it is about, so nothing restored below can skip it.
+        self._warn_placeholder_acquisition(manifest)
         if manifest.get("focal_tile_um") is not None:
             self._focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
-        if manifest.get("output_csv"):
-            self._out_csv_edit.setText(manifest["output_csv"])
+        # UNCONDITIONAL, and for the reason the sibling _restore_* methods are: one window is reused
+        # for the whole run, so "assign only if the bundle names one" means "keep the PREVIOUSLY-OPEN
+        # session's path". Every well a slide is cut into records output_csv as "" (see
+        # slide_bundle.build_well_bundle_manifest), so opening A2 after exporting A1 left A1's file
+        # name in the box and A2's export overwrote A1's point list AND its manifest, with no warning
+        # — eighteen wells collapsing onto one file. The fallback is derived from the bundle's own
+        # path, so each well gets a distinct CSV beside its own session.
+        from raman.targeting.pointlist_export import default_point_list_path as _dplp
+        self._out_csv_edit.setText(manifest.get("output_csv") or _dplp(path))
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))
-        self._restore_slide_regions(manifest.get("slide_regions"))
+        # The well diameter BEFORE the wells: _restore_slide_regions rebuilds the outlines and adopts the
+        # pixel size they imply, and it has to do that at the millimetres the operator stated rather than
+        # at whatever the entry held before. SIGNALS BLOCKED, because this is restoring a statement and
+        # not the operator making one: at this point in the load the rows still hold the PREVIOUS session's
+        # outlines (_restore_region_boxes clears them), so a live valueChanged would derive THIS slide's
+        # scale from the last slide's wells. A session saved before this key existed simply has none.
+        # A value that is not a number is IGNORED, not raised: float("6 mm") raises, this restore sits
+        # above the cells, gates, fluorescence and slide-region restores, and inside a Qt slot an
+        # exception here means the Open Well button does nothing visible. The entry is then left exactly
+        # as it was, which is what a manifest stating no diameter at all already gets.
+        if manifest.get("well_diameter_mm") is not None:
+            _mm_spin = self._slide_wells_diameter_mm
+            _mm_spin.blockSignals(True)
+            try:
+                _mm_spin.setValue(float(manifest["well_diameter_mm"]))
+            except (TypeError, ValueError):
+                _logger.debug("session carried an unusable well diameter in millimetres: %r",
+                              manifest.get("well_diameter_mm"))
+            finally:
+                _mm_spin.blockSignals(False)
+        # The scale that was in force, BEFORE the regions: their restore refreshes the summary, which
+        # states the scale in force, and it re-derives the wells' scale only if that is what was saved.
+        wells_scale = self._restore_image_scale(manifest)
+        # Shapes FIRST: _restore_slide_regions ends by rebuilding the on-image items and refreshing
+        # the summary, and the summary now passes the shapes to both checks it runs
+        # (region_size_notice, landmark_coverage). Restoring the shapes second would refresh a summary
+        # that has none — a reopened well slide would be judged, and warned about, as rectangles.
+        self._restore_slide_wells(manifest.get("slide_region_wells"))
+        self._restore_slide_regions(manifest.get("slide_regions"), wells_scale=wells_scale)
 
-    def _restore_slide_regions(self, rec):
+    def _restore_image_scale(self, manifest):
+        """Put back the image scale that was IN FORCE when this session or well was saved; return whether
+        the wells' scale may ALSO be re-derived from the saved well diameter (``_restore_region_boxes``).
+
+        Two guarantees meet here, one from each of the fixes that wrote this method separately:
+
+        * The scale IN FORCE comes back, not a guess at it. A reopen that derived the wells' scale whenever
+          the diameter entry was set replaced the scale the data were judged by — measured in the running
+          app, the objective's 0.7549 µm/px became the wells' 0.9244 (every area x1.50; on the culture
+          array the same move is 6.44x). So an objective's or the file metadata's scale is put back as
+          saved, with the green label naming it, over what the bright-field load put in the slot.
+        * A slide-cut well gets the SLIDE's scale. Save Slide Wells writes the slide's scale into every
+          well it cuts (a crop does not change µm/px); without it an opened well had no scale of its own,
+          so Remove Debris refused or converted its 450 µm² cutoff at another scale than the slide's. That
+          bundle carries no millimetres to re-derive a wells scale from, so a stated wells scale is WRITTEN
+          here as well as re-derivable, and the written value stands wherever the entry cannot re-derive it.
+
+        It goes into ``image_um_per_px`` and NEVER into ``um_per_px``, which is the landmark fit and which
+        the export interlocks read as a registration; the two meet only in ``measurement_scale``. A value
+        whose origin was never recorded is not put back. When nothing is stated, the scale the bright-field
+        load set a moment ago from THIS image's own metadata stands — ``_apply_bf_loaded`` runs first on
+        every open and assigns it unconditionally, so it is never the previously-open well's. A session
+        saved before the source was recorded carries neither key and reopens as it always did, from the
+        entry: a reopen cannot tell an untouched default from a typed one."""
+        from raman.imaging.image_scale import (SCALE_SOURCE_WELL_GEOMETRY as _WELL_SRC,
+                                               SCALE_SOURCE_WORDS)
+        if "image_um_per_px_source" not in manifest:
+            return True                               # saved before the source was: as it always did
+        source = manifest.get("image_um_per_px_source")
+        try:
+            upp = float(manifest.get("image_um_per_px"))
+        except (TypeError, ValueError):
+            upp = None
+        if source == _WELL_SRC and not (upp and upp > 0):
+            return True                               # saved as its source only: re-derived from mm over circles
+        if not (source in SCALE_SOURCE_WORDS and upp and upp > 0):
+            return False                              # no scale stated, or no origin for it: keep this image's own
+        said = f"from {SCALE_SOURCE_WORDS[source]}"
+        self._state["image_um_per_px"] = upp
+        self._state["image_um_per_px_source"] = source
+        self._show_image_scale(upp, said, push_widget=False)
+        self._log(f"  restored the pixel size in force when this was saved: {upp:.4f} µm/px, {said}.")
+        return source == _WELL_SRC
+
+    def _restore_image_layout(self, manifest):
+        """Put back WHAT THE OPERATOR SAID this image is — one already-cropped well, or a slide holding
+        several coverslips (:mod:`raman.session.image_layout`).
+
+        UNCONDITIONAL, for the reason its neighbours here are: ``_state`` is one AppState reused for the
+        whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN
+        session's answer", and the cost of that is filing this session the way the last one was filed.
+        ``_apply_bf_loaded`` has already cleared it a few steps above, so a bundle written before the
+        question existed reopens as "never answered" — which classifies exactly as it always did, and is
+        the whole of requirement 7. Nothing is inferred here: a session is never read as one well or a
+        slide because of which folder its file sits in (see that module's closing note).
+
+        The answer is restored INSIDE the load's suspend-dirty bracket like every other manifest field,
+        so reopening a bundle does not report unsaved changes for a value it just read back."""
+        from raman.session import image_layout as _img_layout
+        _img_layout.record_answer(self._state, manifest.get("image_layout"))
+        # SHOW IT. Without this, reopening a well filed as One Already-Cropped Well left the permanent
+        # "This Image Is" control reading whatever was ticked last — measured 2026-09-28: the control
+        # said A Slide Holding Several Coverslips while the restored state said one_well and the floppy
+        # would have filed it as a well. The control is the designated recovery surface for a wrong
+        # answer, so a control that can disagree with the save is worse than no control. Guarded: the
+        # restore must never abort over a widget, and a test double has no radio buttons to sync.
+        try:
+            self._sync_image_layout_row()
+        except Exception:
+            _logger.debug("could not re-state the image-layout control after a restore", exc_info=True)
+
+    def _restore_fit_scale(self, manifest, path=None):
+        """Put the saved LANDMARK-FIT SCALE back into ``state["fit_um_per_px"]``.
+
+        UNCONDITIONAL, and set to None when the bundle states none. ``_state`` is one AppState reused for
+        the whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN well's
+        fitted pixel size" — well B1's cell areas reported at a scale measured in well A1, silently.
+
+        This is a MEASUREMENT and never a registration: it goes to ``fit_um_per_px``, which no export
+        interlock reads, and never to ``um_per_px``, which four of them read as "is this mount
+        registered". A committed well therefore reopens with its areas at the scale its operator
+        measured AND its coordinate export still blocked until they re-register — the two answers
+        `um_per_px` used to give at once (see ``image_scale``, and ``ImageState.fit_um_per_px`` for the
+        4.04x this cost on Herb's well A5).
+
+        An ordinary reopen re-derives the same number anyway, because ``_restore_landmarks`` re-fits the
+        restored landmarks. This is what covers the cases it cannot: a committed well (whose landmarks
+        are reduced to pixels-only on reopen), a well whose landmarks lost their stage coordinates, and
+        every reader that is not the GUI.
+
+        A bundle written before the key existed is RECOVERED rather than read as "no scale":
+        ``manifest_scale.manifest_fit_um_per_px`` re-fits the manifest's own paired landmarks, which are
+        a second, independent source for exactly this number and are still in the file even for a
+        committed well whose live landmarks were just reduced to pixels-only. Junk is read as "no scale
+        stated" rather than raised: this sits above the cells, gates, fluorescence and slide-region
+        restores, and an exception here would abort all of them.
+
+        A RECOVERED scale is reported WITH the residual of the fit it came from, and a recovery that
+        cannot vouch for itself is refused upstream (``manifest_scale.refit``): "restored the landmark
+        fit's measured pixel size" over a fit whose own landmarks miss by 99 µm would be this build's own
+        rule broken — a number that cannot vouch for itself is not a measurement (review finding,
+        2026-09-23)."""
+        from raman.session.manifest_scale import manifest_fit_detail
+        try:
+            detail = manifest_fit_detail(manifest)
+        except Exception:
+            _logger.debug("could not read a saved fitted pixel size", exc_info=True)
+            detail = None
+        stated = None if detail is None else detail["um_per_px"]
+        self._state["fit_um_per_px"] = stated
+        if stated is not None:
+            rms, n = detail.get("rms_um"), detail.get("n_landmarks")
+            how = ("recorded in this bundle" if detail["origin"] == "recorded" else
+                   "re-derived from this bundle's own paired landmarks")
+            fit_of = ("" if rms is None or n is None else
+                      f" Those {n} landmarks fit at RMS {rms:.2f} µm.")
+            self._log(f"  restored the landmark fit's measured pixel size: {stated:.4f} µm/px ({how})."
+                      f"{fit_of} Every cell area in this session is reported in µm² through it.")
+        self._restore_capture_fit_scale(path, own=stated)
+
+    def _restore_capture_fit_scale(self, path, *, own=None):
+        """Put the CAPTURE's measured pixel size into ``state["capture_fit_um_per_px"]``, or clear it.
+
+        A fit measures the CAPTURE and not the well it was placed in: every well cut from one capture is
+        the same image at the same magnification (the capture id IS that image's SHA-256, and a crop does
+        not change µm/px), so a fit obtained in ANY well of it measures all of them. This is what reaches
+        the 14 siblings of Herb's well A5, which carry four unpaired landmark rows each and reported the
+        objective table's 0.754884 while A5's own 20 landmarks measure 1.5182 — one plate table pooling
+        square micrometres converted at two scales 2.011x apart (Herb's decision, 2026-09-23: use the
+        Raman measured coordinates for the pixel size wherever they exist).
+
+        UNCONDITIONAL, like the fit above and for the same reason: one AppState serves the whole run, so
+        "assign only when the index names one" would read as "keep the previously-open well's capture".
+
+        It goes into a slot NO export interlock reads, via ``image_scale.remember_capture_fit``, and under
+        its OWN provenance tag — a well with no landmarks must never report "the landmark fit". Only the
+        fit's MAGNITUDE travels; its pixel->stage map does not (A5's landmark pixels are well-local), which
+        is why a well that has not been registered itself still refuses to export stage coordinates.
+
+        A well WITH its own fit keeps it, and a disagreement with its capture's beyond
+        ``image_scale.CAPTURE_FIT_AGREEMENT_TOL`` is REPORTED rather than averaged or silently resolved."""
+        from raman.imaging import image_scale as _isc_cap
+        from raman.session import capture_scale as _cap_scale
+        try:
+            detail = _cap_scale.capture_fit_for_bundle(path) if path else None
+        except Exception:
+            _logger.debug("could not read a capture's measured pixel size", exc_info=True)
+            detail = None
+        _isc_cap.remember_capture_fit(self._state, detail)
+        if detail is None:
+            return
+        # CONTESTED FIRST, and in EVERY well of the capture. Two wells of one capture that measured its
+        # pixel size differently are two measurements of one image, so the well that lost the comparison is
+        # not the only one affected: every well reporting at the recorded number is reporting at a number
+        # another well contradicts. The clash used to reach the python log on the one sync that read the
+        # losing bundle and nowhere else (review finding, 2026-09-23).
+        contested = _isc_cap.capture_fit_contest_sentence(self._state)
+        if contested:
+            self._log(contested, color="red")
+        if own is None:
+            self._log(f"  this well has no landmark fit of its own, so its areas are reported at the "
+                      f"pixel size its CAPTURE was measured at: "
+                      f"{float(detail['um_per_px']):.4f} µm/px, from "
+                      f"{_isc_cap.capture_fit_words(detail)}. Every well cut from one capture is the same "
+                      f"image at the same magnification, so a crop does not change µm/px.")
+            return
+        said = _isc_cap.capture_fit_disagreement_sentence(self._state)
+        if said:
+            self._log(said, color="red")
+
+    def _warn_stored_debris_scale(self):
+        """Say so when the debris verdicts STORED in this well were judged at a different µm/px than the
+        one now in force.
+
+        A verdict is judged, stored and re-derived in PIXELS, so the stored ones are internally
+        consistent — but the µm² cutoff they came from was converted at whatever scale stood at the time,
+        and that is recorded per cell (``debris_filter.policy``). Herb's A5 holds 231 exclusions judged at
+        0.754884 µm/px from the objective, i.e. a 790 px² floor, while the well reopens reporting every
+        area at the 1.5182 µm/px its own 20 landmarks measure — where that same floor is 1821 µm², 4.05x
+        the rule as stated. On A5 the operator is saved by coincidence: the verdicts' scale happens to be
+        the image scale, so the fit-vs-image warning covers it. Change the image scale instead — re-pick
+        the objective, enter a well diameter — and the same mismatch is completely silent, while
+        ``targeting_gating`` refuses a second Remove Debris while records exist, so the stale verdicts
+        stand (review finding, 2026-09-23).
+
+        The same 10% rule as the fit-vs-image sentence, for the same reason: below that the µm² cutoff is
+        the same cutoff for practical purposes, and a line on every reopen is a line nobody reads. It
+        BLOCKS nothing and re-labels nothing — which verdicts are right is the operator's decision, so
+        this names the two numbers, what the stored floor costs under the scale now in force, and the two
+        buttons that re-decide it."""
+        from raman.imaging import image_scale as _isc
+        from raman.imaging.debris_filter import MIN_AREA_UM2
+        stored = None
+        for cell in (self._state.get("mosaic_cells") or []):
+            pol = cell.get("debris_policy") if isinstance(cell, dict) else None
+            if isinstance(pol, dict) and _isc._positive(pol.get("um_per_px")) is not None:
+                stored = pol
+                break
+        if stored is None:
+            return                                  # no verdict on record: nothing to compare
+        judged = _isc._positive(stored.get("um_per_px"))
+        now, now_src = _isc.measurement_scale(self._state)
+        if now is None:
+            return                                  # no scale in force: the areas are honest px² already
+        rel = (float(now) - judged) / judged
+        if abs(rel) <= _isc.SCALE_DISAGREEMENT_TOL:
+            return
+        floor = _isc._positive(stored.get("min_area_px"))
+        cost = ("" if floor is None else
+                f" The {floor:g} px² floor they were judged by is {floor * float(now) ** 2:.0f} µm² at "
+                f"the scale now in force, against the {MIN_AREA_UM2:g} µm² the rule states.")
+        self._log(f"WARNING: the debris verdicts stored in this well were judged at {judged:.4f} µm/px, "
+                  f"from {_isc.source_words(stored.get('um_per_px_source'))}, but every area here is now "
+                  f"reported at {float(now):.4f} µm/px, from {_isc.in_force_words(self._state)} — "
+                  f"{rel * 100:+.1f}% apart.{cost}{self._stored_debris_counts(now)} Nothing is blocked "
+                  f"and nothing has been re-labelled. To re-decide them at the scale in force, press "
+                  f"Restore Debris Exclusions and then Remove Debris.", color="red")
+
+    def _stored_debris_counts(self, now):
+        """How many stored verdicts a re-decision at ``now`` would actually change, as a clause.
+
+        THE COUNT IS THE DECISION. "Your verdicts were judged at another scale" is a fact about the
+        record; "2 of these 3 objects would be freed, and none would newly become debris" is what the
+        operator is being asked to decide, and it is derivable from the records already in the file —
+        every excluded object carries the four metrics and the policy that judged it
+        (``debris_filter.count_reversals``, the one counting rule, shared with the reporting CLI so the
+        app and the report cannot quote two different numbers). On Herb's slide the honest offer is 1156
+        of 1412 verdicts freed across all 15 wells, and not one of the objects freed at the measured
+        scale was ever measured by Raman, so freeing them loses nothing.
+
+        OFFERED, never performed: this returns words. ``targeting_gating`` refuses a second Remove Debris
+        while records exist, which is why the sentence sends the operator to Restore Debris Exclusions
+        first."""
+        from raman.imaging.debris_filter import count_reversals
+        try:
+            got = count_reversals(self._state.get("mosaic_cells") or [], now)
+        except (TypeError, ValueError):
+            return ""
+        if not got["n_with_a_record"]:
+            return ""
+        unknown = ("" if not got["not_rederivable"] else
+                   f", and {got['not_rederivable']} cannot be re-derived from their own records")
+        return (f" Of the {got['n_with_a_record']} stored verdicts, {got['freed']} would be freed and "
+                f"{got['become_debris']} more would become debris if they were re-decided at the scale "
+                f"in force{unknown}.")
+
+    def _warn_placeholder_acquisition(self, manifest):
+        """Say so when a well opens with the placeholder acquisition settings an earlier Save Slide Wells
+        wrote instead of the slide's (``slide_bundle.states_placeholder_acquisition``). Such a well
+        collects one spectrum per cell at 0 s unless the operator notices, and a re-export from the same
+        bundle does not change that: the bundle has to be rewritten, or the numbers set here."""
+        from raman.session.slide_bundle import states_placeholder_acquisition
+        if not states_placeholder_acquisition(manifest):
+            return
+
+        def _num(key):                     # as the bundle states it; a missing key is not made up
+            try:
+                return f"{float(manifest[key]):g}"
+            except (KeyError, TypeError, ValueError):
+                return "not stated"
+        self._log(f"This well was cut from its slide by an earlier Save Slide Wells, which wrote "
+                  f"placeholder acquisition settings instead of the slide's: Points per cell "
+                  f"{_num('points_per_cell')}, Blanks {_num('blanks')}, Integration "
+                  f"{_num('acq_integration_s')} s, Accumulations {_num('acq_accumulations')}, Laser "
+                  f"power {_num('laser_power_mw')} mW, Cells to collect per well "
+                  f"{_num('max_cells_per_well')}. Open the slide and press Save Slide Wells again, or "
+                  f"set Points per cell, Blanks, Integration, Accumulations, Laser power and Cells to "
+                  f"collect per well in this well before exporting.", color="orange")
+
+    def _restore_slide_wells(self, rec):
+        """Restore each region's SHAPE (the circular wells), and nothing else.
+
+        UNCONDITIONAL, like ``_restore_seg_params`` and ``_restore_slide_regions``: ``_state`` is one
+        AppState reused for the whole run, and ``session_io`` leaves a member ``None`` BOTH when it is
+        absent and when its decode raised and was swallowed. So ``if rec:`` would mean "keep the
+        PREVIOUS slide's circles" — this slide's cells judged against another slide's wells, silently.
+        A session saved before shapes existed simply has none, which is exactly ``{}`` = "every region
+        is a rectangle", the behaviour every consumer already has.
+
+        Deliberately does NOT refresh anything: ``_restore_slide_regions`` runs immediately after and
+        rebuilds the items and the summary once, with the shapes already in place. Coercion is
+        ``capture_split.normalize_well_shapes`` and happens there and nowhere else, so an unreadable
+        circle falls back to its rectangle rather than crashing the load. That fallback is SAID, by
+        well: a well that lost its circle is judged by its clipped box again, so the next split counts
+        the box's corner cells into it, and without the line nothing would show that it happened.
+        """
+        from raman.session.capture_split import normalize_well_shapes
+        parsed = normalize_well_shapes(rec)
+        self._state["slide_region_wells"] = parsed        # UNCONDITIONAL — see the docstring
+        if parsed:
+            self._log(f"  restored {len(parsed)} circular well(s): {', '.join(sorted(parsed))}.")
+        if isinstance(rec, dict):
+            dropped = sorted(set(map(str, rec)) - set(parsed))
+            if dropped:
+                self._log(f"  {len(dropped)} saved well circle(s) could not be read and fall back to "
+                          f"their boxes: {', '.join(dropped)}.", color="orange")
+
+    def _restore_slide_regions(self, rec, wells_scale=True):
         """Restore the multi-coverslip split, and refresh everything gated on it.
+
+        ``wells_scale`` says whether the wells' scale was the one in force when the session was saved
+        (``_restore_image_scale``); only then is it re-derived from the restored outlines.
 
         UNCONDITIONAL, like ``_restore_seg_params``: ``_state`` is one AppState reused for the whole
         run, so ``if rec: self._state[k] = rec`` would mean "keep the PREVIOUS session's coverslip
@@ -1256,7 +1987,7 @@ class SessionMixin(_Base):
             self._log(f"  restored {len(parsed)} coverslip region(s): {', '.join(sorted(parsed))}.")
         # Put the boxes back ON THE IMAGE (this also clears any left over from the previous session),
         # then re-gate "Save Slide Wells" and "Segment each coverslip separately".
-        self._restore_region_boxes()
+        self._restore_region_boxes(wells_scale=wells_scale)
         self._refresh_slide_regions_summary()
 
     def _restore_seg_params(self, rec):
@@ -1288,8 +2019,9 @@ class SessionMixin(_Base):
             except (KeyError, TypeError, ValueError):
                 _logger.debug("session carried an unusable seg_params record: %r", rec)
                 parsed = None
+            parsed = _with_per_well_records(parsed, rec)
         self._state["seg_params"] = parsed          # UNCONDITIONAL — see the docstring
-        base = parsed or SENSITIVITY_STEPS[0]
+        base = parsed if (parsed or {}).get("flow_threshold") is not None else SENSITIVITY_STEPS[0]
         for widget, value in ((getattr(self, "_seg_flow_thr", None), base["flow_threshold"]),
                               (getattr(self, "_seg_prob_thr", None), base["cellprob_threshold"]),
                               (getattr(self, "_seg_mosaic_diam", None),
@@ -1304,6 +2036,17 @@ class SessionMixin(_Base):
         refresh = getattr(self, "_refresh_sensitivity_label", None)
         if callable(refresh):
             refresh()
+        # The color these cells were segmented on becomes the "Fluorescence channel" choice again, so Segment
+        # Cells / Find More Cells on the reopened well runs on that stain. It is applied when the colors are
+        # (they are restored after this). Only a record naming a real color moves it: a bright-field run or a
+        # session saved before the input was recorded names none, and the operator's own choice stands.
+        from raman.imaging.fl_slots import SLOT_BY_CID
+        _seg_cid = (parsed or {}).get("fl_cid")
+        if isinstance(_seg_cid, str) and _seg_cid in SLOT_BY_CID:
+            self._seg_fl_choice = _seg_cid
+            refresh_fl = getattr(self, "_refresh_seg_fl_channel_combo", None)
+            if callable(refresh_fl):
+                refresh_fl()
         if parsed is None and (self._state.get("mosaic_cells") or []):
             # Saved before the settings travelled with the cells. Worth saying: "Find More Cells" has
             # nothing to step forward FROM, so it starts from Cellpose's defaults and its first press
@@ -1314,50 +2057,133 @@ class SessionMixin(_Base):
                       color="orange")
 
     def _restore_fl(self, bundle, manifest, names, path):
-        # 14. FL image (after cells so restored readouts survive).
-        # The whole body is guarded, as before, so a bad FL record never aborts the rest of the
-        # restore — which also covers the `fl` slot itself (built at window construction and
-        # re-asserted by _restore_gates_and_overlays, which runs earlier in _apply_session).
+        # 14. Fluorescence colors (after cells + gates, so the restored readouts and gates survive).
+        #
+        # CLEAR-THEN-RESTORE, every color, unconditionally. A color's record is not inert without an
+        # image: "Add Tiff File" on a row whose record survived is a REPLACE, which keeps that record's
+        # rotation, and the alignment offset rides on the record too. A record left over from the
+        # previously-open session would land the next file 90/180/270° off and pre-nudged by another
+        # well's alignment — and every per-cell readout would then be sampled at the wrong pixels.
+        # These writes go through the `_fl` alias, which the carryover AST guard cannot see; they are
+        # pinned behaviourally in test_session_carryover.py instead.
+        _fl = self._state.get("fl")
+        if not isinstance(_fl, dict):
+            _logger.warning("[session] fluorescence restore skipped: the fl state slot is missing")
+            return
+        from raman.imaging import fl_slots as _fls
+        _fls.channels(_fl).clear()
+        _items = [_it for _it in (bundle.get("fl_channels") or []) if isinstance(_it, dict)]
+        # Per-color readout provenance — restored whether or not a color's image decodes, because it
+        # describes the readouts (restored earlier), not the image.
+        _fl["readout_flatfield"] = {
+            str(_it["meta"].get("cid")): dict(_it["meta"]["readout_flatfield"])
+            for _it in _items
+            if isinstance(_it.get("meta"), dict)
+            and isinstance(_it["meta"].get("readout_flatfield"), dict)}
+        for _slot in _fls.SLOTS:
+            try:
+                self._clear_fl_channel_items(_slot.cid)
+            except Exception:
+                _logger.warning(f"[session] clearing the {_slot.label} fluorescence overlay failed",
+                                exc_info=True)
+        for _it in _items:
+            try:
+                self._restore_fl_channel(_it)
+            except Exception as _fe:
+                _logger.warning(f"[session] a fluorescence color could not be restored: {_fe}")
+                self._log(f"⚠ A fluorescence color in this session could not be restored ({_fe}).",
+                          color="orange")
         try:
-            from raman.core import app_state as _app_state
-            # UNCONDITIONAL, unlike the two FL fields below (which _apply_bf_loaded already resets at
-            # step 1). The rotation is NOT inert without an image: the interactive FL load reads
-            # the resident fl rotation and decodes the newly-picked tiff at it. So a session
-            # carrying no FL used to leave the PREVIOUSLY-OPEN session's rotation resident, and the
-            # next "Add Tiff File" landed the overlay 90/180/270° off the brightfield — which puts
-            # the per-cell FL readouts, the ML target, on the wrong pixels. `bundle["fl_rot"]` is
-            # only populated alongside an FL image, so absence correctly means the 0 default.
-            _fld = self._state["fl"]
-            _fld["rot"] = int(bundle.get("fl_rot") or 0) % 4
-            # Same carry-over hazard as `rot`, reset the same way: _apply_fl_loaded reads the RESIDENT
-            # offset (via _sync_fl_offset_controls), so a session/well carrying no FL — or one saved
-            # before this feature — must land the next FL un-nudged rather than inheriting the previous
-            # well's alignment. `bundle["fl_offset"]` is populated only alongside an FL image; absence
-            # correctly means the [0, 0] default (FLState.from_dict normalises + clamps).
-            _fld["offset"] = _app_state.FLState.from_dict(
-                {"offset": bundle.get("fl_offset")}).offset
-            if bundle.get("fl") is not None:
-                # (No second `rot` write: the unconditional one above already applies exactly the
-                # normalization FLState.from_dict would — `int(… or 0) % 4` — to the same bundle
-                # value, so a copy here would be dead code that a mutation test cannot even see.)
-                _fl_r = _app_state.FLState.from_dict({
-                    "channel_names": bundle.get("fl_channel_names") or [],
-                    "orig_name": bundle.get("fl_orig_name"),
-                })
-                # Restore per-channel readout flat-field provenance (empty for older sessions).
-                self._state["fl"]["readout_flatfield"] = (
-                    bundle.get("fl_readout_flatfield") or {})
-                if self._apply_fl_loaded(bundle["fl"], announce=False,
-                                    clear_readouts=False):
-                    for _ch, _nm in zip(
-                            self._state["fl"].get("channels", []),
-                            _fl_r.channel_names):
-                        _ch["name_w"].setText(_nm)
-                    self._state["fl"]["orig_name"] = _fl_r.orig_name
-                    self._refresh_fl_status()
-                    self._log("  restored fluorescence image")
-        except Exception as _fe:
-            _logger.warning(f"[session] FL image apply skipped: {_fe}")
+            self._rebuild_fl_rows()
+            self._refresh_fl_status()
+            self._refresh_gate_channel_combo()
+            self._sync_fl_offset_controls()
+        except Exception:
+            _logger.warning("[session] refreshing the fluorescence rows after restore failed",
+                            exc_info=True)
+
+    def _restore_fl_channel(self, item):
+        """Restore ONE color from a session bundle entry ``{"meta", "res", "error", "path", "in_bundle"}``
+        (session_io._assemble_fl_bundle); True if its image was applied.
+
+        The color's metadata — name, mode, rotation, alignment offset, original file name, collapse rule
+        — is written WHETHER OR NOT the image decoded or applied, so a missing or unreadable file, or an
+        image whose apply raises, leaves a metadata-only row that still owns its per-cell readouts and
+        gate (restored earlier under this color's id) instead of orphaning them. The image is applied
+        with ``restoring=True`` (which keeps this color's readouts, gate and provenance) and then
+        re-placed at the restored offset.
+
+        A metadata-only color whose original IS embedded in the bundle keeps what a later Save needs to
+        keep that original: the member's scratch extract as ``path`` (``fl_save_block`` re-embeds any
+        color whose file exists, plane or not) and the bundle's recorded shape as ``saved_shape``. When
+        the member could not even be streamed out (a damaged zip entry), ``embedded_unreadable`` records
+        why, so that Save says it is leaving the image out. Both are runtime-only record fields. The
+        extract is deliberately not deleted here: it lives in the session scratch, whose lifetime is the
+        open session (session_io's scratch note)."""
+        from raman.core import app_state as _app_state
+        from raman.imaging import fl_slots as _fls
+        _st = _app_state.FLChannelState.from_dict(item.get("meta"))     # ValueError on a non-color id
+        _label = _fls.SLOT_BY_CID[_st.cid].label
+        _res = item.get("res")
+        _why = item.get("error")
+        _extract = item.get("path") or None        # this color's embedded original, streamed out
+        _in_bundle = bool(item.get("in_bundle"))
+        # The experiment's kept copy it was read from (schema 5), so a Save writes the reference back.
+        _shared = item.get("shared") or None
+        # Name what actually went wrong: "file not found" told the operator to hunt for a file that was
+        # sitting in the session bundle all along.
+        if _shared:
+            _problem = "its image, kept in the experiment's captures folder, could not be decoded"
+        elif _extract:
+            _problem = "its image is in the session file but could not be decoded"
+        elif _in_bundle:
+            _problem = "its image is in the session file but could not be read out of it"
+        else:
+            _problem = "file not found"
+        _ok = False
+        if _res is not None:
+            _problem = "its image could not be applied"
+            # The per-colour applier returns True or raises (Section 2a); a False would be a contract
+            # break and is handled defensively. A raise is the real failure mode and is caught HERE, not
+            # left to _restore_fl's catch-all: escaping would skip the metadata write below, leaving
+            # this colour's readouts and gate on no row.
+            try:
+                _ok = bool(self._apply_fl_channel_loaded(_res, _st.cid, restoring=True,
+                                                         orig_name=_st.orig_name))
+                if not _ok:
+                    _why = "the display apply returned False"
+            except Exception as _ae:
+                _logger.warning(f"[session] applying the {_label} fluorescence image failed",
+                                exc_info=True)
+                _why = f"{type(_ae).__name__}: {_ae}"
+        _fl = self._state.get("fl")
+        _rec = _fls.ensure_channel(_fl, _st.cid)
+        _rec.update(name=_st.name, mode=_st.mode, rot=_st.rot, offset=list(_st.offset),
+                    orig_name=_st.orig_name, collapse=_st.collapse, file_missing=not _ok,
+                    shared=_shared)
+        _shown = _st.name or _label
+        if _ok:
+            self._place_fl_channel_items(_st.cid)
+            self._log(f"  restored {_label} fluorescence ({_shown})")
+            return True
+        # Even a half-applied plane goes; the embedded original's extract (if any) stays for the Save.
+        _rec.update(plane=None, path=_extract, base_levels=None, capture_field=None)
+        _meta_shape = (item.get("meta") or {}).get("shape")
+        try:
+            _rec["saved_shape"] = [int(n) for n in _meta_shape[-2:]] if len(_meta_shape) >= 2 else None
+        except (TypeError, ValueError):
+            _rec["saved_shape"] = None
+        if _in_bundle and not _extract:
+            _rec["embedded_unreadable"] = _why or "its image could not be read out of the session file"
+        self._clear_fl_channel_items(_st.cid)
+        _kept = (", and the well still points at the kept image when it is saved" if _shared else
+                 ", and the image stays in the session file when it is saved" if _extract else "")
+        self._log(f"⚠ {_label} fluorescence ({_shown}): {_problem} — {_why or 'no image was saved'}. "
+                  f"Its per-cell readouts and gate were kept for now{_kept}. Adding the file again with Add "
+                  f"Tiff File in the {_label} row keeps its rotation and alignment but discards its per-cell "
+                  f"readouts and gate — compute per-cell readouts and set its gate again afterwards.",
+                  color="orange")
+        return False
 
     def _read_session(self, path, progress_cb=None):
         """Thin delegator to session_io.read_session (roadmap E6). Also remembers the session's path:
@@ -1365,11 +2191,17 @@ class SessionMixin(_Base):
         need to know where 'beside' is. ``progress_cb`` (optional, worker-thread) reports read
         fraction 0..1 for the load-progress dialog; None (headless / scripting) is a silent no-op."""
         from raman.session import session_io as _sio
-        self._state["session_path"] = path
-        return _sio.read_session(
-            path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
+        bundle = _sio.read_session(
+            path, read_bf_arrays=self._read_bf_arrays,
+            read_fl_arrays=self._read_fl_channel_legacy,     # a "max" color (a v3 session's image)
+            read_fl_channel=self._read_fl_channel,           # a "plane" color (every v4 load)
             exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path,
             progress_cb=progress_cb)
+        # Only once the read has SUCCEEDED: a refused read (a well whose kept capture file is missing
+        # or altered, a frozen-labels mismatch) leaves the session that is still open — and a later
+        # Save must go to ITS file, not to the one that could not be opened.
+        self._state["session_path"] = path
+        return bundle
 
     def _restore_scan(self, bundle, manifest, names, path):
         # 7. Raman scan (re-applies the coverage overlay).
@@ -1415,6 +2247,8 @@ class SessionMixin(_Base):
     def _restore_bf(self, bundle, manifest, names, path):
         # 1. BF (resets corners + view + invalidates FL, like a fresh load).
         self._apply_bf_loaded(bundle["bf"])
+        # The image this session's file holds — how the floppy tells it from one loaded over it later.
+        self._state["_session_bf_path"] = self._state.get("bf_path")
         _bf_stored = manifest["bright_field"]["stored_as"]
         _orig = manifest["bright_field"].get("filename", _bf_stored)
         self._state["bf_orig_name"] = _orig
@@ -1466,6 +2300,12 @@ class SessionMixin(_Base):
         self._restore_stitch(bundle, manifest, names, path)
         self._restore_cells(bundle, manifest, names, path)
         self._restore_gates_and_overlays(bundle, manifest, names, path)
+        # AFTER the cells (the verdict records live on them) and after _restore_params, which put the
+        # scale in force back. Guarded like its siblings: a warning must never abort a restore.
+        try:
+            self._warn_stored_debris_scale()
+        except Exception:
+            _logger.debug("stored-debris scale check after restore skipped", exc_info=True)
         self._restore_sensor_placement(bundle, manifest, names, path)
         self._restore_fl(bundle, manifest, names, path)
         self._restore_display(bundle, manifest, names, path)

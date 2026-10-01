@@ -41,6 +41,15 @@ class ResolvedSource:
     file source, so downstream code can always add it without asking which kind it has.
     ``capture_id`` is non-``None`` only for a crop, and two wells sharing it are the recorded basis
     for comparing their fluorescence.
+
+    ``fl_channels`` is the per-colour file plan, ``((cid, path), ...)`` in slot order (Blue ``"0"``,
+    Green ``"1"``, Red ``"2"``), empty when the source names no colour files. ``fl_path`` is the legacy
+    single fluorescence file, kept so a source written before per-colour files still resolves.
+
+    ``fl_collapse`` is how each of those files becomes one plane, ``((cid, rule), ...)`` for exactly the
+    colours in ``fl_channels``; read it through :meth:`collapse_of`. The rule is part of the method, not
+    of the display: a colour carried over from a schema-3 session was measured on the per-pixel max of
+    its planes, and re-read by its row's plane rule it would hold other pixels.
     """
     bf_path: str
     fl_path: str | None = None
@@ -48,6 +57,14 @@ class ResolvedSource:
     origin: tuple[int, int] = (0, 0)
     capture_id: str | None = None
     um_per_px: float | None = None
+    fl_channels: tuple = ()
+    fl_collapse: tuple = ()
+
+    def collapse_of(self, cid) -> str:
+        """The rule colour ``cid``'s file is read by: ``"max"`` only when the source recorded it, else
+        ``"plane"`` — what every per-colour file is, and what a source recorded before rules were
+        stored means."""
+        return dict(self.fl_collapse).get(str(cid), "plane")
 
 
 def _roi_tuple(raw) -> tuple[int, int, int, int]:
@@ -63,6 +80,80 @@ def _roi_tuple(raw) -> tuple[int, int, int, int]:
     if w <= 0 or h <= 0:
         raise ValueError(f"roi width and height must be positive, got w={w}, h={h}")
     return (x, y, w, h)
+
+
+def normalize_fl_channels(raw, where: str) -> tuple:
+    """Validate a per-colour ``{cid: path}`` map into ``((cid, path), ...)`` in slot order.
+
+    Refused, never guessed: a non-map, an id that is not a colour slot, the same colour given twice
+    (``0`` and ``"0"``), or an empty path. Each of those, if guessed at, would read one stain's file
+    into another colour's row. A colour whose path is ``None`` is simply absent. ``where`` names the
+    record in the error ("this well's source", "capture 'cap_1'").
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} fl_channels must be a {{channel id: path}} map, "
+                         f"got {type(raw).__name__}")
+    from raman.imaging.fl_slots import SLOT_BY_CID, SLOTS
+    norm = {}
+    for key, path in raw.items():
+        cid = str(key)
+        if cid in norm:
+            raise ValueError(f"{where} fl_channels gives channel {cid!r} twice")
+        norm[cid] = path
+    unknown = sorted(cid for cid in norm if cid not in SLOT_BY_CID)
+    if unknown:
+        raise ValueError(f"{where} fl_channels names unknown channel id(s) {unknown} "
+                         f"(Blue is '0', Green '1', Red '2')")
+    out = []
+    for slot in SLOTS:
+        path = norm.get(slot.cid)
+        if path is None:
+            continue
+        if not str(path).strip():
+            raise ValueError(f"{where} fl_channels gives the {slot.label} channel an empty path")
+        out.append((slot.cid, str(path)))
+    return tuple(out)
+
+
+def normalize_fl_collapse(raw, colours, where: str) -> tuple:
+    """Validate a per-colour ``{cid: rule}`` map against ``colours`` (what :func:`normalize_fl_channels`
+    returned) into ``((cid, rule), ...)``: one entry per colour file, in the same slot order.
+
+    ``"plane"`` reads the colour's own RGB plane; ``"max"`` the per-pixel maximum over the file's
+    planes, which is what a schema-3 session's readouts were measured on. A colour file the map does not
+    name is ``"plane"``, so a caller only has to name the exception, and a record written before the
+    rule was stored reads exactly as it did. Refused, never guessed: a non-map, an id that is not a
+    colour slot or has no file here, the same colour given twice, or a rule that is neither. Read by
+    the wrong rule, a colour gets other pixels (or its file is refused) with nothing to say so.
+    """
+    from raman.core.app_state import _FL_COLLAPSE_RULES
+    from raman.imaging.fl_slots import SLOT_BY_CID
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} fl_collapse must be a {{channel id: rule}} map, "
+                         f"got {type(raw).__name__}")
+    norm = {}
+    for key, rule in raw.items():
+        cid = str(key)
+        if cid in norm:
+            raise ValueError(f"{where} fl_collapse gives channel {cid!r} twice")
+        norm[cid] = rule
+    unknown = sorted(cid for cid in norm if cid not in SLOT_BY_CID)
+    if unknown:
+        raise ValueError(f"{where} fl_collapse names unknown channel id(s) {unknown} "
+                         f"(Blue is '0', Green '1', Red '2')")
+    files = dict(colours)
+    for cid, rule in norm.items():
+        if cid not in files:
+            raise ValueError(f"{where} fl_collapse gives the {SLOT_BY_CID[cid].label} channel a rule, "
+                             f"but names no file for it")
+        if rule not in _FL_COLLAPSE_RULES:
+            raise ValueError(f"{where} fl_collapse gives the {SLOT_BY_CID[cid].label} channel the "
+                             f"unknown rule {rule!r} (expected one of {_FL_COLLAPSE_RULES})")
+    return tuple((cid, norm.get(cid, "plane")) for cid, _path in colours)
 
 
 def resolve_source(source: dict, captures: dict | None = None) -> "ResolvedSource":
@@ -84,9 +175,13 @@ def resolve_source(source: dict, captures: dict | None = None) -> "ResolvedSourc
             # Fluorescence alone cannot define a well: segmentation, cell coordinates and the whole
             # targeting geometry are derived from the bright field.
             raise ValueError("a file source needs a bright field image")
+        colours = normalize_fl_channels(source.get("fl_channels"), "this well's source")
         return ResolvedSource(bf_path=str(bf),
                               fl_path=str(source["fl"]) if source.get("fl") else None,
-                              um_per_px=source.get("um_per_px"))
+                              um_per_px=source.get("um_per_px"),
+                              fl_channels=colours,
+                              fl_collapse=normalize_fl_collapse(source.get("fl_collapse"), colours,
+                                                                "this well's source"))
 
     cap_id = source.get("capture")
     cap = (captures or {}).get(cap_id)
@@ -96,12 +191,16 @@ def resolve_source(source: dict, captures: dict | None = None) -> "ResolvedSourc
     if not bf:
         raise ValueError(f"capture {cap_id!r} has no bright field image")
     roi = _roi_tuple(source.get("roi"))
+    colours = normalize_fl_channels(cap.get("fl_channels"), f"capture {cap_id!r}")
     return ResolvedSource(bf_path=str(bf),
                           fl_path=str(cap["fl"]) if cap.get("fl") else None,
                           roi=roi,
                           origin=(roi[0], roi[1]),
                           capture_id=str(cap_id),
-                          um_per_px=cap.get("um_per_px"))
+                          um_per_px=cap.get("um_per_px"),
+                          fl_channels=colours,
+                          fl_collapse=normalize_fl_collapse(cap.get("fl_collapse"), colours,
+                                                            f"capture {cap_id!r}"))
 
 
 def apply_roi(arr, roi):

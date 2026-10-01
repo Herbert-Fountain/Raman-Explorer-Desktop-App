@@ -13,6 +13,8 @@ a button that says "Place Boxes" and press it.
 
 ```bash
 PYTHONPATH=src python -m raman.app.gui_flows --flow slide_regions
+PYTHONPATH=src python -m raman.app.gui_flows --flow fl_channels        # Herb's LaminB1 Blue/Green/Red set
+PYTHONPATH=src python scripts/fl_channels_real_size.py                 # the same flow at whole-slide size
 ```
 
 It prints PASS/FAIL per operator-visible step and **exits non-zero on any failure**, so it works as a
@@ -37,9 +39,40 @@ to close.** The recorder now resolves the owner and builds the real message box 
 records anything that raises, so flows assert a message can be *shown*, not merely produced.
 
 Helpers: `find_widgets(root, cls, text)`, `click(root, text)` (raises if missing **or disabled**, and
-reports the tooltip so a disabled control explains itself), `DialogRecorder`, `ModalDriver`,
-`make_slide()` (a synthetic multi-coverslip slide whose preview geometry matches a real whole-slide
-export). Add a flow by writing a `(objs, workdir)` function and registering it in `gui_flows.FLOWS`.
+reports the tooltip so a disabled control explains itself), `DialogRecorder`, `ModalDriver` (drives both
+`exec()` and `exec_()`), `make_slide()` (a synthetic multi-coverslip slide whose preview geometry matches a
+real whole-slide export).
+
+**When a label is ambiguous, press by `objectName` inside a group.** The bright-field group and every
+fluorescence row all have an "Add Tiff File" and a "Remove", and `click(root, "Add Tiff File")` presses the
+bright field's — a flow could pass while never touching a fluorescence row. `group(root, title)`,
+`named(root, cls, objectName)`, `click_named(root, objectName)` and `click_text(group, text)` each insist on
+exactly one match and refuse a hidden or disabled button; `form_field(root, label)` finds a spin box by the
+words beside it, `select_combo(combo, prefix)` picks an item as an operator does (never a disabled one), and
+`type_text(edit, text)` types, so `textEdited` fires.
+
+**Dialogs are answered, not replaced.** `FileDialogAnswer(open_paths=..., save_paths=...)` answers Qt's file
+pickers while the app's own `dialogs.get_open_file` and its owner resolution still run, and records each
+dialog's parent (`bad_parents`); `MessageBoxDriver` answers confirmations the same way.
+
+**Add a flow** as `flow_x(objs, workdir, **options)` and register it in `gui_flows.FLOWS`. `main()` passes
+every flow the same options — `slide`, `bf`, `fl` (`{"blue", "green", "red"}` paths), `save_wells`, `shot`,
+`rss` (memory budgets) — so a flow names the ones it uses and takes `**_unused`; a bare `(objs, workdir)`
+function raises `TypeError`.
+
+**The `fl_channels` flow** adds Blue, Green and Red from their own rows (defaults: the 2026-09-14 LaminB1
+exports in `~/Downloads`; override with `--bf`, `--fl-blue`, `--fl-green`, `--fl-red`), refuses the Blue file
+in the Red row, hides and shows a color and the bright field with the Show checkbox beside each file, computes readouts on stand-in cells and checks each color was measured on its own plane,
+sets Green's offset and checks only Green moved, gates Blue and Green through the real Gate dialog, picks
+Green for targeting, removes Blue, saves, clears the well, reopens, and checks every color again.
+`--rss-steady-mb`, `--rss-peak-mb`, `--rss-release-slack-mb` and `--rss-reopen-peak-mb` turn its memory
+readings into pass/fail steps; `scripts/fl_channels_real_size.py` runs it on a synthetic three-color set at
+the Antimycin slide size (9569 x 27100), with budgets derived from the image size and written out in the
+script.
+
+**Qt binding.** `boot()` defaults `QT_API` to `pyside6` before napari is imported — the binding the
+operator's app runs. Until 2026-09-14 the flows silently ran on PyQt5 because napari was imported first;
+set `QT_API=pyqt5` to check the other binding on purpose.
 
 ## Why the native platform (not `offscreen`)
 
@@ -83,7 +116,7 @@ from raman.app import gui_probe as gp
 central = qtw.centralWidget()
 gp.save_grab(central, "before.png")
 
-gp.click(gp.find(central, QAbstractButton, text="Fluorescence 1"))   # switch displayed image
+gp.click(gp.find(central, QAbstractButton, name="tgl_fl_blue"))      # show/hide the Blue fluorescence layer
 gp.toggle(gp.find(central, QCheckBox, text="Show spectral viewer"))  # collapse the spectra plot
 gp.set_value(gp.find(central, QAbstractSpinBox, value=1440), 1700)    # Band A -> scatter x-axis relabels
 

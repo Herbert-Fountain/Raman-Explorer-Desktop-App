@@ -91,15 +91,19 @@ _TEXT_COL_W = 170
 #: ends are the same numbers for every well.
 _FL_PCT = (2.0, 98.0)
 
-#: Which plane of a multi-channel fluorescence stack a panel shows: the FIRST channel of the
-#: channels-first ``(N, H, W)`` stack — not a mean over the planes, not "whichever axis lands first".
+#: Which plane of a multi-channel fluorescence stack a panel shows when the record does not say which
+#: plane is which colour: the FIRST channel of the channels-first ``(N, H, W)`` stack — not a mean over
+#: the planes, not "whichever axis lands first".
 #:
-#: The per-cell readouts are keyed by the plane index as a string (:func:`raman.imaging.fl_channels.cid`),
-#: and the flat ``fl`` column of a view record — the source of the counts printed directly under each
-#: picture — is that first channel. Averaging the planes would put a picture of one thing above a
-#: number describing another, and averaging two stains is not a measurement of either. When a genuine
-#: multi-stain comparison arrives, this becomes a control here and a column choice in the record
-#: together, so the picture and the number keep naming the same channel.
+#: A panel draws ONE plane, the plane of the colour its numbers are, and the numbers printed under it
+#: (medians, counts, the ratio) are the record's flat ``fl`` column. A record written with per-colour
+#: channels names each plane (``fl_image_cids``) and the flat column's colour (``fl_flat_cid``), and those
+#: two decide the plane (:func:`raman.session.well_compare.flat_colour_picture`): its planes are the
+#: LOADED colours, Blue first, while the flat column is the first colour with READOUTS, so plane 0 was a
+#: different stain whenever a loaded colour had none. A record written before colours were tracked names
+#: neither, and its one image is plane 0, which is where this constant still applies. Averaging the
+#: planes would put a picture of one thing above a number describing another, and averaging two stains
+#: is not a measurement of either.
 _DISPLAY_CHANNEL = 0
 
 #: One grid row per element of a well, shared by every column — this is what makes the columns line
@@ -211,6 +215,22 @@ _RANGE_CLAIM_UNCORRECTED = (
 #: straight through to it. Same standard as :data:`_RANGE_CLAIM_UNVERIFIED`: a caption that does not
 #: apply is a fresh false claim, not a fallback.
 _RANGE_CLAIM_SINGLE = "One well is shown, so the range makes no comparison between wells."
+#: The wells' flat columns are different COLOURS (``fl_comparability``'s ``channel_caveat``): each
+#: well's numbers describe a different stain, so no between-well brightness claim of any strength
+#: applies, whatever the capture or the correction. Checked before the other captions, because it is
+#: the more fundamental failure: a perfect exposure match does not make two stains one measurement.
+_RANGE_CLAIM_CHANNELS = (
+    "A brighter panel holds brighter pixels, not necessarily a brighter well. The banner names the "
+    "stain each well reports, and they are not the same stain.")
+#: The confident claim, narrowed to what a picture can show when the panels are more than one colour:
+#: each colour has its own range, so brightness reads across panels of one colour only.
+_RANGE_CLAIM_PER_COLOUR_OK = "Between panels of one colour, a brighter panel is a brighter well."
+#: A well's colour was never recorded (``channel_match`` is ``"unrecorded"``): its record predates
+#: colours, so whether it is the stain its neighbours report is unknown. Neither the confident caption
+#: (which vouches for one stain) nor :data:`_RANGE_CLAIM_CHANNELS` (which asserts two) is true of it.
+_RANGE_CLAIM_UNRECORDED_COLOUR = (
+    "A brighter panel holds brighter pixels, not necessarily a brighter well. At least one well was "
+    "recorded before colours were tracked, so whether these wells report the same stain cannot be told.")
 
 #: Said once, under the columns, rather than repeated in all twenty-four of them.
 _NO_THRESHOLD_TEXT = ("No gate threshold is set, so no cell here is counted positive or negative. "
@@ -302,14 +322,14 @@ def _percentile_range(values, pct=_FL_PCT):
     return lo, hi
 
 
-def _fl_plane(arr, bf=None):
+def _fl_plane(arr, bf=None, channel=_DISPLAY_CHANNEL):
     """``(plane, problem)`` — the 2-D fluorescence image a panel should draw, and why there is none.
 
     Exactly one of the two is set. ``bf`` is this well's bright-field thumbnail when there is one; it
     resolves the channel axis the same way :func:`raman.imaging.fl_channels.as_channel_stack` does (the
     axis whose length is not a bright-field spatial dim), and it is what an aspect check can be made
     against. Without it the array is read as channels-first, which is the layout everything upstream
-    of the record writes.
+    of the record writes. ``channel`` is the plane to draw; see :func:`_record_fl_plane` for which.
     """
     if arr is None:
         return None, _NO_FL_TEXT
@@ -318,7 +338,7 @@ def _fl_plane(arr, bf=None):
         return None, _REPAIR_TEXT
     if a.ndim == 3:
         try:
-            a = _channel_of(a, bf)
+            a = _channel_of(a, bf, channel)
         except (ValueError, IndexError, TypeError):
             return None, _REPAIR_TEXT
     if a.ndim != 2 or min(a.shape) < 2:
@@ -330,8 +350,8 @@ def _fl_plane(arr, bf=None):
     return a, ""
 
 
-def _channel_of(stack, bf):
-    """:data:`_DISPLAY_CHANNEL` out of a 3-D fluorescence array.
+def _channel_of(stack, bf, channel=_DISPLAY_CHANNEL):
+    """Plane ``channel`` out of a 3-D fluorescence array.
 
     With a bright field to measure against, the channel axis is resolved by
     :func:`raman.imaging.fl_channels.as_channel_stack` — the axis whose length is not a bright-field
@@ -340,17 +360,41 @@ def _channel_of(stack, bf):
     ``fl_image`` is channels-first ``(C, h, w)``, always, precisely so a consumer never has to guess.
     """
     if bf is None:
-        return np.asarray(stack)[_DISPLAY_CHANNEL]
+        return np.asarray(stack)[int(channel)]
     from raman.imaging.fl_channels import as_channel_stack
-    return np.asarray(as_channel_stack(stack, np.asarray(bf).shape[:2]))[_DISPLAY_CHANNEL]
+    return np.asarray(as_channel_stack(stack, np.asarray(bf).shape[:2]))[int(channel)]
+
+
+def _record_fl_plane(imgs):
+    """``(plane, problem, colour, label)`` for one well's fluorescence panel.
+
+    ``imgs`` is a well's entry in :class:`WellCompareView`'s ``images``: its ``bf`` and ``fl`` (or
+    ``fl_image``), plus the record's colour keys when the caller passes them
+    (:data:`raman.session.well_view.PICTURE_KEYS`). The plane is the one whose colour is the colour of
+    the numbers printed under it (:func:`raman.session.well_compare.flat_colour_picture`); when that
+    colour has no picture, ``plane`` is ``None`` and ``problem`` says so rather than another colour's
+    plane being drawn. ``colour`` is the key the display range is pooled by, and ``label`` names it.
+    The figure board reads its panels through this too, so the two surfaces cannot pick differently.
+    """
+    from raman.session.well_compare import flat_colour_picture
+    arr = imgs.get("fl")
+    if arr is None:
+        arr = imgs.get("fl_image")       # the view record's own key, passed straight through
+    if arr is None:
+        return None, _NO_FL_TEXT, None, ""
+    choice = flat_colour_picture(dict(imgs, fl_image=arr))
+    if choice["index"] is None:
+        return None, choice["note"], None, choice["label"]
+    plane, problem = _fl_plane(arr, imgs.get("bf"), choice["index"])
+    return plane, problem, choice["colour"], choice["label"]
 
 
 def _frame_agrees(shape, bf_shape):
     """Is this fluorescence plane in the bright field's frame — the same ``(h, w)``, exactly?
 
     EXACT, deliberately, and this is the one rule rather than a second opinion. The record writer
-    guarantees it (``well_view._fl_thumbnail`` decimates the stack with the bright field's own stride
-    and drops the thumbnail entirely if it does not land), and
+    guarantees it (``well_view._fl_plane_thumbnail`` decimates each colour's plane with the bright
+    field's own stride and leaves out a colour that does not land), and
     :func:`raman.session.view_repair._fl_image_is_malformed` — the check that decides whether a record
     gets rebuilt on File ▸ Open Experiment — tests ``fl_shape[1:] != bf_shape[:2]``, exact equality.
 
@@ -446,8 +490,11 @@ class WellCompareView(QWidget):
         self._quantity = str(counts.get("quantity") or "fl")
         self._fl_planes = {}      # well id -> the 2-D plane drawn in its fluorescence panel
         self._fl_notes = {}       # well id -> why that panel has no picture
+        self._fl_colours = {}     # well id -> the colour key that plane is ranged with
+        self._fl_labels_text = {}  # well id -> the colour (and stain) that panel draws, for its caption
         self._fl_ranges = {}      # well id -> the (lo, hi) that panel was actually drawn with
-        self._fl_range = None     # the one range pooled over every panel shown
+        self._fl_range_by_colour = {}  # colour key -> the range pooled over that colour's panels only
+        self._fl_range = None     # the one range, when every panel shown is one colour; else None
         self._fl_labels = {}      # well id -> the QLabel its fluorescence is drawn into
         self._show_images = False  # do ANY of these wells have pictures? then every column gets rows
         self._cmap_name = _FL_COLORMAPS[0][1]
@@ -471,7 +518,9 @@ class WellCompareView(QWidget):
         # Both passes happen before a single panel is drawn: the range one panel uses depends on every
         # other panel's pixels, so nothing can be rendered until all of them have been read.
         self._resolve_fl_planes()
-        self._fl_range = self._pooled_fl_range()
+        self._fl_range_by_colour = self._pooled_fl_ranges()
+        self._fl_range = (next(iter(self._fl_range_by_colour.values()))
+                          if len(self._fl_range_by_colour) == 1 else None)
 
         # Settled BEFORE a panel is painted and before the menu exists, so the name this window
         # reports, the item the menu shows and the map the pictures are drawn in are one decision
@@ -532,8 +581,9 @@ class WellCompareView(QWidget):
         caption asserted "A brighter panel is a brighter well". Everything that weakens its wording on
         the verdict must call this, so a fourth surface cannot re-open the same gap.
         """
+        from raman.session.well_compare import comparable_by_construction
         verdict = self._result.get("comparability") or {}
-        return bool(verdict.get("comparable")) and not verdict.get("caveat")
+        return comparable_by_construction(verdict) and not verdict.get("caveat")
 
     def _verdict_claim(self):
         """Which range caption this verdict licenses — see :data:`_RANGE_CLAIM_OK`.
@@ -545,17 +595,30 @@ class WellCompareView(QWidget):
         """
         if len(self._result.get("wells") or []) < 2:
             return _RANGE_CLAIM_SINGLE
+        if (self._result.get("comparability") or {}).get("channel_caveat"):
+            return (_RANGE_CLAIM_UNRECORDED_COLOUR if self._colour_unrecorded()
+                    else _RANGE_CLAIM_CHANNELS)
         if self._verdict_ok():
             return _RANGE_CLAIM_OK
         comparable = bool((self._result.get("comparability") or {}).get("comparable"))
         return _RANGE_CLAIM_UNCORRECTED if comparable else _RANGE_CLAIM_UNVERIFIED
 
+    def _colour_unrecorded(self):
+        """Is the channel caveat about a colour that was never RECORDED, rather than two that differ?
+
+        Read off ``channel_match``. A verdict built without that key (an older caller) keeps the
+        different-stains wording it was written for."""
+        from raman.session.well_compare import CHANNELS_UNRECORDED
+        return (self._result.get("comparability") or {}).get("channel_match") == CHANNELS_UNRECORDED
+
     def _apply_banner(self):
         verdict = self._result.get("comparability") or {}
         text = verdict.get("reason", "")
-        caveat = verdict.get("caveat")
-        if caveat:
-            text = f"{text}  {caveat}"
+        # The channel caveat normally arrives already folded into ``caveat``; appended only when it is
+        # not, so a verdict built elsewhere cannot drop it and a joined one does not print it twice.
+        for extra in (verdict.get("caveat"), verdict.get("channel_caveat")):
+            if extra and extra not in text:
+                text = f"{text}  {extra}"
         bg, fg, bd = _OK if self._verdict_ok() else _WARN
         self._banner.setText(text)
         self._banner.setStyleSheet(
@@ -611,7 +674,13 @@ class WellCompareView(QWidget):
                 f"{second['well_id']} / {first['well_id']} = {ratio:.2f}×")
         if self._verdict_ok():
             return line
-        comparable = bool((self._result.get("comparability") or {}).get("comparable"))
+        verdict = self._result.get("comparability") or {}
+        if verdict.get("channel_caveat"):
+            if self._colour_unrecorded():
+                return line + ("  Descriptive only. Whether these medians are the same stain cannot "
+                               "be told from the records.")
+            return line + "  Descriptive only. These medians are not the same stain."
+        comparable = bool(verdict.get("comparable"))
         return line + ("  Descriptive only. The between-well illumination difference has not been "
                        "removed." if comparable else
                        "  Descriptive only. These wells were not imaged together.")
@@ -622,6 +691,7 @@ class WellCompareView(QWidget):
     # --- the shared fluorescence range ---------------------------------------
     def _resolve_fl_planes(self):
         """Decide, for every well, what its fluorescence panel will show — or what it will say."""
+        from raman.session.well_compare import UNRECORDED_COLOUR
         for well in self._result.get("wells", []):
             wid = well.get("well_id")
             imgs = self._images.get(wid) or {}
@@ -631,42 +701,58 @@ class WellCompareView(QWidget):
                 if self._show_images:
                     self._fl_notes[wid] = _NO_FL_TEXT
                 continue
-            arr = imgs.get("fl")
-            if arr is None:
-                arr = imgs.get("fl_image")       # the view record's own key, passed straight through
-            plane, note = _fl_plane(arr, imgs.get("bf"))
+            plane, note, colour, label = _record_fl_plane(imgs)
+            if plane is not None and label and colour != UNRECORDED_COLOUR:
+                self._fl_labels_text[wid] = label
             if plane is None:
                 self._fl_notes[wid] = note
             else:
                 self._fl_planes[wid] = plane
+                self._fl_colours[wid] = colour
 
-    def _pooled_fl_range(self):
-        """One ``(lo, hi)`` over the pixels of EVERY fluorescence panel shown, or ``None``.
+    def _pooled_fl_ranges(self):
+        """``{colour: (lo, hi)}``, each pooled over the pixels of every panel shown IN THAT COLOUR.
 
         Pooled rather than per-panel because the comparison is between panels: with each panel on its
         own percentiles, two wells differing tenfold render identically and two identical wells render
         differently, and the reader has no way to tell from the picture which happened.
+
+        Per colour and never across colours: two colours are two stains on two detectors, in their own
+        units, and one range stretched over both darkens one stain's panels by the other's brightness,
+        which reads as a difference between wells. A colour whose picture was never recorded is its own
+        key (:data:`raman.session.well_compare.UNRECORDED_COLOUR`).
 
         Pooled over PIXELS, so a well cropped larger contributes proportionally more of them. That is
         the right bias for a display range — the ends should sit where most of the light actually is —
         but it is a reason this range is a rendering decision and not a statistic; every number in
         this window still comes from the per-cell table.
         """
-        planes = list(self._fl_planes.values())
-        if not planes:
-            return None
-        pooled = np.concatenate([np.asarray(p, dtype=np.float32).ravel() for p in planes])
-        return _percentile_range(pooled)
+        groups = {}
+        for wid, plane in self._fl_planes.items():
+            groups.setdefault(self._fl_colours.get(wid), []).append(plane)
+        out = {}
+        for colour, planes in groups.items():
+            pooled = np.concatenate([np.asarray(p, dtype=np.float32).ravel() for p in planes])
+            rng = _percentile_range(pooled)
+            if rng is not None:
+                out[colour] = rng
+        return out
+
+    def _levels_for(self, well_id):
+        """The ``(lo, hi)`` one well's panel is drawn at: its own colour's pooled range."""
+        return self._fl_range_by_colour.get(self._fl_colours.get(well_id))
 
     def display_range(self):
-        """The shared fluorescence display range as ``(lo, hi)``, or ``None`` if nothing is shown."""
+        """The shared fluorescence display range as ``(lo, hi)``, or ``None`` if nothing is shown or the
+        panels shown are more than one colour (each colour then has its own; see :meth:`fl_range`)."""
         return self._fl_range
 
     def fl_range(self, well_id):
         """The range one well's fluorescence panel was rendered with — ``None`` if it has no picture.
 
-        Every well that has one must return the SAME tuple; that is the property the shared range is
-        for, and reading it per panel is how a test can tell a shared range from a coincidence.
+        Every well of one colour that has one must return the SAME tuple; that is the property the
+        shared range is for, and reading it per panel is how a test can tell a shared range from a
+        coincidence. Wells of different colours return different ones, by design.
         """
         return self._fl_ranges.get(well_id)
 
@@ -688,18 +774,32 @@ class WellCompareView(QWidget):
         under a banner that says otherwise contradicts the banner, in the one window whose stated
         purpose is to stop side-by-side pictures implying comparability they do not have.
 
-        It names no colour ("black" to "white") because the map is the operator's choice; the ends of
-        the range are the same numbers whichever one is picked.
+        It names no display colour ("black" to "white") because the map is the operator's choice; the
+        ends of the range are the same numbers whichever one is picked. It does name the STAIN colour
+        each range was pooled over, and when the panels are more than one it gives each its own range
+        and says a panel is only comparable by eye with panels of its own colour.
         """
-        if self._fl_range is None:
+        from raman.session.well_compare import colour_name
+        if not self._fl_range_by_colour:
             return ""
-        lo, hi = self._fl_range
-        n = len(self._fl_planes)
-        wells = "well" if n == 1 else "wells"
-        return (f"Shared fluorescence range: {lo:,.1f} to {hi:,.1f} on channel {_DISPLAY_CHANNEL}. "
-                f"Pooled {_FL_PCT[0]:g} to {_FL_PCT[1]:g} percentile over {n} {wells}. "
-                f"{self._verdict_claim()} The pixels are as recorded. Only the per-cell numbers "
-                f"carry the illumination correction named under each well.")
+        tail = (" The pixels are as recorded. Only the per-cell numbers carry the illumination "
+                "correction named under each well.")
+        if self._fl_range is not None:
+            lo, hi = self._fl_range
+            n = len(self._fl_planes)
+            wells = "well" if n == 1 else "wells"
+            colour = colour_name(next(iter(self._fl_range_by_colour)))
+            return (f"Shared fluorescence range: {lo:,.1f} to {hi:,.1f} on {colour}. "
+                    f"Pooled {_FL_PCT[0]:g} to {_FL_PCT[1]:g} percentile over {n} {wells}. "
+                    f"{self._verdict_claim()}{tail}")
+        parts = []
+        for colour, (lo, hi) in self._fl_range_by_colour.items():
+            wells = ", ".join(w for w, c in self._fl_colours.items() if c == colour)
+            parts.append(f"{colour_name(colour)} {lo:,.1f} to {hi:,.1f} ({wells})")
+        claim = _RANGE_CLAIM_PER_COLOUR_OK if self._verdict_ok() else self._verdict_claim()
+        return (f"Fluorescence ranges, one per colour because two stains are not one scale: "
+                f"{'; '.join(parts)}. Pooled {_FL_PCT[0]:g} to {_FL_PCT[1]:g} percentile within each "
+                f"colour, so compare panels by eye only within one colour. {claim}{tail}")
 
     def range_text(self):
         return self._range_lbl.text()
@@ -820,7 +920,7 @@ class WellCompareView(QWidget):
             plane = self._fl_planes.get(well_id)
             if plane is None:
                 continue
-            label.setPixmap(_pixmap(plane, levels=self._fl_range, lut=lut))
+            label.setPixmap(_pixmap(plane, levels=self._levels_for(well_id), lut=lut))
 
     def fluorescence_colormap(self):
         """The matplotlib map name the fluorescence panels are DRAWN IN; ``None`` is grayscale.
@@ -863,7 +963,11 @@ class WellCompareView(QWidget):
                                      _ROW_BF, col, top_left)
             self._grid.addWidget(self._caption("Bright field"), _ROW_BF_CAPTION, col, top_left)
             self._grid.addWidget(self._fl_widget(well_id), _ROW_FL, col, top_left)
-            self._grid.addWidget(self._caption("Fluorescence"), _ROW_FL_CAPTION, col, top_left)
+            # Names the colour drawn when the record names it, so a reader can see which stain the
+            # picture is without cross-referencing the banner.
+            colour = self._fl_labels_text.get(well_id)
+            self._grid.addWidget(self._caption(f"Fluorescence: {colour}" if colour else "Fluorescence"),
+                                 _ROW_FL_CAPTION, col, top_left)
 
         for offset, (text, tip) in enumerate(self._number_rows(well_id, well)):
             line = self._text_line(text)
@@ -932,8 +1036,9 @@ class WellCompareView(QWidget):
         plane = self._fl_planes.get(well_id)
         if plane is None:
             return self._placeholder(self._fl_notes.get(well_id) or _NO_FL_TEXT)
-        # Not None whenever a plane exists: this plane is one of the ones it was pooled from.
-        levels = self._fl_range
+        # Not None whenever a plane exists: this plane is one of the ones its colour's range was
+        # pooled from.
+        levels = self._levels_for(well_id)
         self._fl_ranges[well_id] = levels
         label = self._image_label(
             _pixmap(plane, levels=levels, lut=_lut(self._cmap_name)), "Fluorescence", well_id,

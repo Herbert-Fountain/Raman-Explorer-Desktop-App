@@ -12,6 +12,7 @@ from raman.targeting.targeting_common import (
     _EXCL_PURPLE,
     _REGION_GREY,
     _FL_COLORS,
+    default_opacity,
 )
 
 
@@ -74,56 +75,74 @@ class DisplayMixin(_Base):
         self._cells_item.setSize(size_data)
         self._blanks_item.setSize(size_data)
 
-    def _fl_overview_visible(self) -> bool:
-        """Whether the FL OVERVIEW layer should show right now: the FL toggle is on, an FL image is
-        loaded, and the full-res detail is NOT covering the viewport (when it is, the overview is
-        hidden so the two semi-transparent overlays do not stack into a darker patch)."""
-        return (self._tgl_fl.isChecked()
-                and getattr(self._fl_item, "image", None) is not None
+    def _fl_overview_visible(self, cid) -> bool:
+        """Whether color ``cid``'s FL OVERVIEW should show right now: that color's toggle is on, its
+        image is drawn, and the full-res detail is NOT covering the viewport (when it is, the overview
+        is hidden so that color's two semi-transparent layers do not stack into a darker patch)."""
+        item = self._fl_items.get(cid)
+        tgl = self._tgl_fl_channels.get(cid)
+        return (item is not None and tgl is not None and tgl.isChecked()
+                and getattr(item, "image", None) is not None
                 and self._lod_detail_region["box"] is None)
 
     def _clear_lod_detail(self) -> None:
-        """Drop the full-res detail overlays (bright field AND fluorescence) and fall back to the
-        overviews — the FL overview returns to view because the detail no longer covers it."""
+        """Drop the full-res detail overlays (bright field AND every fluorescence color) and fall back
+        to the overviews — each color's overview returns to view because its detail no longer covers it."""
         self._bf_detail.clear()
-        self._fl_detail.clear()
+        for _det in self._fl_details.values():
+            _det.clear()
         self._lod_detail_region["box"] = None
-        self._fl_item.setVisible(self._fl_overview_visible())
+        for _cid, _item in self._fl_items.items():
+            _item.setVisible(self._fl_overview_visible(_cid))
 
-    def _fl_offset(self):
-        """The operator's FL-to-BF alignment nudge as (dx, dy) floats, in full-res pixels. The FL overlay
-        (overview AND zoom-in detail) is drawn shifted by this, and readout sampling is shifted to match,
-        so the value reported for a cell is taken where the FL is aligned on screen. (0, 0) is identity."""
-        off = (self._state.get("fl") or {}).get("offset") or (0, 0)
+    def _fl_offset(self, cid):
+        """Color ``cid``'s FL-to-BF alignment nudge as (dx, dy) ints, in full-res pixels. That color's
+        overlay (overview AND zoom-in detail) is drawn shifted by this, and its readout sampling is
+        shifted to match (the 2026-08-06 sign convention, now per color). (0, 0) is identity, and is
+        what a color with no record reports."""
+        from raman.imaging import fl_slots as _fls
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        off = (ch or {}).get("offset") or (0, 0)
         try:
-            return float(off[0]), float(off[1])
+            return int(off[0]), int(off[1])
         except (TypeError, ValueError, IndexError):
-            return 0.0, 0.0
+            return 0, 0
 
-    def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect) -> None:
-        """Crop the full-res FL for the same region as the bright-field detail onto ``_fl_detail`` so
-        the fluorescence sharpens on zoom exactly like the bright field, matching the FL overview's
-        colour / opacity / levels, and hide the overview while the detail covers the viewport. A no-op
-        that leaves the overview showing when no FL is loaded."""
+    def _fl_item_pair(self, cid):
+        """(overview ImageItem, zoom-detail ImageItem) of color ``cid``."""
+        return self._fl_items[cid], self._fl_details[cid]
+
+    def _composite_fl_detail(self, cx0, cy0, cx1, cy1, rect, cids=None) -> None:
+        """Crop each loaded color's full-res plane for the same region as the bright-field detail onto
+        that color's detail item, so fluorescence sharpens on zoom exactly like the bright field — with
+        that color's LUT, that color's own opacity, that color's levels and that color's offset — and hide
+        that color's overview while its detail covers the viewport. ``cids`` limits the work to some
+        colors (the one just drawn); None means every color. A color with no plane gets its detail
+        cleared and its overview hidden: it has nothing to show."""
         import numpy as _np
-        stack = (self._state.get("fl") or {}).get("stack")
-        fl_on = self._tgl_fl.isChecked()
-        if stack is None:
-            self._fl_detail.clear()
-            self._fl_item.setVisible(fl_on and getattr(self._fl_item, "image", None) is not None)
-            return
-        fcrop = _np.asarray(stack[0])[cy0:cy1, cx0:cx1]
-        lv = getattr(self._fl_item, "levels", None)
-        if lv is not None:
-            self._fl_detail.setImage(fcrop, levels=(float(lv[0]), float(lv[1])), autoLevels=False)
-        else:
-            self._fl_detail.setImage(fcrop, autoLevels=False)
-        _dx, _dy = self._fl_offset()
-        self._fl_detail.setRect(rect.translated(_dx, _dy) if (_dx or _dy) else rect)
-        self._fl_detail.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
-        self._fl_detail.setOpacity(self._sld_fl_opacity.value() / 100.0)
-        self._fl_detail.setVisible(fl_on)
-        self._fl_item.setVisible(False)     # the detail covers the viewport → don't double-draw the FL
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        for _slot in _fls.SLOTS:
+            if cids is not None and _slot.cid not in cids:
+                continue
+            item, detail = self._fl_item_pair(_slot.cid)
+            plane = _fls.plane(fl, _slot.cid)
+            if plane is None:
+                detail.clear()
+                item.setVisible(False)
+                continue
+            fcrop = _np.asarray(plane)[cy0:cy1, cx0:cx1]
+            lv = getattr(item, "levels", None)
+            if lv is not None:
+                detail.setImage(fcrop, levels=(float(lv[0]), float(lv[1])), autoLevels=False)
+            else:
+                detail.setImage(fcrop, autoLevels=False)
+            _dx, _dy = self._fl_offset(_slot.cid)
+            detail.setRect(rect.translated(_dx, _dy) if (_dx or _dy) else rect)
+            detail.setLookupTable(self._fl_lut(_slot.key))
+            detail.setOpacity(self._opacity_of("fl" + _slot.cid))
+            detail.setVisible(self._tgl_fl_channels[_slot.cid].isChecked())
+            item.setVisible(False)      # this color's detail covers the viewport → don't double-draw it
 
     @staticmethod
     def _centered_prefetch_box(x0, y0, x1, y1, W, H, crop_max):
@@ -146,10 +165,10 @@ class DisplayMixin(_Base):
     def _lod_update_single(self):
         """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
         in past a threshold, crop the visible region from the full-res arrays
-        (the bright field AND the FL stack) onto _bf_detail / _fl_detail so
-        native pixels show through the downsampled overviews; clear them when
-        zoomed out. No-op until a big BF (overview downsample factor > 1) is
-        loaded.
+        (the bright field AND every loaded fluorescence color) onto _bf_detail
+        and each color's detail item so native pixels show through the
+        downsampled overviews; clear them when zoomed out. No-op until a big BF
+        (overview downsample factor > 1) is loaded.
 
         To keep panning sharp, the crop covers the viewport PLUS a margin, and
         a re-crop is skipped entirely while the viewport stays inside the
@@ -372,14 +391,23 @@ class DisplayMixin(_Base):
         return self._bc_target_combo.currentData() or "bf"
 
     def _levels_for(self, which):
-        base = self._state.get("bf_base_levels" if which == "bf"
-                          else "fl_base_levels")
+        """Display window (lo, hi) for image ``which`` — "bf" or "fl<cid>" — from THAT image's own
+        percentile base levels and THAT image's own brightness/contrast values (never another image's:
+        the 2026-06-23 rule, per color)."""
+        if which == "bf":
+            base = self._state.get("bf_base_levels")
+        else:
+            from raman.imaging import fl_slots as _fls
+            _cid = str(which)[2:]
+            _ch = _fls.channel(self._state.get("fl") or {}, _cid) if _cid in _fls.SLOT_BY_CID else None
+            base = (_ch or {}).get("base_levels")
         if not base:
             return None
         lo0, hi0 = base
         mid = 0.5 * (lo0 + hi0); width = max(1e-6, hi0 - lo0)
-        b = self._bc_vals[which][0] / 100.0
-        c = self._bc_vals[which][1] / 100.0
+        _bc = self._bc_vals.setdefault(which, [0, 0])
+        b = _bc[0] / 100.0
+        c = _bc[1] / 100.0
         w = width * (1.0 - 0.85 * c) if c >= 0 else width * (1.0 - 2.0 * c)
         m = mid - b * 0.5 * width          # +brightness lifts the window
         lo = m - 0.5 * w; hi = m + 0.5 * w
@@ -396,34 +424,127 @@ class DisplayMixin(_Base):
                 self._bf_item.setLevels(lv)
                 if getattr(self._bf_detail, "image", None) is not None:
                     self._bf_detail.setLevels(lv)
-            elif getattr(self._fl_item, "image", None) is not None:
-                self._fl_item.setLevels(lv)
-                if getattr(self._fl_detail, "image", None) is not None:
-                    self._fl_detail.setLevels(lv)
+                return
+            item, detail = self._fl_item_pair(str(which)[2:])
+            if getattr(item, "image", None) is not None:
+                item.setLevels(lv)
+                if getattr(detail, "image", None) is not None:
+                    detail.setLevels(lv)
         except Exception:
             _logger.debug("brightness/contrast display level update skipped", exc_info=True)
 
     def _apply_bc(self):
-        """Re-apply both images' stored B/C (after a load / session restore)."""
-        self._apply_levels("bf"); self._apply_levels("fl")
+        """Re-apply every image's stored B/C (after a load / session restore): the bright field and each
+        fluorescence color, each from its own values."""
+        from raman.imaging import fl_slots as _fls
+        self._apply_levels("bf")
+        for _slot in _fls.SLOTS:
+            self._apply_levels("fl" + _slot.cid)
 
     def _on_bc_target_changed(self, _=None):
+        """A different Display channel was chosen: the Opacity, Brightness and Contrast sliders show THAT
+        image's stored values, written with signals blocked so choosing a channel changes no image."""
         which = self._bc_target()
-        for _s, _v in ((self._sld_bright, self._bc_vals[which][0]),
-                       (self._sld_contrast, self._bc_vals[which][1])):
+        _vals = self._bc_vals.setdefault(which, [0, 0])
+        _sliders = [(self._sld_bright, _vals[0]), (self._sld_contrast, _vals[1])]
+        _sld_op = getattr(self, "_sld_opacity", None)
+        if _sld_op is not None:
+            _sliders.append((_sld_op, self._opacity_pct(which)))
+        for _s, _v in _sliders:
             _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
+
+    def _opacity_pct(self, which):
+        """Image ``which``'s ("bf" or "fl<cid>") Display opacity in percent: its stored value, else the
+        default (bright field 100, each color 70)."""
+        vals = getattr(self, "_opacity_vals", None)
+        if vals is None:
+            return default_opacity(which)
+        return int(vals.setdefault(which, default_opacity(which)))
+
+    def _opacity_of(self, which):
+        """Image ``which``'s Display opacity as the 0–1 value pyqtgraph draws with."""
+        return self._opacity_pct(which) / 100.0
+
+    def _apply_opacity(self, which):
+        """Draw image ``which`` at its own opacity: its overview AND its zoom detail, and nothing else
+        (the bright field is _bf_item + _bf_detail; a color its own two items). Display only."""
+        op = self._opacity_of(which)
+        if which == "bf":
+            items = (self._bf_item, self._bf_detail)
+        else:
+            items = self._fl_item_pair(str(which)[2:])
+        for _it in items:
+            _it.setOpacity(op)
+
+    def _reset_opacity(self, which):
+        """Put image ``which``'s opacity back to its default, drawn and — when it is the selected
+        channel — shown on the slider (signals blocked)."""
+        vals = getattr(self, "_opacity_vals", None)
+        if vals is None:
+            return
+        vals[which] = default_opacity(which)
+        self._apply_opacity(which)
+        _sld = getattr(self, "_sld_opacity", None)
+        if _sld is not None and self._bc_target() == which:
+            _sld.blockSignals(True); _sld.setValue(vals[which]); _sld.blockSignals(False)
+
+    def _on_opacity_slider(self, _=None):
+        """The Opacity slider moved: store it for the selected channel only and draw that image with it."""
+        which = self._bc_target()
+        self._opacity_vals[which] = int(self._sld_opacity.value())
+        self._apply_opacity(which)
+
+    def _on_layer_show_checkbox(self, which, checked):
+        """The operator ticked or unticked a "Show" checkbox beside an image's file (``which`` is ``"bf"`` or
+        a color's cid). It is the SAME switch as that image's Display toggle, not a second visibility state:
+        it sets the toggle, whose toggled signal repaints the layers and brings every checkbox back in step.
+        A toggle that cannot change (disabled, or already in that state) just re-syncs the checkbox."""
+        tgl = (getattr(self, "_tgl_bf", None) if which == "bf"
+               else (getattr(self, "_tgl_fl_channels", None) or {}).get(which))
+        if tgl is None or not tgl.isEnabled() or tgl.isChecked() == bool(checked):
+            self._sync_layer_show_checkboxes()
+            return
+        tgl.setChecked(bool(checked))
+
+    def _sync_layer_show_checkboxes(self):
+        """Put each "Show" checkbox in step with its Display toggle: the same ticked and enabled state, and
+        visible only while there is an image to show (a loaded bright field; a color holding a plane). Called
+        from every place a toggle can change, including the ones that write it with signals blocked (a load,
+        a Remove, a session restore), so a checkbox never disagrees with what is drawn. Its writes block
+        signals, so a sync never acts as an operator click."""
+        from raman.imaging import fl_slots as _fls
+        pairs = []
+        chk_bf, tgl_bf = getattr(self, "_chk_show_bf", None), getattr(self, "_tgl_bf", None)
+        if chk_bf is not None and tgl_bf is not None:
+            pairs.append((chk_bf, tgl_bf, self._state.get("bf_img") is not None))
+        fl = self._state.get("fl") or {}
+        toggles = getattr(self, "_tgl_fl_channels", None) or {}
+        for cid, widgets in (getattr(self, "_fl_row_widgets", None) or {}).items():
+            chk, tgl = widgets.get("show"), toggles.get(cid)
+            if chk is not None and tgl is not None:
+                pairs.append((chk, tgl, _fls.plane(fl, cid) is not None))
+        for chk, tgl, has_image in pairs:
+            if chk.isChecked() != tgl.isChecked():
+                chk.blockSignals(True)
+                chk.setChecked(tgl.isChecked())
+                chk.blockSignals(False)
+            chk.setEnabled(tgl.isEnabled())
+            chk.setVisible(has_image)
 
     def _on_toggle_layers(self, _=None):
         self._bf_item.setVisible(self._tgl_bf.isChecked())
         self._bf_detail.setVisible(self._tgl_bf.isChecked())
-        # FL: when zoomed in the full-res detail is what shows and the overview is hidden; when zoomed
-        # out the overview shows. _fl_overview_visible() encodes exactly that, and the detail follows
-        # the toggle only while it is actually covering the viewport (a box is loaded).
-        _fl_on = self._tgl_fl.isChecked() and getattr(self._fl_item, "image", None) is not None
-        _detail_active = (self._lod_detail_region["box"] is not None
-                          and getattr(self._fl_detail, "image", None) is not None)
-        self._fl_detail.setVisible(_fl_on and _detail_active)
-        self._fl_item.setVisible(self._fl_overview_visible())
+        # Per color: when zoomed in, that color's full-res detail is what shows and its overview is
+        # hidden; when zoomed out, its overview shows. _fl_overview_visible(cid) encodes exactly that,
+        # and the detail follows the color's toggle only while it is actually covering the viewport.
+        _box_on = self._lod_detail_region["box"] is not None
+        for _cid, _item in self._fl_items.items():
+            _detail = self._fl_details[_cid]
+            _on = (self._tgl_fl_channels[_cid].isChecked()
+                   and getattr(_item, "image", None) is not None)
+            _detail.setVisible(_on and _box_on and getattr(_detail, "image", None) is not None)
+            _item.setVisible(self._fl_overview_visible(_cid))
+        self._sync_layer_show_checkboxes()
 
     def _apply_view_flip(self):
         try:
@@ -516,14 +637,19 @@ class DisplayMixin(_Base):
         only the picture was wrong — which is the failure mode nothing downstream can catch.
 
         The status labels are NOT set here: ``_refresh_fl_status`` and ``_refresh_readouts_indicator``
-        already derive theirs from state, so calling them after a reset IS the clear. Only the two
-        image items and the bright-field filename have no state-derived refresher of their own.
+        already derive theirs from state, so calling them after a reset IS the clear. Only the image
+        items and the bright-field filename have no state-derived refresher of their own.
         """
-        # _bf_detail / _fl_detail are the zoom-in layers holding full-res pixels cropped from bf_img /
-        # the FL stack — they survive independently of the overview items and would keep showing the
-        # previous well at high zoom.
-        for name in ("_bf_item", "_fl_item", "_bf_detail", "_fl_detail"):
-            item = getattr(self, name, None)
+        # _bf_detail and every color's detail item are the zoom-in layers holding full-res pixels cropped
+        # from bf_img / that color's plane — they survive independently of the overview items and would
+        # keep showing the previous well at high zoom (and keep its full-res plane alive).
+        _items = [("_bf_item", getattr(self, "_bf_item", None)),
+                  ("_bf_detail", getattr(self, "_bf_detail", None))]
+        for _cid, _it in (getattr(self, "_fl_items", None) or {}).items():
+            _items.append((f"fluorescence overview {_cid}", _it))
+        for _cid, _it in (getattr(self, "_fl_details", None) or {}).items():
+            _items.append((f"fluorescence detail {_cid}", _it))
+        for name, item in _items:
             if item is None:
                 continue
             try:
@@ -536,59 +662,132 @@ class DisplayMixin(_Base):
             lbl.setStyleSheet("color: gray;")
 
     def _refresh_fl_status(self):
-        # Show JUST the fluorescence tiff's filename (like the brightfield name above it), not the
-        # channel-count / dimensions / rotation detail.
-        stack = self._state["fl"]["stack"]
-        if stack is None:
-            self._lbl_fl_status.setText("(no file loaded)")
-            self._lbl_fl_status.setStyleSheet("color: gray;")
+        """Repaint every color row and every fluorescence control from the channel records. It derives
+        everything from state, so calling it after any reset IS the clear — the well swap relies on that
+        (it is one of its overlay refreshers): a swap into an empty well must not leave the previous
+        well's filenames, Remove or Gate buttons live."""
+        self._rebuild_fl_rows()
+        self._reset_fl_controls()
+
+    def _refresh_fl_row(self, cid):
+        """Repaint one color row from its record: "Add Tiff File" vs "Replace Tiff File" (disabled while
+        any fluorescence file is loading), the filename (gray "(no file loaded)"; orange "File not
+        found — add it again" for a metadata-only record), Remove only when there is a record, and the
+        stain name / readout mode / Gate details only for a record. Programmatic writes block signals,
+        so a refresh never marks the session dirty or rewrites the record."""
+        import os as _os
+        from raman.imaging import fl_slots as _fls
+        w = (getattr(self, "_fl_row_widgets", None) or {}).get(cid)
+        if w is None:
             return
-        import os as _osfl
-        _fl_name = (self._state["fl"].get("orig_name")
-                    or _osfl.path.basename(self._state["fl"].get("path") or ""))
-        self._lbl_fl_status.setText(_fl_name or "(loaded)")
-        self._lbl_fl_status.setStyleSheet("color: black;")
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        loaded = ch is not None and ch.get("plane") is not None
+        w["add"].setText("Replace Tiff File" if loaded else "Add Tiff File")
+        w["add"].setEnabled(not self._state.get("_fl_loading"))
+        if loaded:
+            _txt = str(ch.get("orig_name") or _os.path.basename(str(ch.get("path") or "")) or "(loaded)")
+            _style = "color: black;"
+        elif ch is not None and ch.get("file_missing"):
+            # A colour whose embedded original did not decode keeps that original as its path (a save
+            # re-embeds it), so "not found" would send the operator looking for a file that is in the
+            # session.
+            _kept = ch.get("path")
+            _txt = ("Image could not be decoded — kept in the session file"
+                    if _kept and _os.path.exists(str(_kept)) else "File not found — add it again")
+            _style = "color: orange;"
+        else:
+            _txt, _style = "(no file loaded)", "color: gray;"
+        w["file"].setText(_txt)
+        w["file"].setStyleSheet(_style)
+        w["remove"].setVisible(ch is not None)
+        w["details"].setVisible(ch is not None)
+        w["gate"].setEnabled(ch is not None)
+        if ch is None:
+            return
+        _nm = str(ch.get("name") or "")
+        if w["name"].text() != _nm:
+            w["name"].blockSignals(True); w["name"].setText(_nm); w["name"].blockSignals(False)
+        _mi = w["mode"].findData(ch.get("mode") or "intensity")
+        if _mi >= 0 and _mi != w["mode"].currentIndex():
+            w["mode"].blockSignals(True); w["mode"].setCurrentIndex(_mi); w["mode"].blockSignals(False)
 
     def _reset_fl_controls(self):
-        """Return the fluorescence controls to their no-FL state (rotate / compute / align / overlay off)."""
-        for _b in ("_btn_rotate_fl", "_btn_compute_readouts", "_btn_reset_fl_align",
-                   "_spn_fl_dx", "_spn_fl_dy"):
-            _w = getattr(self, _b, None)
-            if _w is not None:
-                _w.setEnabled(False)
-        for _sn in ("_spn_fl_dx", "_spn_fl_dy"):     # zero the nudge without firing _nudge_fl
-            _s = getattr(self, _sn, None)
-            if _s is not None:
-                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-        _t = getattr(self, "_tgl_fl", None)
-        if _t is not None:
-            _t.blockSignals(True)
-            _t.setChecked(False)
-            _t.setEnabled(False)
-            _t.blockSignals(False)
+        """Put every fluorescence control in the state the channel records call for: a color's Display
+        toggle is enabled only while its image is loaded (and unchecked when it is not), the Display
+        Channel list offers only the bright field and loaded colors (falling back to Bright Field), Compute is
+        available once any color is loaded, and the alignment block follows the Aligning channel. With
+        nothing loaded this IS the no-fluorescence state."""
+        from raman.imaging import fl_slots as _fls
+        loaded = _fls.loaded_cids(self._state.get("fl") or {})
+        for _cid, _t in (getattr(self, "_tgl_fl_channels", None) or {}).items():
+            if _cid not in loaded:
+                _t.blockSignals(True); _t.setChecked(False); _t.blockSignals(False)
+            _t.setEnabled(_cid in loaded)
+        _combo = getattr(self, "_bc_target_combo", None)
+        if _combo is not None:
+            _model = _combo.model()
+            for _i in range(_combo.count()):
+                _key = str(_combo.itemData(_i) or "")
+                _row = _model.item(_i) if hasattr(_model, "item") else None
+                if _row is not None:
+                    _row.setEnabled(_key == "bf" or _key[2:] in loaded)
+            _cur = str(_combo.currentData() or "bf")
+            if _cur != "bf" and _cur[2:] not in loaded:
+                _combo.setCurrentIndex(max(0, _combo.findData("bf")))   # the sliders follow via the signal
+        _btn = getattr(self, "_btn_compute_readouts", None)
+        if _btn is not None:
+            _btn.setEnabled(bool(loaded))
+        self._sync_fl_offset_controls()
+        self._sync_layer_show_checkboxes()
 
-    def _remove_fl(self):
-        """Unload the fluorescence image + its channels/readouts, keeping the bright field and cells
-        (the FL is optional and same-field-of-view, so removing it is a local clear). No-op if none is
-        loaded."""
-        _fl = self._state.get("fl")
-        if not isinstance(_fl, dict) or _fl.get("stack") is None:
+    def _fl_discard_confirmed(self, cid, verb):
+        """True when replacing or removing color ``cid`` may go ahead: nothing derived from that color
+        exists (no per-cell readout or raw readout, no flat-field record, no gate), or the operator
+        confirmed discarding it. ``verb`` is "Replacing" or "Removing"."""
+        from raman.app import dialogs
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        derived = (cid in (fl.get("gates") or {}) or cid in (fl.get("readout_flatfield") or {})
+                   or any(cid in (c.get("fl") or {}) or cid in (c.get("fl_raw") or {})
+                          for c in (self._state.get("mosaic_cells") or [])))
+        if not derived:
+            return True
+        label = _fls.SLOT_BY_CID[cid].label
+        return bool(dialogs.confirm(self, f"{verb} {label} discards its per-cell readouts and gate."))
+
+    def _remove_fl_channel(self, cid, *, confirm=True):
+        """Unload color ``cid``: its image, its two overlay items and its brightness/contrast, and —
+        exactly and completely — everything derived from it: each cell's readout and raw readout, its
+        flat-field record and its gate (targeting falls back to no fluorescence gate if it was this
+        color's, said in orange). The other colors, the bright field and the cells are untouched. Asks
+        first when there is something to discard. A load of this row still in flight is invalidated so
+        it cannot land afterwards. No-op when the color has no record."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl")
+        if not isinstance(fl, dict) or _fls.channel(fl, cid) is None:
             return
-        _fl["stack"] = None
-        _fl["path"] = None
-        _fl["orig_name"] = None
-        _fl["offset"] = [0, 0]           # a new FL needs its own alignment; don't carry this one's nudge
-        _fl.pop("readout_flatfield", None)
-        try:
-            self._fl_item.clear()
-            self._fl_detail.clear()
-        except Exception:
-            _logger.debug("clearing the FL image items on remove failed", exc_info=True)
-        self._rebuild_fl_rows()          # stack is None now → drops every per-channel row
+        if confirm and not self._fl_discard_confirmed(cid, "Removing"):
+            return
+        label = _fls.SLOT_BY_CID[cid].label
+        _was_targeting = fl.get("gate_channel") == cid
+        self._fl_load_gen[cid] = self._fl_load_gen.get(cid, 0) + 1
+        _fls.clear_channel(fl, self._state.get("mosaic_cells"), cid)
+        self._mark_dirty()                        # a saved change, before any display refresh can raise
+        self._bc_vals["fl" + cid] = [0, 0]
+        self._reset_opacity("fl" + cid)
+        self._clear_fl_channel_items(cid)
+        self._on_toggle_layers()
+        self._rebuild_fl_rows()
         self._reset_fl_controls()
-        self._refresh_fl_status()        # label → "(no file loaded)"
-        self._mark_dirty()
-        self._log("Removed the fluorescence image.")
+        self._refresh_readouts_indicator()
+        try:                                      # its Gate line may still name this color's gate
+            self._refresh_export_preview()
+        except Exception as _pe:                  # display-only: never undo or hide the Remove
+            self._log(f"Could not refresh the export preview: {_pe}", color="orange")
+        self._log(f"Removed the {label} fluorescence image with its per-cell readouts and gate.")
+        if _was_targeting:
+            self._log(f"The {label} gate was the gate used for targeting — targeting now uses no "
+                      f"fluorescence gate.", color="orange")
 
     def _repaint_well_overlays(self):
         """Repaint every per-well overlay/widget from the current state (a cleared state clears the
@@ -624,11 +823,38 @@ class DisplayMixin(_Base):
         self._mark_dirty()
         self._log("Removed the bright field — load a tiff to start this well.")
 
+    def _sync_imaging_scale_rows(self):
+        """Hidden unless in use: the "Camera binning:" and "Zoom:" rows (label AND field) are hidden
+        while both sit at their defaults (1 and 1.00) and both are shown the moment either holds another
+        value — they multiply into µm/px, so a non-default one must be visible. No session stores them
+        today; this keeps a future metadata reader from creating a hidden non-default."""
+        form = getattr(self, "_imaging_scale_form", None)
+        _bin = getattr(self, "_imaging_bin_spin", None)
+        _zoom = getattr(self, "_imaging_zoom_spin", None)
+        if form is None or _bin is None or _zoom is None:
+            return
+        in_use = int(_bin.value()) != 1 or abs(float(_zoom.value()) - 1.0) > 1e-9
+        for _field in (_bin, _zoom):
+            _lbl = form.labelForField(_field)
+            if _lbl is not None:
+                _lbl.setVisible(in_use)
+            _field.setVisible(in_use)
+
     def _on_imaging_scale_changed(self, *_a):
         """Objective (+ binning + zoom) → µm/px via the Keyence S₁₁ table, pushed into the pixel-size
-        widget (whose valueChanged refreshes the scale bar) and state['um_per_px'] (cell area in µm², µm
-        gating). The operator picks the objective they imaged with — no landmarks or embedded file scale
-        needed. A file that carries its own scale still overrides this on load."""
+        widget (whose valueChanged refreshes the scale bar) and state['image_um_per_px'] (cell area in
+        µm², µm gating). The operator picks the objective they imaged with — no landmarks or embedded
+        file scale needed. A file that carries its own scale still overrides this on load.
+
+        It writes the MEASUREMENT scale, never ``state['um_per_px']``. Knowing which objective was on
+        the turret says how big a pixel is; it says nothing about where the slide sits on the stage.
+        This used to write ``um_per_px`` directly, which meant picking an objective from a dropdown
+        silently satisfied ``reopen_export_block_reason`` on a re-mounted committed well and unblocked
+        the coordinate export — a registration claimed from a combo box. It also had the mirror
+        symptom: because ``_refresh_fit_accuracy`` nulls ``um_per_px`` below three landmarks, an
+        operator who picked their objective and THEN began placing landmarks watched their scale
+        vanish. Both were the one field answering two questions; ``image_um_per_px`` is untouched by
+        the fit refresh and invisible to the interlocks."""
         from raman.imaging import image_scale as _iscale
         combo = getattr(self, "_imaging_obj_combo", None)
         mag = combo.currentData() if combo is not None else None
@@ -642,21 +868,28 @@ class DisplayMixin(_Base):
             umpp = _iscale.keyence_um_per_px(mag, binning=binning, zoom=zoom)
         except ValueError:
             return
-        self._pxsz_spin.setValue(umpp)           # valueChanged → _refresh_scale_bar (live bar)
-        self._state["um_per_px"] = umpp
-        _lbl = getattr(self, "_lbl_bf_scale", None)
-        if _lbl is not None:
-            _lbl.setText(f"Scale: {umpp:.4f} µm/px  ({combo.currentText()}, Keyence objective)")
-            _lbl.setVisible(True)
+        self._state["image_um_per_px"] = umpp
+        self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_OBJECTIVE
+        # Through the ONE funnel (_show_image_scale), which pushes the hidden pixel-size widget, paints
+        # the green label — with the "superseded by the landmark fit" clause when one stands — and
+        # re-states the scale in force. Writing the label here instead is how picking an objective after
+        # calibrating left a +81% disagreement unsaid (review finding, 2026-09-23).
+        self._show_image_scale(umpp, f"{combo.currentText()}, Keyence objective")
         self._mark_dirty()
+        # The Slide Wells summary states the scale IN FORCE, so it is re-stated now and not at the panel's
+        # next refresh: after a re-pick it went on reading "Pixel size in force: 0.9244 µm/px, from the
+        # well diameter you entered" while this 0.7549 was in force. The same refresh pays a well-slide
+        # cell diameter owed to this image for want of a scale (_apply_well_slide_seg_defaults).
+        _refresh = getattr(self, "_refresh_slide_regions_summary", None)
+        if callable(_refresh):                   # a panel not built yet has no summary to re-state
+            _refresh()
 
     def _fl_lut(self, color_name):
-        import numpy as _np
-        r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
-        lut = _np.zeros((256, 4), dtype=_np.ubyte)
-        lut[:, 0] = r; lut[:, 1] = g; lut[:, 2] = b
-        lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha ∝ intensity
-        return lut
+        """The channel's 256 x 4 LUT — delegated, so this canvas and the exported cell figure cannot
+        draw the same stain through two different mappings. Body at
+        :func:`raman.core.rgba_overlay.fl_lut`."""
+        from raman.core.rgba_overlay import fl_lut
+        return fl_lut(color_name)
 
     def _make_overview(self, arr, max_side=5000, max_px=24_000_000):
         """A strided, display-only downsample of a big mosaic so the viewer
@@ -695,166 +928,346 @@ class DisplayMixin(_Base):
         ov = _np.ascontiguousarray(_np.rint(ov).astype(arr.dtype))
         return ov, ds, H, W
 
-    def _show_fl_image(self):
-        """(Re)display the current FL channel as the colorized overlay layer,
-        recomputing its percentile base levels and re-applying its B/C."""
+    def _show_fl_channel(self, cid):
+        """(Re)draw color ``cid``: build its overview, recompute its 2/98 % base levels into its record,
+        map the overview onto the full-res box at its offset, give both of its items its LUT and the
+        own opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
+        loaded — composite its full-res detail for that box right away. Leaving the detail to
+        _lod_update_single drew NOTHING while zoomed in, because that method returns early while the
+        view stays inside the loaded box. Other colors' items and levels are not touched."""
         import numpy as _np
-        stack = self._state["fl"].get("stack")
-        if stack is None:
-            return
-        img = _np.asarray(stack[0])
         from qtpy.QtCore import QRectF as _QRectF
-        ov, ds, H_full, W_full = self._make_overview(img)
+        from raman.imaging import fl_slots as _fls
+        ch = _fls.channel(self._state.get("fl") or {}, cid)
+        plane = None if ch is None else ch.get("plane")
+        if plane is None:
+            self._clear_fl_channel_items(cid)
+            return
+        item, detail = self._fl_item_pair(cid)
+        ov, ds, H_full, W_full = self._make_overview(_np.asarray(plane))
         lo = float(_np.percentile(ov, 2.0))
         hi = float(_np.percentile(ov, 98.0))
         if hi <= lo:
             hi = lo + 1.0
-        self._state["fl_base_levels"] = (lo, hi)
-        # Show the FL as a fixed overview mapped onto the full-res box (same
-        # as the BF), so zoom/pan blits a small image instead of re-rendering
-        # the whole mosaic each frame.
-        self._fl_item.setOpts(autoDownsample=False)
-        self._fl_item.setImage(ov, autoLevels=False)
-        # Map the overview onto the full-res box, shifted by the operator's FL-to-BF alignment nudge.
-        # Always set the rect (even at ds == 1) so the offset applies and any stale rect from a previous,
-        # larger FL is reset. _make_overview returns the full-res dims in both the downsampled and 1:1 cases.
-        dx, dy = self._fl_offset()
-        self._fl_item.setRect(_QRectF(dx, dy, float(W_full), float(H_full)))
-        _fl_lut_cur = self._fl_lut(self._fl_color_combo.currentData())
-        _fl_op_cur = self._sld_fl_opacity.value() / 100.0
-        self._fl_item.setLookupTable(_fl_lut_cur)
-        self._fl_item.setOpacity(_fl_op_cur)
-        # A new FL invalidates the zoom-in detail (it was cropped from the previous stack); drop it and
-        # give it the current colour/opacity so a re-crop composites it correctly. _lod_update_single
-        # (wired to the view) recomposites it if the view is already zoomed in.
-        self._fl_detail.clear()
-        self._fl_detail.setLookupTable(_fl_lut_cur)
-        self._fl_detail.setOpacity(_fl_op_cur)
-        self._apply_levels("fl")
-        self._lod_update_single()
+        ch["base_levels"] = (lo, hi)
+        item.setOpts(autoDownsample=False)
+        item.setImage(ov, autoLevels=False)
+        # Always set the rect (even at ds == 1) so the offset applies and a stale rect from a previous,
+        # larger image of this color is reset.
+        dx, dy = self._fl_offset(cid)
+        item.setRect(_QRectF(float(dx), float(dy), float(W_full), float(H_full)))
+        _lut = self._fl_lut(_fls.SLOT_BY_CID[cid].key)
+        _op = self._opacity_of("fl" + cid)
+        for _it in (item, detail):
+            _it.setLookupTable(_lut)
+            _it.setOpacity(_op)
+        self._apply_levels("fl" + cid)
+        box = self._lod_detail_region["box"]
+        if box is not None:
+            _bx0, _by0, _bx1, _by1 = box
+            self._composite_fl_detail(
+                _bx0, _by0, _bx1, _by1,
+                _QRectF(float(_bx0), float(_by0), float(_bx1 - _bx0), float(_by1 - _by0)), cids=(cid,))
+        else:
+            detail.clear()
+        item.setVisible(self._fl_overview_visible(cid))
+        self._lod_update_single()          # re-crops everything only if the view has left the box
 
-    def _apply_fl_loaded(self, res, announce=True, clear_readouts=True, orig_name=None):
-        """Main-thread half of an FL load: store the collapsed stack and
-        refresh the overlay + dependent UI. MUST run on the GUI thread.
+    def _place_fl_channel_items(self, cid):
+        """Move color ``cid``'s two items to its current offset — setRect only. A nudge changes nothing
+        but the translation, so rebuilding the overview and its percentiles (measured 0.27–0.75 s per
+        120 Mpx on the GUI thread, per spin-box click) is not needed. The detail keeps its crop of the
+        loaded box and is re-translated with it."""
+        from qtpy.QtCore import QRectF as _QRectF
+        from raman.imaging import fl_slots as _fls
+        plane = _fls.plane(self._state.get("fl") or {}, cid)
+        if plane is None:
+            return
+        item, detail = self._fl_item_pair(cid)
+        dx, dy = self._fl_offset(cid)
+        item.setRect(_QRectF(float(dx), float(dy), float(plane.shape[1]), float(plane.shape[0])))
+        box = self._lod_detail_region["box"]
+        if box is not None and getattr(detail, "image", None) is not None:
+            detail.setRect(_QRectF(float(box[0] + dx), float(box[1] + dy),
+                                   float(box[2] - box[0]), float(box[3] - box[1])))
 
-        ``orig_name`` is the operator-facing filename shown in the status label (the interactive load
-        passes the picked file's name; session restore sets it separately afterwards)."""
-        path = res["path"]; stack = res["stack"]
-        n_in = res["n_in"]; plane_peaks = res["plane_peaks"]
-        if clear_readouts:
-            for _c in (self._state.get("mosaic_cells") or []):
-                _c.pop("fl", None)        # old readouts are stale for a new FL
-                _c.pop("fl_raw", None)    # ...and their preserved-raw counterparts
-            # The per-channel flat-field provenance describes the OLD readouts; drop it too.
-            if self._state.get("fl") is not None:
-                self._state["fl"].pop("readout_flatfield", None)
-            # A genuinely-new FL may map plane indices to different stains, so id-keyed
-            # gates from the previous FL are stale — drop them. (Session restore passes
-            # clear_readouts=False and keeps its restored gates.) Guards the plane-index
-            # identity against silently applying an old gate to a different stain.
-            if (self._state.get("fl") or {}).get("gates"):
-                self._state["fl"]["gates"] = {}
-        self._state["fl"]["stack"] = stack
-        self._state["fl"]["path"] = path
-        self._state["fl"]["orig_name"] = orig_name   # picked filename; restore sets its own afterwards
-        self._bc_vals["fl"] = [0, 0]
-        if self._bc_target() == "fl":
+    def _clear_fl_channel_items(self, cid):
+        """Take color ``cid`` off the canvas: clear BOTH its overview and its zoom detail (an ImageItem
+        keeps its last pixels — and a reference to the full-res plane — until cleared) and hide them."""
+        for _it in self._fl_item_pair(cid):
+            _it.clear()
+            _it.setVisible(False)
+
+    def _apply_fl_channel_loaded(self, res, cid, *, restoring=False, orig_name=None):
+        """Main-thread half of loading one color (GUI thread only). An interactive load or replace
+        (``restoring=False``) first clears color ``cid`` exactly — fl_slots.clear_channel drops each
+        cell's readout and raw readout, the flat-field record, the gate and the record — keeping only
+        the row's stain name, readout mode and alignment offset (its rotation was decided when the load
+        started and arrives in ``res``). A session restore keeps what the restore already put back. It then stores the plane and its provenance (path, original filename, how the file became
+        one plane, the rotation it was read at, the capture-scoped illumination model), draws the
+        color, turns its toggle on and refreshes the rows and controls. Other colors — their readouts,
+        gates, names, brightness/contrast and alignment — are never touched."""
+        import os as _os
+        from raman.core import app_state as _as
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.setdefault("fl", _as.FLState.new_state_dict())
+        slot = _fls.SLOT_BY_CID[cid]
+        prev = _fls.channel(fl, cid)
+        _keep = {k: prev.get(k) for k in ("name", "mode")} if prev is not None else {}
+        if prev is not None:
+            # The offset is the operator's registration of this ROW, not a property of the file, so a
+            # Replace (or re-adding a file-missing color) keeps it exactly as it keeps the rotation.
+            # Recreated at (0, 0) it was silently undone, and the next compute sampled off-alignment.
+            _keep["offset"] = list(self._fl_offset(cid))
+        if not restoring:
+            if fl.get("gate_channel") == cid:
+                self._log(f"The {slot.label} gate was the gate used for targeting — targeting now uses no "
+                          f"fluorescence gate.", color="orange")
+            _fls.clear_channel(fl, self._state.get("mosaic_cells"), cid)
+        ch = _fls.ensure_channel(fl, cid)
+        if not restoring:
+            ch.update({k: v for k, v in _keep.items() if v is not None})
+        plane = res["plane"]
+        ch["plane"] = plane
+        ch["path"] = res.get("path")
+        ch["orig_name"] = orig_name
+        ch["collapse"] = res.get("collapse") or "plane"
+        ch["rot"] = int(res.get("rot", ch.get("rot") or 0)) % 4
+        ch["capture_field"] = res.get("capture_field")
+        # The experiment's kept copy this colour was read from, when a session restore says so
+        # (_restore_fl_channel); None for any file the operator adds, which then embeds as before.
+        ch["shared"] = res.get("shared")
+        ch["file_missing"] = False
+        self._bc_vals["fl" + cid] = [0, 0]
+        if self._bc_target() == "fl" + cid:
             for _s in (self._sld_bright, self._sld_contrast):
                 _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-        self._show_fl_image()
-        self._tgl_fl.setEnabled(True)
-        self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(True)
-        self._tgl_fl.blockSignals(False)
+        self._show_fl_channel(cid)
+        _t = self._tgl_fl_channels[cid]
+        _t.setEnabled(True)
+        _t.blockSignals(True); _t.setChecked(True); _t.blockSignals(False)
         self._on_toggle_layers()
-        self._btn_rotate_fl.setEnabled(True)
-        self._btn_compute_readouts.setEnabled(True)
-        self._sync_fl_offset_controls()      # reflect the restored/zero offset, then enable the nudge
+        if not restoring:                      # align what was just added
+            _ac = getattr(self, "_fl_align_combo", None)
+            if _ac is not None:
+                _ac.blockSignals(True); _ac.setCurrentIndex(_ac.findData(cid)); _ac.blockSignals(False)
         self._rebuild_fl_rows()
-        self._refresh_fl_status()
+        self._reset_fl_controls()
         self._refresh_readouts_indicator()
-        if announce:
+        try:                                      # a replaced color's gate may be the one it names
+            self._refresh_export_preview()
+        except Exception as _pe:                  # display-only: a restore must not call this color missing
+            self._log(f"Could not refresh the export preview: {_pe}", color="orange")
+        if not restoring:
             _rs = res.get("resampled_from")
             if _rs is not None:
-                self._log(f"Fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this bright "
-                          f"field — auto-resampled to {stack.shape[1]}×{stack.shape[2]} to match. VERIFY "
-                          f"this is the correct FL for this bright field: a matching field-of-view SHAPE "
-                          f"is not proof it is the same field.", color="orange")
-            if plane_peaks is not None:
-                self._log(f"FL tiff had {n_in} color planes (peak per plane: "
-                     f"{plane_peaks}); collapsed to 1 channel by max "
-                     f"projection. If more than one peak is high this image "
-                     f"may be multi-stain - tell me and I'll keep the "
-                     f"channels separate.", color="gray")
-            self._log(f"Loaded FL: {stack.shape[0]} channel(s) at "
-                 f"{stack.shape[1]}×{stack.shape[2]}.")
+                self._log(f"{slot.label} fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this "
+                          f"bright field — auto-resampled to {plane.shape[0]}×{plane.shape[1]} to match. VERIFY "
+                          f"this is the correct {slot.label} file for this bright field: a matching "
+                          f"field-of-view SHAPE is not proof it is the same field.", color="orange")
+            if res.get("warning"):
+                self._log(f"{slot.label}: {res.get('warning')}", color="orange")
+            if res.get("plane_sums"):
+                self._log(f"{slot.label} file color-plane signal sums (red, green, blue): "
+                          f"{list(res.get('plane_sums'))}; used the {slot.key} plane.", color="gray")
+            _peaks = res.get("plane_peaks")
+            if res.get("collapse") == "max" and _peaks:
+                # The legacy rule MERGES planes, so without this line a two-stain composite merged into
+                # one readout would leave no record (the pre-per-colour load logged the same peaks).
+                self._log(f"{slot.label} file had {len(_peaks)} color planes (peak per plane, in file "
+                          f"order: {list(_peaks)}); they were merged into one plane by the per-pixel "
+                          f"maximum, the legacy rule for this file. If more than one peak is high, the "
+                          f"file may hold more than one stain and every {slot.label} readout mixes them.",
+                          color="gray")
+            _shown = orig_name or _os.path.basename(str(res.get("path") or ""))
+            self._log(f"Loaded {slot.label} fluorescence: {_shown} ({plane.shape[0]}×{plane.shape[1]}).")
         return True
 
     def _on_rotate_fl(self):
+        """Rotate the ALIGNING color's image 90° on a worker thread (only that color). On success that
+        color's rotation is incremented and the session marked dirty. Its readouts are NOT deleted —
+        fl_slots.readouts_out_of_date now reports them out of date, as for a nudge (the readouts line and
+        the export gate warning are refreshed the same way). Refused while a load or rotation is in
+        flight, and for a well cut from a shared capture (its per-well region and illumination model are
+        in the capture's own frame). A rotation that finishes after the bright field or that color's
+        image changed is dropped with a log line."""
         from raman.imaging import fl_channels as _flc
-        stack = self._state["fl"]["stack"]
-        if stack is None:
+        from raman.imaging import fl_slots as _fls
+        cid = self._aligning_cid()
+        ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
+        plane = None if ch is None else ch.get("plane")
+        if plane is None:
             return
-        if self._state.get("_fl_rotating"):
-            self._log("Still rotating — please wait.", color="orange")
+        if self._state.get("_fl_rotating") or self._state.get("_fl_loading"):
+            self._log("Still loading or rotating a fluorescence image — please wait.", color="orange")
             return
-        bf_hw = self._state["bf_img"].shape[:2]
-        # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
-        # worker thread behind the busy dialog so the window stays responsive.
+        label = _fls.SLOT_BY_CID[cid].label
+        if ch.get("capture_field") is not None:
+            self._log(f"{label} belongs to a well cut from a shared capture and cannot be rotated: its "
+                      f"region and illumination model are in the capture's own frame.", color="red")
+            return
+        bf_img = self._state.get("bf_img")
+        if bf_img is None:
+            return
+        bf_hw = bf_img.shape[:2]
+        # rot90 of a ~800 Mpx plane is a multi-GB transpose; run it on a worker thread behind the busy
+        # dialog so the window stays responsive.
         self._state["_fl_rotating"] = True
-        self._mark_dirty()                            # the FL orientation is a saved change
-        self._show_loading("Rotating fluorescence 90° …")
+        self._show_loading(f"Rotating {label} fluorescence 90° …")
+
         def _on_done(res):
             self._state["_fl_rotating"] = False
             self._hide_loading()
+            _now = _fls.channel(self._state.get("fl") or {}, cid)
+            if self._state.get("bf_img") is not bf_img or _now is None or _now.get("plane") is not plane:
+                self._log(f"Dropped a {label} rotation that finished after its image changed.", color="gray")
+                return
             if isinstance(res, Exception):
                 self._log(f"Rotate rejected: {res}", color="red")
                 return
-            self._state["fl"]["stack"] = res
-            self._state["fl"]["rot"] = (self._state["fl"]["rot"] + 1) % 4
-            self._show_fl_image()
-            self._refresh_fl_status()
-            self._log("Rotated FL 90°.")
+            _now["plane"] = res
+            _now["rot"] = (int(_now.get("rot") or 0) + 1) % 4
+            self._mark_dirty()                        # the color's orientation is a saved change
+            self._show_fl_channel(cid)
+            self._rebuild_fl_rows()
+            self._sync_fl_advanced_options()          # a rotation in use keeps the block shown
+            self._refresh_readouts_indicator()        # its readouts are now out of date
+            try:                                      # ...which the warning beside Export must say at once
+                self._refresh_export_gate_warning()
+            except Exception as _pe:                  # display-only: never hide the rotation that happened
+                self._log(f"Could not refresh the export gate warning: {_pe}", color="orange")
+            self._log(f"Rotated {label} fluorescence 90°.")
 
         def _rotate_fl():
-            rotated = _flc.rotate_stack(stack, 1)
+            rotated = _flc.rotate_stack(plane[None, ...], 1)
             _flc.validate_fl_dims(rotated, bf_hw)
-            return rotated
+            return rotated[0]
 
         from raman.core import qt_worker as _qw
         self._state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
 
     def _sync_fl_offset_controls(self):
-        """Push the stored FL offset into the X/Y nudge spinboxes (without re-firing the nudge) and enable
-        the alignment controls. Called after an FL loads or is restored so the widgets show the real value."""
-        off = (self._state.get("fl") or {}).get("offset") or [0, 0]
-        pairs = ((getattr(self, "_spn_fl_dx", None), off[0] if len(off) > 0 else 0),
-                 (getattr(self, "_spn_fl_dy", None), off[1] if len(off) > 1 else 0))
-        for _s, _v in pairs:
+        """Point the alignment block at the Aligning channel: its list offers only loaded colors (moving
+        to the first loaded color when its choice is not loaded), the X/Y spin boxes show THAT color's
+        stored offset without firing a nudge, and Rotate / the spin boxes / Reset are enabled only while
+        that color is loaded."""
+        from raman.imaging import fl_slots as _fls
+        loaded = _fls.loaded_cids(self._state.get("fl") or {})
+        _combo = getattr(self, "_fl_align_combo", None)
+        if _combo is not None:
+            _combo.blockSignals(True)
+            _model = _combo.model()
+            for _i in range(_combo.count()):
+                _row = _model.item(_i) if hasattr(_model, "item") else None
+                if _row is not None:
+                    _row.setEnabled(_combo.itemData(_i) in loaded)
+            if loaded and _combo.currentData() not in loaded:
+                _combo.setCurrentIndex(_combo.findData(loaded[0]))
+            _combo.setEnabled(bool(loaded))
+            _combo.blockSignals(False)
+        cid = self._aligning_cid()
+        off = self._fl_offset(cid) if cid is not None else (0, 0)
+        for _sn, _v in (("_spn_fl_dx", off[0]), ("_spn_fl_dy", off[1])):
+            _s = getattr(self, _sn, None)
             if _s is not None:
                 _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
-                _s.setEnabled(True)
-        _r = getattr(self, "_btn_reset_fl_align", None)
-        if _r is not None:
-            _r.setEnabled(True)
+                _s.setEnabled(cid is not None)
+        for _bn in ("_btn_rotate_fl", "_btn_reset_fl_align"):
+            _b = getattr(self, _bn, None)
+            if _b is not None:
+                _b.setEnabled(cid is not None)
+        self._sync_fl_advanced_options()
+
+    def _fl_advanced_in_use(self):
+        """What the hidden-by-default advanced fluorescence options currently hold away from their
+        defaults, in plain words: each color's non-zero rotation or alignment offset (read from the
+        channel records in state, not from the spin boxes, which show only the aligning color) and
+        flat-field correction switched on — or switched off while a color's readouts on hand were computed
+        with it. Empty when everything is at its default."""
+        from raman.imaging import fl_slots as _fls
+        fl = self._state.get("fl") or {}
+        used = _fls.alignment_in_use(fl)
+        _ff = getattr(self, "_chk_flatfield", None)
+        if _ff is not None and _ff.isChecked():
+            used.append("flat-field correction is on")
+        elif _ff is not None:
+            # Off, yet readouts on hand were computed WITH it (a restored slide-cut well): Compute would
+            # silently swap them for uncorrected values, so the control is in use until they agree.
+            for cid in _fls.flatfield_corrected_cids(fl):
+                used.append(f"{_fls.channel_label(fl, cid)}'s readouts are flat-field corrected but "
+                            f"flat-field correction is off (switch it on, or compute again to replace "
+                            f"them with uncorrected readouts)")
+        return used
+
+    def _sync_fl_advanced_options(self):
+        """Hidden unless in use. The alignment and flat-field block shows only while "Show Advanced
+        Options" is ticked — and a block holding a NON-DEFAULT value (a color rotated or offset, or
+        flat-field on) is always shown, with the checkbox ticked and locked and its tooltip naming what
+        is in use: a hidden control must never keep changing the readouts unseen. Resetting what is in
+        use unlocks the checkbox (it stays ticked until the operator unticks it). Re-run on every path
+        that can change those values: load / replace / remove, session restore, well swap (through
+        _reset_fl_controls and _sync_fl_offset_controls), nudge, rotate, reset and the flat-field toggle."""
+        chk = getattr(self, "_chk_fl_advanced", None)
+        box = getattr(self, "_fl_advanced_box", None)
+        if chk is None or box is None:
+            return
+        used = self._fl_advanced_in_use()
+        chk.blockSignals(True)
+        if used:
+            chk.setChecked(True)
+        chk.setEnabled(not used)
+        chk.blockSignals(False)
+        if used:
+            chk.setToolTip("Shown because " + "; ".join(used) + ". These settings change the per-cell "
+                           "readouts, so they stay visible while in use. Set them back to their defaults "
+                           "(Reset Fluorescence Alignment, rotate back to 0°, flat-field off) and these "
+                           "options can be hidden again.")
+        else:
+            chk.setToolTip("Show the fluorescence alignment (rotation and offset per color) and "
+                           "flat-field correction options. They are hidden while at their defaults.")
+        box.setVisible(chk.isChecked())
+
+    def _aligning_cid(self):
+        """The color the rotate / offset / reset controls act on: the Aligning channel's choice, or None
+        when that color is not loaded (the controls are then disabled)."""
+        from raman.imaging import fl_slots as _fls
+        _combo = getattr(self, "_fl_align_combo", None)
+        cid = _combo.currentData() if _combo is not None else None
+        return cid if cid in _fls.loaded_cids(self._state.get("fl") or {}) else None
+
+    def _on_aligning_channel_changed(self, *_):
+        """A different Aligning channel was chosen: show that color's stored offset (signals blocked, so
+        choosing a color never nudges it)."""
+        self._sync_fl_offset_controls()
 
     def _nudge_fl(self):
-        """Apply the operator's FL-to-BF alignment offset (the X/Y nudge spinboxes, in full-res pixels) to
-        the overlay, live. The FL is displayed shifted by this so it can be slid into register with the
-        bright field. Readouts are NOT recomputed here — that is the 'Compute per-cell readouts' step, which
-        samples the current offset when next run; only the on-screen overlay moves."""
-        fl = self._state.get("fl")
-        if not isinstance(fl, dict) or fl.get("stack") is None:
+        """Apply the X/Y spin boxes (full-res pixels) as the ALIGNING color's FL-to-BF offset, live. Only
+        that color's two items move (setRect). Readouts are NOT recomputed here (2026-08-06 rule); the
+        color's readouts now report out of date until Compute Per-Cell Readouts runs again — in the
+        readouts line and, when it is the targeting gate's color, in the warning beside Export. Only that
+        warning is rewritten: an offset changes no stored readout, so no gated cell, and re-planning the
+        export on every spin-box click is not needed."""
+        from raman.imaging import fl_slots as _fls
+        cid = self._aligning_cid()
+        ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
+        if ch is None or ch.get("plane") is None:
             return
         dx = int(self._spn_fl_dx.value())
         dy = int(self._spn_fl_dy.value())
-        if list(fl.get("offset") or [0, 0]) == [dx, dy]:
+        if list(ch.get("offset") or [0, 0]) == [dx, dy]:
             return                                    # no change → don't churn the render or the dirty flag
-        fl["offset"] = [dx, dy]
-        self._mark_dirty()                            # the FL alignment is a saved change
-        self._show_fl_image()                         # re-map the overview (and the zoom detail) at the offset
+        ch["offset"] = [dx, dy]
+        self._mark_dirty()                            # the color's alignment is a saved change
+        self._place_fl_channel_items(cid)
+        self._sync_fl_advanced_options()              # an offset in use keeps the block shown
+        self._refresh_readouts_indicator()
+        try:
+            self._refresh_export_gate_warning()
+        except Exception as _pe:                      # display-only: the nudge is already applied and saved
+            self._log(f"Could not refresh the export gate warning: {_pe}", color="orange")
 
     def _reset_fl_alignment(self):
-        """Zero the FL-to-BF alignment nudge and re-render, via the same path as an ordinary nudge."""
+        """Zero the ALIGNING color's offset, via the same path as an ordinary nudge."""
         for _s in (self._spn_fl_dx, self._spn_fl_dy):
             _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
         self._nudge_fl()
@@ -922,36 +1335,130 @@ class DisplayMixin(_Base):
         return {"path": path, "stack": stack, "n_in": n_in, "plane_peaks": plane_peaks,
                 "capture_field": capture_field, "resampled_from": _resampled_from}
 
-    def _load_fl_async(self, path):
-        """Interactive FL load: read the (possibly multi-GB) tiff on a worker
-        thread behind the busy dialog so the window stays responsive, then
-        apply it on the main thread when ready."""
-        if self._state.get("bf_img") is None:
+    def _read_fl_channel(self, path, bf_hw, rot, slot_key, roi=None, parent_hw=None):
+        """Qt-free, worker-safe read of ONE color's tiff (no Qt, no state mutation). In order:
+
+        1. read the file and whether it is photometric RGB;
+        2. select the ONE plane for this color row FIRST (fl_slots.select_slot_plane: an RGB file uses
+           the row's own color plane, grayscale is used as is, anything else is refused with
+           operator-facing text) — before any resample, so a lower-resolution RGB export never
+           allocates three bright-field-size planes. A plane cut out of a multi-plane file is copied,
+           so the rest of the file is freed rather than kept alive behind a view;
+        3. resample that single plane if it is a same-field, different-resolution copy;
+        4. for a well of a shared multi-well capture (``roi``), fit the illumination model on THIS
+           color's whole parent plane, then crop (a copy, so the capture's plane is freed) — one model
+           per color;
+        5. rotate by this color's ``rot`` and validate against the bright field.
+
+        Raises on a refused or mismatched file. Rotation together with a ``roi`` is refused: the
+        per-well regions are recorded in the capture's own frame."""
+        from raman.imaging import fl_channels as _flc
+        from raman.imaging import fl_slots as _fls
+        import numpy as _np
+        if roi is not None and int(rot) % 4:
+            raise ValueError(
+                "a multi-well capture cannot be rotated: its per-well regions are recorded in the "
+                "capture's own frame, so rotating first would crop the wrong pixels")
+        arr, photometric_rgb = _fls.read_fl_file(path)
+        sel = _fls.select_slot_plane(arr, photometric_rgb, slot_key)
+        plane = sel.plane if sel.plane is arr else _np.array(sel.plane, order="C", copy=True)
+        del arr
+        _resampled_from = None
+        _matched = _flc.resample_fl_to_bf(plane, parent_hw or bf_hw)
+        if _matched is not None:
+            _resampled_from = (int(plane.shape[0]), int(plane.shape[1]))
+            plane = _matched
+        capture_field = None
+        if roi is not None:
+            # Fit over the WHOLE capture before cropping — one model spanning every well is what makes
+            # their fluorescence comparable (2026-07-26); per crop it equals no correction between wells.
+            model = _flc.estimate_flatfield(plane)
+            capture_field = {"model": model, "shape": (int(plane.shape[0]), int(plane.shape[1])),
+                             "origin": (int(roi[0]), int(roi[1]))}
+            from raman.session.well_source import apply_roi as _apply_roi
+            # A copy, not a view: a view would keep the whole capture's plane resident for this well.
+            plane = _np.array(_apply_roi(plane, roi), order="C", copy=True)
+        rotated = _flc.rotate_stack(_np.asarray(plane)[None, ...], rot)
+        _flc.validate_fl_dims(rotated, bf_hw)
+        return {"path": path, "plane": rotated[0], "collapse": "plane",
+                "plane_sums": tuple(sel.plane_sums), "warning": sel.warning,
+                "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4}
+
+    def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
+        """The LEGACY read — per-pixel max over the file's planes (collapse "max") via the unchanged
+        _read_fl_arrays, which view_repair mirrors. Kept ONLY for legacy inputs, so their numbers
+        reproduce: a color migrated from a schema-3 session, and a never-saved experiment well whose
+        source names one pre-per-colour ``fl`` file (well_swap.WellSwapDriver._read_fl_colours, which
+        places it in the Blue row). Same keys as _read_fl_channel, plus ``plane_peaks``: the peak of each
+        plane that was merged (None for a one-plane file), so the apply can leave an audit line of what
+        each merged plane carried — the only sign that a composite's stains were merged into one."""
+        res = self._read_fl_arrays(path, bf_hw, rot, roi=roi, parent_hw=parent_hw)
+        return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
+                "plane_peaks": res["plane_peaks"],
+                "warning": None, "capture_field": res["capture_field"],
+                "resampled_from": res["resampled_from"], "rot": int(rot) % 4}
+
+    def _load_fl_channel_async(self, path, cid):
+        """Interactive load of one color: read, select its plane, resample and rotate on a worker thread
+        behind the busy dialog, then apply on the GUI thread.
+
+        Single-flight: one fluorescence decode at a time bounds peak memory, and every Add/Replace
+        button is disabled meanwhile (no silently refused click). The rotation is decided HERE, at the
+        start, because the worker applies it: a replaced (or metadata-only) color keeps its own; a new
+        color takes the rotation shared by the loaded colors, or 0 when they disagree (said in orange).
+        The alignment offset needs no decision here: the apply keeps a replaced color's own, and a new
+        color starts at (0, 0). The result is applied only if the bright field and this row's load generation are still the
+        ones the load started from — one that finishes after a bright-field swap, a well swap or a
+        Remove is dropped with a log line."""
+        import os as _os
+        from raman.core import app_state as _as
+        from raman.imaging import fl_slots as _fls
+        bf_img = self._state.get("bf_img")
+        if bf_img is None:
             self._log("Load a brightfield image first.", color="red")
             return
-        if self._state.get("_fl_loading"):
-            self._log("Still loading the previous image — please wait.",
-                 color="orange")
+        if self._state.get("_fl_loading") or self._state.get("_fl_rotating"):
+            self._log("Still loading or rotating a fluorescence image — please wait.", color="orange")
             return
-        import os as _os, threading
-        bf_hw = self._state["bf_img"].shape[:2]
-        rot = self._state["fl"]["rot"]
+        fl = self._state.setdefault("fl", _as.FLState.new_state_dict())
+        slot = _fls.SLOT_BY_CID[cid]
+        prev = _fls.channel(fl, cid)
+        if prev is not None:
+            rot = int(prev.get("rot") or 0) % 4
+        else:
+            rot = _fls.initial_rot(fl)
+            _rots = {int((_fls.channel(fl, c) or {}).get("rot") or 0) % 4 for c in _fls.loaded_cids(fl)}
+            if len(_rots) > 1:
+                self._log(f"The loaded colors have different rotations, so {slot.label} starts unrotated — "
+                          f"rotate it if it does not line up.", color="orange")
+        bf_hw = bf_img.shape[:2]
+        gen = self._fl_load_gen.get(cid, 0) + 1
+        self._fl_load_gen[cid] = gen
+        name = _os.path.basename(str(path))
         self._state["_fl_loading"] = True
-        self._show_loading(f"Loading {_os.path.basename(str(path))} …")
+        self._rebuild_fl_rows()                       # every Add/Replace is disabled while this decodes
+        self._show_loading(f"Loading {name} …")
+
         def _on_done(res):
             self._state["_fl_loading"] = False
             self._hide_loading()
-            if isinstance(res, Exception):
-                self._log(f"FL rejected: {res}", color="red")
-                return
             try:
-                self._apply_fl_loaded(res, orig_name=_os.path.basename(str(path)))
+                if self._state.get("bf_img") is not bf_img or self._fl_load_gen.get(cid) != gen:
+                    self._log(f"Dropped the {slot.label} fluorescence load of {name}: the bright field or "
+                              f"that row changed while it was loading.", color="gray")
+                    return
+                if isinstance(res, Exception):
+                    self._log(f"{slot.label} fluorescence rejected: {res}", color="red")
+                    return
+                self._apply_fl_channel_loaded(res, cid, orig_name=name)
             except Exception as exc:
-                self._log(f"ERROR displaying FL: {exc}", color="red")
+                self._log(f"ERROR displaying {slot.label} fluorescence: {exc}", color="red")
+            finally:
+                self._rebuild_fl_rows()               # re-enable every Add/Replace
 
         from raman.core import qt_worker as _qw
         self._state["_fl_load_sig"] = _qw.run_in_thread(     # off-thread decode, applied on the main thread
-            lambda: self._read_fl_arrays(str(path), bf_hw, rot), _on_done, name="fl-load")
+            lambda: self._read_fl_channel(str(path), bf_hw, rot, slot.key), _on_done, name="fl-load")
 
     def _mk_slider(self, layer, field, lo, hi, scale):
         from qtpy.QtWidgets import QSlider as _QSl
@@ -1032,9 +1539,18 @@ class DisplayMixin(_Base):
         """Main-thread half of a BF load: push the arrays into the viewer and
         reset all dependent UI/state. MUST run on the GUI thread."""
         from qtpy.QtCore import QRectF as _QRectF
+        from raman.core import blank_ids as _blank_ids
+        from raman.session import image_layout as _img_layout
         path = res["path"]; img = res["img"]
         self._state["bf_img"] = img
         self._state["bf_path"] = path
+        # Set with bf_path, on every load: the experiment's kept copy this image was read from (a well
+        # opened from a bundle that references it — session_io._verified_kept_files), or None for any
+        # other load, so an Add Tiff File can never leave a stale reference beside a new image.
+        # ...and no slide session holds what is on screen now (``_slide_session_path``): a fresh load,
+        # even of the same file, is not the session saved in slides/<capture>.zip, and saving it there
+        # would replace that work. Open Slide and a slide save set it once they land (slide_files).
+        self._state.update(bf_shared=res.get("shared"), _slide_session_path=None)
         # Show a small overview mapped onto the full-res coordinate box (via
         # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
         # fixed small QImage rather than re-downsampling the mosaic every
@@ -1054,6 +1570,7 @@ class DisplayMixin(_Base):
         # Remember the percentile base levels + reset B/C sliders to neutral.
         self._state["bf_base_levels"] = (lo, hi)
         self._bc_vals["bf"] = [0, 0]
+        self._reset_opacity("bf")               # a new image starts at the default opacity, like its B/C
         if self._bc_target() == "bf":
             for _s in (self._sld_bright, self._sld_contrast):
                 _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
@@ -1107,6 +1624,9 @@ class DisplayMixin(_Base):
         # A plain BF load clears any stitched-mosaic level-of-detail state;
         # the stitch handler re-sets _state["stitch"] AFTER the BF load.
         self._state["stitch"] = None
+        # A new bright field is a new frame: the previous well's crop origin would tell
+        # targeting_export.landmark_frame_block_reason that out-of-image landmarks are expected here.
+        self._state["crop_origin"] = None
         # A new BF invalidates any drawn gate polygons (they're image-specific).
         # Clear them + their curves so a later restore/recompute can never gate
         # the new cells against a previous image's polygons. A session restore
@@ -1120,19 +1640,66 @@ class DisplayMixin(_Base):
         # areas and hand cells to the wrong wells. Cleared unconditionally on every BF load; a
         # session restore re-adds only what it saved (_restore_slide_regions runs after this).
         self._state["slide_regions"] = {}
+        # ...and WHAT THE OPERATOR SAID THIS IMAGE IS, for the same reason and in the same breath: the
+        # answer is a fact about ONE image, so a new bright field is a new question and a stale answer
+        # from the previous image is exactly the class of bug this block of clears exists for — carried
+        # over, it would file the next tiff as the previous one's well, or as a slide. The interactive
+        # load asks again immediately after this apply returns (_ask_image_layout); a session restore
+        # puts the saved answer back three steps later (_restore_image_layout), like every other
+        # manifest field. Through the accessor, never as a raw state subscript: the codebase-metrics
+        # ceiling on those is at its limit with no headroom.
+        _img_layout.forget_for_new_image(self._state)
+        # ...AND THE CONTROL IS BLANKED WITH IT. The permanent "This Image Is" row was only ever synced
+        # from _apply_image_layout_answer, so a load that asks nothing (no experiment open) left the
+        # PREVIOUS image's tick standing over a recorded answer of None — the recovery surface reporting
+        # an answer the app did not hold (measured 2026-09-28). Every place the recorded answer changes
+        # now re-states the control; this is one of the three, the others being the apply itself and
+        # targeting_session._restore_image_layout.
+        self._sync_image_layout_row()
+        # ...and THE BLANKS, for the same reason and in the same breath, and this one is quantitative:
+        # a blank is where a background spectrum is acquired, so a spot left over from the previous
+        # image measures the background at a coordinate that means nothing on this one. The monotonic
+        # blank-id counter deliberately survives — see blank_ids.clear_for_new_image for why keeping it
+        # is the safer half of the fix. Through the accessor, never as a raw state subscript.
+        _blank_ids.clear_for_new_image(self._state)
+        try:
+            # ...and take the orange markers OFF the canvas, for the reason the session restore gives
+            # beside its own unconditional call: clearing the positions does not erase what is drawn.
+            # Guarded like the nucleus-overlay clear a few lines above, and for the same reason — a
+            # window built without the blanks item must not lose the whole load over a missing overlay.
+            self._refresh_blank_overlay()
+        except Exception:
+            _logger.debug("clearing the stale blank markers on a BF load failed", exc_info=True)
+        # ...and their SHAPES, for the same reason and in the same breath: a circle is fitted in this
+        # slide's parent pixels, so a circle left over from another slide would judge these cells
+        # against wells that are not on this image.
+        self._state["slide_region_wells"] = {}
         self._clear_region_boxes()
+        # ...and "Apply to" names none of them any more: a new image starts at All wells, quietly (the next
+        # re-list of the wells would otherwise report the old slide's well as one that went away).
+        _scope = getattr(self, "_seg_scope_combo", None)
+        if _scope is not None:
+            _scope.blockSignals(True)
+            try:
+                _scope.setCurrentIndex(0)
+            finally:
+                _scope.blockSignals(False)
         self._bf_detail.clear()
-        self._fl_detail.clear()          # a new BF invalidates the previous FL zoom-in crop too
         self._lod_detail_region["box"] = None   # stale crop must not be reused
-        # A new/different BF invalidates any loaded FL overlay (different FOV)
-        # and its per-cell readouts; force a fresh FL load + recompute.
+        # A new/different BF is a different field of view, so EVERY color is stale: its plane, overlay
+        # items, rotation, offset, levels, capture model, per-cell readouts, flat-field record and gate.
+        # Each color goes through the same exact per-color clear Replace and Remove use, so no path can
+        # leave behind something another path clears. (The cells themselves are cleared just below.)
+        from raman.imaging import fl_slots as _fls
         _fl = self._state.get("fl")
+        for _slot in _fls.SLOTS:
+            if _fl is not None:
+                _fls.clear_channel(_fl, None, _slot.cid)
+            self._clear_fl_channel_items(_slot.cid)
+            self._bc_vals["fl" + _slot.cid] = [0, 0]
+            self._reset_opacity("fl" + _slot.cid)
         if _fl is not None:
-            _fl["stack"] = None; _fl["path"] = None; _fl["orig_name"] = None
-            _fl.pop("readout_flatfield", None)   # provenance describes the now-stale readouts
-        self._fl_item.clear()
-        self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(False)
-        self._tgl_fl.setEnabled(False); self._tgl_fl.blockSignals(False)
+            _fl["readout_flatfield"] = {}          # provenance describes the now-stale readouts
         # A new BF is a NEW IMAGE, so the previous well's SEGMENTATION is stale in exactly the way its
         # nuclei are (cleared above): the cells, their id-keyed label MASK and the settings that made
         # them all belong to the old image. The bare-BF-load path ("Add Tiff File") has nothing running
@@ -1143,9 +1710,46 @@ class DisplayMixin(_Base):
         # behaviour only stripped each cell's FL readout and KEPT the cells, which is what produced the
         # mis-scaled stale overlay.) Cleared to the SegmentationState defaults: mosaic_cells a real
         # (mutable) empty list — the manual-draw path appends to it — and labels / seg_params None.
+        # _well_slide_defaults_offered goes with them: the well-slide defaults are offered once per
+        # IMAGE, so a new slide in the same run gets them again (_apply_well_slide_seg_defaults) — and
+        # so does a diameter default still OWED to the old image for want of a scale. The diameter the
+        # APP set for the old image goes back to auto BEFORE the pixel-size widget moves below: it was
+        # converted at that image's scale, and the placeholder push would otherwise re-derive it — 83.8
+        # µm became 231 px through 0.363 µm/px on a slide with no scale at all.
         self._state["mosaic_cells"] = []
-        for _stale_seg in ("labels", "seg_params"):
+        # ...and the Remove Debris group's own line, which is part of this same stale-per-image set. Every
+        # sentence it can print is a statement about the image in hand -- "this image has no pixel size",
+        # "load the bright field and segment the cells first" -- so a NEW bright field falsifies all of
+        # them at once. Measured in the real offscreen window on 2026-09-28: after loading a second bright
+        # field the panel still read "load the bright field and segment the cells first.", telling the
+        # operator to load the image they had just loaded. Called directly, like every other sibling-mixin
+        # method here (`_show_mosaic_cells` below): the surface itself no-ops when the panel has no label,
+        # which is the state the gui_flows harness and the unit tests run in.
+        self._set_debris_reason(None)
+        self._reset_well_lock()                         # a new image's outlines start unlocked
+        _to_auto = getattr(self, "_return_well_slide_diameter_to_auto", None)
+        if callable(_to_auto):
+            _to_auto()
+        for _stale_seg in ("labels", "seg_params", "_well_slide_defaults_offered",
+                           "_well_slide_diameter_owed"):
             self._state[_stale_seg] = None
+        # ...and the focal-band plan computed over THOSE cells, with its signature, its selected band and
+        # its cached pictures: the same five keys a session open clears (_restore_display). Left here, a
+        # band selected on the old image stayed selected over the new one, and after a re-segmentation
+        # one Export press wrote the old image's band cells under ids that now name other cells
+        # (measured 2026-09-21: A3's 21 cells into slide_after_band_00_z+104.7.csv). The list, the status
+        # line, the focus-surface readout and the drawn bands are the same plan's words and picture. The
+        # state is cleared outside the try, so a repaint that raises cannot keep the plan.
+        for _stale_band in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
+            self._state[_stale_band] = None
+        try:
+            self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
+            self._refresh_focus_accuracy(None)
+            self._refresh_band_list()
+            self._refresh_band_overlay()
+        except Exception:
+            _logger.debug("repainting the cleared focal bands after a bright-field load failed",
+                          exc_info=True)
         self._invalidate_sample_pts_cache()   # id-reused preview points against the old cells are stale
         self._show_mosaic_cells()             # WIPE the overlay items (dots + outlines), not just the store
         self._refresh_fl_status()
@@ -1159,26 +1763,75 @@ class DisplayMixin(_Base):
         self._state["bf_orig_name"] = short
         self._lbl_bf_filename.setText(short)
         self._lbl_bf_filename.setStyleSheet("color: black;")
-        # Real µm/pixel from the image's own metadata → the pixel-size widget (drives the segmentation
-        # cell diameter) AND state["um_per_px"] (drives cell area in µm², µm gating, the scale bar). A
-        # later WITec landmark fit still overrides this; for wells with no landmarks it stands, replacing
-        # the shipped 0.363 default. Restored sessions carry no "scale" (bundle bytes, not a path) → the
-        # saved pixel size is left untouched.
-        _sc = res.get("scale")
-        _lbl_sc = getattr(self, "_lbl_bf_scale", None)
-        if _sc and _sc.get("um_per_px"):
-            _umpp = float(_sc["um_per_px"])
-            self._pxsz_spin.setValue(_umpp)
-            self._state["um_per_px"] = _umpp
-            _obj = _sc.get("objective")
-            _txt = f"Scale: {_umpp:.4f} µm/px" + (f"  ({_obj}, from image metadata)" if _obj
-                                                  else "  (from image metadata)")
-            self._log(f"  {_txt}")
-            if _lbl_sc is not None:
-                _lbl_sc.setText(_txt)
-                _lbl_sc.setVisible(True)
-        elif _lbl_sc is not None:
-            _lbl_sc.setVisible(False)
+        # µm/pixel from the image's OWN metadata. WHERE it goes is the whole point of the
+        # scale/registration split (see raman.imaging.image_scale):
+        #
+        #   _pxsz_spin                     -> the Cellpose cell diameter + the scale bar's length
+        #   state["image_um_per_px"]       -> the MEASUREMENT scale: cell area in µm², µm gating, the
+        #                                     laser-spot overlay. Read back via measurement_scale().
+        #   state["um_per_px"]             -> NOT this. That field is the REGISTRATION scale.
+        #
+        # The metadata scale is deliberately kept OUT of um_per_px. A scale read from a file says how
+        # big a pixel is; it says nothing about where the slide sits on the stage, and four export
+        # interlocks read `um_per_px is None` as "this mount is not registered, block the export".
+        # MEASURED 2026-09-07: a reopened committed well runs apply_reopen_safe_state (um_per_px ->
+        # None, export blocked) and _refresh_fit_accuracy one line later (targeting_session, in
+        # _restore_acquisition_sessions). Had the metadata scale reached um_per_px by either route,
+        # reopen_export_block_reason would have returned None and the operator could have exported
+        # stage coordinates built on the PREVIOUS mount's fit, with no warning. Pinned by
+        # test_targeting_window + test_targeting_export.
+        #
+        # All four are assigned UNCONDITIONALLY, with "no metadata scale" falling back to NO SCALE and
+        # never to the last image's. This is the NEW-IMAGE path and `_state` is one AppState reused
+        # for the whole run, so a version that merely skipped the assignment did not leave the value
+        # "untouched" — it kept the PREVIOUS IMAGE's µm/px silently, and every cell area in the new
+        # image was then reported in µm² computed at the other image's scale (7769bbf). image_um_per_px
+        # is routed into ImageState for the same reason, so well_scoped_keys covers it on a well swap.
+        # The widget has no None, so it returns to the neutral shipped default.
+        #
+        # `um_per_px = None` is STATED here rather than left to the `_update_corner_ui()` below, which
+        # re-runs _refresh_fit_accuracy and would also clear it (a fresh load has no landmarks —
+        # `_do_reset_corners` just ran). Leaning on that made the invariant an accident of call ORDER
+        # instead of a decision expressed in code, which is how 50635f5 came to claim in its message
+        # the opposite of what the code did. A new image carries no registration; say so outright.
+        #
+        # The SESSION path needs no exception: it runs this apply at step 1 and re-establishes
+        # everything behind it — _restore_landmarks (step 2) writes um_per_px on both branches of the
+        # fit, and _restore_params (step 4) puts manifest["pixel_size_um"] back into the widget.
+        # Pinned by test_session_carryover.
+        from raman.imaging import image_scale as _iscale
+        _sc = res.get("scale") or {}
+        _umpp = float(_sc["um_per_px"]) if _sc.get("um_per_px") else None
+        self._state["um_per_px"] = None                 # registration: a new image has none, ever
+        # ...and the fitted SCALE with it. This is the ONE writer that clears `fit_um_per_px`: the fit
+        # refresh deliberately leaves it (a cleared landmark table does not change the optics), so a new
+        # image is the only event that really invalidates it. Unconditional for the same reason as the
+        # three lines around it — `_state` is one AppState reused for the whole run, so a skipped
+        # assignment keeps the PREVIOUS image's µm/px and reports every cell area in the new image at it.
+        self._state["fit_um_per_px"] = None             # a different image has no fit of its own
+        # ...and the fit measured in another well of the same CAPTURE with it, through its one writer, so
+        # the scale and the provenance of the well it was measured in cannot come apart. The
+        # same argument one scope wider, and the more dangerous case of it: the file just loaded may be no
+        # part of that capture at all, and an inherited scale arrives with a sentence naming a well, a
+        # landmark count and a residual that are all about ANOTHER image. It also SUPPRESSED the "this
+        # image carries no pixel scale of its own" line below, because a scale was still in force
+        # (review finding, 2026-09-23). The ImageState routing clears it on a well SWAP; a bright-field
+        # load inside the open well is not one.
+        _iscale.remember_capture_fit(self._state, None)
+        self._state["image_um_per_px"] = _umpp          # measurement scale (None when the file has none)
+        self._state["image_um_per_px_source"] = _iscale.SCALE_SOURCE_METADATA if _umpp else None
+        # The widget is set HERE and not by the funnel below, because this is the one path that pushes
+        # the shipped PLACEHOLDER: an image with no scale of its own must fall back to the neutral
+        # default and never to the last image's number.
+        self._pxsz_spin.setValue(_umpp if _umpp else _iscale.PIXEL_SIZE_DEFAULT_UM)
+        _obj = _sc.get("objective")
+        _said = f"{_obj}, from image metadata" if _obj else "from image metadata"
+        if _umpp:
+            self._log(f"  Scale: {_umpp:.4f} µm/px  ({_said})")
+        # One funnel for the green label (_show_image_scale), so a scale that is later superseded by a
+        # landmark fit is marked as such wherever it was stated. push_widget is False: the line above
+        # already set it, including the placeholder case this funnel deliberately will not push.
+        self._show_image_scale(_umpp, _said, push_widget=False)
         self._update_corner_ui()
         self._lbl_next_corner.setText(f"Next: {self._CORNER_LABELS[0]}")
         self._lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
@@ -1194,6 +1847,7 @@ class DisplayMixin(_Base):
                  color="orange")
             return
         import os as _os
+        from raman.imaging import image_scale as _iscale_warn   # closed over by _on_done below
         self._state["_bf_loading"] = True
         self._mark_dirty()                            # loading a brightfield image is a saved change
         self._show_loading(f"Loading {_os.path.basename(path)} …")
@@ -1207,12 +1861,241 @@ class DisplayMixin(_Base):
                 self._apply_bf_loaded(res)
             except Exception as exc:
                 self._log(f"ERROR displaying BF: {exc}", color="red")
+                return
+            # The MEASUREMENT scale, not the registration field. `um_per_px` is now None after every
+            # bright-field load by construction (a new image has no landmarks), so testing it here
+            # would fire this warning on every load — including the loads that DID recover a real
+            # scale from the file, which is precisely the opposite of what it is for.
+            if _iscale_warn.measurement_scale(self._state)[0] is None:
+                # Say it on the INTERACTIVE path only. The apply clears µm/px for an image that
+                # carries none rather than inheriting the last image's, which is right but silent —
+                # and the operator who had just set the scale from the objective picker would
+                # otherwise see their cell areas quietly revert to px² with no explanation. The
+                # session path runs the same apply and restores its own saved scale three steps
+                # later, so saying it there would be noise about a value that is about to come back.
+                self._log("  This image carries no pixel scale of its own — µm/px is unset, so cell "
+                          "areas stay in px². Pick the imaging objective, or fit landmarks, to set it.",
+                          color="orange")
+            # ASK WHAT THIS IMAGE IS — one already-cropped well, or a slide holding several coverslips
+            # (raman.session.image_layout; the 2026-09-28 report). Here, and nowhere else, for the same
+            # reason the scale warning above is here: this is the INTERACTIVE path by construction. A
+            # well swap (well_swap._materialize_fresh_well) and a session restore
+            # (targeting_session._restore_bf) call _apply_bf_loaded DIRECTLY and never reach this
+            # function, so no question is asked on either — a well opened from the plate IS one well,
+            # and a restored session reads its own recorded answer back. The image is also already ON
+            # SCREEN by now, so the operator answers while looking at the thing.
+            self._ask_image_layout()
 
         # Read the (possibly multi-GB) file off the GUI thread; deliver the result / exception to
         # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.
         from raman.core import qt_worker as _qw
         self._state["_bf_load_sig"] = _qw.run_in_thread(
             lambda: self._read_bf_arrays(path), _on_done, name="bf-load")
+
+    # ---- what this image IS: one already-cropped well, or a slide (raman.session.image_layout) -----
+
+    def _experiment_on_the_bus(self):
+        """The open experiment, or None. Reached through the shared bus the controller registers
+        (``targeting_shared["get_experiment"]``, beside ``commit_slide_regions`` / ``save_slide_wells``),
+        so this window keeps knowing nothing about the Experiment page. None with no experiment open,
+        and None in a test double that has no bus."""
+        get = (self._targeting_shared or {}).get("get_experiment")
+        try:
+            exp = get() if callable(get) else None
+        except Exception:
+            _logger.debug("the experiment could not be read off the shared bus", exc_info=True)
+            return None
+        return exp if getattr(exp, "folder", None) else None
+
+    def _ask_image_layout(self):
+        """Ask — or apply what this experiment already said — what the bright field just added IS.
+
+        ONCE PER EXPERIMENT, which is Herb's own scoping ("when the user is in a new experiment upon
+        adding a tiff"): it is a property of the acquisition run, not of a file. An operator who crops
+        one well per image crops every well that way, and an 18-well PDMS experiment is a slide
+        experiment throughout. Asking per image would put a modal in front of the operator on every
+        tiff, which is the same complaint the 2026-09-22 floppy report made about the save button,
+        relocated to the load button.
+
+        A remembered answer is APPLIED, never silently: the status box says which way this image is
+        being filed and where to change it. A remembered answer applied without a word would be the
+        silent guess this whole build is against; applied with a word it is a stated assumption the
+        operator can see and undo in one press.
+
+        With no experiment open there is nothing to file under and nothing to ask: a standalone session
+        keeps working exactly as it always has."""
+        from raman.session import image_layout as _il
+        exp = self._experiment_on_the_bus()
+        if exp is None:
+            return
+        remembered = _il.default_for(exp)
+        if remembered and not self._remembered_must_be_asked_again(remembered, exp):
+            self._apply_image_layout_answer(remembered, None, remember=False)
+            return
+        from raman.app import image_layout_dialog as _ild
+        try:
+            # The picker is withheld only when the save is already AIMED at a well, which is the very
+            # predicate the floppy applies to honour "one already-cropped well"
+            # (floppy_save.classify -> image_layout.aimed_at_a_well). Gating it on active_well_id
+            # instead — a WEAKER fact — let the two disagree: with a well selected but the session not
+            # aimed at its bundle, the dialog withheld the picker because "a well is open" and Save
+            # then refused because "no well is open", leaving the operator no way to name the well from
+            # either surface. Two places deciding one thing from different facts is the exact shape of
+            # bug this build exists to remove, so they ask the same question. The plate's selected well
+            # is still offered, pre-picked, as the answer most likely to be right.
+            answer, well_id = _ild.ask_layout(self, exp=exp,
+                                              active_well=_il.aimed_at_a_well(self._state, exp),
+                                              selected_well=getattr(exp, "active_well_id", None),
+                                              preset=remembered)
+        except Exception as exc:
+            # A dialog that could not be built or shown must leave the app REFUSING to file, never
+            # filing on a default (verify_the_diagnostic_itself: the refusal is the safe outcome).
+            _logger.exception("the image-layout question could not be put")
+            self._log(f"  The question about this image could not be shown ({exc}).", color="red")
+            answer, well_id = _il.UNANSWERED, None
+        self._apply_image_layout_answer(answer, well_id, remember=True)
+
+    def _remembered_must_be_asked_again(self, remembered, exp):
+        """Must this experiment's remembered answer be PUT as a question anyway? Two cases, both
+        measured on the real windows (2026-09-28, the second operator report on this build).
+
+        **"One already-cropped well" with no well open.** The answer is a preference; WHICH well is a
+        fact, and it is missing. Applied anyway it read as progress — "Filing this image as one
+        already-cropped well.", naming no well — and the operator only discovered the app could not
+        file it after segmenting, placing blanks and pressing Save. The dialog's well picker exists for
+        exactly this missing fact, so the question is put: preset to the remembered answer, asking only
+        what is not known. That keeps "asked once per experiment" for the ANSWER while never applying
+        one the app cannot act on.
+
+        **"A slide holding several coverslips" over the well the operator just opened.** In a slide
+        experiment, opening an EMPTY well of the plate and loading one already-cropped well image into
+        it made the remembered answer contradict the gesture: the save released the well the operator
+        was working in and wrote the image as another slide of the experiment — word for word Herb's
+        own reported symptom, reproduced for a slide operator. The remembered answer is a standing
+        default, not a statement about THIS image, so where it provably disagrees with what the
+        operator just did, the question is put instead. This is the one place the old deduction still
+        earns its keep: not to decide anything, but to notice the disagreement."""
+        from raman.session import image_layout as _il
+        if remembered == _il.ONE_WELL:
+            return _il.aimed_at_a_well(self._state, exp) is None
+        if remembered == _il.SLIDE:
+            from raman.app import floppy_save as _fs
+            try:
+                return _fs.looks_like_the_open_well(self._state, exp,
+                                                   self._state.get("bf_img")) is True
+            except Exception:
+                _logger.debug("could not tell whether the image is the open well's", exc_info=True)
+        return False
+
+    def _file_under_the_well(self, exp, well_id, aimed):
+        """Settle WHICH well "one already-cropped well" is filed under, ask the two questions that
+        filing under it needs, and return the well the save is aimed at afterwards (or None).
+
+        The route that matters here is the one with NO ``well_id``: the answer arrived from the
+        experiment's memory, the save is already aimed at the open well, and the image on screen is not
+        the image that well's bundle holds. Measured 2026-09-28 — a second tiff loaded into a B5 that
+        already held a session rewrote ``wells/B5.zip`` (its image, its twenty cells and its ten
+        blanks) with no confirmation, no warning and nothing to go back to, and the status box said
+        only "Saved session -> B5.zip". ``image_layout.replacing_image_question`` had been written for
+        exactly that and was unreachable, because its only caller required a ``well_id`` the remembered
+        answer never carries. Both questions are now asked off the SAME predicate the floppy classifies
+        with, so the load and the save cannot disagree about what "this image IS that well" means.
+
+        An operator re-saving the well they opened, with that well's own image on screen, is asked
+        nothing: that has always been allowed and is the common case."""
+        from raman.app import dialogs as _dlg
+        from raman.app import floppy_save as _fs
+        from raman.session import image_layout as _il
+        target = str(well_id) if well_id else aimed
+        if not target:
+            return aimed
+        if not well_id and _fs.looks_like_the_open_well(self._state, exp, self._state.get("bf_img")):
+            return aimed
+        refused = _il.measured_well_refusal(exp, target)
+        if refused:
+            self._log(f"  {refused}", color="orange")
+            _dlg.warn(self, refused)
+            return _il.stop_aiming_at_the_well(self._state, exp)
+        question = _il.replacing_image_question(exp, target)
+        if question and not _dlg.confirm(self, question, destructive=True):
+            self._log(f"  Well {target}'s saved session was left exactly as it was, so this image is "
+                      f"not filed under a well. Choose the well in Load Bright Field Image ▸ This "
+                      f"Image Is, or open another well from the Experiment page.", color="orange")
+            return _il.stop_aiming_at_the_well(self._state, exp)
+        _il.aim_at_well(self._state, exp, target)
+        return _il.aimed_at_a_well(self._state, exp)
+
+    def _apply_image_layout_answer(self, answer, well_id=None, *, remember=True):
+        """Record ``answer`` for the image on screen, act on it, say so, and show it in the control.
+
+        The ONE place an answer lands, whichever way it arrived — the dialog on a load, the experiment's
+        remembered answer, or the operator changing the radio buttons afterwards. ``remember`` is False
+        for an answer that CAME from the experiment's record, so re-applying it cannot rewrite it.
+
+        "One already-cropped well" with a well named aims the save at that well's bundle, which is
+        exactly what opening a well from the plate does. Nothing else about the session is touched: the
+        cells, the blanks, the landmarks and the scale in force stay where they are and the ordinary
+        session writer carries them, so changing the answer costs one press rather than an hour."""
+        from raman.session import image_layout as _il
+        exp = self._experiment_on_the_bus()
+        _il.record_answer(self._state, answer)
+        if answer in _il.ANSWERS and remember and exp is not None:
+            _il.remember_default(exp, answer)
+        aimed = _il.aimed_at_a_well(self._state, exp) if exp is not None else None
+        if answer == _il.ONE_WELL and exp is not None:
+            # Both routes into "file it under a well" — a well named in the dialog, and a well already
+            # aimed at because the experiment's remembered answer was applied — go through ONE helper.
+            # The confirmation that protects the well's existing session was reachable from only one of
+            # them, and the unreachable one is the route an operator actually takes.
+            aimed = self._file_under_the_well(exp, well_id, aimed)
+        if answer is not None:
+            self._log(_il.applied_line(answer, aimed if answer == _il.ONE_WELL else None),
+                      color=None if answer in _il.ANSWERS else "orange")
+        self._sync_image_layout_row()
+
+    def _sync_image_layout_row(self):
+        """Show the answer in force in the permanent "This Image Is" control, without firing its own
+        handler (this is reporting what was recorded, not the operator choosing it again)."""
+        from raman.session import image_layout as _il
+        answer = _il.answer_in(self._state)
+        for key, rb in (getattr(self, "_image_layout_buttons", None) or {}).items():
+            rb.blockSignals(True)
+            try:
+                rb.setChecked(key == answer)
+            finally:
+                rb.blockSignals(False)
+
+    def _on_image_layout_chosen(self, answer):
+        """The permanent control: the operator changing their mind, with no dialog and no rework.
+
+        It re-records the image's answer AND the experiment's remembered answer, so the next tiff of
+        this experiment follows the corrected one. A wrong answer cost Herb an hour of rework once; it
+        must never cost that again, and because the work lives in the session on screen rather than in
+        the classification, the next Save simply files the same work the other way."""
+        from raman.session import image_layout as _il
+        exp = self._experiment_on_the_bus()
+        # "One already-cropped well" with no well aimed is an answer the app cannot ACT on, and the
+        # thing that is missing is missing whether or not the answer CHANGED. So "you already said
+        # that" is not on its own a reason to do nothing — it is what turned the refusal's own
+        # instruction into a dead end (measured 2026-09-28: the refusal said "Choose in Load Bright
+        # Field Image ▸ This Image Is", that control already showed the option wanted, and pressing it
+        # did nothing at all; the only escape was to tick the WRONG option first, which rewrote the
+        # experiment's remembered answer on the way past).
+        needs_the_well = (answer == _il.ONE_WELL and exp is not None
+                          and _il.aimed_at_a_well(self._state, exp) is None)
+        if _il.answer_in(self._state) == answer and not needs_the_well:
+            # Nothing to change, but a press Qt read as an UN-tick must not leave the control blank:
+            # this control's job is to report what the save will do, so it is re-stated.
+            self._sync_image_layout_row()
+            return
+        well_id = None
+        if needs_the_well:
+            from raman.app import image_layout_dialog as _ild
+            _, well_id = _ild.ask_layout(self, exp=exp, active_well=None,
+                                         selected_well=getattr(exp, "active_well_id", None),
+                                         preset=_il.ONE_WELL)
+        self._apply_image_layout_answer(answer, well_id, remember=True)
+        self._mark_dirty()
 
     def _on_scalebar_moved(self):
         from raman.core import scale_bar as _sb
@@ -1232,17 +2115,27 @@ class DisplayMixin(_Base):
         except Exception:
             _logger.debug("scale bar label reposition on move failed", exc_info=True)
 
-    def _on_load_fl(self):
+    def _on_load_fl_channel(self, cid):
+        """A color row's Add / Replace Tiff File: pick that color's tiff (the dialog title names the
+        color), confirm when replacing would discard that color's readouts or gate, then load it off the
+        GUI thread."""
         from raman.app import dialogs
+        from raman.imaging import fl_slots as _fls
         if self._state.get("bf_img") is None:
             self._log("Load a brightfield image first.", color="red")
             return
-        path = dialogs.get_open_file(
-            self, "Select multichannel FL tiff", filt="Images (*.tif *.tiff)")
+        if self._state.get("_fl_loading") or self._state.get("_fl_rotating"):
+            self._log("Still loading or rotating a fluorescence image — please wait.", color="orange")
+            return
+        label = _fls.SLOT_BY_CID[cid].label
+        path = dialogs.get_open_file(self, f"Select the {label} fluorescence tiff",
+                                     filt="Images (*.tif *.tiff)")
         if not path:
             return
-        self._mark_dirty()                            # loading an FL image is a saved change
-        self._load_fl_async(path)
+        if not self._fl_discard_confirmed(cid, "Replacing"):
+            return
+        self._mark_dirty()                            # loading a fluorescence image is a saved change
+        self._load_fl_channel_async(path, cid)
 
     def _on_excl_vis(self, on):
         self._state["layer_display"]["excluded_cells"]["visible"] = bool(on)
@@ -1292,11 +2185,14 @@ class DisplayMixin(_Base):
         self._state["view_flip_v"] = bool(on); self._apply_view_flip()
 
     def _reset_bc(self):
+        """Reset: the SELECTED channel's brightness, contrast and opacity back to their defaults. The
+        other channels keep theirs."""
         which = self._bc_target()
         self._bc_vals[which] = [0, 0]
         for _s in (self._sld_bright, self._sld_contrast):
             _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
         self._apply_levels(which)
+        self._reset_opacity(which)
 
     def _on_bc_slider(self, _=None):
         which = self._bc_target()
@@ -1311,13 +2207,3 @@ class DisplayMixin(_Base):
         self._mosaic_outlines_item.setVisible(on)
         self._mosaic_excl_outlines_item.setVisible(on)
         self._mosaic_region_outlines_item.setVisible(on)
-
-    def _on_fl_opacity(self, _=None):
-        _op = self._sld_fl_opacity.value() / 100.0
-        self._fl_item.setOpacity(_op)
-        self._fl_detail.setOpacity(_op)       # keep the zoom-in detail in step with the overview
-
-    def _on_fl_color(self, _=None):
-        _lut = self._fl_lut(self._fl_color_combo.currentData())
-        self._fl_item.setLookupTable(_lut)
-        self._fl_detail.setLookupTable(_lut)

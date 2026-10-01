@@ -678,6 +678,16 @@ class SensorPlacementMixin(_Base):
         stage_pairs = self._read_stage_pairs()
         if stage_pairs is None:
             return "ERROR: fill in the stage coordinates for every placed landmark, then export."
+        # The frame the landmark PIXELS are in — asked through the SAME owner the gated export uses
+        # (``_landmark_frame_block``, on the acquisition mixin), so the two writers cannot drift apart
+        # in what they read. This handler writes its own coordinate file from its own fit, so it has to
+        # ask as well: none of the gates above or below can see a constant pixel offset (it is absorbed
+        # by the fit's translation, leaving the RMS and the hull clip green while every written
+        # coordinate is shifted). A session that declares a crop origin is exempt here for the same
+        # reason it is there.
+        _frame = self._landmark_frame_block()
+        if _frame is not None:
+            return f"ERROR: {_frame}"
         out_base = (self._out_csv_edit.text().strip()
                     or self._out_csv_edit.placeholderText().strip())
         if not out_base:

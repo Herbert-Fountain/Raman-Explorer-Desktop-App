@@ -544,15 +544,25 @@ def test_preview_warns_when_the_export_would_carry_no_blank_at_all():
 
 # --- the per-band export is the ONLY blank path: it must never be silent ----- #
 
-def _band_export_self(tmp_path, blank_px, band_blanks):
-    """A minimal TargetingWindow stand-in over a REAL AppState for `_export_one_band`."""
+def _band_export_self(tmp_path, blank_px, band_blanks, npts=1, cells=None):
+    """A minimal TargetingWindow stand-in over a REAL AppState for `_export_one_band`.
+
+    The point-placement methods are the REAL ones, bound to this stand-in rather than stubbed
+    (`_cached_sample_points`, `_measurement_um_per_px`, `_band_shortfall_text`): the band writer
+    calls the same injected sampler the band preview does, so a MagicMock standing in for it
+    silently returned no points at all and the band wrote an empty file. A stub here would make
+    the harness — not the writer — decide where the band's points go, which is the thing the
+    writer was just fixed to stop doing."""
     from unittest.mock import MagicMock
     from raman.core.app_state import AppState
+    from raman.targeting import targeting_window as _tw
     from types import SimpleNamespace
     st = AppState()
+    _cells = cells if cells is not None else [{"id": 1, "x": 10.0, "y": 10.0},
+                                              {"id": 2, "x": 20.0, "y": 12.0}]
     st["band_plan"] = {
-        "band_cells": {0: [1, 2]},
-        "cells": [{"id": 1, "x": 10.0, "y": 10.0}, {"id": 2, "x": 20.0, "y": 12.0}],
+        "band_cells": {0: [int(c["id"]) for c in _cells]},
+        "cells": [dict(c) for c in _cells],
         "cell_group": {},
         "plan": SimpleNamespace(bands=[SimpleNamespace(index=0, set_z_um=1.5)]),
         "transform": _T(),
@@ -561,10 +571,18 @@ def _band_export_self(tmp_path, blank_px, band_blanks):
     ns = MagicMock()
     ns._state = st
     ns._log = MagicMock()
-    ns._pts_per_cell_spin.value = lambda: 1
+    ns._pts_per_cell_spin.value = lambda: int(npts)
     ns._out_csv_edit.text = lambda: str(tmp_path / "out.csv")
     ns._live_band_blanks = lambda bp: dict(band_blanks)
+    for _name in ("_measurement_um_per_px", "_cached_sample_points", "_band_shortfall_text"):
+        setattr(ns, _name, _bind(_tw.TargetingWindow, _name, ns))
     return ns
+
+
+def _bind(cls, name, ns):
+    """``cls.name`` bound to the stand-in, so the harness runs the real method."""
+    import functools
+    return functools.partial(getattr(cls, name), ns)
 
 
 def _run_band_export(ns, band_idx=0):
@@ -631,3 +649,410 @@ def test_the_per_band_export_writes_blank_names_the_importer_can_classify(tmp_pa
     names = [ln.split(",")[0] for ln in open(written).read().splitlines() if ln.strip()]
     blanks = [n for n in names if parse_point_name(n).kind == "blank"]
     assert sorted(parse_point_name(b).cell_id for b in blanks) == [6, 41]
+
+
+# --- the re-acquisition interlock must not be satisfiable by a SCALE (measured 2026-09-07) ----------
+#
+# These are the regression guard for the hazard that shaped the scale/registration split. A reopened
+# committed well invalidates its day-0 calibration (apply_reopen_safe_state → um_per_px None) so the
+# coordinate export stays blocked until the operator re-registers the re-mounted slide. But
+# `_restore_acquisition_sessions` calls `_refresh_fit_accuracy()` on the very next line, and
+# `_apply_bf_loaded` / the objective picker both know a µm/px that owes nothing to landmarks. Had any
+# of those routes written that number into `um_per_px`, reopen_export_block_reason would have returned
+# None and the operator could have driven the laser using the PREVIOUS mount's pixel→stage map.
+#
+# What makes these tests meaningful is that measurement_scale DOES return a value in exactly this
+# state — they assert the interlock refuses anyway, i.e. that it asks about registration, not scale.
+
+def _committed_reopen_state(**scale):
+    """A real AppState for a reopened well with one committed round (never a dict stand-in: um_per_px
+    and image_um_per_px are ROUTED, so they are always present and cannot be popped — a dict misses
+    that, and the safe state's whole mechanism is a set-to-None)."""
+    from raman.core.app_state import AppState
+    st = AppState()
+    st["acquisition_sessions"] = [{"session_id": "r1", "acq_date": "2026-08-01"}]
+    st["landmarks"] = [{"label": "A", "pixel": [10.0, 20.0], "stage": [1.0, 2.0]},
+                       {"label": "B", "pixel": [90.0, 20.0], "stage": [9.0, 2.0]},
+                       {"label": "C", "pixel": [90.0, 80.0], "stage": [9.0, 8.0]}]
+    st["um_per_px"] = 0.62                      # the day-0 landmark fit
+    for k, v in scale.items():
+        st[k] = v
+    return st
+
+
+def test_the_images_own_metadata_scale_does_not_reopen_a_committed_wells_export():
+    from raman.imaging.image_scale import measurement_scale, SCALE_SOURCE_METADATA
+    from raman.targeting.targeting_export import apply_reopen_safe_state, reopen_export_block_reason
+    st = _committed_reopen_state(image_um_per_px=0.5109,
+                                 image_um_per_px_source=SCALE_SOURCE_METADATA)
+    assert apply_reopen_safe_state(st) is True
+    assert st["um_per_px"] is None, "control: the safe state must invalidate the day-0 registration"
+    # The SCALE survives the re-mount, and should: unmounting a slide does not change how big a pixel
+    # is. This is precisely the state in which the interlock must still refuse.
+    assert measurement_scale(st)[0] == pytest.approx(0.5109)
+    reason = reopen_export_block_reason(st)
+    assert reason is not None, (
+        "a re-mounted committed well became exportable because its bright field carries its own "
+        "µm/px. That scale says how big a pixel is, not where the slide sits on the stage — the "
+        "exported coordinates would come from the PREVIOUS mount's landmark fit, with no warning. "
+        "reopen_export_block_reason must read state['um_per_px'] (the registration), never "
+        "image_scale.measurement_scale (which deliberately answers in exactly this case).")
+    assert "re-register" in reason.lower()
+
+
+def test_the_objective_pick_does_not_reopen_a_committed_wells_export():
+    # The same hole by the other route: before the split, _on_imaging_scale_changed wrote um_per_px
+    # directly, so choosing an objective from a dropdown silently re-armed the export.
+    from raman.imaging.image_scale import measurement_scale, keyence_um_per_px, SCALE_SOURCE_OBJECTIVE
+    from raman.targeting.targeting_export import apply_reopen_safe_state, reopen_export_block_reason
+    st = _committed_reopen_state()
+    apply_reopen_safe_state(st)
+    st["image_um_per_px"] = keyence_um_per_px(20)          # operator picks "20x" after reopening
+    st["image_um_per_px_source"] = SCALE_SOURCE_OBJECTIVE
+    assert measurement_scale(st)[0] == pytest.approx(0.37744, abs=1e-4)
+    assert reopen_export_block_reason(st) is not None, (
+        "picking an imaging objective from a combo box re-armed the coordinate export on a "
+        "re-mounted slide — a registration claimed from a dropdown")
+
+
+def test_a_fresh_re_registration_still_reopens_the_export():
+    # The complement, so the guard above cannot be satisfied by blocking export forever: a real
+    # landmark fit (the ONLY thing that writes um_per_px) must still clear the block.
+    from raman.targeting.targeting_export import apply_reopen_safe_state, reopen_export_block_reason
+    st = _committed_reopen_state()
+    apply_reopen_safe_state(st)
+    assert reopen_export_block_reason(st) is not None      # control: blocked right after reopen
+    st["um_per_px"] = 0.61                                  # _refresh_fit_accuracy on a fresh fit
+    assert reopen_export_block_reason(st) is None, (
+        "a fresh landmark fit must re-establish the registration and unblock the export")
+
+
+# ---------------------------------------------------------------------------
+# The points-per-cell PROMISE, and the surfaces that state when it is not kept.
+#
+# Until 2026-09-25 the sampler returned fewer than N whenever its spacing filter
+# dropped candidates and nobody read the count: well A5 shipped 5862 of the 7150
+# points its manifest asked for, 392 of 715 cells short, with nothing in the preview,
+# the manifest or the log saying so. After acquisition a point that was never planned
+# is indistinguishable from one lost at the instrument, so the shortfall has to be
+# stated BEFORE the file is written, and durably afterwards.
+# ---------------------------------------------------------------------------
+def _round_cell(cid, x, y, r=40.0):
+    import numpy as _np
+    t = _np.linspace(0.0, 2.0 * _np.pi, 64)
+    return {"id": cid, "x": x, "y": y,
+            "outline": [(x + r * _np.cos(a), y + r * _np.sin(a)) for a in t]}
+
+
+def _sliver_cell(cid, x, y):
+    """A 14 x 7 px object: at 0.5 um/px that is 7 x 3.5 um and genuinely cannot hold
+    ten points 3 um apart. This is the shape of A5's debris-excluded cid 1126."""
+    return {"id": cid, "x": x, "y": y,
+            "outline": [(x - 7.0, y - 3.5), (x + 7.0, y - 3.5),
+                        (x + 7.0, y + 3.5), (x - 7.0, y + 3.5)]}
+
+
+def _unit_transform(scale=1.0):
+    from raman.imaging.registration import Similarity
+    return Similarity(a=complex(scale, 0.0), b=complex(0.0, 0.0))
+
+
+def _preview(summary):
+    from raman.targeting.targeting_export import format_plan_preview
+    return format_plan_preview(summary, calibrated=True, rms_um=0.0, rms_max=5.0,
+                               scope="Scope", gate_desc="Gate", blanks_placed=0)
+
+
+def _plan(cells, npts, scale=1.0):
+    from raman.targeting.targeting_export import plan_gated_targets
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    return plan_gated_targets(
+        cells, None, {}, _unit_transform(scale), npts=npts,
+        sampler=lambda c, n: _sample_points_for_cell(c, n, um_per_px=scale),
+        um_per_px=scale)
+
+
+def test_every_cell_gets_the_requested_points_and_the_summary_says_so():
+    cells = [_round_cell(1, 100.0, 100.0), _round_cell(2, 400.0, 100.0)]
+    s = _plan(cells, 10).summary
+    assert s.points_per_cell == 10
+    assert s.n_cell_points == 20                      # 10 each, not "up to 10"
+    assert s.n_cells_short_of_npts == 0 and s.cells_short == {}
+    assert set(s.min_spacing_um_by_cell) == {1, 2}
+    assert s.min_achieved_spacing_um == min(s.min_spacing_um_by_cell.values())
+
+
+def test_a_cell_that_cannot_take_n_is_counted_named_and_previewed():
+    """The refusal surface: a count, the cell's id, and the binding geometry — in the
+    preview line the operator reads before pressing Export."""
+    from raman.imaging import cell_sampling as cs
+    cells = [_round_cell(1, 100.0, 100.0, r=40.0), _sliver_cell(2, 500.0, 500.0)]
+    plan = _plan(cells, 10, scale=0.5)
+    s = plan.summary
+    assert s.n_cells_short_of_npts == 1, s.cells_short
+    placed, reason = s.cells_short[2]
+    assert 1 <= placed < 10
+    assert "half-width" in reason and "µm" in reason
+    assert f"{cs.MIN_SPACING_FLOOR_UM:.1f} µm optical spacing floor" in reason
+    assert "not enough room for 10 points" in reason
+    lines = _preview(s)
+    warn = [ln for ln in lines if "FEWER" in ln]
+    assert len(warn) == 1, lines
+    assert "2" in warn[0] and "10 points" in warn[0] and "half-width" in warn[0]
+
+
+def test_the_preview_says_nothing_about_shortfalls_when_there_are_none():
+    """A warning that fires when nothing is wrong is the one that gets read past."""
+    s = _plan([_round_cell(1, 100.0, 100.0)], 10).summary
+    lines = _preview(s)
+    assert not [ln for ln in lines if "FEWER" in ln]
+
+
+def test_the_preview_states_the_closest_two_points_in_any_cell():
+    """The spacing is now a preference that yields to the count, so the separation
+    DELIVERED is part of the plan the operator approves — not a detail."""
+    from raman.imaging import cell_sampling as cs
+    s = _plan([_round_cell(1, 100.0, 100.0)], 10).summary
+    lines = _preview(s)
+    got = [ln for ln in lines if "Closest two points" in ln]
+    assert len(got) == 1, lines
+    assert f"{s.min_achieved_spacing_um:.1f} µm" in got[0]
+    assert f"{cs.MIN_SPACING_FLOOR_UM:.1f} µm" in got[0]
+
+
+def test_the_shortfall_is_measured_off_the_planned_targets_not_re_asked():
+    """The invariant this module exists for: preview, manifest and file are one object.
+    A sampler that returns fewer than N must be caught even if it is not the real
+    sampler at all — so the count comes from the TargetPoints, not from a second call."""
+    cells = [_round_cell(1, 100.0, 100.0), _round_cell(2, 400.0, 100.0)]
+    from raman.targeting.targeting_export import plan_gated_targets
+    s = plan_gated_targets(
+        cells, None, {}, _unit_transform(), npts=10,
+        sampler=lambda c, n: [(c["x"], c["y"]), (c["x"] + 9.0, c["y"])]).summary
+    assert s.n_cell_points == 4
+    assert s.n_cells_short_of_npts == 2
+    assert s.cells_short[1][0] == 2 and s.cells_short[2][0] == 2
+    assert s.min_spacing_um_by_cell == {1: 9.0, 2: 9.0}
+    assert s.min_achieved_spacing_um == 9.0
+
+
+def test_the_manifest_records_what_was_delivered_beside_what_was_requested():
+    """points_per_cell alone is the REQUEST. On A5 it said 10 while 392 cells had 4-9,
+    and the manifest was the only durable record that could have contradicted it."""
+    from raman.targeting.targeting_export import build_export_manifest
+    from raman.imaging import cell_sampling as cs
+    plan = _plan([_round_cell(1, 100.0, 100.0), _sliver_cell(2, 500.0, 500.0)], 10, scale=0.5)
+    man = build_export_manifest(plan, scope="test", gates_meta=[], fiducial_labels=[],
+                          output_files=["x.csv"], timestamp="t", git_commit="c")
+    got = man["points_per_cell_delivered"]
+    assert man["points_per_cell"] == 10
+    assert got["cells_short_of_points_per_cell"] == 1
+    assert got["cells_short"]["2"]["placed"] == plan.summary.cells_short[2][0]
+    assert "half-width" in got["cells_short"]["2"]["reason"]
+    assert got["optical_spacing_floor_um"] == cs.MIN_SPACING_FLOOR_UM
+    assert got["min_spacing_um_by_cell"]["1"] > 0
+    import json
+    json.dumps(man)                                   # must stay JSON-native
+
+
+def test_the_manifest_states_zero_short_rather_than_omitting_the_block():
+    """"0 short" is itself the provenance a methods section needs; an absent key would
+    read the same as a manifest written before this was recorded."""
+    from raman.targeting.targeting_export import build_export_manifest
+    plan = _plan([_round_cell(1, 100.0, 100.0)], 10)
+    man = build_export_manifest(plan, scope="test", gates_meta=[], fiducial_labels=[],
+                          output_files=["x.csv"], timestamp="t", git_commit="c")
+    assert man["points_per_cell_delivered"]["cells_short_of_points_per_cell"] == 0
+    assert man["points_per_cell_delivered"]["cells_short"] == {}
+# --- the surfaces have to describe the placement that HAPPENED (2026-09-27 review) --------- #
+
+def test_an_export_that_will_not_deliver_N_has_to_be_confirmed():
+    """A broken points-per-cell promise is confirmed the way a hull drop is. It was not: an
+    export that would short named cells wrote its file on one click, while dropping cells
+    outside the fiducial hull raised a modal -- the inverse of the priority, since after
+    acquisition neither loss is distinguishable from a point lost at the instrument."""
+    short = _plan([_round_cell(1, 100.0, 100.0, r=40.0), _sliver_cell(2, 500.0, 500.0)],
+                  10, scale=0.5).summary
+    assert short.n_cells_short_of_npts == 1 and short.n_dropped_outside_hull == 0
+    assert export_needs_confirm(short) is True
+    whole = _plan([_round_cell(1, 100.0, 100.0)], 10).summary      # the control
+    assert whole.n_cells_short_of_npts == 0 and export_needs_confirm(whole) is False
+
+
+def test_without_a_scale_the_preview_does_not_claim_an_optical_floor():
+    """``_floor_um`` used to read the module constant, so the preview asserted "the optical
+    floor is 3.0 um" whatever the placement had really used. With no um/px in force the
+    sampler falls back to a bare 1.0 px distinct-pixel floor -- and the preview is drawn
+    BEFORE the landmark fit exists, which is precisely the state in which it said that. No
+    written file was affected (the export button is gated on a fit); the load-bearing surface
+    was."""
+    from raman.imaging import cell_sampling as cs
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    from raman.targeting.targeting_export import plan_gated_targets
+    cells = [_round_cell(1, 100.0, 100.0), _round_cell(2, 400.0, 100.0)]
+    none = plan_gated_targets(cells, None, {}, _unit_transform(), npts=10,
+                              sampler=lambda c, n: _sample_points_for_cell(c, n)).summary
+    assert none.design["floor_source"] == "pixels"
+    line = [ln for ln in _preview(none) if "Closest two points" in ln]
+    assert len(line) == 1, _preview(none)
+    assert "NO optical floor is in force" in line[0]
+    assert "%.1f um" % cs.MIN_SPACING_FLOOR_UM not in line[0].replace("\u00b5m", "um")
+    # ...and WITH a scale the same sentence names the floor, so the difference is the scale
+    # and not the wording.
+    with_scale = _plan(cells, 10).summary
+    assert with_scale.design["floor_source"] == "optical"
+    got = [ln for ln in _preview(with_scale) if "Closest two points" in ln][0]
+    assert "the optical floor is %.1f" % cs.MIN_SPACING_FLOOR_UM in got
+
+
+def test_without_a_scale_the_manifest_does_not_claim_an_optical_floor_either():
+    """The durable half of the line above: a manifest that wrote 3.0 in that case would assert
+    a guarantee the file does not keep, and a methods section would read it years later."""
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    from raman.targeting.targeting_export import plan_gated_targets, build_export_manifest
+    plan = plan_gated_targets([_round_cell(1, 100.0, 100.0)], None, {}, _unit_transform(),
+                              npts=10, sampler=lambda c, n: _sample_points_for_cell(c, n))
+    got = build_export_manifest(plan, scope="t", gates_meta=[], fiducial_labels=[],
+                                output_files=["x.csv"], timestamp="t",
+                                git_commit="c")["points_per_cell_delivered"]
+    assert got["optical_spacing_floor_in_force"] is False
+    assert got["optical_spacing_floor_um"] == 1.0          # the distinct-pixel floor, named
+    scaled = build_export_manifest(_plan([_round_cell(1, 100.0, 100.0)], 10), scope="t",
+                                   gates_meta=[], fiducial_labels=[], output_files=["x.csv"],
+                                   timestamp="t", git_commit="c")["points_per_cell_delivered"]
+    assert scaled["optical_spacing_floor_in_force"] is True
+
+
+def test_the_manifest_records_HOW_the_points_were_placed_not_only_how_many():
+    """The count stopped being the marker of an affected cell the moment it became a promise
+    (pre-fix, 4-9 points meant the spacing filter had truncated that cell; now every cell
+    reads 10), and the per-cell separation never was one -- over A5's 715 cells it separates
+    refilled from un-refilled cells at AUC 0.480. Without this block an A5 re-export and the
+    existing A5 acquisition are two sampling designs a pooled analysis cannot tell apart."""
+    from raman.imaging import cell_sampling as cs
+    from raman.targeting.targeting_export import build_export_manifest
+    plan = _plan([_round_cell(1, 100.0, 100.0, r=40.0), _round_cell(2, 400.0, 100.0, r=7.0)], 10)
+    got = build_export_manifest(plan, scope="t", gates_meta=[], fiducial_labels=[],
+                                output_files=["x.csv"], timestamp="t",
+                                git_commit="c")["points_per_cell_delivered"]["sampling_design"]
+    assert got["design"] == cs.SAMPLING_DESIGN          # the VERSION, so two wells are comparable
+    assert got["n_cells"] == 2
+    assert got["floor_source"] == "optical"
+    assert set(got["depth_mean_um_by_cell"]) == {1, 2}   # per cell, for a design correction
+    assert got["min_depth_um"] > 0.0
+    # the refill's own accounting: which cells gained points, how many, and from which pool
+    assert got["n_cells_refilled"] == len(got["refilled_by_cell"])
+    assert got["n_refilled_points"] == sum(got["refilled_by_cell"].values())
+    assert set(got["refill_pool_by_cell"]) == set(got["refilled_by_cell"])
+    import json
+    json.dumps(got)                                     # must stay JSON-native
+
+
+def test_focal_tiling_that_splits_a_cell_across_files_is_counted_and_previewed():
+    """Each written file is ONE WITec run at one focus plane, so a cell whose points are
+    divided between files does not get N per run even though the aggregate plan is perfect --
+    and ``point_shortfall`` cannot see it, because it aggregates over every file. On A5's real
+    geometry at tile_um = 200 um, 444 of 715 cells split across 299 files with a smallest
+    slice of one point, and the summary reported 0 cells short."""
+    cells = [_round_cell(1, 100.0, 100.0), _round_cell(2, 400.0, 100.0), _round_cell(3, 100.0, 400.0)]
+    tiled = _plan_tiled(cells, 10, tile_um=60.0).summary
+    assert tiled.n_cells_short_of_npts == 0             # the aggregate count IS perfect...
+    assert tiled.n_cells_split_across_files > 0         # ...and still no run holds all 10
+    assert 1 <= tiled.smallest_split_slice < 10
+    line = [ln for ln in _preview(tiled) if "split across" in ln]
+    assert len(line) == 1, _preview(tiled)
+    assert str(tiled.n_cells_split_across_files) in line[0]
+    assert "smallest slice %d" % tiled.smallest_split_slice in line[0]
+    # The control: one file, nothing split, nothing said.
+    whole = _plan(cells, 10).summary
+    assert (whole.n_cells_split_across_files, whole.smallest_split_slice) == (0, 0)
+    assert not [ln for ln in _preview(whole) if "split across" in ln]
+
+
+def _plan_tiled(cells, npts, tile_um, scale=1.0):
+    from raman.targeting.targeting_export import plan_gated_targets
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    return plan_gated_targets(
+        cells, None, {}, _unit_transform(scale), npts=npts, tile_um=tile_um,
+        sampler=lambda c, n: _sample_points_for_cell(c, n, um_per_px=scale), um_per_px=scale)
+
+
+# --- the BAND writer is the one export path that writes its own point list ------------------ #
+
+def test_the_band_export_places_points_with_the_scale_in_force(tmp_path):
+    """It did not: ``_export_one_band`` called the bare module-level sampler with no um/px,
+    so the file the operator got was placed under a different, undisclosed floor from the plan
+    they had just read in the band preview (which goes through ``_cached_sample_points``). On
+    A5's real geometry at N=10 the preview warned that cells 858, 1126 and 1151 would get 9, 2
+    and 4 points while this writer handed them 10, 6 and 10, at 2.2 and 1.5 um."""
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    cell = dict(_round_cell(1, 60.0, 60.0, r=7.0))
+    ns = _band_export_self(tmp_path, blank_px=[], band_blanks={}, npts=10, cells=[cell])
+    ns._state["um_per_px"] = 0.363    # a landmark fit on a full-resolution frame
+    # 0.363 um/px is the project's documented full-resolution re-export scale, and the one this
+    # cell's answer DEPENDS on the scale at: the 3.0 um floor is 8.3 px there against 1.0 px with
+    # no scale, and the edge margin picks up the 4.0 px laser-spot term.
+    msg = _run_band_export(ns)
+    assert "wrote" in msg, msg
+    written = [ln for ln in open(ns._state["point_list_path"]).read().splitlines() if ln.strip()]
+    # The writer must agree with the sampler the preview uses, at the SAME scale...
+    scaled = _sample_points_for_cell(cell, 10, um_per_px=0.363)
+    assert len(written) == len(scaled)
+    # ...and that is a different answer from the unscaled call the writer used to make.
+    assert len(_sample_points_for_cell(cell, 10)) != len(scaled)
+
+
+def test_the_band_export_names_the_cells_that_will_be_short(tmp_path):
+    """Each band file is one run, so "how many points does this cell get" has to be answerable
+    per file. The band writer never went through ``point_shortfall``, so the one export path
+    that writes its own point list was the one with no per-file shortfall count at all."""
+    ns = _band_export_self(tmp_path, blank_px=[], band_blanks={}, npts=10,
+                           cells=[dict(_round_cell(1, 60.0, 60.0, r=7.0))])
+    ns._state["um_per_px"] = 0.363
+    msg = _run_band_export(ns)
+    assert "short of 10 points" in msg and "ids 1" in msg, msg
+    logged = [c.args[0] for c in ns._log.call_args_list]
+    assert any("FEWER than 10 points" in t for t in logged), logged
+    assert any(c.kwargs.get("color") == "orange" for c in ns._log.call_args_list
+               if "FEWER" in c.args[0]), logged
+
+
+def test_a_band_whose_cells_all_fit_says_nothing_about_shortfalls(tmp_path):
+    """The control. A warning that fires when nothing is wrong is the one that gets read past."""
+    ns = _band_export_self(tmp_path, blank_px=[], band_blanks={}, npts=10,
+                           cells=[dict(_round_cell(1, 200.0, 200.0, r=40.0))])
+    ns._state["um_per_px"] = 0.363
+    msg = _run_band_export(ns)
+    assert "wrote" in msg and "short of" not in msg, msg
+    assert not [c for c in ns._log.call_args_list if "FEWER" in str(c.args[0])]
+def test_the_live_preview_does_not_pay_for_the_per_cell_design_record():
+    """The design record re-asks the sampler once per cell: 0.96 ms/cell measured on well A5's real
+    outlines, so 1.0 s for its 1059 objects and ~3 s for an eighteen-well slide. The export pays
+    that once; the PREVIEW re-plans on every spin-box click, and with the sampler's own points
+    cached that 1 s was the whole cost of a warm re-plan (973 ms measured, 42 ms after this split).
+    So the preview asks for the O(1) half — which is exactly the half it needs, because the floor it
+    quotes must be the floor the placement used — and the manifest carries the provenance."""
+    cells = [_round_cell(1, 100.0, 100.0, r=40.0), _round_cell(2, 400.0, 100.0, r=7.0)]
+    from raman.targeting.targeting_export import plan_gated_targets, _floor_um
+    from raman.targeting.targeting_common import _sample_points_for_cell
+    from raman.imaging import cell_sampling as cs
+
+    def _p(detail):
+        return plan_gated_targets(
+            cells, None, {}, _unit_transform(), npts=10, um_per_px=1.0, design_detail=detail,
+            sampler=lambda c, n: _sample_points_for_cell(c, n, um_per_px=1.0)).summary
+
+    cheap, full = _p(False), _p(True)
+    # The preview's half: the version, the floor and ITS SOURCE, and nothing per cell.
+    assert cheap.design["design"] == cs.SAMPLING_DESIGN
+    assert cheap.design["floor_source"] == "optical" and cheap.design["n_cells"] == 2
+    assert _floor_um(cheap) == (cs.MIN_SPACING_FLOOR_UM, True)
+    for per_cell in ("refilled_by_cell", "depth_mean_um_by_cell", "below_floor_by_cell"):
+        assert per_cell not in cheap.design, per_cell
+    # ...and the export's half adds them, on the same cells.
+    assert full.design["refilled_by_cell"] and full.design["depth_mean_um_by_cell"]
+    assert full.design["floor_source"] == cheap.design["floor_source"]
+    # Everything the preview SHOWS is unaffected: the counts and the spacing come off the targets.
+    assert (cheap.n_cell_points, cheap.n_cells_short_of_npts) == (full.n_cell_points,
+                                                                  full.n_cells_short_of_npts)
+    assert cheap.min_spacing_um_by_cell == full.min_spacing_um_by_cell

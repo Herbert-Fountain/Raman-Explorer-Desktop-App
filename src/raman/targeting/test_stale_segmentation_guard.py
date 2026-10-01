@@ -37,7 +37,7 @@ def _ns(active_well=None):
     ns.logged = []
     ns._log = lambda msg, color=None: ns.logged.append(msg)
     for name in ("_invalidate_sample_pts_cache", "_recompute_spatial_gates", "_show_mosaic_cells",
-                 "_refresh_readouts_indicator"):
+                 "_refresh_readouts_indicator", "_set_debris_reason"):
         setattr(ns, name, lambda *a, **k: None)
     # Applying a result also records the settings that produced it, so the stand-in needs the knobs.
     ns._seg_flow_thr = QDoubleSpinBox(); ns._seg_flow_thr.setRange(0.0, 3.0)

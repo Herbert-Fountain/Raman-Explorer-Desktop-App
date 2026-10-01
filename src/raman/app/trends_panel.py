@@ -94,6 +94,7 @@ from raman.session.trends import (
     timeline_axes,
     trend_from_records,
 )
+from raman.session.well_compare import comparable_by_construction
 
 _logger = _get_logger("trends_panel")
 
@@ -253,13 +254,23 @@ def _tier_line(trend) -> str:
     bottom of the panel; a short line written here instead would be a second wording of
     ``well_compare``'s, free to drift away from the one the caption and the export print. Splitting
     the real sentence off cannot drift.
+
+    When the wells' numbers are not known to be one stain (``channel_caveat``) the tier is Tier B
+    whatever the capture (:func:`raman.session.well_compare.comparable_by_construction`), and the line
+    is the stain sentence's own head instead of the reason's. This title is the part a cropped
+    screenshot keeps; "cut from one capture" under a Tier B name would leave the reader to guess why.
     """
     verdict = trend.get("comparability") or {}
     reason = str(verdict.get("reason") or "").strip()
     if not reason:
         return ""
-    name = _TIER_A_NAME if verdict.get("comparable") else _TIER_B_NAME
-    head = reason.split(". ")[0].rstrip(".")
+    name = _TIER_A_NAME if comparable_by_construction(verdict) else _TIER_B_NAME
+    stains = str(verdict.get("channel_caveat") or "").strip()
+    if stains:
+        # The stain sentences name every well after a colon; the head before it is the claim.
+        head = stains.split(": ")[0].split(". ")[0].rstrip(".")
+    else:
+        head = reason.split(". ")[0].rstrip(".")
     return f"{name} {head}."
 
 
@@ -807,7 +818,7 @@ class TrendsPanel(QWidget):
         gate = f"<div>{_escape(self._gate_line(trend))}</div>"
         if not self._tier_line:
             return gate
-        comparable = bool((trend.get("comparability") or {}).get("comparable"))
+        comparable = comparable_by_construction(trend.get("comparability"))
         _bg, fg = _TIER_A if comparable else _TIER_B
         return (gate + f"<div style='color:{fg}; font-size:8pt; font-weight:normal'>"
                        f"{_escape(self._tier_line)}</div>")
@@ -978,7 +989,9 @@ class TrendsPanel(QWidget):
             out.writerow([f"# threshold: above {trend['threshold']}"])
             out.writerow([f"# quantity: {trend['quantity']} ({quantity})"])
             out.writerow([f"# x axis: {trend['axis'].label}"])
-            out.writerow([f"# comparable: {bool(verdict.get('comparable'))}"])
+            # The same expression the title's tier reads: a file saying "comparable: True" beside a
+            # stain caveat would be read before the caveat is.
+            out.writerow([f"# comparable: {comparable_by_construction(verdict)}"])
             said = _verdict_text(trend)
             if said:
                 out.writerow([f"# {said}"])

@@ -1,17 +1,21 @@
 """Tests for well_swap.WellSwapDriver — the real active-well-swap adapter (Phase-1 M2, Task 4/5).
 
-Three layers:
-  1. Unit tests over lightweight fakes: state reads, confirm, quiesce (cancel_build + cancel_group),
-     capture/restore delegation, and the load ORDER (_load_session_path → forced-sync rebuild).
+Layers (the heading used to say "three" and has listed four for a while; it is five now):
+  1. Unit tests over lightweight fakes: state reads, confirm, quiesce (cancel_build +
+     cancel_group), capture/restore delegation, and the load ORDER
+     (_load_session_path → forced-sync rebuild).
   2. The pumped save-wait: proves it PUMPS the event loop (a queued clear settles it) and TIMES OUT
      (returns False) rather than deadlocking / hanging.
   3. Real-ExploreWindow integration (offscreen): the BLOCKER-FIX-A async guard (restore survives a
      trailing async band-build _apply) and the full offscreen swap round-trip via swap_active.
-  4. The worker-quiesce guard test: every worker `group=` is quiesced by the adapter and every
+  4. The Remove Debris run, end to end on the real path (real handler + real qt_worker, async): a
+     result that arrives after a swap must not land on the new well.
+  5. The worker-quiesce guard test: every worker `group=` is quiesced by the adapter and every
      un-grouped run_task worker that could write savable state is classified swap-safe (anti-drift).
 """
 import pathlib
 import re
+import threading
 import types
 from unittest.mock import MagicMock
 
@@ -34,6 +38,7 @@ def _app():
 # Lightweight fakes for the unit layer.
 # --------------------------------------------------------------------------------------------------
 
+
 class _FakeTW:
     """Stands in for the TargetingWindow: a shared _state dict + a recording _load_session_path +
     no-op busy indicator."""
@@ -51,6 +56,12 @@ class _FakeTW:
 
     def _hide_loading(self):
         self._log.append(("hide_loading",))
+
+    def cancel_find_wells(self):
+        self._log.append(("cancel_find_wells",))
+
+    def cancel_debris_run(self):
+        self._log.append(("cancel_debris_run",))
 
 
 class _FakeEW:
@@ -98,7 +109,7 @@ def test_confirm_delegates_to_the_injected_dialog():
 def test_quiesce_cancels_the_band_build_via_cancel_build_and_the_groups(monkeypatch):
     log = []
     ew = _FakeEW(log)
-    d = WellSwapDriver(_FakeTW(), ew, confirm=lambda *a, **k: True)
+    d = WellSwapDriver(_FakeTW(log=log), ew, confirm=lambda *a, **k: True)
     cancelled_groups = []
     from raman.core import qt_worker
     monkeypatch.setattr(qt_worker, "cancel_group", lambda g: cancelled_groups.append(g))
@@ -106,8 +117,21 @@ def test_quiesce_cancels_the_band_build_via_cancel_build_and_the_groups(monkeypa
     # band-build goes through cancel_build (NOT cancel_group) — BLOCKER-FIX B.
     assert ("cancel_build",) in log
     assert "band-build" not in cancelled_groups
-    # the remaining grouped compute workers are cancel_group'd.
+    # Find Wells goes through cancel_find_wells for the same reason: its on_done and on_error are the
+    # only two places its button is re-enabled, so a bare cancel would leave the button dead.
+    assert ("cancel_find_wells",) in log
+    assert "find_wells" not in cancelled_groups
+    # The Remove Debris pass is the THIRD of these, since 2026-09-21: it now owns a progress bar, and a
+    # cancelled task delivers no terminal callback, so a bare cancel_group would leave that bar frozen
+    # mid-run on the well the operator moved to. cancel_debris_run cancels AND takes the bar down.
+    assert ("cancel_debris_run",) in log
+    assert "debris_filter" not in cancelled_groups, \
+        "a bare cancel strands the Remove Debris bar; it goes through cancel_debris_run"
+    # ...every other grouped compute worker is cancel_group'd, with nothing of its own to un-strand.
     assert set(cancelled_groups) == set(WellSwapDriver.CANCEL_GROUPS)
+    assert set(WellSwapDriver.QUIESCED_GROUPS) == set(WellSwapDriver.CANCEL_GROUPS) | {
+        "band-build", "find_wells", "debris_filter"}, \
+        "a group is claimed quiesced that nothing here cancels"
 
 
 def test_capture_and_restore_delegate_to_the_explore_window():
@@ -152,31 +176,62 @@ def test_materialize_prefers_the_bundle_when_a_well_has_both_a_bundle_and_a_sour
 # stranded label map attributes one well's cells to another.
 # --------------------------------------------------------------------------------------------------
 
+
+_BF_HW = (6, 10)        # non-square, and neither side is a plane count
+
+
 class _FreshTW:
     """A TargetingWindow stand-in over a REAL AppState (a dict stand-in cannot exercise the routed
-    fields, which is exactly where the carriers live)."""
+    fields, which is exactly where the carriers live). The fluorescence readers and applier follow the
+    per-colour contract: one read per colour file, one apply per colour id, and each colour's
+    capture-scoped illumination model travelling INSIDE its read result into that colour's own channel
+    record. A per-colour file is read by its row's plane rule (``read_fl``) and a legacy single file by
+    the max-merge (``read_fl_legacy``); the two are logged under different kinds, and their results
+    carry different collapse rules, so a file read by the wrong rule cannot pass."""
 
     def __init__(self, log=None):
         from raman.core import app_state as _as
         self._state = _as.AppState()
         self._log_list = [] if log is None else log
+        self.capture_fields = {}          # path -> the model the fake reader returns for that file
+        self.fail_paths = {}              # path -> the message the fake reader raises for that file
 
     def _read_bf_arrays(self, path, roi=None):
         self._log_list.append(("read_bf", path, roi))
-        return {"path": path, "img": np.zeros((8, 8), dtype=np.float32)}
+        return {"path": path, "img": np.zeros(_BF_HW, dtype=np.float32)}
 
     def _apply_bf_loaded(self, res):
         self._log_list.append(("apply_bf", res["path"]))
         self._state["bf_img"] = res["img"]
         self._state["bf_path"] = res["path"]
 
-    def _read_fl_arrays(self, path, bf_hw, rot, roi=None, parent_hw=None):
-        self._log_list.append(("read_fl", path, tuple(bf_hw), rot, roi, parent_hw))
-        return {"path": path, "stack": np.zeros((8, 8), dtype=np.float32),
-                "capture_field": getattr(self, "fl_capture_field", None)}
+    def _read_fl_channel(self, path, bf_hw, rot, slot_key, roi=None, parent_hw=None):
+        self._log_list.append(("read_fl", path, tuple(bf_hw), rot, slot_key, roi, parent_hw))
+        if path in self.fail_paths:
+            raise ValueError(self.fail_paths[path])
+        return {"path": path, "plane": np.full(tuple(bf_hw), float(len(path)), dtype=np.float32),
+                "collapse": "plane", "plane_sums": (), "warning": None,
+                "capture_field": self.capture_fields.get(path), "resampled_from": None}
 
-    def _apply_fl_loaded(self, res, **kw):
-        self._log_list.append(("apply_fl", res["path"]))
+    def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
+        self._log_list.append(("read_fl_legacy", path, tuple(bf_hw), rot, roi, parent_hw))
+        if path in self.fail_paths:
+            raise ValueError(self.fail_paths[path])
+        return {"path": path, "plane": np.full(tuple(bf_hw), float(len(path)) + 0.5, dtype=np.float32),
+                "collapse": "max", "plane_sums": (), "warning": None,
+                "capture_field": self.capture_fields.get(path), "resampled_from": None,
+                "rot": int(rot) % 4}
+
+    def _apply_fl_channel_loaded(self, res, cid, *, restoring=False, orig_name=None):
+        from raman.imaging import fl_slots
+        self._log_list.append(("apply_fl", cid, res["path"], orig_name, restoring))
+        rec = fl_slots.ensure_channel(self._state.get("fl"), cid)
+        rec.update(plane=res["plane"], path=res["path"], orig_name=orig_name,
+                   collapse=res["collapse"], capture_field=res["capture_field"])
+        return True
+
+    def _log(self, msg, color=None):
+        self._log_list.append(("log", msg, color))
 
     def _show_loading(self, msg):
         self._log_list.append(("show_loading", msg))
@@ -193,10 +248,12 @@ class _FreshTW:
         raise AttributeError(name)
 
 
-def _images_only(well_id="A3", fl=None):
+def _images_only(well_id="A3", fl=None, fl_channels=None):
     src = {"kind": "file", "bf": f"/img/{well_id}_BF.tif"}
     if fl:
         src["fl"] = fl
+    if fl_channels:
+        src["fl_channels"] = dict(fl_channels)
     return WellHandle(well_id, source=src)
 
 
@@ -215,14 +272,14 @@ def test_materialize_loads_fluorescence_only_when_the_source_has_it():
     log = []
     d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
     d.materialize(_images_only("A3"))
-    assert not any(c[0] == "read_fl" for c in log), "no FL in the source → no FL read"
+    assert not any(c[0] in ("read_fl", "read_fl_legacy") for c in log), "no FL in the source → no FL read"
 
     log2 = []
     d2 = WellSwapDriver(_FreshTW(log=log2), _FakeEW(log=log2), confirm=lambda *a, **k: True)
     d2.materialize(_images_only("A5", fl="/img/A5_FL.tif"))
-    fl_calls = [c for c in log2 if c[0] == "read_fl"]
+    fl_calls = [c for c in log2 if c[0] in ("read_fl", "read_fl_legacy")]
     assert len(fl_calls) == 1 and fl_calls[0][1] == "/img/A5_FL.tif"
-    assert fl_calls[0][2] == (8, 8), "FL is read against the just-loaded BF's shape"
+    assert fl_calls[0][2] == _BF_HW, "FL is read against the decoded bright field's shape"
 
 
 def test_materialize_of_a_fresh_well_leaves_no_trace_of_the_previous_well(_app):
@@ -243,7 +300,12 @@ def test_materialize_of_a_fresh_well_leaves_no_trace_of_the_previous_well(_app):
     s["band_results"] = "A1-spectra"
     s["measured_ids"] = [1, 2]
     s["um_per_px"] = 0.31
-    s["fl"] = {"stack": "A1-fl", "rot": 90}
+    from raman.imaging import fl_slots
+    s["fl"] = {"channels": {}, "gates": {"1": {"threshold": 5.0}}, "gate_channel": "1",
+               "readout_flatfield": {}}
+    fl_slots.ensure_channel(s["fl"], "1").update(plane=np.full(_BF_HW, 7.0), rot=1,
+                                                 path="/img/A1_Green.tif",
+                                                 capture_field={"model": "A1"})
 
     d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
     d.materialize(_images_only("A3"))
@@ -256,7 +318,8 @@ def test_materialize_of_a_fresh_well_leaves_no_trace_of_the_previous_well(_app):
     assert s.get("band_results") is None, "well A1's spectra survived into A3"
     assert s.get("measured_ids") is None
     assert s.get("um_per_px") is None, "A1's calibration would misplace every A3 coordinate"
-    assert not (s.get("fl") or {}).get("stack"), "well A1's fluorescence survived into A3"
+    assert fl_slots.present_cids(s.get("fl") or {}) == [], "well A1's fluorescence survived into A3"
+    assert not (s.get("fl") or {}).get("gates"), "well A1's gate survived into A3"
     # ...and the new well's own image IS there.
     assert s["bf_path"] == "/img/A3_BF.tif"
 
@@ -272,10 +335,19 @@ def test_materialize_of_a_fresh_well_does_not_mark_the_session_dirty():
     assert marked == []
 
 
-def test_materialize_of_a_crop_reads_the_parent_region_and_carries_the_origin():
-    """A crop well reads its region out of the shared capture and records where in that capture it
-    sat. The origin is not bookkeeping: it is what lets each cell be looked up at the right place in
-    the capture-wide illumination field."""
+def test_materialize_of_a_crop_reads_the_parent_region_and_claims_no_landmark_frame():
+    """A crop well reads its region out of the shared capture — and declares no ``crop_origin`` for it.
+
+    Where the well sat in its parent is provenance, and it is kept as provenance: the comparison record
+    carries it (``well_view.write_view_record``'s ``origin``, read from the handle's own source) and
+    ``ResolvedSource.origin`` re-derives it on demand. The state key means something narrower — that
+    this session's landmark PIXELS were measured in the PARENT's frame — and the export's frame
+    interlock (``targeting_export.landmark_frame_block_reason``) stands its geometric check down on it.
+    On this path that claim is false: the reset cleared the landmarks and the operator then places them
+    by clicking THIS crop, where ``_click_landmark`` refuses a click outside the image. Declaring an
+    origin here would switch the interlock off for every well opened fresh through the swap, and the
+    ordinary save would persist the exemption into every reopen of it.
+    """
     log = []
     tw = _FreshTW(log=log)
     d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
@@ -286,25 +358,37 @@ def test_materialize_of_a_crop_reads_the_parent_region_and_carries_the_origin():
 
     bf_calls = [c for c in log if c[0] == "read_bf"]
     assert bf_calls and bf_calls[0][1] == "/img/plate_BF.tif", "must read the CAPTURE, not the well"
-    assert tw._state["well_origin"] == (1100, 0), tw._state.get("well_origin")
+    # A non-zero `src.origin` is available here and is deliberately not written, so this goes red on a
+    # re-introduced write in a way the own-files case (origin (0, 0)) could not.
+    assert tw._state.get("crop_origin") is None, tw._state.get("crop_origin")
 
 
-def test_materialize_of_a_crop_stores_the_capture_scoped_field_for_the_readouts():
-    """The per-cell readouts consume this. Without it they would refit per crop, which leaves the
-    between-well difference exactly as uncorrected."""
+def test_materialize_of_a_crop_stores_each_colours_own_capture_model_in_its_channel_record():
+    """The per-cell readouts consume these. Without them they would refit per crop, which leaves the
+    between-well difference exactly as uncorrected. Each colour file carries its own illumination, so
+    each colour's model must land on THAT colour: distinct sentinel models per file, so a model filed
+    under the wrong colour cannot pass."""
+    from raman.imaging import fl_slots
     log = []
     tw = _FreshTW(log=log)
     d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
-    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl": "/img/plate_FL.tif"}}
+    blue, red = "/img/plate_Blue.tif", "/img/plate_Red.tif"
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl": blue,
+                                           "fl_channels": {"0": blue, "2": red}}}
     d._parent_hw = lambda _src: (400, 1600)
-    tw.fl_capture_field = {"model": {"ok": True}, "shape": (400, 1600), "origin": (1100, 0)}
+    tw.capture_fields = {blue: {"model": "BLUE", "shape": (400, 1600), "origin": (1100, 0)},
+                         red: {"model": "RED", "shape": (400, 1600), "origin": (1100, 0)}}
     d.materialize(WellHandle("A3", source={"kind": "crop", "capture": "cap_001",
                                            "roi": [1100, 0, 400, 400]}))
-    field = tw._state.get("fl_capture_field")
-    assert field and field["origin"] == (1100, 0), field
+    fl = tw._state.get("fl")
+    assert fl_slots.channel(fl, "0")["capture_field"]["model"] == "BLUE"
+    assert fl_slots.channel(fl, "2")["capture_field"]["model"] == "RED"
+    assert fl_slots.channel(fl, "1") is None, "no Green file, so no Green channel"
     fl_calls = [c for c in log if c[0] == "read_fl"]
-    # resolve_source normalises the region to a validated tuple.
-    assert fl_calls and fl_calls[0][4] == (1100, 0, 400, 400), "the roi must reach the FL reader"
+    assert [c[4] for c in fl_calls] == ["blue", "red"]
+    # resolve_source normalises the region to a validated tuple; every colour gets it and the parent shape.
+    assert all(c[5] == (1100, 0, 400, 400) and c[6] == (400, 1600) for c in fl_calls), fl_calls
+    assert "fl_capture_field" not in tw._state._extra, "the model must live in the channel record only"
 
 
 def test_materialize_of_an_empty_well_clears_the_workspace_for_it():
@@ -322,9 +406,220 @@ def test_materialize_of_an_empty_well_clears_the_workspace_for_it():
     assert log[-1] == ("autobuild", True), "the art must still be rebuilt for the empty well"
 
 
+def test_every_colour_is_read_before_the_bright_field_or_any_colour_is_applied():
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3", fl_channels={"0": "/img/A3_Blue.tif",
+                                                  "1": "/img/A3_Green.tif",
+                                                  "2": "/img/A3_Red.tif"}))
+    kinds = [c[0] for c in log]
+    last_read = max(i for i, k in enumerate(kinds) if k == "read_fl")
+    first_apply = min(i for i, k in enumerate(kinds) if k in ("apply_bf", "apply_fl"))
+    assert last_read < first_apply, kinds
+
+
+def test_a_colour_that_cannot_be_read_leaves_no_colour_and_no_bright_field_applied():
+    """A missing Green file must not leave a well holding a bright field and half its colours while
+    the active pointer still names the previous well."""
+    from raman.imaging import fl_slots
+    log = []
+    tw = _FreshTW(log=log)
+    tw.fail_paths = {"/img/A3_Green.tif": "Green file is not the bright field's size"}
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    with pytest.raises(ValueError, match="Green file"):
+        d.materialize(_images_only("A3", fl_channels={"0": "/img/A3_Blue.tif",
+                                                      "1": "/img/A3_Green.tif",
+                                                      "2": "/img/A3_Red.tif"}))
+    assert not any(c[0] in ("apply_bf", "apply_fl") for c in log), log
+    assert fl_slots.present_cids(tw._state.get("fl") or {}) == []
+
+
+def test_each_colour_file_is_read_into_its_own_row_in_slot_order():
+    """Given in Red, Blue order: read Blue then Red, each by its own slot's plane rule, each applied
+    under its own channel id. Distinct paths per colour so a crossed binding is visible."""
+    from raman.imaging import fl_slots
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A3", fl_channels={"2": "/img/A3_Red.tif", "0": "/img/A3_Blue.tif"}))
+    reads = [(c[1], c[3], c[4], c[5]) for c in log if c[0] == "read_fl"]
+    assert reads == [("/img/A3_Blue.tif", 0, "blue", None), ("/img/A3_Red.tif", 0, "red", None)]
+    applies = [(c[1], c[2], c[3]) for c in log if c[0] == "apply_fl"]
+    assert applies == [("0", "/img/A3_Blue.tif", "A3_Blue.tif"),
+                       ("2", "/img/A3_Red.tif", "A3_Red.tif")]
+    fl = tw._state.get("fl")
+    assert fl_slots.loaded_cids(fl) == ["0", "2"]
+    assert fl_slots.channel(fl, "2")["path"] == "/img/A3_Red.tif"
+
+
+def test_a_legacy_single_fluorescence_file_is_read_by_the_max_merge_into_the_blue_row_and_says_so():
+    """A source written before per-colour files names one ``fl`` file. It keeps the legacy max-merge
+    (per-colour design decision 4: legacy inputs reproduce their numbers) and is placed in the Blue row.
+    It is never read by the Blue row's plane rule."""
+    from raman.imaging import fl_slots
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A5", fl="/img/A5_FL.tif"))
+    assert [c[1] for c in log if c[0] == "read_fl_legacy"] == ["/img/A5_FL.tif"]
+    assert not any(c[0] == "read_fl" for c in log), "the legacy file was read by a colour row's plane rule"
+    assert [(c[1], c[3]) for c in log if c[0] == "apply_fl"] == [("0", "A5_FL.tif")]
+    assert fl_slots.channel(tw._state.get("fl"), "0")["collapse"] == "max"
+    said = " ".join(c[1] for c in log if c[0] == "log")
+    assert "A5_FL.tif" in said and "Blue row" in said, said
+
+
+def test_a_legacy_capture_crop_is_read_by_the_max_merge_with_its_region_and_parent_shape():
+    """A shared capture recorded before per-colour files names one ``fl`` file. Each of its wells keeps
+    the max-merge, the region and the parent shape reach that reader, and the capture-scoped model lands
+    in the Blue row's record — the same model the legacy build fitted on the max-merged capture."""
+    from raman.imaging import fl_slots
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    fl_file = "/img/plate_FL.tif"
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl": fl_file}}
+    d._parent_hw = lambda _src: (400, 1600)
+    tw.capture_fields = {fl_file: {"model": "LEGACY", "shape": (400, 1600), "origin": (1100, 0)}}
+    d.materialize(WellHandle("A3", source={"kind": "crop", "capture": "cap_001",
+                                           "roi": [1100, 0, 400, 400]}))
+    assert [(c[1], c[4], c[5]) for c in log if c[0] == "read_fl_legacy"] == \
+        [(fl_file, (1100, 0, 400, 400), (400, 1600))]
+    assert not any(c[0] == "read_fl" for c in log)
+    rec = fl_slots.channel(tw._state.get("fl"), "0")
+    assert rec["collapse"] == "max" and rec["capture_field"]["model"] == "LEGACY"
+    assert "fl_capture_field" not in tw._state._extra
+
+
+def test_a_legacy_file_whose_stain_is_not_in_the_blue_plane_opens_in_the_blue_row_by_the_max_merge(tmp_path):
+    """The REAL readers on a real file. Before per-colour files a well's one fluorescence file could carry
+    its stain in any plane (an EdU export in G), and the app read it as the per-pixel max over planes.
+    The Blue row's plane rule refuses that file, so reading it that way would stop an existing
+    experiment's well from opening. Read by the max-merge it opens in the Blue row, holding exactly the
+    numbers the legacy build held."""
+    import tifffile
+    from raman.imaging import fl_slots
+    from raman.targeting.targeting_display import DisplayMixin
+    h, w = _BF_HW
+    y, x = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+    arr = np.zeros((h, w, 3), np.uint16)
+    arr[..., 1] = (3000 + 31 * y + 7 * x).astype(np.uint16)       # the stain, in the GREEN plane
+    arr[:, w // 2:, 0] = 4000                                      # Red above Green on the right half
+    path = str(tmp_path / "A5_FL.tif")
+    tifffile.imwrite(path, arr, photometric="rgb")
+    want = arr.max(axis=2)
+    assert not any(np.array_equal(want, arr[..., i]) for i in range(3)), \
+        "premise: the per-pixel max is not any single plane, so a plane read cannot pass"
+    with pytest.raises(ValueError, match="load it into the Green row"):
+        DisplayMixin._read_fl_channel(None, path, _BF_HW, 0, "blue")   # premise: the plane rule refuses it
+
+    log = []
+    tw = _FreshTW(log=log)
+    for name in ("_read_fl_arrays", "_read_fl_channel", "_read_fl_channel_legacy"):
+        setattr(tw, name, types.MethodType(getattr(DisplayMixin, name), tw))
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A5", fl=path))
+    fl = tw._state.get("fl")
+    assert fl_slots.loaded_cids(fl) == ["0"], "the legacy file did not open into the Blue row"
+    rec = fl_slots.channel(fl, "0")
+    assert rec["collapse"] == "max"
+    assert rec["plane"].dtype == want.dtype and np.array_equal(rec["plane"], want), \
+        "the Blue row does not hold the per-pixel max over the file's planes"
+    said = " ".join(c[1] for c in log if c[0] == "log")
+    assert "A5_FL.tif" in said and "Blue row" in said, said
+
+
+def test_a_colour_map_wins_over_the_legacy_single_file():
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(_images_only("A5", fl="/img/A5_FL.tif", fl_channels={"1": "/img/A5_Green.tif"}))
+    assert [c[1] for c in log if c[0] == "read_fl"] == ["/img/A5_Green.tif"]
+    assert not any(c[0] == "read_fl_legacy" for c in log), "the legacy file was read as well"
+
+
+def test_a_colour_the_applier_refuses_fails_the_swap_loudly():
+    """The per-colour applier returns True or raises (Section 2a); a False would be a contract break and
+    fails the swap loudly. Kept as a defensive check: a silently missing colour is the worse outcome."""
+    tw = _FreshTW()
+    tw._apply_fl_channel_loaded = lambda res, cid, **kw: False
+    d = WellSwapDriver(tw, _FakeEW(), confirm=lambda *a, **k: True)
+    with pytest.raises(RuntimeError, match="Blue"):
+        d.materialize(_images_only("A3", fl_channels={"0": "/img/A3_Blue.tif"}))
+
+
+def test_a_colour_the_applier_raises_on_fails_the_swap_with_that_reason():
+    """The real failure mode of the applier: it raises (for example on a size it cannot place). The swap
+    must surface that reason, not swallow it and open the well without the colour."""
+    tw = _FreshTW()
+
+    def _raise(res, cid, **kw):
+        raise ValueError("dims")
+
+    tw._apply_fl_channel_loaded = _raise
+    d = WellSwapDriver(tw, _FakeEW(), confirm=lambda *a, **k: True)
+    with pytest.raises(ValueError, match="dims"):
+        d.materialize(_images_only("A3", fl_channels={"0": "/img/A3_Blue.tif"}))
+
+
+# The VERIFIED leak this build closes (per-colour design §4.2, §8 defect 1): the capture-scoped
+# illumination model used to live in the un-routed state key "fl_capture_field", which
+# reset_well_state never clears, so opening crop well A1 and then a well without fluorescence left
+# A1's model in place for the next Compute Per-Cell Readouts, with provenance claiming scope 'capture'.
+
+
+def test_the_capture_model_does_not_survive_reset_well_state():
+    from raman.core import app_state as _as
+    from raman.imaging import fl_slots
+    state = _as.AppState()
+    state.setdefault("fl", _as.FLState.new_state_dict())
+    fl_slots.ensure_channel(state.get("fl"), "1").update(plane=np.ones(_BF_HW, np.float32),
+                                                         capture_field={"model": "WELL-A1"})
+    _as.reset_well_state(state)
+    state.setdefault("fl", _as.FLState.new_state_dict())
+    assert fl_slots.present_cids(state.get("fl")) == []
+    assert not any((r or {}).get("capture_field")
+                   for r in fl_slots.channels(state.get("fl")).values())
+    assert "fl_capture_field" not in state._extra
+
+
+def test_a_swap_to_a_well_without_fluorescence_carries_no_capture_model():
+    from raman.imaging import fl_slots
+    log = []
+    tw = _FreshTW(log=log)
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    blue = "/img/plate_Blue.tif"
+    d._get_captures = lambda: {"cap_001": {"bf": "/img/plate_BF.tif", "fl_channels": {"0": blue}}}
+    d._parent_hw = lambda _src: (400, 1600)
+    tw.capture_fields = {blue: {"model": "WELL-A1", "shape": (400, 1600), "origin": (0, 0)}}
+    d.materialize(WellHandle("A1", source={"kind": "crop", "capture": "cap_001",
+                                           "roi": [0, 0, 400, 400]}))
+    assert fl_slots.channel(tw._state.get("fl"), "0")["capture_field"]["model"] == "WELL-A1", \
+        "premise: well A1 really had a capture model"
+
+    d.materialize(_images_only("B1"))                   # the next well has no fluorescence at all
+    fl = tw._state.get("fl") or {}
+    assert fl_slots.present_cids(fl) == [], "well A1's colour survived into B1"
+    assert not any((r or {}).get("capture_field") for r in fl_slots.channels(fl).values())
+    assert "fl_capture_field" not in tw._state._extra, "a well-independent capture model came back"
+
+
+def test_a_swap_repaints_every_fluorescence_row_and_the_targeting_gate_menu():
+    """Per-colour rows carry Remove and Gate buttons. A swap into a well without fluorescence that left
+    the previous well's rows on screen would offer a Remove or a Gate acting on the new well's state."""
+    for name in ("_refresh_fl_status", "_rebuild_fl_rows", "_reset_fl_controls",
+                 "_refresh_gate_channel_combo"):
+        assert name in WellSwapDriver.OVERLAY_REFRESHERS, name
+    log = []
+    d = WellSwapDriver(_FreshTW(log=log), _FakeEW(log=log), confirm=lambda *a, **k: True)
+    d.materialize(WellHandle("B2"))
+    assert {"_rebuild_fl_rows", "_reset_fl_controls",
+            "_refresh_gate_channel_combo"} <= _overlays_called(log)
+
+
 # --------------------------------------------------------------------------------------------------
 # The pumped save-wait (Herb's Q3).
 # --------------------------------------------------------------------------------------------------
+
 
 def test_wait_for_save_pumps_the_event_loop_until_saving_clears(_app):
     """A queued clear of _saving only fires if the wait PUMPS the event loop. A blocking sleep would
@@ -358,6 +653,7 @@ def test_wait_for_save_is_immediate_when_not_saving(_app):
 # --------------------------------------------------------------------------------------------------
 # Real-ExploreWindow integration (offscreen).
 # --------------------------------------------------------------------------------------------------
+
 
 class _Bridge:
     def __init__(self, state):
@@ -509,6 +805,292 @@ def test_offscreen_swap_round_trip_no_bleed_and_restores_groups(_app):
 
 
 # --------------------------------------------------------------------------------------------------
+# The Remove Debris background run (targeting_gating._on_remove_debris, group "debris_filter").
+#
+# Its on_done EXCLUDES cells in the ACTIVE well's own _state, audits one row per cell and marks the
+# session dirty, and a whole-slide pass is 73 s of numpy — long enough for the operator to click
+# another well while it runs. An excluded cell's Raman leaves the point list and every statistic, so a
+# result applied after the active well moved would remove objects the rule never looked at.
+# --------------------------------------------------------------------------------------------------
+
+_DEBRIS_POLICY = {"rule": "debris/1", "min_area_px": 517, "dark_p05": 0.70,
+                  "validated_um_per_px": 0.933, "max_window_px": 4_000_000,
+                  "max_object_px": 500_000}
+_DEBRIS_VERDICTS = {2: {"area_px": 300, "p05_d": 0.93}}          # object 2 is debris, object 1 is not
+
+
+def _debris_cells(well):
+    """Two segmented objects, tagged with the well they belong to.
+
+    Their IDENTITY — the ``(id, x, y, area_px)`` tuple ``_on_remove_debris`` compares to decide whether
+    its verdicts still name the same cells — is deliberately the SAME in either well, and the ``well``
+    key, which that check does not look at, is what tells them apart here. That check was written
+    against a re-segmentation, a cell edit or another image being loaded (see its docstring), and
+    nothing in a swap makes two wells' objects differ in those four numbers: it is a guard about CELLS,
+    not about WELLS, so it is not what keeps well A's verdicts off well B's objects.
+    """
+    return [{"id": 1, "x": 10.0, "y": 10.0, "area_px": 900, "well": well,
+             "outline": [[9.0, 9.0], [11.0, 9.0], [11.0, 11.0]]},
+            {"id": 2, "x": 20.0, "y": 20.0, "area_px": 300, "well": well,
+             "outline": [[19.0, 19.0], [21.0, 19.0], [21.0, 21.0]]}]
+
+
+class _BlockedRule:
+    """The debris rule, held mid-run. ``started`` is set once the worker thread is inside it, and
+    ``release()`` lets it hand back its verdicts — so a test can act (swap wells) at a moment when a
+    real 73 s pass would still be running, and only then let the result arrive.
+
+    It RECORDS what the ``cancelled`` probe said in ``saw_cancelled`` but deliberately does not obey
+    it. The real driver obeys and stops at its next detection — but a run whose numpy has already
+    finished, or whose result is already on the queued hop to the main thread, cannot notice a later
+    cancel. That is the worst case a swap has to survive, and the one qt_worker's callback suppression
+    is there to cover, so this rule hands its verdicts back either way.
+    """
+
+    def __init__(self, verdicts, policy):
+        self._verdicts = verdicts
+        self._policy = policy
+        self.started = threading.Event()
+        self._release = threading.Event()
+        self.saw_cancelled = None        # what the task's own flag said by the time the pass ended
+
+    def __call__(self, snapshot, bf, shapes=None, um_per_px=None, progress=None, cancelled=None,
+                 **_kw):
+        self.started.set()
+        assert self._release.wait(20.0), "the test never released the rule"
+        self.saw_cancelled = bool(cancelled is not None and cancelled())
+        return {"verdicts": dict(self._verdicts), "policy": dict(self._policy),
+                "refused": [], "cancelled": False}
+
+    def release(self):
+        self._release.set()
+
+
+def _debris_tw(cells, dest_cells=None, *, wells=None):
+    """A TargetingWindow stand-in that runs the REAL Remove Debris handler over a shared ``_state``,
+    with every repaint/audit/dirty call recorded by MagicMock (the pattern
+    ``test_debris_gating._remove_ns`` uses). Its ``_load_session_path`` does to the state this test
+    watches what production's does: it replaces the active well's cells with the destination well's.
+
+    ``wells=(from_id, to_id)`` also publishes the ACTIVE-WELL POINTER the app keeps in the state,
+    pointing at the outgoing well now and re-pointed by the load — which is what ``_open_well`` does
+    with ``_publish_title_context`` the moment ``swap_active`` returns. Left out, the pointer is absent
+    and the handler's ``for_well`` stamp is inert, so a test can isolate the quiesce layer."""
+    from raman.targeting.targeting_gating import GatingMixin
+    ns = MagicMock()
+    # A pixel size, because the handler refuses a slide without one: the rule removes objects below
+    # 450 um^2 and that cutoff cannot be turned into pixels on a capture whose pixels have no size
+    # (test_debris_gating pins the refusal). 0.933 is the scale the rule was validated at.
+    ns._state = {"mosaic_cells": cells, "bf_img": np.zeros((40, 40), np.uint16),
+                 "slide_region_wells": {}, "um_per_px": 0.933}
+    if wells:
+        ns._state["active_well_id"] = wells[0]
+    ns._on_remove_debris = types.MethodType(GatingMixin._on_remove_debris, ns)
+    # The REAL cancel route too, because that is what the swap reaches now: a bare MagicMock here would
+    # make ``quiesce_workers`` cancel NOTHING, and the quiesce test below would pass on a swap that
+    # never stopped the pass. Its progress-bar call lands on the MagicMock, which is the panel's job.
+    ns.cancel_debris_run = types.MethodType(GatingMixin.cancel_debris_run, ns)
+    # ...and the ONE EXIT every refusal and every discarded pass returns through, for the same reason
+    # ``test_debris_gating._remove_ns`` binds it: a MagicMock here answers the call and writes nothing, so
+    # a discarded pass logs NOTHING and this file's "the result reached the window" assertion has no
+    # evidence left to read. (Measured 2026-09-28: green at 13c456b, red from 3a65e44, which moved the
+    # three discard branches onto this exit — a regression this fixture hid from the branch that made it.)
+    # Its three sinks stay mocks, which is what the assertions count.
+    ns._debris_refused = types.MethodType(GatingMixin._debris_refused, ns)
+    ns._debris_pass_running = types.MethodType(GatingMixin._debris_pass_running, ns)
+    if dest_cells is not None:
+        def _load(_path):
+            ns._state["mosaic_cells"] = dest_cells
+            if wells:
+                ns._state["active_well_id"] = wells[1]
+        ns._load_session_path = _load
+    return ns
+
+
+def _run_debris_async(ns, rule, monkeypatch, *, between=None):
+    """Start the real handler through the real ``qt_worker`` in ASYNC mode, run ``between()`` while the
+    rule is held mid-pass, then release it and wait for the task to LEAVE qt_worker's live set.
+
+    A task leaves that set only in ``_deliver_terminal``, which runs for a cancelled task too, so the
+    wait proves the main-thread hop really happened — an assertion made after it cannot pass merely
+    because the result never arrived."""
+    from raman.core import qt_worker as _qw
+    from raman.core.qt_wait import in_flight_task_names, wait_for
+    from raman.imaging import debris_filter as _dbf
+
+    monkeypatch.setattr(_dbf, "classify_cells", rule)
+    prev = _qw.set_synchronous(False)         # a genuine queued main-thread callback, not an inline one
+    try:
+        ns._on_remove_debris()
+        assert wait_for(rule.started.is_set, 10.0), "the rule never started on the worker thread"
+        if between is not None:
+            between()
+        rule.release()
+        assert wait_for(lambda: "debris_filter" not in in_flight_task_names(), 10.0), \
+            "the debris task never delivered its terminal callback"
+    finally:
+        _qw.set_synchronous(prev)
+
+
+def test_the_debris_rules_verdicts_DO_land_when_no_swap_intervenes(_app, monkeypatch):
+    """The control for the swap test below, in the same async harness. Without it, a result that never
+    arrived at all — a harness that dropped the callback, a rule that was never called — would read
+    exactly like a swap that protected the new well.
+
+    It is also the uncancelled arm of the TASK-HANDLE proof, which only the REAL ``run_task`` can show:
+    ``qt_worker._call_fn`` hands the handle over only to a work function with a required positional
+    parameter, so a ``def _compute(task=None)`` is called with none and its ``cancelled`` probe is then
+    a constant ``False`` — a 73 s pass that cannot be stopped. Here the flag is clear and the rule saw
+    it clear; the cancelled arm is the quiesce test below. The debris file's own tests cannot see either,
+    because a fake ``run_task`` there calls the work itself."""
+    cells = _debris_cells("A1")
+    ns = _debris_tw(cells)
+    rule = _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY)
+    _run_debris_async(ns, rule, monkeypatch)
+    assert cells[1]["excluded"] is True and cells[1]["excl_reason"] == "debris"
+    assert cells[0].get("excluded") is not True, "object 1 was not judged debris"
+    assert ns._mark_dirty.call_count == 1 and ns._append_exclusion_logs.call_count == 1
+    assert rule.saw_cancelled is False, "control: nothing cancelled this run"
+
+
+def _debris_touches(ns):
+    """Every window call the debris run's completion would make, counted. Snapshotted right after the
+    swap and compared after the result arrives, so only a LATE touch moves a number."""
+    return {name: getattr(ns, name).call_count for name in (
+        "_mark_dirty", "_append_exclusion_logs", "_show_mosaic_cells", "_refresh_cov_counts",
+        "_log")}
+
+
+def test_a_debris_result_that_arrives_after_a_swap_does_not_land_on_the_new_well(_app, monkeypatch):
+    """C3 for the debris rule, proved on the real path: the real handler, the real ``qt_worker`` in
+    ASYNC mode (so the callback is a genuine queued main-thread hop), a real ``swap_active`` through the
+    real ``WellSwapDriver``, and the rule held mid-pass so its result arrives strictly AFTER the swap.
+
+    Nothing of the run may touch well B: no object excluded, no audit row, no dirty mark, no repaint, no
+    log line. Well B's objects share well A's cell identities on purpose (see ``_debris_cells``), so the
+    handler's own "did the cells change?" check cannot be what makes this pass.
+
+    LAYER 1 IN ISOLATION: no active-well pointer is published into the state here, so the handler's
+    ``for_well`` stamp is inert and what is being proved is the QUIESCE. The stamp's own layer — the one
+    that holds for a route that never cancels the group at all — is the test below it.
+
+    It is also the CANCELLED arm of the task-handle proof: the rule records what the task's own flag
+    said by the time its pass ended, and that flag is the only thing that can stop the numpy driver
+    mid-slide. A ``def _compute(task=None)`` gets no handle from ``qt_worker._call_fn``, and its probe
+    is then a constant ``False`` — the swap would suppress the callback but the 73 s pass would run on.
+    """
+    cells, dest = _debris_cells("A1"), _debris_cells("B1")
+    ns = _debris_tw(cells, dest_cells=dest)
+    d = WellSwapDriver(ns, _FakeEW(), confirm=lambda *a, **k: True)
+    e = new_experiment("swap", experiment_id="exp-debris")
+    e.add_well(WellHandle("A1", bundle_path="/a.zip")); e.set_active("A1")
+    e.add_well(WellHandle("B1", bundle_path="/b.zip"))
+    seen = {}
+
+    def _swap():
+        assert swap_active(e, "B1", d) is not None and e.active_well_id == "B1"
+        assert ns._state["mosaic_cells"] is dest, "premise: the swap put well B's objects in the state"
+        seen["after_swap"] = _debris_touches(ns)
+
+    rule = _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY)
+    _run_debris_async(ns, rule, monkeypatch, between=_swap)
+
+    assert rule.saw_cancelled is True, \
+        "the rule got no live task handle, so a swap cannot stop the pass at its next detection"
+    assert [c for c in dest if c.get("excluded")] == [], \
+        "well A's debris verdicts excluded well B's objects"
+    assert not any("debris" in str(c.get("excl_reason")) for c in dest)
+    assert _debris_touches(ns) == seen["after_swap"], (
+        "the debris run reached the window AFTER the swap: "
+        f"{seen['after_swap']} → {_debris_touches(ns)}")
+    # ...and well A's own objects were left alone too: the verdicts of a stopped pass are not applied
+    # anywhere, so pressing Remove Debris again on well A is a clean, complete pass.
+    assert [c for c in cells if c.get("excluded")] == []
+
+
+def test_a_debris_result_does_not_land_on_the_new_well_even_when_nothing_quiesced_it(_app, monkeypatch):
+    """LAYER 2, on the same real async path: the well moves and the run is NOT cancelled, so its result
+    really does arrive at the window with well B resident — and the handler's ``for_well`` stamp is what
+    keeps the verdicts off well B's objects.
+
+    This is not a hypothetical route. ``quiesce_workers`` is the only thing that cancels this group, so
+    anything else that changes the resident well leaves the run alive: File ▸ Open session
+    (``_load_session`` → ``_apply_session``), ``_materialize_fresh_well`` reached from elsewhere, or a
+    route added later — the same argument ``test_stale_segmentation_guard`` makes for stamping a
+    segmentation result rather than only refusing the swap. Modelled here by stubbing out the window's
+    ``cancel_debris_run`` — the one route through which a swap stops this group — while the real
+    ``swap_active`` runs.
+
+    What layer 2 does and does not cover, stated so the two are not confused: NO DATA CHANGE lands on
+    well B — no object excluded, no audit row into well B's ``exclusions_log.csv``, no dirty mark, no
+    repaint. The result itself DOES arrive, and the assertion that the window was told about it requires
+    that: it is what proves the result was delivered rather than quietly dropped, and it is also exactly
+    why the quiesce (layer 1) exists.
+    """
+    from raman.core.qt_wait import in_flight_task_names
+    cells, dest = _debris_cells("A1"), _debris_cells("B1")
+    ns = _debris_tw(cells, dest_cells=dest, wells=("A1", "B1"))
+    ns.cancel_debris_run = lambda: None          # the route that would have stopped it: gone
+    assert "debris_filter" not in WellSwapDriver.CANCEL_GROUPS, \
+        "premise: the swap reaches this group only through cancel_debris_run"
+    d = WellSwapDriver(ns, _FakeEW(), confirm=lambda *a, **k: True)
+    e = new_experiment("swap", experiment_id="exp-debris-stamp")
+    e.add_well(WellHandle("A1", bundle_path="/a.zip")); e.set_active("A1")
+    e.add_well(WellHandle("B1", bundle_path="/b.zip"))
+    seen = {}
+
+    def _swap():
+        assert swap_active(e, "B1", d) is not None and e.active_well_id == "B1"
+        assert ns._state["mosaic_cells"] is dest, "premise: the swap put well B's objects in the state"
+        assert ns._state["active_well_id"] == "B1", "premise: the active-well pointer moved with it"
+        # Premise: the pass is still alive, so its result really will be delivered — which the assertion
+        # that the window was told below turns into a fact, since qt_worker suppresses every terminal
+        # callback for a task that WAS cancelled.
+        assert "debris_filter" in in_flight_task_names(), "premise: the run was not stopped"
+        seen["after_swap"] = _debris_touches(ns)
+
+    rule = _BlockedRule(_DEBRIS_VERDICTS, _DEBRIS_POLICY)
+    _run_debris_async(ns, rule, monkeypatch, between=_swap)
+
+    assert rule.saw_cancelled is False, "premise: nothing on this route stopped the pass"
+    assert ns._log.call_count > seen["after_swap"]["_log"], \
+        "the result never reached the window, so this proves nothing about the stamp"
+    assert [c for c in dest if c.get("excluded")] == [], \
+        "well A's debris verdicts excluded well B's objects"
+    assert [c for c in cells if c.get("excluded")] == [], "and were not applied to well A behind its back"
+    for name in ("_mark_dirty", "_append_exclusion_logs", "_show_mosaic_cells", "_refresh_cov_counts"):
+        assert _debris_touches(ns)[name] == seen["after_swap"][name], \
+            f"{name} ran on well B's state after the swap"
+    said = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "A1" in said and "B1" in said, \
+        f"the operator was not told which well the discarded verdicts belonged to: {said!r}"
+
+
+def test_the_swap_driver_cancels_THE_group_the_debris_run_is_dispatched_under(monkeypatch):
+    """Anti-drift for the name the behavioural test above depends on: the group the handler dispatches
+    under is the group the swap's route actually cancels. ``quiesce_workers`` cancels defensively (a
+    worker that cannot be quiesced must not abort a swap), so a second spelling on either side would be
+    swallowed and the test above would then be proving that a cancel which never happened protected the
+    new well.
+
+    The route is now the indirection, not the list: ``cancel_debris_run`` also takes the pass's own
+    progress bar down, which a bare ``cancel_group`` cannot (a cancelled task delivers no terminal
+    callback). So the name is pinned where it is spelled — inside that method."""
+    from raman.core import qt_worker as qw
+    from raman.targeting import targeting_gating as tg
+    assert tg._DEBRIS_GROUP in WellSwapDriver.QUIESCED_GROUPS, \
+        "the swap claims to quiesce no group the Remove Debris pass actually runs under"
+    assert tg._DEBRIS_GROUP not in WellSwapDriver.CANCEL_GROUPS, \
+        "a bare cancel_group here would strand the Remove Debris progress bar"
+    seen = []
+    monkeypatch.setattr(qw, "cancel_group", lambda g: seen.append(g) or None)
+    ns = MagicMock()
+    ns.cancel_debris_run = types.MethodType(tg.GatingMixin.cancel_debris_run, ns)
+    ns.cancel_debris_run()
+    assert seen == [tg._DEBRIS_GROUP], f"the swap's route cancels another group: {seen}"
+
+
+# --------------------------------------------------------------------------------------------------
 # Worker-quiesce guard test (anti-drift): every worker group is quiesced by the adapter, and every
 # un-grouped run_task worker that could write savable _state/_art is classified swap-safe.
 # --------------------------------------------------------------------------------------------------
@@ -591,6 +1173,26 @@ _SAFE_GROUPS: set[str] = {
     # active well moving underneath it does not make its answer wrong. Supersession within the group
     # plus the panel's own generation token handle staleness.
     "trends-records",
+    # The Cell Spectra Figure tab's preview render. Same class as the three above: it writes only into
+    # that tab's own preview label, never into savable _state or _art, so a swap cannot land its result
+    # in the session. It is deliberately NOT quiesced for the reason the others are not, and here the
+    # cost is measured rather than argued: qt_worker skips ``busy.finish()`` for a cancelled task
+    # (qt_worker.py, the ``if not cancelled:`` guard), and this job runs under
+    # ``busy=(draw button, status, "Drawing the cell's figure…")``, so a bare cancel_group on a swap
+    # would leave the Draw Figure button disabled and that sentence on screen for ever, with nothing
+    # that re-enables it short of repopulating the cell list. Staleness is handled twice over: the
+    # panel's generation token drops a superseded render, and the job is STAMPED with the well it was
+    # launched for, so a result that arrives after a swap is discarded rather than drawn under the new
+    # well's name (cell_spectra_panel._on_drawn's ``drawn_for`` check).
+    "cell-figure-preview",
+    # The Cell Spectra Figure tab's export. Not quiesced, and for this one cancelling would be WORSE
+    # than letting it finish: it is writing a PNG/PDF/SVG and its CSV sidecar to a path the operator
+    # chose, so a cancel mid-write risks a truncated figure file, while letting it finish writes well
+    # A's figure under well A's own deterministic name — the content and the filename agree, whichever
+    # well is open by the time the bytes land. It writes only to that chosen path, never into savable
+    # _state or _art. The button is reconciled against ``Task.is_alive()`` rather than cached
+    # (cell_spectra_panel._export_running), so no swap can strand it either.
+    "cell-figure-export",
     # The Figure Board's record read. Same class again: it reads the chosen wells' view records off
     # disk and writes only into that tab's grid of pictures, never into savable _state or _art, so a
     # swap cannot land its result on the wrong well. The set it reads is the set the operator TICKED
@@ -737,6 +1339,7 @@ def test_every_ungrouped_worker_is_classified_swap_safe():
 #
 # The original contamination guard asserted on mosaic_cells == [] and passed throughout. It checked the
 # data and never looked at what was drawn from it.
+
 
 def _overlays_called(log):
     return {c[1] for c in log if c and c[0] == "overlay"}

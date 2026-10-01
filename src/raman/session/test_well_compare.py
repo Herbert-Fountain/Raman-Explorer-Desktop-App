@@ -14,7 +14,7 @@ from raman.session.well_compare import (
     fl_comparability,
     well_summary,
 )
-from raman.session.well_view import read_view_record, write_view_record
+from raman.session.well_view import fl_state_from_planes, read_view_record, write_view_record
 
 
 def _state(fl_values, um_per_px=0.65, n=None):
@@ -23,7 +23,7 @@ def _state(fl_values, um_per_px=0.65, n=None):
              for i, v in enumerate(fl_values)]
     if n:
         cells = cells[:n]
-    return {"bf_img": np.zeros((20, 30), dtype=np.float32), "fl": {"stack": np.ones((20, 30))},
+    return {"bf_img": np.zeros((20, 30), dtype=np.float32), "fl": fl_state_from_planes({"0": np.ones((20, 30))}),
             "mosaic_cells": cells, "labels": np.zeros((20, 30), dtype=np.int32),
             "um_per_px": um_per_px}
 
@@ -158,3 +158,53 @@ def test_summarising_already_read_records_gives_the_same_answer_as_reading_them(
     from_paths = compare_wells(paths + [str(bad)])
     from_records = compare_records([read_view_record(p) for p in paths], unreadable=[str(bad)])
     assert from_records == from_paths
+
+
+# --- the flat column's colour -------------------------------------------------------------------------
+
+def _colour_record(tmp_path, well_id, cid, values, *, name="", capture_id="cap_001", scope="capture"):
+    """A real record whose ONLY readouts are colour ``cid``, so its flat column is that colour."""
+    cells = [{"id": i + 1, "x": float(i), "y": 0.0, "area_px": 100.0, "fl": {cid: v},
+              "fl_raw": {cid: v}, "excluded": False} for i, v in enumerate(values)]
+    st = {"bf_img": np.zeros((20, 30), np.float32), "mosaic_cells": cells, "um_per_px": 0.65,
+          "fl": fl_state_from_planes({cid: np.ones((20, 30), np.float32)},
+                                     names={cid: name} if name else None,
+                                     readout_flatfield={cid: {"applied": True, "scope": scope}})}
+    p = tmp_path / f"{well_id}.npz"
+    write_view_record(st, str(p), well_id=well_id, capture_id=capture_id)
+    return read_view_record(str(p))
+
+
+def test_wells_whose_flat_columns_are_different_stains_are_named_in_the_verdict(tmp_path):
+    recs = [_colour_record(tmp_path, "A1", "0", [10.0], name="EdU"),
+            _colour_record(tmp_path, "A3", "1", [10.0], name="LaminB1")]
+    v = fl_comparability(recs)
+    assert v["comparable"] is True, "the exposure IS shared; the stains are what differ"
+    assert v["channel_caveat"] and "not the same stain" in v["channel_caveat"]
+    assert "A1 reads Blue (EdU)" in v["channel_caveat"], v["channel_caveat"]
+    assert "A3 reads Green (LaminB1)" in v["channel_caveat"], v["channel_caveat"]
+    assert v["channel_caveat"] in v["caveat"], "every surface that prints the caveat must say it"
+
+
+def test_wells_whose_flat_columns_are_the_same_colour_carry_no_channel_caveat(tmp_path):
+    recs = [_colour_record(tmp_path, "A1", "1", [10.0]), _colour_record(tmp_path, "A3", "1", [12.0])]
+    v = fl_comparability(recs)
+    assert v["channel_caveat"] is None and v["caveat"] is None
+
+
+def test_the_channel_caveat_survives_the_separately_imaged_verdict(tmp_path):
+    recs = [_colour_record(tmp_path, "A1", "0", [10.0], capture_id=None),
+            _colour_record(tmp_path, "A3", "2", [10.0], capture_id=None)]
+    v = fl_comparability(recs)
+    assert v["comparable"] is False
+    assert v["channel_caveat"] and v["caveat"] == v["channel_caveat"]
+
+
+def test_a_record_written_before_colours_were_tracked_is_read_by_its_first_channel(tmp_path):
+    new = _colour_record(tmp_path, "A3", "1", [10.0])
+    old = dict(_colour_record(tmp_path, "A1", "0", [10.0]))
+    for key in ("fl_flat_cid", "fl_raw_flat_cid", "fl_channel_names"):
+        old.pop(key)
+    v = fl_comparability([old, new])
+    assert v["channel_caveat"] and "before colours were tracked" in v["channel_caveat"]
+    assert "A3 reads Green" in v["channel_caveat"]

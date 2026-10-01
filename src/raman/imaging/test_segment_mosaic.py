@@ -365,12 +365,20 @@ def _runner_with(monkeypatch, **kw):
 
 
 def test_unset_knobs_are_not_forwarded_so_cellpose_defaults_apply(monkeypatch):
-    """The no-argument call must stay byte-identical to today's, or every existing segmentation
-    silently changes the moment the knobs are added."""
+    """An unset KNOB is still not forwarded, so cellpose's own default applies to each of them.
+
+    ``niter`` is the ONE deliberate exception, added 2026-09-28: on an auto-diameter cellpose-SAM run
+    cellpose uses a flat 200, which is a hard ceiling on cell EXTENT and was measured truncating every
+    cell in Herb's 40x well at 348.4 px max-Feret. See
+    :data:`~raman.imaging.segment_mosaic.AUTO_DIAMETER_NITER` for the measurement and for what it
+    costs. This test previously asserted the no-argument call was byte-identical to cellpose's own, so
+    it is the test that had to be changed to make that change — which is the point of it. Everything
+    else about the call is still asserted exactly, so a SECOND silent addition fails here."""
     import numpy as np
+    from raman.imaging import segment_mosaic as _sm
     run_seg, model = _runner_with(monkeypatch)
     run_seg(np.zeros((8, 8), dtype=np.float32))
-    assert model.calls == [{"diameter": None}]
+    assert model.calls == [{"diameter": None, "niter": _sm.AUTO_DIAMETER_NITER}], model.calls
 
 
 def test_each_knob_is_forwarded_when_set(monkeypatch):
@@ -1021,3 +1029,149 @@ def test_run_segmentation_by_regions_checks_cancel_before_each_coverslip(monkeyp
     out = sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128,
                                          is_cancelled=lambda: True)
     assert out is sm.CANCELLED and calls["n"] == 0
+
+
+def _circle_slide():
+    """A 200x600 slide with two CIRCLE wells lying wholly inside the frame, so each stored box is
+    exactly its circle's bounding box, and a bright mark in A1's box CORNER — inside the box, outside
+    the disc. NOT clipped: box origin and circle origin coincide here, so a driver that shifted by
+    the wrong one would pass. :func:`_clipped_circle_slide` is the clipped case."""
+    img = np.zeros((200, 600), np.uint16)
+    img[5:10, 5:10] = 111                                   # A1's box corner, outside A1's circle
+    shapes = {"A1": {"kind": "circle", "cx": 100.0, "cy": 100.0, "r": 95.0},
+              "A2": {"kind": "circle", "cx": 400.0, "cy": 100.0, "r": 95.0}}
+    regions = {"A1": (5, 5, 190, 190), "A2": (305, 5, 190, 190)}
+    return img, regions, shapes
+
+
+def test_run_segmentation_by_regions_drops_detections_outside_the_CIRCLE(monkeypatch):
+    """Out-of-circle detections are outside the sample by construction — the box's corner is PDMS.
+    Kept, they would be counted, targeted and measured as cells of that well."""
+    from raman.imaging import segment_mosaic as sm
+    img, regions, shapes = _circle_slide()
+
+    def fake_job(read_block, W, H, **kw):
+        # region-local: one at the crop's centre (inside the disc), one in its corner (outside).
+        return [{"id": 1, "x": 95.0, "y": 95.0, "area_px": 50, "outline": [[95.0, 95.0]]},
+                {"id": 2, "x": 2.0, "y": 2.0, "area_px": 50, "outline": [[2.0, 2.0]]}]
+
+    monkeypatch.setattr(sm, "run_segmentation_job", fake_job)
+    dropped = []
+    out = sm.run_segmentation_by_regions(
+        img, regions, shapes=shapes, diameter=90, knobs={}, margin=128,
+        on_dropped=lambda w, n: dropped.append((w, n)))
+    assert [(c["x"], c["y"]) for c in out] == [(100.0, 100.0), (400.0, 100.0)], \
+        "only the in-circle detection of each well survives, in PARENT coordinates"
+    assert [c["id"] for c in out] == [1, 2], "renumbered into one slide-frame sequence"
+    assert dropped == [("A1", 1), ("A2", 1)], "the operator is told how many were dropped, per well"
+
+
+def test_run_segmentation_by_regions_with_no_shapes_keeps_every_detection(monkeypatch):
+    """CONTROL: the coverslip path is untouched. Without it, a green test above could be a driver
+    that had simply stopped returning cells."""
+    from raman.imaging import segment_mosaic as sm
+    img, regions, _shapes = _circle_slide()
+    monkeypatch.setattr(sm, "run_segmentation_job", lambda read_block, W, H, **kw: [
+        {"id": 1, "x": 95.0, "y": 95.0, "area_px": 50, "outline": [[95.0, 95.0]]},
+        {"id": 2, "x": 2.0, "y": 2.0, "area_px": 50, "outline": [[2.0, 2.0]]}])
+    out = sm.run_segmentation_by_regions(img, regions, diameter=0, knobs={}, margin=128)
+    assert len(out) == 4
+
+
+def _clipped_circle_slide():
+    """A 200x600 slide with two CIRCLE wells that run OFF the frame, each stored box clipped to it —
+    as 5 of the 18 wells on the real slide are. A1 runs off the LEFT edge, A2 off the TOP, so the box
+    origin differs from the circle's own origin (cx - r, cy - r) on each axis in turn:
+
+        A1  circle (60, 100) r 95  ->  bounding box (-35, 5, 190, 190)  ->  stored (0, 5, 155, 190)
+        A2  circle (400, 60) r 95  ->  bounding box (305, -35, 190, 190) ->  stored (305, 0, 190, 155)
+
+    Each well's crop carries a distinct tag (111 / 222) inside its disc, so a stub segmenter can tell
+    which well it was handed. Per well, two detections in PARENT coordinates: one inside the disc
+    near the clipped edge, and one in the box corner, outside the disc. Both are placed so that a
+    circle shifted by its own origin instead of the box's reverses the verdict: the near-edge cell
+    falls outside that wrong circle and the corner cell inside it."""
+    img = np.zeros((200, 600), np.uint16)
+    img[95:100, 55:60] = 111                                 # inside A1's disc
+    img[55:60, 395:400] = 222                                # inside A2's disc
+    shapes = {"A1": {"kind": "circle", "cx": 60.0, "cy": 100.0, "r": 95.0},
+              "A2": {"kind": "circle", "cx": 400.0, "cy": 60.0, "r": 95.0}}
+    regions = {"A1": (0, 5, 155, 190), "A2": (305, 0, 190, 155)}
+    # parent (x, y): true-disc distance / wrong-circle distance, r = 95
+    near_edge = {"A1": (5.0, 55.0),                          # 71.1 in  / 100.6 out
+                 "A2": (345.0, 5.0)}                         # 77.8 in  / 105.5 out
+    corner = {"A1": (150.0, 150.0),                          # 102.96 out / 74.3 in
+              "A2": (330.0, 150.0)}                          # 114.0 out  / 89.0 in
+    return img, regions, shapes, near_edge, corner
+
+
+def test_run_segmentation_by_regions_crops_the_CLIPPED_box(monkeypatch):
+    """apply_roi REFUSES a window running off the image rather than clipping it, so an unclipped
+    box would raise instead of segmenting. The stored box is already clipped; prove the driver
+    crops it as given, and judges each detection against the circle placed in THAT crop's frame —
+    shifted by the box origin, never the circle's own. On a clipped well the two differ, and the
+    wrong one keeps PDMS-corner detections and drops real cells along the clipped edge."""
+    from raman.imaging import segment_mosaic as sm
+    img, regions, shapes, near_edge, corner = _clipped_circle_slide()
+    sizes = {}
+
+    def fake_job(read_block, W, H, **kw):
+        tag = int(read_block(0, 0, W, H).max())
+        well = {111: "A1", 222: "A2"}[tag]
+        sizes[well] = (W, H)
+        ox, oy = regions[well][0], regions[well][1]
+        return [{"id": i, "x": px - ox, "y": py - oy, "area_px": 50, "outline": [[px - ox, py - oy]]}
+                for i, (px, py) in enumerate((near_edge[well], corner[well]), start=1)]
+
+    monkeypatch.setattr(sm, "run_segmentation_job", fake_job)
+    dropped = []
+    out = sm.run_segmentation_by_regions(img, regions, shapes=shapes, diameter=90, knobs={},
+                                         margin=128, on_dropped=lambda w, n: dropped.append((w, n)))
+    assert sizes == {"A1": (155, 190), "A2": (190, 155)}, "each crop is the CLIPPED box, as stored"
+    assert [(c["x"], c["y"]) for c in out] == [near_edge["A1"], near_edge["A2"]], \
+        "the in-disc cell by each clipped edge is kept and each box-corner detection dropped"
+    assert dropped == [("A1", 1), ("A2", 1)]
+
+
+def test_the_well_slide_diameter_default_is_a_named_measured_constant():
+    """90 px is a MEASURED decision, not a tuning knob: on the real slide it recovered 59% of 69
+    blind-verified missed cells (against 9% at auto) and cut the run from 26 min to 7.5 min."""
+    from raman.imaging.segment_mosaic import (
+        WELL_SLIDE_DIAMETER_PX, WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX,
+    )
+    assert WELL_SLIDE_DIAMETER_PX == 90
+    # The scale it was validated at is part of the decision (spec decision 2): the fitted-well scale,
+    # not the objective formula's 0.755, at which 90 px would be a 35% smaller cell in area.
+    assert WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX == 0.933
+
+
+def test_the_well_slide_diameter_is_the_validated_microns_at_the_scale_it_is_given():
+    """The measured default is a CELL SIZE — 90 px at 0.933 µm/px, 84 µm — so another image is given
+    those microns in its own pixels. At the validated scale it must be the shipped 90 exactly; with no
+    usable scale it is 0 (Cellpose's auto), never 90 guessed through a pixel size nobody measured."""
+    from raman.imaging.segment_mosaic import (
+        WELL_SLIDE_DIAMETER_PX, WELL_SLIDE_DIAMETER_UM, WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX,
+        well_slide_diameter_px,
+    )
+    assert WELL_SLIDE_DIAMETER_UM == pytest.approx(83.97)
+    assert well_slide_diameter_px(WELL_SLIDE_DIAMETER_VALIDATED_UM_PER_PX) == WELL_SLIDE_DIAMETER_PX
+    assert well_slide_diameter_px(0.755) == 111          # the 10x objective's table scale
+    assert well_slide_diameter_px(1.9157) == 44          # 6 mm over the culture array's 3,132 px wells
+    for no_scale in (None, 0.0, -0.5, float("nan"), float("inf")):
+        assert well_slide_diameter_px(no_scale) == 0, no_scale
+
+
+def test_run_segmentation_by_regions_reads_an_unreadable_shape_as_a_rectangle(monkeypatch):
+    """A shape entry the canonical reader refuses (here: no radius) means "this well is a rectangle",
+    as it does everywhere else in capture_split. Read raw, it would raise a KeyError AFTER the wells
+    before it had been segmented, throwing the whole run away."""
+    from raman.imaging import segment_mosaic as sm
+    img, regions, shapes = _circle_slide()
+    shapes = {"A1": {"kind": "circle", "cx": 100.0, "cy": 100.0}, "A2": shapes["A2"]}
+    monkeypatch.setattr(sm, "run_segmentation_job", lambda read_block, W, H, **kw: [
+        {"id": 1, "x": 95.0, "y": 95.0, "area_px": 50, "outline": [[95.0, 95.0]]},
+        {"id": 2, "x": 2.0, "y": 2.0, "area_px": 50, "outline": [[2.0, 2.0]]}])
+    out = sm.run_segmentation_by_regions(img, regions, shapes=shapes, diameter=90, knobs={},
+                                         margin=128)
+    assert [(c["x"], c["y"]) for c in out] == [(100.0, 100.0), (7.0, 7.0), (400.0, 100.0)], \
+        "A1 keeps both detections (a rectangle); A2 is still judged by its circle"

@@ -90,6 +90,47 @@ def test_run_in_thread_returns_the_task_as_keepalive(_app, _sync_off):
     assert _wait_for(lambda: got == [1])
 
 
+@pytest.mark.parametrize("outcome", ["done", "error"])
+def test_a_finished_task_releases_what_its_callbacks_captured(_app, _sync_off, outcome):
+    """A caller may keep the Task handle after it finishes: Targeting Setup stores every load, rotate and
+    save handle in a runtime flag until the next job of that kind replaces it. A done callback's closure
+    routinely captures the data the job was about, so a finished task that kept its callbacks pinned that
+    data. Measured 2026-09-15 on a 9569 x 27100 slide: 2,148 MB (the bright field, captured by the last
+    fluorescence load's callback, and the label mask, captured by the last save's) still held after
+    Remove (bright field)."""
+    import gc
+    import weakref
+
+    class _Payload:
+        pass
+
+    got = []
+
+    def _start():
+        payload = _Payload()                   # captured by closure, as a real callback captures its arrays
+
+        def _on_done(r):
+            got.append((r, payload))
+            got[-1] = r
+
+        def _on_progress(v):
+            return payload
+
+        def _fn():
+            if outcome == "error":
+                raise ValueError("refused")
+            return 7
+        return weakref.ref(payload), qt_worker.run_task(_fn, on_done=_on_done, on_progress=_on_progress,
+                                                        name=f"t-release-{outcome}")
+
+    ref, handle = _start()
+    assert _wait_for(lambda: len(got) == 1)
+    assert _wait_for(lambda: not handle.is_alive())
+    gc.collect()
+    assert handle is not None                  # the caller still holds the finished task...
+    assert ref() is None, "...and the task still pins what its callbacks captured"
+
+
 # ============================ synchronous test mode ============================
 
 def test_sync_mode_runs_fn_inline_and_delivers_result(_app, _sync_on):
@@ -229,17 +270,23 @@ def test_cancel_group_cancels_current_task_and_suppresses_on_done(_app, _sync_of
     done = []
     task = qt_worker.run_task(lambda: release.wait(2.0), on_done=done.append, group="g", name="cg")
     assert qt_worker._current_group_task("g") is task
-    qt_worker.cancel_group("g")
+    assert qt_worker.cancel_group("g") is task, \
+        "cancel_group must hand back WHAT it cancelled, so a caller can tell a real cancel from a no-op"
     assert task.cancelled is True
     # Let the blocked worker finish; its terminal callback must be suppressed (cancelled).
     release.set()
     assert _wait_for(lambda: task not in qt_worker._LIVE)
     assert done == [], "a cancel_group'd task must not deliver its result"
+    # ...and once it has delivered, the group holds nothing, so a second cancel reports no-op.
+    assert qt_worker.cancel_group("g") is None
 
 
 def test_cancel_group_is_a_noop_for_an_absent_group(_app, _sync_off):
-    # No group registered under this name → cancel_group must not raise.
-    qt_worker.cancel_group("no-such-group")   # must be a silent no-op
+    # No group registered under this name → cancel_group must not raise, and must SAY it cancelled
+    # nothing. That return value is what a caller has to gate cleanup on when the cleanup is shared
+    # with other work — releasing the Targeting window's ONE busy indicator, say, which a concurrent
+    # (un-quiesced, documented-safe) bf-load/fl-load decode may be the current owner of.
+    assert qt_worker.cancel_group("no-such-group") is None   # must be a silent no-op
 
 
 def test_group_registry_tracks_only_the_current_task(_app, _sync_off):

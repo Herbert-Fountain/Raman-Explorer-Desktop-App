@@ -782,6 +782,14 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
             _cluster_palette=_cluster_palette, _color_for_cid=_color_for_cid,
             _apply_selection_to_scatter=_apply_selection_to_scatter, _tick_font=_tick_font)
 
+    def _build_cell_spectra_figure_widget(ctx=None):
+        # Cell Spectra Figure tab: one cell's bright field beside its measured spectra, stacked and
+        # exported as a paper figure. Thin delegator, mirroring the siblings above.
+        from raman.analysis import cell_spectra_panel as _panel
+        return _panel.build_cell_spectra_figure_widget(
+            ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg,
+            _label_css=_label_css)
+
     # Remembers the last-open Results tab (top-level index) and Clustering sub-tab index across panel
     # rebuilds (every Explore->Results switch rebuilds the panel), so the user returns to where they
     # left off. Session-run scope only. Owned by this controller (nothing in main() reads it).
@@ -792,6 +800,7 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
         build_band_assignments=_build_band_assignments_widget,
         build_field_reconstruction=_build_field_reconstruction_widget,
         build_shape_clusters=_build_shape_clusters_widget,
+        build_cell_spectra_figure=_build_cell_spectra_figure_widget,
         results_tab_state=_results_tab_state)
 
 
@@ -1049,8 +1058,15 @@ def _wait_for_copy(task, outcome, ui, src, dest, parent):
     import os as _os
     from qtpy.QtCore import QEventLoop, Qt
     from qtpy.QtWidgets import QProgressDialog
+    from raman.app import dialogs
+    # RESOLVED to a real widget, never trusted as one: every caller passes the TargetingWindow, which
+    # is a plain controller (not a QWidget), and PySide6 refuses it — "QProgressDialog.__init__ called
+    # with wrong argument types" raised inside the Save As handler, which then reported "Could not save
+    # the experiment" over a destination folder that had been written in full (measured 2026-09-28).
+    # dialogs.main_parent is the module that already answers this question for every popup in the app.
     dlg = QProgressDialog(f"Copying {_os.path.basename(str(src))} to "
-                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000, parent)
+                          f"{_os.path.basename(str(dest))}", "Cancel", 0, 1000,
+                          dialogs.main_parent(parent))
     dlg.setWindowTitle("Saving the experiment")
     dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
     dlg.setMinimumDuration(0)
@@ -1097,7 +1113,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     reflects the live container (cheap: a scatter + a form)."""
     from types import SimpleNamespace
     from raman.app.experiment_panel import build_experiment_widget
+    from raman.app import new_experiment as _new_exp
     from raman.app.well_swap import WellSwapDriver
+    from raman.session import capture_scale as _cap_scale
     from raman.session import experiment as _exp_mod
 
     from raman.session import experiment_store as _store
@@ -1215,9 +1233,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
         Two cases, and the one that matters is the first:
 
-        * **Nothing open** — CREATE the experiment there. This is the app's only creation route, so it
-          has to work from a cold start, and it has to keep the parameters the operator already typed
-          (see :func:`new_experiment_folder`).
+        * **Nothing open** — CREATE the experiment there, and KEEP THE SESSION ON SCREEN IN IT (see
+          :mod:`raman.app.new_experiment`). The app's only creation route, so it works from a cold
+          start, keeping the typed parameters (:func:`new_experiment_folder`) AND the work.
         * **An experiment IS open** — COPY the whole folder to the new one and continue in the copy.
 
         **Why copy and not re-point.** An experiment is a folder — an index plus ``wells/<id>.zip``
@@ -1245,7 +1263,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         dest = _os.path.abspath(str(folder))
         if _holder["folder"] is None:
             new_experiment_folder(dest, name=name)
-            return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
+            return _publish_save_state(*_new_exp.keep_the_session(targeting_window, dest))
         src = _os.path.abspath(str(_holder["folder"]))
         status = save_experiment()                 # flush the index BEFORE anything is copied
         if status.get("saved") is False:
@@ -1326,13 +1344,13 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _publish_save_state(None, "Held in the session only — File ▸ Save As to store these "
                                          "parameters on disk.")
 
-    def _publish_save_state(saved, note):
-        """Record the outcome for the window title, and hand it back for the panel."""
+    def _publish_save_state(saved, note, session=None):
+        """Outcome for the window title + the panel; ``session``: ``new_experiment.keep_the_session``."""
         st = _state()
         if st is not None:
             st["experiment_saved"] = saved
         _refresh_title()
-        return {"saved": saved, "note": note}
+        return {"saved": saved, "note": note, "session": session}
 
     def _refresh_title():
         refresh = getattr(targeting_window, "_update_window_title", None)
@@ -1356,67 +1374,6 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return {"saved": None,
                     "note": "No experiment is open. File ▸ Save As creates one."}
         return _on_meta_dirty()
-
-    def claim_session_for_well():
-        """Aim a session save INTO the open experiment, asking which well it belongs to.
-
-        Answers the question "is this an experiment or a session?". Inside an experiment it is both:
-        the experiment is the document, and each well's work is a session bundle within it. So while an
-        experiment is open the operator is never asked to name a session file — they are asked which
-        WELL they just imaged, which is the question they can actually answer.
-
-        Returns True once ``session_path`` points inside the experiment, so the caller can save
-        silently. False means no experiment is open, or the operator declined — and then the ordinary
-        Save-As prompt is the correct fallback, not an error.
-        """
-        import os as _os
-        if _holder["folder"] is None:
-            return False
-        st = _state()
-        if st is None:
-            return False
-        exp = _holder["exp"]
-        folder = _os.path.abspath(str(_holder["folder"]))
-        current = st.get("session_path")
-        if current and _os.path.abspath(str(current)).startswith(folder):
-            return True                            # already aimed at a well in this experiment
-        well_id = _ask_which_well(exp, st)
-        if not well_id:
-            return False
-        exp.ensure_well(well_id)
-        st["session_path"] = _store.bundle_path_for(exp, well_id)
-        _publish_title_context(exp.name, well_id)
-        _logger.info("session save aimed at well %s of %s", well_id, exp.name)
-        return True
-
-    def _ask_which_well(exp, st):
-        """Ask which well the loaded images belong to. Defaults to a well id found in the bright-field
-        filename — a suggestion the operator confirms, never an automatic assignment, because getting
-        it wrong would file one well's data under another."""
-        from raman.app import dialogs
-        labels, ids = [], []
-        for wid in _exp_mod.plate_well_ids():
-            status = exp.well_status_of(wid)
-            labels.append(f"{wid}  —  {status}")
-            ids.append(wid)
-        default = 0
-        guess = _well_id_in(st.get("bf_orig_name") or st.get("bf_path") or "")
-        if guess in ids:
-            default = ids.index(guess)
-        choice, ok = dialogs.choose_item(
-            targeting_window, "Save into experiment",
-            f"Which well of “{exp.name}” did you just image?", labels, default)
-        if not ok or not choice:
-            return None
-        well_id = ids[labels.index(choice)]
-        if exp.well_status_of(well_id) == "acquired" and not dialogs.confirm(
-                targeting_window,
-                f"Well {well_id} already holds measurements. Overwrite its saved data?",
-                destructive=True):
-            return None
-        return well_id
-
-
 
     def _swap_driver():
         if _driver["obj"] is None:                 # the two windows must be BUILT before it is exercised
@@ -1460,6 +1417,23 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return
         st["session_path"] = _store.bundle_path_for(exp, well_id)
 
+    def release_well():
+        """Stop treating the image on screen as the open well — the floppy found it is not that well's
+        image (a slide, or another image, was loaded over it). The active well and a save aimed at its
+        bundle outlive a new bright field, and would otherwise keep naming it in the title and filing
+        the next leave-the-well record under it. Returns the well released, or ``None``."""
+        exp, st = _holder["exp"], _state()
+        well_id = getattr(exp, "active_well_id", None)
+        if not well_id or _holder["folder"] is None:
+            return None
+        exp.active_well_id = None
+        aimed = (st or {}).get("session_path")
+        if aimed and _os.path.normcase(_os.path.abspath(str(aimed))) == _os.path.normcase(
+                _os.path.abspath(_store.bundle_path_for(exp, well_id))):
+            st["session_path"] = None
+        _publish_title_context(exp.name, None)
+        return well_id
+
     def _segmentation_running():
         """True while a segmentation worker is in flight on the targeting window."""
         check = getattr(targeting_window, "_segmentation_in_flight", None)
@@ -1489,7 +1463,21 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         exp = _get_experiment()
         exp.ensure_well(well_id)                   # an empty well is openable: that is how it gets images
         _write_active_view()                       # snapshot the OUTGOING well while it is still resident
-        if _exp_mod.swap_active(exp, well_id, _swap_driver()) is None:
+        from raman.session.shared_capture import SharedCaptureError
+        try:
+            swapped = _exp_mod.swap_active(exp, well_id, _swap_driver())
+        except SharedCaptureError as exc:
+            # The well's image is kept once in the experiment folder and that file is missing or not
+            # the one recorded. Refused BEFORE anything was loaded (session_io verifies first), so the
+            # outgoing well is still the one on screen and still the active one: say so, and why.
+            _logger.warning("well %s not opened: %s", well_id, exc)
+            _log_tw = getattr(targeting_window, "_log", None)
+            if callable(_log_tw):
+                _log_tw(f"Well {well_id} was not opened. {exc}", color="red")
+            from raman.app import dialogs
+            dialogs.warn(targeting_window, f"Well {well_id} was not opened.\n\n{exc}")
+            return False
+        if swapped is None:
             return False                           # guarded abort — active well unchanged
         _aim_session_at_the_well(exp, well_id)
         if _holder["folder"] is not None:
@@ -1525,13 +1513,24 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return True
         return _open_well(selected)
 
+    def _on_open_slide(capture_id):
+        """Open Slide: the slide's whole session, with NO well active (raman.app.slide_files)."""
+        from raman.app import slide_files as _sf
+        if _sf.open_slide(exp=_get_experiment(), capture_id=capture_id, get_driver=_swap_driver,
+                          window=targeting_window, segmentation_running=_segmentation_running,
+                          prepare=lambda: (open_targeting_setup_window(), open_explore_window(),
+                                           _write_active_view())):
+            _holder["selected"] = None             # else follow_selection swaps straight to that well
+            _publish_title_context(_holder["exp"].name, None)
+            router.switch("Targeting Setup")
+
     #: The widget this mode built last time, so the next build can destroy it.
     _built = {}
 
     def build_widget():
         return build_experiment_widget(get_experiment=_get_experiment, on_open_well=_on_open_well,
                                        cluster_palette=cluster_palette, on_dirty=_on_meta_dirty,
-                                       on_select_well=_on_select_well)
+                                       on_select_well=_on_select_well, on_open_slide=_on_open_slide)
 
     def switch():
         # Returning to the plate is the operator leaving the active well: snapshot its comparison
@@ -1601,20 +1600,52 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             dialogs.warn(parent, f"Those regions could not be assigned: {exc}")
             return None
 
+    def _slide_note(msg, *, busy=None):
+        """Show (``busy``) or take down the busy dialog, and put ``msg`` in the status box in orange.
+        Every Save Slide Wells refusal goes through here, so none is a dialog the log never saw."""
+        _busy_fn = getattr(targeting_window, "_show_loading" if busy else "_hide_loading", None)
+        if callable(_busy_fn):
+            _busy_fn(*((busy,) if busy else ()))
+        _log_tw = getattr(targeting_window, "_log", None)
+        if msg and callable(_log_tw):
+            _log_tw(msg, color="orange")
+
+    def _refuse_slide_wells(parent, msg):
+        from raman.app import dialogs
+        _slide_note(msg)
+        dialogs.warn(parent, msg)
+
     def save_slide_wells():
+        """Save Slide Wells — the button, and the floppy on a slide whose wells are named. A well a cut
+        would take work from (Raman, its own saved edits, its own image, another slide's cut) is left
+        exactly as it was (the report's ``left_as_they_were`` says which and why) and the others are
+        saved; the busy dialog is always taken down."""
+        try:
+            return _save_slide_wells()
+        finally:
+            _slide_note(None)
+
+    def _save_slide_wells():
         """From the loaded slide's ONE segmentation, write each coverslip's per-well comparison record.
 
-        Synchronous, and deliberately so: it crops the parent bright field/fluorescence per region,
-        distributes the cells into each coverslip's own frame, carries the slide's landmarks + scale
-        onto each well (the materialize reset would otherwise wipe them), and writes ``views/<well>.npz``
-        for each. The per-cell readouts were measured once on the slide and ride ON the cells, so each
-        well inherits the same values and the same flat-field provenance. Returns the per-well counts,
-        or ``None`` if a prerequisite is missing.
+        Synchronous, and deliberately so: it crops the parent bright field and EVERY loaded fluorescence
+        colour per region, distributes the cells into each coverslip's own frame, carries the slide's
+        landmarks + scale onto each well (the materialize reset would otherwise wipe them), and writes
+        ``views/<well>.npz`` plus the well's bundle for each. The per-cell readouts were measured once on
+        the slide and ride ON the cells, so each well inherits the same values and each colour's own
+        flat-field provenance. The capture is registered with each colour's file (``fl_channels``) and
+        collapse rule (``fl_collapse``) and, for builds that do not know colours, the first colour's
+        file as ``fl``. The capture's files themselves are kept ONCE in the experiment folder and every
+        well's bundle references them (:mod:`raman.session.shared_capture`); the capture record's
+        ``copy`` says where. Returns the per-well counts, or ``None`` if a prerequisite is missing or
+        the images could not be kept.
         """
-        from raman.app import dialogs
+        from raman.imaging import fl_slots as _fls
         from raman.session import capture_split as _cs
+        from raman.session import slide_bundle as _sb
         from raman.session import well_view as _wv
         from raman.session.well_source import apply_roi as _apply_roi
+        from raman.app import slide_files as _slide_files
         exp = _get_experiment()
         st = _state()
         # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
@@ -1622,14 +1653,26 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # main_parent used to hand straight to QMessageBox -> TypeError into a Qt slot.
         parent = targeting_window
         if exp is None or getattr(exp, "folder", None) is None:
-            dialogs.warn(parent, "Create or open an experiment first.")
-            return None
+            return _refuse_slide_wells(parent, "Create or open an experiment first.")
         regions = (st or {}).get("slide_regions") or {}
         cells = (st or {}).get("mosaic_cells") or []
         if not regions:
-            dialogs.warn(parent, "Add a box over each coverslip first (Slide Regions, then “Add a "
-                                 "coverslip box”), and choose each one's well.")
-            return None
+            return _refuse_slide_wells(parent, "Add a box over each coverslip first (Slide Wells, then "
+                                               "“Place Boxes”), and choose each one's well.")
+        fl = (st or {}).get("fl") or {}
+        # A rotated colour cannot be cut into coverslips. The boxes are in the bright field's frame, but
+        # the capture record and every coverslip bundle keep the colour's file AS SAVED, and a crop is
+        # never rotated (the fresh loader and the repair both refuse it). Cutting it anyway would file
+        # the wrong pixels under each well on every later reopen, so it is refused out loud.
+        rotated = [_fls.SLOT_BY_CID[c].label for c in _fls.loaded_cids(fl)
+                   if int((_fls.channel(fl, c) or {}).get("rot") or 0) % 4]
+        if rotated:
+            names = " and ".join(rotated)
+            return _refuse_slide_wells(
+                parent, f"The {names} fluorescence is rotated. Coverslip wells are cut from each "
+                        "colour's file as it was saved, so a rotated colour would be cut in the wrong "
+                        "place. Export that colour in the bright field's orientation and add it again "
+                        "before saving the coverslip wells.")
         # Deliberately NOT gated on segmentation. Defining which coverslip is which well is SETUP —
         # an operator marks the slide out before deciding anything about cells, and refusing until
         # Cellpose has run (~40 minutes on a whole-slide export) blocks the one step they came to do.
@@ -1641,20 +1684,100 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         # is the point: an operator can frame the coverslips before deciding where they are filed.
         # This is where the experiment first has to exist, and where assign_regions gets to refuse an
         # overlap or an already-acquired well. Re-committing an unchanged split is harmless: it
-        # registers a fresh capture id and re-stamps the same sources.
+        # re-registers the same capture id (the bright field's content) and re-stamps the same sources.
+        fl_channels = _sb.slide_fl_channels(fl)
+        fl_files = {ch["cid"]: ch["path"] for ch in fl_channels if ch["path"]}
+        # Each colour's collapse rule goes into the capture with its file. A coverslip whose bundle
+        # could not be written is rebuilt from the capture alone, and a colour this slide carried over
+        # from a schema-3 session was measured on the per-pixel max of its planes: recorded as a bare
+        # path it would be re-read by its row's plane rule — other pixels, or a refused file.
+        fl_rules = {ch["cid"]: ch["collapse"] for ch in fl_channels if ch["path"]}
+        # Each well's SHAPE, on a slide whose wells are circles. Both calls below need it: the commit
+        # judges overlap by the discs and records each circle on its well's source, and the split
+        # writes a well only the cells inside its disc. Without it a circular well is its clipped
+        # box, and a cell in the box's corner, which is PDMS and not sample, is counted into the well.
+        # None on a coverslip slide, which is exactly the rectangle behaviour both calls default to.
+        shapes = (st or {}).get("slide_region_wells") or None
+        # The slide's image files are kept ONCE in the experiment folder (captures/<capture id>/) and
+        # every well's bundle REFERENCES them, instead of each bundle re-embedding the whole capture
+        # (11.6 GB for the 15-well culture array). Copied now, from the files the slide was loaded from
+        # — the originals live on a drive that gets unplugged — and verified before anything points at
+        # them. The capture id is the bright field's content, so pressing this again over the same
+        # slide finds its files already kept and writes no second copy.
+        from raman.session import shared_capture as _shc
+        # The boxes are in the frame of the image ON SCREEN, and the capture every well will reference is
+        # the FILE. Inside an opened well those differ (the image is that well's window of the kept
+        # slide), and wells cut there would reference the whole slide at window-frame origins — the
+        # wrong place, overwriting real wells' bundles. Refused unless the image is the file, whole.
+        from raman.imaging.image_probe import image_shape as _image_shape
+        try:
+            _file_hw = tuple(int(n) for n in _image_shape((st or {}).get("bf_path"))[:2])
+        except Exception:                          # an unreadable header: keep_capture reports the file
+            _file_hw = None
+        if st.get("bf_img") is not None and _file_hw is not None \
+                and _file_hw != tuple(st["bf_img"].shape[:2]):
+            return _refuse_slide_wells(parent, "The image open here is one well's window of a larger "
+                                               "slide, not the slide, so no wells can be cut from it. "
+                                               "Open the slide's own bright field and save there.")
+        # A well is cut only where that loses nothing: nothing saved yet, or still exactly the cut of
+        # THIS slide. One holding Raman, work saved on its own since the cut, its own image, or a cut
+        # of a different slide is left out of the commit AND the writes, and the others are saved.
+        # Re-probed ON DISK (a cached fact can predate the save). The capture id is the bright field's
+        # hash, taken first so the decision is made before anything is copied (and handed on, so the
+        # file is not read again for it).
+        _slide_note(None, busy="Saving the slide's wells …")
+        try:
+            bf_sha = _shc.file_sha256((st or {}).get("bf_path"))
+            left = _store.recheck_before_cut(exp, regions, _shc.capture_id_for(bf_sha))
+        except (OSError, ValueError) as exc:
+            return _refuse_slide_wells(parent, f"The slide's bright field could not be read, so no "
+                                               f"well was saved: {exc}")
+        todo = {w: roi for w, roi in regions.items() if w not in left}
+        if not todo:
+            from raman.targeting.targeting_slide_regions import nothing_cut_message
+            return _refuse_slide_wells(parent, nothing_cut_message(left))
+        try:
+            kept = _shc.keep_capture(exp.folder, (st or {}).get("bf_path"), fl_files,
+                                     bf_sha256=bf_sha)
+        except (OSError, _shc.SharedCaptureError) as exc:
+            return _refuse_slide_wells(parent, f"The slide's images could not be kept in the "
+                                               f"experiment folder, so no well was saved: {exc}")
+        _prior = dict(exp.captures.get(kept["capture"]) or {})   # its provenance, if already recorded
         try:
             _cs.commit_capture(exp, bf=(st or {}).get("bf_path"),
-                               fl=((st or {}).get("fl") or {}).get("path"), regions=regions)
-        except ValueError as exc:                  # overlap, or a well that already holds spectra
-            dialogs.warn(parent, f"Those coverslip boxes could not be assigned: {exc}")
-            return None
-        cap = (exp.well(next(iter(regions))).source or {}).get("capture")   # all wells share this id
-        cap_rec = (exp.captures or {}).get(cap) or {}
-        cap_bf, cap_fl = cap_rec.get("bf"), cap_rec.get("fl")
+                               fl=next(iter(fl_files.values()), None),
+                               fl_channels=fl_files or None, fl_collapse=fl_rules or None,
+                               regions=todo, shapes=shapes, capture_id=kept["capture"])
+        except ValueError as exc:                  # overlapping wells
+            return _refuse_slide_wells(parent, f"Those coverslip boxes could not be assigned: {exc}")
+        cap = kept["capture"]                      # every region well now points at this capture
+        exp.captures[cap]["copy"] = _shc.capture_record_copy(kept)
+        _slide_files.keep_acquired_paths(exp, cap, _prior)   # a reopened slide's image is the kept copy
+        shared = {"capture": cap, "bf": kept["bf"], "fl": kept["fl"]}
+        bf_name = (st or {}).get("bf_orig_name") or _os.path.basename(str((st or {}).get("bf_path")))
+        # The slide's acquisition settings AS THEY ARE NOW, read once for every well: a well starts from
+        # the points per cell, blanks, integration, accumulations, laser power, objective and per-well
+        # sample size its slide had when this was pressed. Written as fixed numbers instead, every well
+        # opened collecting one spectrum per cell. Only a window whose panel was never built has no spin
+        # boxes to read (a test double); its wells then state slide_bundle's unstated values.
+        from raman.targeting.targeting_session import acquisition_settings as _acq_settings
+        try:
+            acquisition = _acq_settings(targeting_window)
+        except AttributeError:
+            acquisition = None
+            _logger.warning("Save Slide Wells: no acquisition settings to read from the Targeting "
+                            "window, so the wells state none")
+        # ...and the slide's IMAGING provenance, read the same way and for the same reason: a cut well
+        # that stated none of it reopened showing the app's construction defaults (20x (0.45), Expected
+        # wells 18) although its slide was imaged at 10x with 15 wells, and the objective box is wired
+        # to the scale (slide_bundle._IMAGING_KEYS). The stated well diameter travels with them: it is
+        # the entry the wells' measured µm/px was derived from.
+        _imaging_of = getattr(targeting_window, "_imaging_controls_manifest", None)
+        imaging = _imaging_of() if callable(_imaging_of) else None
+        _mm_spin = getattr(targeting_window, "_slide_wells_diameter_mm", None)
+        well_mm = float(_mm_spin.value()) if _mm_spin is not None else None
         bf = st.get("bf_img")
-        fl_stack = (st.get("fl") or {}).get("stack")
-        fl_shape = list(fl_stack.shape) if fl_stack is not None else None
-        readout_ff = (st.get("fl") or {}).get("readout_flatfield") or {}
+        readout_ff = fl.get("readout_flatfield") or {}
         # The whole-slide segmentation mask, cropped per well below so each bundle carries its own
         # cells' labels (needed to match returned Raman results). Built from the cells if not resident.
         parent_labels = st.get("labels")
@@ -1671,51 +1794,90 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         def materialize(well):
             x, y, ww, hh = (int(v) for v in regions[well])
             work["bf_img"] = _apply_roi(bf, (x, y, ww, hh)) if bf is not None else None
-            crop = _apply_roi(fl_stack[0], (x, y, ww, hh))[None, ...] if fl_stack is not None else None
-            work["fl"] = {"stack": crop, "readout_flatfield": dict(readout_ff)}
+            work["fl"] = _sb.crop_fl_state(fl, (x, y, ww, hh))     # every colour, each a view
             work["labels"] = (_apply_roi(parent_labels, (x, y, ww, hh))
                               if parent_labels is not None else None)
             work["landmarks"] = []
-            work["_origin"] = (x, y)
 
         def save_well(well):
+            # write_slide_wells records this beside the landmark pixels it shifted by it, and BOTH
+            # writers below read that one name for it, so the pixels and the origin they are relative
+            # to can never disagree. Deliberately not a .get() with a fallback: a second source for the
+            # same number would make a well written without its frame stated silently plausible, and
+            # would make the origin unverifiable. A missing record is a loud KeyError instead.
+            origin = work["crop_origin"]
             # (1) the lightweight comparison record the Experiment window reads.
             _wv.write_view_record(work, _store.view_path_for(exp, well), well_id=well,
-                                  capture_id=cap, origin=work["_origin"])
+                                  capture_id=cap, origin=origin)
             exp.ensure_well(well).view_path = _store.view_path_for(exp, well)
-            # (2) the FULL, standalone session bundle: the coverslip's own openable well, with its
-            # segmentation, its cells, and the slide's landmarks so its calibration is honest.
-            if cap_bf and work.get("bf_img") is not None:
-                from raman.session.slide_bundle import write_well_bundle as _wwb
+            # (2) the FULL session bundle: the coverslip's own openable well, with its segmentation,
+            # its cells, a reference to the experiment's kept copy of every capture file, and the
+            # slide's landmarks so its calibration is honest.
+            if work.get("bf_img") is not None:
                 bpath = _store.bundle_path_for(exp, well)
                 try:
-                    _wwb(bpath, bf_path=cap_bf, fl_path=cap_fl,
-                         crop_hw=work["bf_img"].shape[:2], labels=work.get("labels"),
-                         cells=work.get("mosaic_cells") or [], landmarks=work.get("landmarks") or [],
-                         um_per_px=work.get("um_per_px"), seg_params=work.get("seg_params"),
-                         readout_flatfield=(work.get("fl") or {}).get("readout_flatfield"),
-                         fl_shape=fl_shape)
+                    _sb.write_well_bundle(
+                        bpath, bf_path=None, shared=shared, bf_filename=bf_name,
+                        crop_hw=work["bf_img"].shape[:2],
+                        labels=work.get("labels"), cells=work.get("mosaic_cells") or [],
+                        landmarks=work.get("landmarks") or [], um_per_px=work.get("um_per_px"),
+                        # The slide's landmark fit as a MEASUREMENT, which survives a committed slide's
+                        # stood-down registration and is what every cell area in this well is reported
+                        # through (raman.imaging.image_scale.fit_scale).
+                        fit_um_per_px=work.get("fit_um_per_px"),
+                        crop_origin=origin,
+                        seg_params=work.get("seg_params"), fl_channels=fl_channels,
+                        readout_flatfield=readout_ff, acquisition=acquisition,
+                        # The well's own circle (moved into its frame by the bundle) and the slide's
+                        # MEASUREMENT scale, so Remove Debris inside the opened well has a wall to
+                        # measure darkness from and converts its µm² cutoff at the slide's scale.
+                        well_id=well, well_circle=(shapes or {}).get(well),
+                        image_um_per_px=work.get("image_um_per_px"),
+                        image_um_per_px_source=work.get("image_um_per_px_source"),
+                        imaging=imaging, well_diameter_mm=well_mm)
                     _h = exp.ensure_well(well)
                     _h.bundle_path = bpath
                     _h.has_spectra = False           # segmented + imaged, but no Raman collected yet
+                    _h.bundle_stamp = _store._stamp(bpath)   # ...a fact about THIS file, so stamped
                     _h.status = _exp_mod.well_status(_h)
-                except Exception:
+                except Exception as exc:
                     _logger.exception("could not write the full bundle for slide well %s", well)
+                    failed[well] = str(exc)
 
-        report = _cs.write_slide_wells(work, regions=regions, parent_cells=cells,
+        failed = {}
+        from raman.imaging import image_scale as _iscale_wells
+        report = _cs.write_slide_wells(work, regions=regions, shapes=shapes, parent_cells=cells,
                                        seg_params=(st.get("seg_params") or {}),
                                        landmarks=(st.get("landmarks") or []),
-                                       um_per_px=st.get("um_per_px"), materialize=materialize,
+                                       um_per_px=st.get("um_per_px"),
+                                       # The slide's fitted SCALE: not the same as its registration on a
+                                       # committed slide, and the number every cut well's areas use.
+                                       fit_um_per_px=_iscale_wells.fit_scale(st),
+                                       # The MEASUREMENT scale beside the REGISTRATION one: this slide
+                                       # has no fiducials, so the objective pick or the file's own
+                                       # metadata is the only scale each well's cell areas will have.
+                                       image_um_per_px=st.get("image_um_per_px"),
+                                       image_um_per_px_source=st.get("image_um_per_px_source"),
+                                       materialize=materialize, wells=sorted(todo),
                                        compute_readouts=lambda: None, save_well=save_well)
+        for well in failed:                        # a well whose bundle failed is NOT saved
+            report["by_well"].pop(well, None)
+        if failed:
+            report["failed"] = failed
+        if left:
+            report["left_as_they_were"] = left
         try:
+            report.update(_cap_scale.scale_disagreement_report(exp))   # the capture's measured px size
             _store.write_index(exp)
-        except Exception:
+        except Exception as exc:
             _logger.exception("could not write the experiment index after saving slide wells")
+            report["index_error"] = str(exc)
         return report
 
     try:                                          # hand the Targeting window a way to reach the experiment
         targeting_window._targeting_shared["commit_slide_regions"] = commit_slide_regions
         targeting_window._targeting_shared["save_slide_wells"] = save_slide_wells
+        targeting_window._targeting_shared["get_experiment"] = _get_experiment
     except (AttributeError, TypeError):           # a test double without the shared bus
         _logger.debug("slide-regions callbacks not registered (no targeting_shared)", exc_info=True)
 
@@ -1726,10 +1888,10 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            save_experiment=save_experiment,
                            save_experiment_as=save_experiment_as,
                            experiment_folder=lambda: _holder["folder"],
-                           claim_session_for_well=claim_session_for_well,
+                           targeting_window=targeting_window,
                            commit_slide_regions=commit_slide_regions,
-                           save_slide_wells=save_slide_wells,
-                           follow_selection=follow_selection)
+                           save_slide_wells=save_slide_wells, release_well=release_well,
+                           follow_selection=follow_selection, open_slide=_on_open_slide)
 
 
 def _build_file_menu(file_menu):
@@ -1794,87 +1956,30 @@ _UNSAFE_NAME_CHARS = '<>:"/\\|?*'
 EXPERIMENT_SUFFIX = ".rexp"
 
 
-def _aim_save_at_experiment(hook_holder) -> bool:
-    """Point the pending session save at a well of the open experiment. True once it is aimed.
+def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, *, targeting_shared=None,
+                              controller=None):
+    """The two session WRITE handlers behind the menubar's corner buttons: ``(save, save_as)``.
 
-    False means no experiment is open, or the operator declined the well prompt — and then the ordinary
-    Save-As dialog is the right fallback, not an error. A failure here must never block a save, so it is
-    logged and treated as "not aimed": the operator still gets a working Save-As.
+    BOTH exist, and the difference between them is the point. The floppy (and Ctrl+S) saves everything
+    that has a place to go and NEVER asks — see :mod:`raman.app.floppy_save` for what it saves in each
+    case. Save As always prompts for a session file name, so a session can be kept, renamed, or forked
+    before an edit, without overwriting the original. The 2026-07-28 File menu rewrite deleted
+    ``_menu_save_session``, which was the only caller of ``targeting_session._save_session(save_as=True)``,
+    and gave the operator no replacement: from then until this was restored, a named session ``.zip`` —
+    a lab data record — could only be overwritten.
 
-    Module scope because ``main()`` is at the CI function-length ceiling.
+    Until 2026-09-22 the floppy asked which well of the experiment had just been imaged whenever a bright
+    field was loaded, including over a whole slide whose wells were already named — where answering
+    would have filed the slide as one well. It no longer asks anything (floppy_save).
+
+    Module scope, taking main()'s captures as parameters, because ``main()`` is at the CI
+    function-length ceiling.
     """
-    hook = (hook_holder or {}).get("fn")
-    try:
-        return bool(hook and hook())
-    except Exception:
-        _logger.exception("aiming the save into the experiment failed")
-        return False
-
-
-def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, exp_save_hook,
-                              *, targeting_shared=None, controller=None):
-    """The two session-``.zip`` WRITE handlers behind the menubar's corner buttons: ``(save, save_as)``.
-
-    BOTH exist, and the difference between them is the point. The floppy re-saves SILENTLY to the file
-    the session already has — the operator names it once — while Save As always prompts, so a session
-    can be renamed, or forked before an edit, without overwriting the original. The 2026-07-28 File
-    menu rewrite deleted ``_menu_save_session``, which was the only caller of
-    ``targeting_session._save_session(save_as=True)``, and gave the operator no replacement: from then
-    until this was restored, a named session ``.zip`` — a lab data record — could only be overwritten.
-
-    The silent one aims the save at a WELL of the open experiment first, so inside an experiment the
-    operator is asked which well they imaged rather than asked to invent a filename. Save As
-    deliberately does NOT: aiming points the save into the experiment folder under a canonical name,
-    which is precisely what a Save As is asking not to do.
-
-    Module scope, taking main()'s three captures as parameters, because ``main()`` is at the CI
-    function-length ceiling — the same reason :func:`_aim_save_at_experiment` lives out here.
-    """
-    def _session_holds_images():
-        """Is there a session worth writing? Read WITHOUT building anything.
-
-        ``targeting_shared`` is populated when the Targeting Setup panel is built, so an empty handle
-        means the operator has not been there and a bright field cannot be loaded. Checked BEFORE
-        ``open_targeting_setup_window``, which is the whole point: that call CONSTRUCTS the panel and
-        its state, so asking afterwards would always find a session, because it had just made one.
-        """
-        state = (targeting_shared or {}).get("state") or {}
-        try:
-            return state.get("bf_img") is not None
-        except Exception:                          # a stand-in state that is not a mapping
-            _logger.debug("could not read the targeting state", exc_info=True)
-            return False
-
     def _save():
-        """Save what the operator is looking at.
-
-        OPERATOR REPORT 2026-07-29: with an experiment open and a gate threshold just changed, this
-        button asked "Which well of <name> did you just image?". It was the SESSION save, and it built
-        a targeting session out of nothing to ask the question: ``open_targeting_setup_window`` came
-        FIRST, then the save was aimed at a well, and aiming is what prompts. The operator had imaged
-        nothing, so the question was about a workflow they were not in, and answering it would have
-        filed an empty session against a real well.
-
-        A session save now requires a session. With no bright field loaded there is nothing a ``.zip``
-        could hold, so the button saves the EXPERIMENT instead, which on that page is what "save"
-        means. With a bright field loaded nothing changes: the session is the thing in front of the
-        operator and the well prompt is the right question.
-        """
-        if not _session_holds_images():
-            save_exp = getattr(controller, "save_experiment", None)
-            folder = getattr(controller, "experiment_folder", None)
-            try:
-                if callable(save_exp) and callable(folder) and folder():
-                    return save_exp()
-            except Exception:
-                _logger.exception("could not save the experiment from the toolbar")
-            return None
-        open_targeting_setup_window()             # ensure panel + handlers exist
-        _aim_save_at_experiment(exp_save_hook)    # aim at a well first, if an experiment is open
-        op = session_ops.get("save")
-        if op:
-            op(save_as=False)                     # _save_session still prompts on the FIRST save
-        return None
+        from raman.app import floppy_save as _fs
+        return _fs.guarded_save(controller=controller, targeting_shared=targeting_shared,
+                                session_ops=session_ops,
+                                open_targeting_setup_window=open_targeting_setup_window)
 
     def _save_as():
         open_targeting_setup_window()
@@ -1889,23 +1994,6 @@ def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, exp_save
 #: operator selected on the plate — otherwise they are looking at one well while believing they are in
 #: another, and anything they load goes to the wrong place.
 _WELL_BOUND_MODES = ("Targeting Setup", "Explore", "Results")
-
-
-def _well_id_in(text) -> str:
-    """The first 24-well plate id appearing in ``text`` (e.g. "A1" in "A1_BF.tif"), else "".
-
-    Used only to PRE-SELECT the well in the save prompt. It is a suggestion the operator confirms —
-    filing one well's data under another because a filename looked right is not a mistake worth
-    risking for one saved click.
-    """
-    import re as _re
-    from raman.session.experiment import plate_well_ids as _ids
-    valid = set(_ids())
-    for token in _re.findall(r"[A-Da-d][1-6]", str(text)):
-        upper = token.upper()
-        if upper in valid:
-            return upper
-    return ""
 
 
 def _experiment_folder_name(name: str) -> str:
@@ -1998,6 +2086,12 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             if status.get("saved") is False:
                 dialogs.error(owner, str(status.get("note")
                                          or "The experiment could not be saved."))
+            elif status.get("session") == "refused":
+                # The folder was made, the session on screen was NOT put in it. Said here, in front of
+                # the operator: returned as a note under saved=True it reached nobody, and the title
+                # then read Saved for a folder holding only its index (measured 2026-09-28).
+                dialogs.warn(owner, str(status.get("note")
+                                        or "The image on screen was not saved into the experiment."))
 
     def _open_experiment():
         folder = dialogs.get_directory(owner, "Open experiment folder", start_dir=_start_dir())
@@ -2514,11 +2608,6 @@ def main():
         """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
         return _analysis_panel.build(ctx, parent)
 
-    # Filled once the experiment controller exists (it is built after this point in main()). While an
-    # experiment is open, a save belongs to one of its WELLS — the operator is asked which well, not
-    # asked to invent a session filename.
-    _exp_save_hook = {"fn": None}
-
     def _menu_load_session():
         _mode_router.switch("Targeting Setup")   # build + show the panel, then load
         op = _targeting_session_ops.get("load")
@@ -2805,7 +2894,6 @@ def main():
     # File ▸ Save As and File ▸ Open Experiment. Wired HERE (not with the rest of the File menu above)
     # because the actions need the controller, which cannot be built until the two windows exist.
     _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
-    _exp_save_hook["fn"] = _experiment_controller.claim_session_for_well
     # Switching to a well-bound tab activates the well selected on the plate.
     _mode_router.add_pre_switch(_experiment_controller.follow_selection)
     # Machine Learning mode (right of Results); switch/build live in _make_ml_controller to keep main() lean.
@@ -2853,8 +2941,14 @@ def main():
     # _open_targeting_setup_window BY VALUE, and that name is not bound until further down main()
     # (a boot caught the UnboundLocalError the earlier placement produced).
     _toolbar_save_session, _toolbar_save_session_as = _make_session_toolbar_ops(
-        _open_targeting_setup_window, _targeting_session_ops, _exp_save_hook,
+        _open_targeting_setup_window, _targeting_session_ops,
         targeting_shared=_targeting_shared, controller=_experiment_controller)
+    # Two routes need the floppy itself, and neither can be handed it as an argument: creating an
+    # experiment (File ▸ Save As with nothing open) must KEEP the work on screen rather than leave it in
+    # no file at all, and the well-swap guard must be able to offer Save instead of only Discard. Both
+    # are built above this line, so they read it off the shared bus — see raman.app.new_experiment.
+    from raman.app import new_experiment as _new_experiment
+    _targeting_shared[_new_experiment.SAVE_SESSION] = _toolbar_save_session
 
     # The three session buttons (floppy, two-floppies, open folder) to the LEFT of the File menu.
     # This trio is the WHOLE session .zip surface — the File menu's two entries act on the experiment

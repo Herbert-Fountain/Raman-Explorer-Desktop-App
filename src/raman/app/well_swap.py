@@ -33,6 +33,16 @@ import logging
 _logger = logging.getLogger("raman.app.well_swap")
 
 
+#: The sentence both forms of the unsaved-work warning open with, spelled once so the two-way and the
+#: three-way box cannot drift apart and a test can assert on it without quoting a whole prompt.
+UNSAVED = "The current well has unsaved changes."
+
+#: How long "Save it first, then switch" waits for that save to land before giving up and cancelling
+#: the swap. Matches ``experiment.SWAP_SAVE_TIMEOUT_S``, the budget step 2 of the same swap already
+#: allows an in-flight save, because this IS that wait — only started by us.
+SAVE_BEFORE_SWAP_TIMEOUT_S = 30.0
+
+
 class WellSwapDriver:
     """Binds the :func:`swap_active` driver protocol to the live ``TargetingWindow`` + ``ExploreWindow``.
 
@@ -47,8 +57,12 @@ class WellSwapDriver:
         ``capture_transient_state`` / ``restore_transient_state``, and the forced-sync rebuild entry
         ``_maybe_autobuild(sync=True)``.
     confirm
-        The confirm dialog callable (defaults to :func:`raman.app.dialogs.confirm`); injected so the
-        dirty-guard is unit-testable without a real dialog.
+        The Yes/No confirm dialog callable (defaults to :func:`raman.app.dialogs.confirm`); injected so
+        the dirty-guard is unit-testable without a real dialog. Used when no session save is reachable.
+    choose
+        The three-way save/discard/cancel dialog callable (defaults to
+        :func:`raman.app.dialogs.save_discard_cancel`), used when a session save IS reachable; returns
+        ``"save"`` / ``"discard"`` / ``"cancel"``. Injected for the same reason.
     owner
         The dialog-parent widget for ``confirm`` (defaults to ``targeting_window``).
     """
@@ -67,10 +81,18 @@ class WellSwapDriver:
         "ml-train",             # ml_panel: train/evaluate — its on_done writes savable ml_runs, so a swap
                                 # mid-train must cancel it (the run's compute checks task.cancelled → None)
     )
-    # The full set of worker groups a swap quiesces (band-build via cancel_build + the CANCEL_GROUPS).
-    QUIESCED_GROUPS = ("band-build",) + CANCEL_GROUPS
+    # The full set of worker groups a swap quiesces. None of the three named here is in CANCEL_GROUPS,
+    # because for each a bare cancel_group would STRAND something a suppressed terminal callback was the
+    # only thing that cleared: they go through ExploreWindow.cancel_build (its busy flag),
+    # SlideRegionsMixin.cancel_find_wells (the Find Wells button, which its on_done and on_error are the
+    # only places that re-enable) and GatingMixin.cancel_debris_run (the Remove Debris group's own
+    # progress bar, which only _apply and _err put away). The debris run's on_done EXCLUDES cells in the
+    # active well's own state, audits a row per cell and marks the session dirty, so well A's verdicts
+    # must not land on well B — the handler's for_well stamp is the second layer, for routes that never
+    # get here at all.
+    QUIESCED_GROUPS = ("band-build", "find_wells", "debris_filter") + CANCEL_GROUPS
 
-    def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None,
+    def __init__(self, targeting_window, explore_window, *, confirm=None, choose=None, owner=None,
                  get_captures=None):
         self._tw = targeting_window
         self._ew = explore_window
@@ -78,6 +100,10 @@ class WellSwapDriver:
             from raman.app import dialogs
             confirm = dialogs.confirm
         self._confirm_fn = confirm
+        if choose is None:
+            from raman.app import dialogs
+            choose = dialogs.save_discard_cancel
+        self._choose_fn = choose
         self._owner = owner if owner is not None else targeting_window
         # Optional: the experiment's shared multi-well captures, needed only to resolve a `crop`
         # source. Injected so the driver stays constructible (and testable) without an Experiment.
@@ -89,11 +115,61 @@ class WellSwapDriver:
         return bool(self._tw._state.get("_dirty"))
 
     def confirm(self) -> bool:
-        """Ask the operator whether to discard unsaved changes before swapping. True = proceed."""
-        return bool(self._confirm_fn(
-            self._owner,
-            "The current well has unsaved changes. Switch wells and discard them?",
-            destructive=True))
+        """Ask the operator what to do about unsaved changes before swapping. True = proceed.
+
+        The warning itself is not the problem and is not softened: a swap DISCARDS the outgoing well's
+        unsaved work and nothing can get it back, so :meth:`is_dirty` keeps exactly the sensitivity it
+        has. What was wrong was the set of ANSWERS. Yes/No gave the operator one way forward and it
+        destroyed their work; "No" kept the work but left them unable to move. On 2026-09-28 that cost
+        a segmentation and three blanks, because one save route (creating an experiment) had written
+        nothing and the only button that went forward discarded it.
+
+        So when a save is possible the box offers three ways — save it first, discard it, or cancel —
+        and the save is the one the operator gets by pressing Enter past nothing, because Cancel is the
+        default. When no save is possible (before ``main()`` wires the toolbar, and for every window
+        with no bus) there is nothing a Save button could do, so the question stays the two-way one it
+        has always been, word for word, and ``confirm=`` keeps its old meaning for every test double.
+
+        "Save it first" presses the floppy and then VERIFIES: the write is asynchronous, so it waits on
+        the same pumped wait the swap's own step 2 uses and proceeds only if the state came out clean.
+        A refused or failed save therefore CANCELS the swap rather than carrying on to discard the work
+        the operator just asked to keep — they are told in the log, and Discard is still there if they
+        meant it.
+        """
+        from raman.app import new_experiment as _new_exp
+        save = _new_exp.session_saver(self._tw)
+        if save is None:
+            if not self._confirm_fn(self._owner, f"{UNSAVED} Switch wells and discard them?",
+                                    destructive=True):
+                return False
+            self._forget_the_discarded_work()
+            return True
+        choice = self._choose_fn(self._owner, f"{UNSAVED} Save them before switching wells?")
+        if choice != "save":
+            if choice == "discard":
+                self._forget_the_discarded_work()
+                return True
+            return False
+        save()
+        if self.wait_for_save(SAVE_BEFORE_SWAP_TIMEOUT_S) and not self.is_dirty():
+            return True
+        self._say("The save did not finish, so the well was not switched and nothing was discarded — "
+                  "see above. Switch again to choose Discard if you meant to lose it.", "orange")
+        return False
+
+    def _forget_the_discarded_work(self) -> None:
+        """Clear the unsaved-changes flag when the operator chose to discard the work.
+
+        The work is intentionally gone, so by definition there is nothing unsaved left — but nothing on
+        the discard path used to say so, and the flag followed the operator into the new well. Measured
+        2026-09-28: after a Discard the title read "Well B5 — Unsaved changes" over a well holding
+        nothing, and every later swap asked the same question again about work that did not exist, with
+        no way out but another Discard or a Save of an empty well. This is not a loosening of the guard:
+        it is set only where the operator has just been told the work will be lost and said yes.
+        """
+        clean = getattr(self._tw, "_mark_clean", None)
+        if callable(clean):
+            clean()
 
     def is_saving(self) -> bool:
         """True while a session save is writing to disk (the ``_saving`` flag)."""
@@ -137,17 +213,38 @@ class WellSwapDriver:
         """Cancel every in-flight compute worker that could apply well-A's result onto well-B.
 
         The band-build goes through :meth:`ExploreWindow.cancel_build` (cancel + un-strand the busy
-        flag); the remaining grouped workers via :func:`qt_worker.cancel_group`. Un-grouped Targeting /
-        perplexity workers are NOT reached here — they are classified documented-safe by the
+        flag), Find Wells through :meth:`SlideRegionsMixin.cancel_find_wells` (cancel + give its
+        button back) and the Remove Debris pass through :meth:`GatingMixin.cancel_debris_run` (cancel +
+        take its progress bar down); every other grouped worker via :func:`qt_worker.cancel_group`.
+        Un-grouped Targeting / perplexity workers are NOT reached here — they are classified documented-safe by the
         worker-quiesce guard test (see ``test_well_swap.py``); the forced-sync destination rebuild
         overwrites ``_art`` regardless, and the fully fail-safe per-swap epoch stamp is deferred (plan
-        WORKER-QUIESCE ROBUSTNESS note)."""
+        WORKER-QUIESCE ROBUSTNESS note).
+
+        Each cancel is defensive: a worker that cannot be quiesced must not abort the swap. The
+        band-build indirection is pinned by name in the guard tests, because a rename swallowed here
+        would be a cancel that silently stops nothing."""
         from raman.core import qt_worker as _qw
         # Band-build: cancel AND clear the stranded busy flag so the destination autobuild rebuilds.
         try:
             self._ew.cancel_build()
         except Exception:
             _logger.debug("cancel_build during quiesce failed", exc_info=True)
+        # Find Wells: cancel AND re-enable its button, for the same reason. Its on_done writes savable
+        # slide_regions / slide_region_wells and marks the session dirty, and it raises no modal
+        # indicator, so an interactive click on another well mid-detection is reachable.
+        try:
+            self._tw.cancel_find_wells()
+        except Exception:
+            _logger.debug("cancel_find_wells during quiesce failed", exc_info=True)
+        # Remove Debris: cancel AND take down the progress bar that group owns, for the same reason. A
+        # 73 s pass stopped by a bare cancel_group left its bar frozen mid-run on the NEW well, because
+        # _apply / _err are the only places it is put away and qt_worker delivers neither for a cancelled
+        # task. That method also tells the operator the pass was stopped — this one says nothing itself.
+        try:
+            self._tw.cancel_debris_run()
+        except Exception:
+            _logger.debug("cancel_debris_run during quiesce failed", exc_info=True)
         for group in self.CANCEL_GROUPS:
             try:
                 _qw.cancel_group(group)
@@ -236,15 +333,20 @@ class WellSwapDriver:
     #: into them, so a well opened after a segmented one showed the PREVIOUS well's cell dots and blank
     #: markers on top of the new bright field — the data was right and the picture was wrong, which is
     #: the more dangerous way round: nothing downstream disagrees, so nothing catches it.
-    #: Most entries redraw a CANVAS overlay, but the last two are per-well Qt WIDGETS (the landmark
-    #: table and the acquisition-rounds list). They are refreshed only on the bundle-load path, so a
-    #: never-imaged well was left showing the previously-open well's 27 landmark rows and its
-    #: "Session 0 — N cells, M spectra" round; both re-read their state, so calling them after a reset
+    #: Most entries redraw a CANVAS overlay, but several are per-well Qt WIDGETS (the fluorescence colour
+    #: rows and controls, the "Gate used for targeting" menu, the landmark table and the
+    #: acquisition-rounds list). A swap into a well without fluorescence that left the previous well's
+    #: colour rows on screen would offer a Remove or a Gate button acting on the new well's state; a
+    #: never-imaged well was once left showing the previous well's 27 landmark rows and its
+    #: "Session 0 — N cells, M spectra" round. All re-read their state, so calling them after a reset
     #: empties them.
     OVERLAY_REFRESHERS = (
-        "_clear_well_display",       # the BRIGHT FIELD + fluorescence images and the BF filename label
-        "_refresh_fl_status",        # the fluorescence filename label
-        "_refresh_readouts_indicator",   # "Readout Computed: N Cells"
+        "_clear_well_display",       # the BRIGHT FIELD + every colour's images and the BF filename label
+        "_refresh_fl_status",        # every colour row's filename label
+        "_rebuild_fl_rows",          # the colour rows: stain name, mode, Gate and Remove per colour
+        "_reset_fl_controls",        # rotate / align / compute and the colour toggles, to no-FL state
+        "_refresh_gate_channel_combo",   # "Gate used for targeting": no colour gate carries to a well
+        "_refresh_readouts_indicator",   # the per-colour readout status line
         "_show_mosaic_cells",        # cell dots + outlines, excluded, measured, region, sample points
         "_refresh_blank_overlay",    # the orange blank squares
         "_redraw_region_polys",      # exclude-region polygons
@@ -290,9 +392,23 @@ class WellSwapDriver:
 
     def _build_fresh(self, state, src) -> None:
         """Reset the shared state, then load this well's images into it. Split out so the
-        dirty-suppression bracket in :meth:`_materialize_fresh_well` stays one statement."""
+        dirty-suppression bracket in :meth:`_materialize_fresh_well` stays one statement.
+
+        Every fluorescence colour is READ before anything is APPLIED. The bright field is decoded, each
+        colour is decoded against that bright field's size (:meth:`_read_fl_colours`), and only when
+        every read has succeeded is the bright field applied and each colour applied into its own row.
+        A missing or mismatched Green file therefore raises with nothing applied, rather than leaving a
+        well holding a bright field and half its colours while the active pointer still names the
+        previous well.
+
+        Each colour's capture-scoped illumination model travels inside its own read result and is kept
+        in that colour's channel record by ``_apply_fl_channel_loaded``. It is never written to a
+        well-independent state key: that is how one crop well's model used to be applied to the next
+        well's readouts, because the well reset does not clear such a key.
+        """
         import os
         from raman.core import app_state as _as
+        from raman.imaging import fl_slots as _fls
 
         _as.reset_well_state(state)
         # The reset restores the PRISTINE state, in which the legacy "fl" glue dict is simply absent —
@@ -304,23 +420,94 @@ class WellSwapDriver:
         # A crop reads its well out of a shared capture; roi is None for a well that owns its files.
         bf = self._tw._read_bf_arrays(src.bf_path, roi=src.roi) if src.roi is not None \
             else self._tw._read_bf_arrays(src.bf_path)
+        reads = self._read_fl_colours(state, src, tuple(int(n) for n in bf["img"].shape[:2]))
         self._tw._apply_bf_loaded(bf)
-        state["well_origin"] = tuple(src.origin)           # (0, 0) unless this well is a crop
-        if not src.fl_path:
-            return
-        img = state.get("bf_img")
-        bf_hw = img.shape[:2] if img is not None else None
-        rot = (state.get("fl") or {}).get("rot", 0)
-        if src.roi is None:
-            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot)
+        # `crop_origin` is deliberately NOT written here, for a crop or for any other kind of well, and
+        # the reset above has already removed whatever the previously open well left under it. The only
+        # thing that reads that key is targeting_export's frame interlock, which reads it as the claim
+        # "this session's landmark PIXELS were measured in the PARENT's frame" and stands its geometric
+        # check down on it. That claim is true of exactly one writer, capture_split.write_slide_wells,
+        # which re-injects one slide's landmarks shifted into every well's frame, where they legitimately
+        # reach outside a single crop. It is false on this path: the reset cleared the landmarks, and the
+        # operator then places them by clicking THIS crop, where _click_landmark refuses a click outside
+        # the image — so they are strictly in frame and the interlock is exactly what should stay on.
+        # Where the well sat in its parent is not lost: the comparison record keeps it as provenance
+        # (well_view.write_view_record's `origin`, read from the handle's own source), and it is
+        # re-derivable from ResolvedSource.origin whenever it is wanted.
+        for cid, path, res in reads:
+            # The per-colour applier returns True or raises (Section 2a); a False would be a contract
+            # break and fails the swap loudly. An exception it raises propagates with its own reason.
+            if self._tw._apply_fl_channel_loaded(res, cid, orig_name=os.path.basename(path)) is False:
+                raise RuntimeError(
+                    f"the {_fls.SLOT_BY_CID[cid].label} fluorescence of this well was read but not "
+                    f"applied ({path}), so the well was not opened with it")
+
+    def _read_fl_colours(self, state, src, bf_hw) -> list:
+        """``[(cid, path, read result), ...]`` for this well's fluorescence colours in slot order: all
+        READ, none applied.
+
+        The source's per-colour map (``fl_channels``) wins, and each colour file is read by the collapse
+        rule the source records for it (``ResolvedSource.collapse_of``): its own row's plane rule
+        (``_read_fl_channel``), or, for a colour recorded ``"max"``, the legacy per-pixel max
+        (``_read_fl_channel_legacy``). A ``"max"`` colour is one a slide carried over from a schema-3
+        session: its readouts, and those of every sibling well saved from the same capture, were
+        measured on the max, and its row's plane rule would give it other pixels or refuse the file.
+
+        A source recorded before per-colour files names one legacy ``fl`` file instead. That file is
+        read by the LEGACY per-pixel max over its planes (``_read_fl_channel_legacy``, collapse
+        ``"max"``) and placed in the Blue row, and the operator is told. It is deliberately NOT read by
+        the Blue row's plane rule. Per-colour design decision 4 keeps the max-merge for legacy inputs so
+        their numbers reproduce: the build that wrote such a source read the file by the max, so a
+        sibling well of the same experiment that was opened and measured then holds readouts from the
+        max projection, and a never-saved well read another way would not be comparable with it. The
+        plane rule would also refuse a legacy file whose stain is not in B (an EdU export carrying it in
+        G), so an existing well could not be opened at all. Per-colour files only ever arrive through
+        ``fl_channels``.
+
+        Colours are read one after another, so each reader's decoded file is released before the next
+        is read, and a crop's parent shape is probed once for all of them.
+        """
+        import os
+        from raman.imaging import fl_slots as _fls
+        if src.fl_channels:
+            plan = [(cid, path, src.collapse_of(cid)) for cid, path in src.fl_channels]
+        elif src.fl_path:
+            plan = [("0", str(src.fl_path), "max")]
+            blue = _fls.SLOT_BY_CID["0"].label
+            self._say(f"This well's image source names one fluorescence file "
+                      f"({os.path.basename(str(src.fl_path))}) from before per-colour files, so it is "
+                      f"loaded into the {blue} row and read as before: the per-pixel maximum over its "
+                      f"colour planes.")
         else:
-            fl = self._tw._read_fl_arrays(src.fl_path, bf_hw, rot, roi=src.roi,
-                                          parent_hw=self._parent_hw(src))
-        self._tw._apply_fl_loaded(fl, orig_name=os.path.basename(str(src.fl_path)))
-        # The capture-scoped illumination model + this well's parent-frame origin, for the per-cell
-        # readouts. Runtime-only and re-derived on every materialize, so it is deliberately NOT a
-        # savable key — a stale model must never outlive the capture it was fitted on.
-        state["fl_capture_field"] = (fl or {}).get("capture_field")
+            return []
+        rot = _fls.initial_rot(state.get("fl") or {})
+        # A crop reads its well out of the shared capture: every colour gets the region and parent shape.
+        crop = {} if src.roi is None else {"roi": src.roi, "parent_hw": self._parent_hw(src)}
+        reads = []
+        for cid, path, rule in plan:
+            if rule == "max":
+                # The legacy max-merge, never the row's plane rule (see the docstring).
+                res = self._tw._read_fl_channel_legacy(path, bf_hw, rot, **crop)
+            else:
+                key = _fls.SLOT_BY_CID[cid].key
+                res = self._tw._read_fl_channel(path, bf_hw, rot, key, **crop)
+            reads.append((cid, path, res))
+        return reads
+
+    def _say(self, msg: str, colour: "str | None" = None) -> None:
+        """Tell the operator (the Targeting Setup status box, when there is one) and the developer log.
+
+        ``colour`` marks a line the operator must not read past — a refusal, or a save that did not
+        finish — and raises the developer log to WARNING to match, because a line worth colouring is a
+        line worth finding afterwards. Without it, the plain progress line this has always written.
+        """
+        (_logger.warning if colour else _logger.info)(msg)
+        say = getattr(self._tw, "_log", None)
+        if callable(say):
+            try:
+                say(msg, color=colour) if colour else say(msg)
+            except Exception:
+                _logger.debug("status log write failed", exc_info=True)
 
     def _parent_hw(self, src):
         """The CAPTURE's (H, W). Needed before cropping so the fluorescence channel axis is resolved

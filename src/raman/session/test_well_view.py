@@ -15,7 +15,8 @@ window and no storage. Two properties are load-bearing:
 import numpy as np
 import pytest
 
-from raman.session.well_view import VIEW_MAX_EDGE, read_view_record, view_signature, write_view_record
+from raman.session.well_view import (VIEW_MAX_EDGE, fl_state_from_planes, read_view_record,
+                                     view_signature, write_view_record)
 
 
 def _cells(n=3):
@@ -23,10 +24,11 @@ def _cells(n=3):
              "fl": 20.0 + i, "fl_raw": 25.0 + i, "excluded": (i == 2)} for i in range(n)]
 
 
-def _state(bf=None, fl_stack=None, cells=None, labels=None):
+def _state(bf=None, fl_planes=None, cells=None, labels=None, fl_names=None, readout_flatfield=None):
     return {
         "bf_img": np.zeros((40, 60), dtype=np.float32) if bf is None else bf,
-        "fl": {"stack": fl_stack} if fl_stack is not None else {},
+        "fl": fl_state_from_planes(fl_planes or {}, names=fl_names,
+                                   readout_flatfield=readout_flatfield),
         "mosaic_cells": _cells() if cells is None else cells,
         "labels": np.zeros((40, 60), dtype=np.int32) if labels is None else labels,
         "um_per_px": 0.65,
@@ -103,12 +105,16 @@ def test_fluorescence_is_included_when_present_and_omitted_when_not(tmp_path):
     p1 = tmp_path / "no_fl.npz"
     write_view_record(_state(), str(p1), well_id="A3")
     assert "fl_image" not in read_view_record(str(p1))
+    assert "fl_image_cids" not in read_view_record(str(p1))
 
     p2 = tmp_path / "with_fl.npz"
-    write_view_record(_state(fl_stack=np.ones((40, 60), dtype=np.float32)), str(p2), well_id="A3")
-    # THE CONTRACT: always a leading channel axis, even for the single-stain workflow, so a consumer
-    # never has to guess whether a 3-plane thumbnail is 3 channels or 3 rows.
-    assert read_view_record(str(p2))["fl_image"].shape == (1, 40, 60)
+    write_view_record(_state(fl_planes={"0": np.ones((40, 60), dtype=np.float32)}), str(p2),
+                      well_id="A3")
+    # THE CONTRACT: always a leading channel axis, even for one colour, so a consumer never has to
+    # guess whether a 3-plane thumbnail is 3 channels or 3 rows.
+    rec = read_view_record(str(p2))
+    assert rec["fl_image"].shape == (1, 40, 60)
+    assert list(rec["fl_image_cids"]) == ["0"]
 
 
 # --- the fluorescence thumbnail's SHAPE CONTRACT ---------------------------------------------------
@@ -126,9 +132,9 @@ def test_the_fluorescence_thumbnail_has_the_brightfield_thumbnail_s_geometry(tmp
     """The two thumbnails are the same field of view at the same scale — that is the record's whole
     claim — so their spatial dimensions must be equal, not merely both 'downsampled'."""
     bf = np.zeros((1600, 800), dtype=np.uint16)          # non-square, and big enough to force a step
-    fl = np.zeros((1, 1600, 800), dtype=np.uint16)
+    fl = np.zeros((1600, 800), dtype=np.uint16)
     p = tmp_path / "A3.npz"
-    write_view_record(_state(bf=bf, fl_stack=fl), str(p), well_id="A3")
+    write_view_record(_state(bf=bf, fl_planes={"0": fl}), str(p), well_id="A3")
     rec = read_view_record(str(p))
     assert rec["fl_image"].ndim == 3, "the channel axis must survive even for one channel"
     assert rec["fl_image"].shape[1:] == rec["bf"].shape, "the thumbnails are not the same size"
@@ -137,34 +143,40 @@ def test_the_fluorescence_thumbnail_has_the_brightfield_thumbnail_s_geometry(tmp
     assert max(h, w) <= VIEW_MAX_EDGE, "a view record must never embed the full mosaic"
 
 
-def test_a_multichannel_stack_keeps_each_channel_s_own_pixels(tmp_path):
-    """Distinct values per channel AND per pixel: an equal-valued probe would let a stack that was
-    strided on the wrong axis, or transposed, pass by coincidence."""
-    c, h, w = 3, 1600, 800
-    ch, y, x = np.meshgrid(np.arange(c), np.arange(h), np.arange(w), indexing="ij")
-    fl = (1_000_000 * ch + 1000 * y + x).astype(np.float32)   # every voxel a different exact integer
+def test_a_multichannel_record_keeps_each_colour_s_own_pixels(tmp_path):
+    """Distinct values per colour AND per pixel: an equal-valued probe would let a plane strided on the
+    wrong axis, transposed, or filed under the wrong colour pass by coincidence."""
+    h, w = 1600, 800
+    y, x = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+    planes = {cid: (1_000_000 * k + 1000 * y + x).astype(np.float32)
+              for k, cid in enumerate(("0", "1", "2"))}
     p = tmp_path / "A3.npz"
-    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_stack=fl), str(p), well_id="A3")
-    got = read_view_record(str(p))["fl_image"]
-    assert got.shape[0] == c, "channels were decimated away"
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_planes=planes), str(p), well_id="A3")
+    rec = read_view_record(str(p))
+    got = rec["fl_image"]
+    assert got.shape[0] == 3, "colours were decimated away"
+    assert list(rec["fl_image_cids"]) == ["0", "1", "2"]
     step = int(np.ceil(max(h, w) / VIEW_MAX_EDGE))
     for probe in ((0, 0, 0), (1, 7, 11), (2, got.shape[1] - 1, got.shape[2] - 1)):
         k, i, j = probe
         assert got[k, i, j] == 1_000_000 * k + 1000 * (i * step) + (j * step), f"wrong pixel at {probe}"
 
 
-def test_a_channels_last_stack_is_stored_channels_first(tmp_path):
-    """The repair path reads the operator's ORIGINAL tiff out of a bundle, and that is (H, W, 3) —
-    channels LAST. The record must not store one layout from a save and the other from a repair."""
+def test_colours_are_stacked_in_slot_order_whatever_order_they_were_loaded(tmp_path):
+    """A live save and a bundle repair both hand the writer per-colour planes; the record stores ONE
+    layout for both, slot order (Blue, Green, Red), never the order a dict was filled in. Red is loaded
+    first here, with a distinct constant per colour."""
+    from raman.imaging import fl_slots
     h, w = 100, 60
-    fl_last = np.zeros((h, w, 3), dtype=np.float32)
-    for k in range(3):
-        fl_last[:, :, k] = 10.0 * (k + 1)
+    fl = fl_state_from_planes({"2": np.full((h, w), 30.0, np.float32)})
+    fl_slots.ensure_channel(fl, "0")["plane"] = np.full((h, w), 10.0, np.float32)
     p = tmp_path / "A3.npz"
-    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_stack=fl_last), str(p), well_id="A3")
-    got = read_view_record(str(p))["fl_image"]
-    assert got.shape == (3, h, w)
-    assert [float(got[k].max()) for k in range(3)] == [10.0, 20.0, 30.0]
+    write_view_record({"bf_img": np.zeros((h, w), np.uint16), "fl": fl, "mosaic_cells": []},
+                      str(p), well_id="A3")
+    rec = read_view_record(str(p))
+    assert rec["fl_image"].shape == (2, h, w)
+    assert list(rec["fl_image_cids"]) == ["0", "2"]
+    assert [float(rec["fl_image"][k].max()) for k in range(2)] == [10.0, 30.0]
 
 
 def test_the_thumbnail_is_decimation_not_rescaling(tmp_path):
@@ -172,11 +184,12 @@ def test_the_thumbnail_is_decimation_not_rescaling(tmp_path):
     Normalising or clipping them to 'look right' would put numbers in a saved file that mean
     something other than intensity."""
     h, w = 900, 900
-    fl = np.zeros((1, h, w), dtype=np.uint16)
-    fl[0, ::2, :] = 65535                                # full-scale rows, alternating
-    fl[0, 1::2, :] = 7
+    fl = np.zeros((h, w), dtype=np.uint16)
+    fl[::2, :] = 65535                                   # full-scale rows, alternating
+    fl[1::2, :] = 7
     p = tmp_path / "A3.npz"
-    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_stack=fl), str(p), well_id="A3")
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_planes={"0": fl}), str(p),
+                      well_id="A3")
     got = read_view_record(str(p))["fl_image"]
     assert set(np.unique(got)) <= {7.0, 65535.0}, "values were altered, not just sampled"
     assert float(got.max()) == 65535.0, "the full-scale value was rescaled away"
@@ -210,14 +223,14 @@ def test_a_fluorescence_stack_in_the_wrong_frame_is_dropped_and_said_out_loud(tm
     """Better no thumbnail than a mis-framed one: the record's claim is that its two images are the
     same field of view, and a wrong-sized one would be drawn over the wrong cells. It is announced
     because a silently missing image reads as 'this well has no fluorescence'."""
-    bad = _state(bf=np.zeros((40, 60), np.uint16), fl_stack=np.zeros((1, 40, 61), np.uint16))
+    bad = _state(bf=np.zeros((40, 60), np.uint16), fl_planes={"0": np.zeros((40, 61), np.uint16)})
     p_bad = tmp_path / "bad.npz"
     said = _warnings_from(lambda: write_view_record(bad, str(p_bad), well_id="A3"))
     assert "fl_image" not in read_view_record(str(p_bad)), "a mis-framed thumbnail was stored"
     assert "A3" in said and "fluorescence" in said.lower(), said
 
     # ...and the control, so the assertion above can distinguish "refused" from "always warns".
-    ok = _state(bf=np.zeros((40, 60), np.uint16), fl_stack=np.zeros((1, 40, 60), np.uint16))
+    ok = _state(bf=np.zeros((40, 60), np.uint16), fl_planes={"0": np.zeros((40, 60), np.uint16)})
     p_ok = tmp_path / "ok.npz"
     quiet = _warnings_from(lambda: write_view_record(ok, str(p_ok), well_id="A5"))
     assert read_view_record(str(p_ok))["fl_image"].shape == (1, 40, 60)
@@ -316,6 +329,7 @@ def test_every_channel_is_kept_not_just_the_first():
     assert out["fl_all"][1, 1] == pytest.approx(40.0)
     # ...and the flat column stays the FIRST channel, which is what well_summary reads.
     assert list(out["fl"]) == pytest.approx([10.0, 30.0])
+    assert str(out["fl_flat_cid"]) == "0", "the record must say which colour the flat column is"
 
 
 def test_a_cell_missing_a_channel_is_nan_not_zero():
@@ -390,14 +404,15 @@ def test_read_view_obs_skips_the_images(tmp_path):
     """A gate over a plate reads 24 records; the thumbnails are most of their bytes and a count never
     looks at them."""
     import numpy as np
-    from raman.session.well_view import write_view_record, read_view_obs, read_view_record
-    state = {"bf_img": np.zeros((900, 900), np.uint16),
-             "fl": {"stack": np.zeros((900, 900), np.uint16)},
+    from raman.session.well_view import fl_state_from_planes, write_view_record, read_view_obs, read_view_record
+    state = {"bf_img": np.zeros((900, 700), np.uint16),
+             "fl": fl_state_from_planes({"0": np.zeros((900, 700), np.uint16)}),
              "mosaic_cells": [{"id": 1, "x": 1.0, "y": 2.0, "area_px": 5, "fl": {"0": 7.0}}]}
     p = write_view_record(state, str(tmp_path / "A1.npz"), well_id="A1")
     obs = read_view_obs(p)
     assert "bf" not in obs and "fl_image" not in obs
     assert list(obs["fl"]) == [7.0] and str(obs["well_id"]) == "A1"
+    assert str(obs["fl_flat_cid"]) == "0" and list(obs["fl_channel_names"]) == ["Blue"]
     # ...and the full reader still returns them, so nothing else changed.
     assert "bf" in read_view_record(p)
 
@@ -411,7 +426,7 @@ def test_read_view_obs_skips_the_images(tmp_path):
 def _state_with_bf(bf, fl=None):
     st = {"bf_img": bf, "um_per_px": 0.5, "mosaic_cells": []}
     if fl is not None:
-        st["fl"] = {"stack": fl}
+        st["fl"] = fl_state_from_planes({"0": fl})
     return st
 
 
@@ -447,3 +462,152 @@ def test_a_grayscale_bright_field_is_unchanged_by_the_new_guard(tmp_path):
     from raman.session.well_view import _bf_thumbnail, _downsample
     bf = np.arange(80 * 60, dtype=np.float32).reshape(80, 60)
     assert np.array_equal(_bf_thumbnail(bf), _downsample(bf))
+
+
+# --- per-colour channels (per-colour design §7) ----------------------------------------------------
+
+def test_mixed_dtype_colours_keep_their_own_counts(tmp_path):
+    """The real LaminB1 Red export is uint8 beside uint16 Blue. Both reach the record exactly, in their
+    own units, with no common rescale."""
+    h, w = 90, 50
+    p = tmp_path / "A1.npz"
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16),
+                             fl_planes={"0": np.full((h, w), 40000, np.uint16),
+                                        "2": np.full((h, w), 131, np.uint8)}),
+                      str(p), well_id="A1")
+    got = read_view_record(str(p))["fl_image"]
+    assert got.dtype == np.float32
+    assert float(got[0].min()) == 40000.0 and float(got[1].max()) == 131.0
+
+
+def test_one_mis_framed_colour_is_left_out_and_the_others_are_kept(tmp_path):
+    h, w = 40, 60
+    planes = {"0": np.full((h, w), 1.0, np.float32), "1": np.full((h, w + 1), 2.0, np.float32),
+              "2": np.full((h, w), 3.0, np.float32)}
+    p = tmp_path / "A1.npz"
+    said = _warnings_from(lambda: write_view_record(
+        _state(bf=np.zeros((h, w), np.uint16), fl_planes=planes), str(p), well_id="A1"))
+    rec = read_view_record(str(p))
+    assert list(rec["fl_image_cids"]) == ["0", "2"]
+    assert [float(rec["fl_image"][k].max()) for k in range(2)] == [1.0, 3.0]
+    assert "Green" in said and "A1" in said, said
+
+
+def test_the_record_names_each_colour(tmp_path):
+    h, w = 40, 60
+    planes = {"0": np.ones((h, w), np.float32), "2": np.ones((h, w), np.float32)}
+    cells = [{"id": 1, "x": 1.0, "y": 1.0, "area_px": 5, "fl": {"0": 5.0, "2": 9.0}}]
+    p = tmp_path / "A1.npz"
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_planes=planes, cells=cells,
+                             fl_names={"0": "EdU"}), str(p), well_id="A1")
+    rec = read_view_record(str(p))
+    assert list(rec["fl_image_names"]) == ["EdU", "Red"], "an unnamed colour is stored by its label"
+    assert list(rec["fl_channel_names"]) == ["EdU", "Red"]
+
+
+def test_the_record_says_which_colour_the_flat_column_is():
+    """No Blue readouts: the flat column is Green, and the record says so rather than leaving a
+    consumer to assume the first column of every well is the same stain. Distinct values per colour."""
+    from raman.session.well_view import _obs_arrays
+    cells = [{"id": 1, "fl": {"1": 20.0, "2": 70.0}, "fl_raw": {"1": 21.0, "2": 71.0}},
+             {"id": 2, "fl": {"1": 30.0, "2": 80.0}, "fl_raw": {"1": 31.0, "2": 81.0}}]
+    out = _obs_arrays(cells, fl_state_from_planes({}, names={"1": "LaminB1"}))
+    assert str(out["fl_flat_cid"]) == "1" and str(out["fl_raw_flat_cid"]) == "1"
+    assert list(out["fl"]) == [20.0, 30.0] and list(out["fl_raw"]) == [21.0, 31.0]
+    assert list(out["fl_channel_names"]) == ["LaminB1", "Red"]
+
+
+def test_the_flatfield_scope_describes_the_flat_column_not_a_mixture(tmp_path):
+    """THE provenance defect: Green (the flat column) uncorrected, Red capture corrected. The merged rule
+    reported 'capture', and the comparison vouched for Green numbers nobody corrected."""
+    cells = [{"id": 1, "x": 1.0, "y": 1.0, "area_px": 5, "fl": {"1": 20.0, "2": 70.0}}]
+    prov = {"1": {"applied": False, "method": "poly", "scope": ""},
+            "2": {"applied": True, "method": "poly", "scope": "capture"}}
+    p = tmp_path / "A1.npz"
+    write_view_record(_state(cells=cells, readout_flatfield=prov), str(p), well_id="A1")
+    rec = read_view_record(str(p))
+    assert str(rec["flatfield_scope"]) == "", "the flat column (Green) was never corrected"
+    assert list(rec["fl_flatfield_scopes"]) == ["", "capture"]
+
+
+def test_each_colour_is_decimated_on_its_own_never_stacked_at_full_resolution(tmp_path, monkeypatch):
+    """Memory guard: a colour is one bright-field-size plane (~1.5 GB on a whole slide). Every array the
+    decimator is handed must be ONE 2-D plane, never an N x H x W stack."""
+    from raman.session import well_view as wv
+    seen = []
+    real = wv._downsample
+
+    def _spy(img, **kw):
+        seen.append(np.asarray(img).shape)
+        return real(img, **kw)
+
+    monkeypatch.setattr(wv, "_downsample", _spy)
+    h, w = 1600, 800
+    planes = {c: np.zeros((h, w), np.uint16) for c in ("0", "1", "2")}
+    write_view_record(_state(bf=np.zeros((h, w), np.uint16), fl_planes=planes),
+                      str(tmp_path / "A1.npz"), well_id="A1")
+    assert seen.count((h, w)) == 4, seen            # the bright field plus three colours
+    assert all(len(s) == 2 for s in seen), seen
+
+
+def test_a_plane_under_an_unknown_colour_id_is_refused():
+    with pytest.raises(ValueError, match="colour"):
+        fl_state_from_planes({"7": np.zeros((4, 6))})
+
+
+# --- what a per-well SIZE statistic needs the record to carry ------------------------------------
+
+def _state_with(cells, **extra):
+    st = {"bf_img": np.zeros((8, 8), dtype=np.uint16), "mosaic_cells": list(cells)}
+    st.update(extra)
+    return st
+
+
+def test_the_record_says_WHY_each_cell_was_left_out(tmp_path):
+    """"Debris Removed" is a count of exclusions made by a RULE, not by hand, and `excluded` alone
+    cannot tell the two apart. Every downstream count that says "the operator removed these" would
+    otherwise absorb the debris rule's removals into the operator's."""
+    from raman.session.well_view import read_view_obs
+    cells = [{"id": 1, "x": 1, "y": 1, "area_px": 900.0},
+             {"id": 2, "x": 2, "y": 2, "area_px": 120.0, "excluded": True, "excl_reason": "debris"},
+             {"id": 3, "x": 3, "y": 3, "area_px": 800.0, "excluded": True, "excl_reason": "manual"}]
+    path = tmp_path / "A1.npz"
+    write_view_record(_state_with(cells), str(path), well_id="A1")
+    obs = read_view_obs(str(path))
+    assert [str(v) for v in obs["excl_reason"]] == ["", "debris", "manual"]
+
+
+def test_the_record_carries_the_images_own_scale_as_well_as_the_landmark_fit(tmp_path):
+    """um_per_px is the landmark FIT and nothing else — four export interlocks read it that way. A
+    well slide has no landmarks, so an area in um^2 has to come from the file's or the objective's
+    scale, and the record must say which it was."""
+    from raman.session.well_view import read_view_obs
+    path = tmp_path / "A1.npz"
+    write_view_record(_state_with([{"id": 1, "x": 1, "y": 1, "area_px": 900.0}]), str(path),
+                      well_id="A1")
+    obs = read_view_obs(str(path))
+    assert np.isnan(float(obs["um_per_px"])), "no fit was made; the fit field must not invent one"
+    assert np.isnan(float(obs["image_um_per_px"]))
+    assert str(obs["um_per_px_source"]) == ""
+
+    path2 = tmp_path / "A2.npz"
+    write_view_record(_state_with([{"id": 1, "x": 1, "y": 1, "area_px": 900.0}],
+                                  image_um_per_px=0.75488,
+                                  image_um_per_px_source="objective"),
+                      str(path2), well_id="A2")
+    obs2 = read_view_obs(str(path2))
+    assert float(obs2["image_um_per_px"]) == pytest.approx(0.75488)
+    assert str(obs2["um_per_px_source"]) == "objective"
+
+
+def test_the_landmark_fit_is_still_preferred_when_both_are_present(tmp_path):
+    from raman.session.well_view import read_view_obs
+    path = tmp_path / "A3.npz"
+    write_view_record(_state_with([{"id": 1, "x": 1, "y": 1, "area_px": 900.0}],
+                                  um_per_px=0.933, image_um_per_px=0.75488,
+                                  image_um_per_px_source="objective"),
+                      str(path), well_id="A3")
+    obs = read_view_obs(str(path))
+    assert float(obs["um_per_px"]) == pytest.approx(0.933)
+    assert str(obs["um_per_px_source"]) == "landmark_fit", \
+        "measurement_scale prefers the fit; the record must record the SAME preference"

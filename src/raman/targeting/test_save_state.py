@@ -94,13 +94,15 @@ def test_appstate_suspend_dirty_suppresses_then_restores():
 # ---- static coverage guards: the edit surface marks dirty; save/load clear it -------------------
 
 _DIRTY_HANDLERS = {
-    "targeting_display.py": ["_load_bf_async", "_on_load_fl", "_on_rotate_fl", "_nudge_fl"],
+    "targeting_display.py": ["_load_bf_async", "_on_load_fl_channel", "_remove_fl_channel", "_on_rotate_fl",
+                             "_nudge_fl"],
     "targeting_segmentation.py": ["_on_segment_mosaic", "_on_segment_nuclei", "_on_compute_readouts"],
     "targeting_registration.py": ["_add_landmark", "_clear_all_landmarks", "_click_landmark",
                                   "_mk_stage_upd", "_mk_z_upd"],
     "targeting_acquisition.py": ["_set_band_results"],
     "targeting_gating.py": ["_toggle_cell_exclusion", "_place_or_remove_blank", "_clear_blanks",
-                            "_commit_region_polygon", "_commit_include_polygon"],
+                            "_commit_region_polygon", "_commit_include_polygon",
+                            "_on_fl_name_edited", "_on_fl_mode_changed", "_open_gate_dialog", "_set_gate_channel"],
 }
 
 
@@ -155,16 +157,15 @@ def test_save_icon_saves_silently_when_named():
     seen = []
     loaded = {"state": {"bf_img": object()}}
     silent, _prompting = _ne._make_session_toolbar_ops(
-        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
-        targeting_shared=loaded)
+        lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, targeting_shared=loaded)
     silent()
     assert seen == [False], seen
     # the icon is wired to that silent handler, NOT an always-prompt one (the bug was save_as=True)
     assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session," in src
-    # ...and the save is aimed at a WELL first when an experiment is open, so the operator is asked
-    # which well they imaged rather than asked to invent a session filename.
-    assert "_aim_save_at_experiment(exp_save_hook)" in src
-    assert "def _aim_save_at_experiment(hook_holder)" in src
+    # ...and with an experiment open it never asks which well (2026-09-22: it asked over a whole slide
+    # whose wells were already named). What it saves then is pinned, on real objects, in
+    # raman/app/test_floppy_saves_the_experiment.py; here only that the prompt is gone for good.
+    assert "_ask_which_well" not in src and "did you just image" not in src
 
 
 def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
@@ -187,7 +188,7 @@ def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
 
     silent, _prompting = _ne._make_session_toolbar_ops(
         lambda: seen.append("built the panel"),
-        {"save": lambda save_as=False: seen.append(save_as)}, {"fn": None},
+        {"save": lambda save_as=False: seen.append(save_as)},
         targeting_shared={}, controller=_Controller())
     silent()
     assert seen == [], f"a session was built or written with no bright field loaded: {seen}"
@@ -195,12 +196,14 @@ def test_the_floppy_writes_no_session_when_the_operator_has_imaged_nothing():
 
 
 def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():
-    # Targeting FL channel-name field: textEdited (user keystrokes only) -> _mark_dirty, so the title
-    # flips to "Unsaved changes" as you type rather than only on focus-out. textEdited NOT textChanged,
-    # so the programmatic setText() during session restore does not falsely dirty a fresh load.
-    gat = open(os.path.join(_HERE, "targeting_gating.py"), encoding="utf-8").read()
-    assert "_name.textEdited.connect(lambda *_a: self._mark_dirty())" in gat
-    assert "_name.textChanged" not in gat          # textChanged would false-dirty on restore setText
+    # Targeting FL stain-name field (one per color row, built in targeting_window._build_fl_channel_row):
+    # textEdited (user keystrokes only) -> _on_fl_name_edited, which stores the name on that color's record
+    # and marks dirty (listed in _DIRTY_HANDLERS), so the title flips to "Unsaved changes" as you type
+    # rather than only on focus-out. textEdited NOT textChanged, so the programmatic setText() during a
+    # session restore or a row refresh does not falsely dirty a fresh load.
+    win = open(os.path.join(_HERE, "targeting_window.py"), encoding="utf-8").read()
+    assert "edt_name.textEdited.connect(lambda _text, _cid=cid: self._on_fl_name_edited(_cid, _text))" in win
+    assert "edt_name.textChanged" not in win       # textChanged would false-dirty on restore setText
     # Explore gate group-name fields: textEdited -> _write_fl_gate_config flushes the typed name into
     # fl['gates'] AND marks dirty per keystroke; editingFinished keeps the expensive BF recolor on commit.
     ex = open(os.path.join(_HERE, "..", "app", "explore_window.py"), encoding="utf-8").read()

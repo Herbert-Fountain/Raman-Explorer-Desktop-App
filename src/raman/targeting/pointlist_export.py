@@ -37,6 +37,61 @@ def sanitize_name(name: str) -> str:
     return cleaned
 
 
+def default_point_list_path(session_path) -> str:
+    """The point list that belongs to the session at ``session_path`` — its own path with the
+    extension replaced by ``_point_list.csv``. ``""`` when there is no session on disk.
+
+    Named here, once, because it is what keeps a MULTI-COVERSLIP slide's wells from writing over
+    each other. Every well of a slide is a separate bundle (``<exp>/wells/A1.zip``,
+    ``…/A2.zip``, …), so deriving the CSV from the bundle gives each well a distinct file beside
+    its own session and needs no new stored field: the well id is already in the bundle's name.
+    ``targeting_session._restore_params`` installs this whenever the opened bundle does not name a
+    path of its own, which is every well ``slide_bundle.write_well_bundle`` writes.
+    """
+    if not session_path:
+        return ""
+    return os.path.splitext(str(session_path))[0] + "_point_list.csv"
+
+
+def written_point_lists(point_list_path):
+    """Every point-list CSV the round's export actually wrote, given the path recorded in the state.
+
+    One export can write MANY files — one per well ("Wells to export"), one per gate group, one per
+    focal tile — and then nothing exists at the base path the operator typed. The two features that read
+    "the targets of this round" (the Coverage view and "Export remaining targets") must see ALL of them
+    or they answer for a fraction of the run: with one well's file standing for a six-well round,
+    coverage reads 100 % measured and the remaining-targets list comes out empty, and neither says so.
+
+    The files are not guessed from the base name: the export's own manifest beside it lists them
+    (``output_files``), which is the same record the audit trail is read from, so this cannot drift from
+    what was written. The manifest is asked FIRST, before the base path, because every export to this
+    path rewrites it while nothing deletes what an earlier export left at the base name: a default
+    export followed by a per-well one left ``slide.csv`` on disk, and reading that file as "the round"
+    made both readers answer for the SUPERSEDED round (recheck, 2026-09-22). The file at the base path
+    is the fallback — an export written before manifests, or one whose manifest cannot be read.
+    ``[]`` when neither is on disk, and the caller then refuses exactly as loudly as it always did.
+    """
+    p = str(point_list_path or "")
+    if not p:
+        return []
+    man = os.path.splitext(p)[0] + ".manifest.json"
+    names = None
+    if os.path.exists(man):
+        try:
+            import json as _json
+            with open(man, encoding="utf-8") as fh:
+                names = _json.load(fh).get("output_files") or []
+        except (OSError, ValueError, AttributeError):
+            names = None                           # an unreadable manifest is no manifest
+    if names:
+        folder = os.path.dirname(p) or "."
+        out = [os.path.join(folder, str(n)) for n in names]
+        kept = [q for q in out if os.path.exists(q)]
+        if kept:
+            return kept
+    return [p] if os.path.exists(p) else []
+
+
 def assign_focal_tiles(coords, tile_um):
     """Partition points into square spatial tiles of ``tile_um`` side length, for
     splitting an export into areas each small enough to share one focal plane

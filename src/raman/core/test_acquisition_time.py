@@ -103,6 +103,22 @@ def test_sensitivity_scales_linearly_with_points_per_cell():
     assert rows == [(1, 1000.0), (2, 2000.0), (5, 5000.0)]
 
 
+def test_estimate_takes_each_bands_planned_spectra_over_the_nominal_product():
+    """A band's planned count (small cells take fewer points; its blanks are spectra too) replaces
+    cells x points/cell, and a band without one keeps the nominal product."""
+    est = at.estimate([(0, 1.0, 10), (1, 2.0, 4)], 5, integration_s=2.0, accumulations=1,
+                      spots_by_band={0: 43})
+    assert [(b.index, b.n_spots) for b in est.per_band] == [(0, 43), (1, 20)]
+    assert est.total_spots == 63 and est.total_seconds == 126.0
+
+
+def test_planned_sensitivity_anchors_the_current_row_on_the_plan():
+    """The current points/cell row IS the planned total (so it matches the headline beside it); the
+    what-if rows are the planned cells at that count, plus the same blanks."""
+    rows = at.planned_sensitivity(5, 2, 16, 4, [1, 4, 10], integration_s=2.0, accumulations=1)
+    assert rows == [(1, 14.0), (4, 32.0), (10, 104.0)]
+
+
 def test_format_duration_boundaries_and_rounding():
     assert at.format_duration(0) == "0 s"
     assert at.format_duration(45) == "45 s"

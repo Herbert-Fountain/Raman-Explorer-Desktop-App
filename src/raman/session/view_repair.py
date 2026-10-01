@@ -33,13 +33,13 @@ a File ▸ Open Experiment. A repair must never lose what it did not measure.
 
 THE CROP CASE
 -------------
-A well cut out of a shared multi-well capture re-embeds the WHOLE capture, in both channels: the
-session stores the bytes of ``state["bf_path"]`` / ``state["fl"]["path"]``, and for a crop those are
-the capture's files while ``state["bf_img"]`` is the crop. Taking the bundled images at face value
+A well cut out of a shared multi-well capture re-embeds the WHOLE capture: the bright field and every
+fluorescence colour's file are the capture's own bytes, while ``state["bf_img"]`` is the crop. Taking
+the bundled images at face value
 would therefore record a picture of the whole plate as one well's thumbnail. The window is
 recoverable — the manifest records the CROP's shape (it is taken from ``bf_img``) and the record
 records its ``origin`` — so :func:`_bundle_well_frame` cuts the same well out of the same capture,
-repeating the live loader's order of operations exactly (see :func:`_bundle_fl_stack`).
+repeating the live loader's order of operations exactly (see :func:`_bundle_channel_plane`).
 
 THE TABLE AND THE PICTURE ARE REPAIRED SEPARATELY
 -------------------------------------------------
@@ -69,7 +69,9 @@ import zipfile
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
-from raman.session.well_view import write_view_record
+from raman.imaging.image_scale import SCALE_SOURCE_CAPTURE_FIT, SCALE_SOURCE_FIT
+from raman.session.shared_capture import SharedCaptureError
+from raman.session.well_view import fl_state_from_planes, write_view_record
 
 _logger = _get_logger("view_repair")
 
@@ -137,6 +139,10 @@ def bundle_cells(bundle_path: str) -> list:
             "fl": _json_or_none(row.get("fl")),
             "fl_raw": _json_or_none(row.get("fl_raw")),
             "excluded": str(row.get("excluded", "")).strip().lower() == "true",
+            # WHY it was left out, not merely THAT it was. The bundle stores this column, so a repair
+            # can recover it — and must: "Debris Removed" reads it, and a repair that wrote the column
+            # back empty turned a rule's real removals into a measured-looking zero.
+            "excl_reason": str(row.get("excl_reason") or "").strip(),
         })
     return out
 
@@ -154,6 +160,40 @@ def _bundle_manifest(zf) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+class _KeptFile:
+    """An image a well bundle REFERENCES in its experiment's kept capture (session schema 5,
+    :mod:`raman.session.shared_capture`) rather than holding as a member. Stands where a member name
+    would, so the readers below take either; :meth:`path` fingerprints the file before it is read and
+    raises :class:`~raman.session.shared_capture.SharedCaptureError` when it is missing or altered —
+    never "absent", which would rebuild a well without its image and say nothing."""
+
+    def __init__(self, bundle_path, ref, what):
+        self.bundle_path, self.ref, self.what = bundle_path, ref, what
+
+    def path(self) -> str:
+        from raman.session.shared_capture import verify
+        return verify(self.bundle_path, self.ref, self.what)
+
+    def __str__(self):
+        return str((self.ref or {}).get("path") or "")
+
+
+def _member_data(zf, member):
+    """What a decoder is handed for ``member``: a zip member's BYTES, or a kept file's verified PATH
+    (read in place, never copied into memory whole just to be decoded)."""
+    if isinstance(member, _KeptFile):
+        return member.path()
+    return zf.read(member)
+
+
+def _bf_reference_member(zf, manifest):
+    """The bright field as a :class:`_KeptFile` when this bundle references it, else ``None``."""
+    from raman.session.shared_capture import reference_of
+    ref = reference_of((manifest or {}).get(_BF_STEM) if isinstance(manifest, dict) else None,
+                       manifest)
+    return None if ref is None else _KeptFile(zf.filename, ref, "bright field")
+
+
 def _bundle_member(zf, manifest, stem):
     """The member holding the ``stem`` image (``'bright_field'`` / ``'fluorescence'``), or ``None``.
 
@@ -164,8 +204,13 @@ def _bundle_member(zf, manifest, stem):
     ``.png`` original visible at all (see :data:`_BF_STEM`).
 
     Sorted, so a bundle that somehow holds two candidates resolves the same way every run rather than
-    on zip order.
+    on zip order. A bright field the manifest REFERENCES in the experiment's kept capture (schema 5)
+    is returned as a :class:`_KeptFile`, and no member is looked for.
     """
+    if stem == _BF_STEM:
+        kept = _bf_reference_member(zf, manifest)
+        if kept is not None:
+            return kept
     names = zf.namelist()
     block = (manifest or {}).get(stem) if isinstance(manifest, dict) else None
     stored = block.get("stored_as") if isinstance(block, dict) else None
@@ -181,7 +226,7 @@ def _bundle_member(zf, manifest, stem):
 def _decode_tiff(data):
     try:
         import tifffile
-        return tifffile.imread(io.BytesIO(data))
+        return tifffile.imread(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
     except Exception:
         _logger.debug("tifffile could not decode a bundled image", exc_info=True)
         return None
@@ -209,11 +254,11 @@ def _bundle_image(zf, member):
     if not member:
         return None
     try:
-        data = zf.read(member)
+        data = _member_data(zf, member)      # a kept file that is missing or altered RAISES, not None
     except (KeyError, OSError, zipfile.BadZipFile):
         _logger.debug("could not read %s", member, exc_info=True)
         return None
-    tiff_first = os.path.splitext(member)[1].lower() in _TIFF_EXTENSIONS
+    tiff_first = os.path.splitext(str(member))[1].lower() in _TIFF_EXTENSIONS
     for decode in ((_decode_tiff, _decode_other) if tiff_first else (_decode_other, _decode_tiff)):
         img = decode(data)
         if img is not None:
@@ -375,8 +420,9 @@ def record_needs_repair(view_path: str) -> bool:
 def _existing_provenance(view_path: str) -> dict:
     """What a rebuild must carry forward from the record it is about to overwrite.
 
-    Returns any of ``capture_id``, ``origin``, ``um_per_px``, ``signature`` and ``has_fl_image`` the
-    file actually carries. None of the four can be recovered from a bundle:
+    Returns any of ``capture_id``, ``origin``, ``um_per_px``, ``image_um_per_px``,
+    ``um_per_px_source``, ``signature`` and ``has_fl_image`` the file actually carries. None of them
+    can be recovered from a bundle:
 
     * ``capture_id`` and ``origin`` are the EXPERIMENT's knowledge — which shared capture this well
       was cut from and where — and a bundle is one well's own data. ``capture_id`` is the recorded
@@ -392,6 +438,14 @@ def _existing_provenance(view_path: str) -> dict:
       field instead of carrying it, writing ``NaN`` over three of the operator's real records, and
       because a later carry-forward faithfully preserves whatever it finds, the NaN would have been
       permanent with no way back. A repair must be able to recover a value, not only avoid losing it.
+    * ``image_um_per_px`` and ``um_per_px_source`` are the IMAGE's own scale (file metadata, or the
+      operator's objective pick) and the name of where the record's areas got their scale. On a well
+      slide there is no landmark fit, so these two are the ONLY scale the cell areas have, and the
+      bundle carries neither. A rebuild that dropped them wrote NaN over the objective pick and
+      blanked all four area columns for a well that had reported sizes a moment earlier. The source
+      is carried back as the IMAGE's source, so ``"landmark_fit"`` is not carried: that word is the
+      resolved preference, and the fit it names is carried forward in ``um_per_px`` anyway, where
+      :func:`raman.imaging.image_scale.measurement_scale` will resolve it again.
     * ``signature`` is a token over inputs including the label image, which a rebuild never loads —
       see ``write_view_record``'s ``signature`` argument for why minting a new one is wrong.
 
@@ -405,14 +459,36 @@ def _existing_provenance(view_path: str) -> dict:
             for key in ("capture_id", "signature"):
                 if key in names:
                     out[key] = str(z[key])
-            if "um_per_px" in names:
-                val = float(z["um_per_px"])
-                if np.isfinite(val):          # a NaN is not provenance worth carrying forward
-                    out["um_per_px"] = val
+            for key in ("um_per_px", "image_um_per_px"):
+                if key in names:
+                    val = float(z[key])
+                    if np.isfinite(val):      # a NaN is not provenance worth carrying forward
+                        out[key] = val
+            if "um_per_px_source" in names:
+                source = str(z["um_per_px_source"])
+                if source == SCALE_SOURCE_CAPTURE_FIT:
+                    # The fit was measured in ANOTHER WELL of this record's capture. It is kept
+                    # under its own key, so the rebuild puts it back in the capture slot and the
+                    # rebuilt record keeps saying where it came from: dropped into
+                    # image_um_per_px_source it would name the objective pick's slot, and
+                    # treated like SCALE_SOURCE_FIT (below) it would be stripped and the number
+                    # would come back as a fit this well does not have.
+                    out.pop("um_per_px", None)
+                    val = float(z["um_per_px"]) if "um_per_px" in names else float("nan")
+                    if np.isfinite(val):
+                        out["capture_fit_um_per_px"] = val
+                elif source and source != SCALE_SOURCE_FIT:
+                    out["image_um_per_px_source"] = source
             for key in ("origin", "full_shape"):
                 if key in names:
                     out[key] = tuple(int(n) for n in np.asarray(z[key]).ravel())
             out["has_fl_image"] = "fl_image" in names
+            if "fl_image_cids" in names:
+                out["fl_image_cids"] = tuple(str(c) for c in np.asarray(z["fl_image_cids"]).ravel())
+            if "fl_flat_cid" in names:
+                # The colour of the record's numbers: the figure board's full resolution export draws
+                # that colour, not the first picture plane (figure_board._full_panel_cid).
+                out["fl_flat_cid"] = str(z["fl_flat_cid"])
     except Exception:
         _logger.debug("could not read the provenance of %s", view_path, exc_info=True)
     return out
@@ -424,6 +500,10 @@ def _calibration_ran(manifest) -> bool:
     ``True`` only when at least two landmarks carry BOTH a pixel and a stage coordinate, which is what
     the fit needs to relate the two frames. Anything less and there is no measured scale, whatever the
     manifest's ``pixel_size_um`` says.
+
+    It is a predicate about the LANDMARKS and nothing else. It no longer gates a scale: the scale comes
+    from :func:`_manifest_um_per_px`, which asks the manifest for the fit itself (recorded, or re-derived
+    from those same pairs) rather than pairing this predicate with a number that means something else.
     """
     marks = (manifest or {}).get("landmarks") or []
     paired = [m for m in marks
@@ -432,31 +512,52 @@ def _calibration_ran(manifest) -> bool:
 
 
 def _manifest_um_per_px(manifest):
-    """A bundle manifest's ``pixel_size_um``, but ONLY when a calibration actually measured it.
+    """The LANDMARK FIT's µm/px a bundle manifest can vouch for, or None — never ``pixel_size_um``.
 
-    **This is not simply "read the stored number", and the difference is the whole point.** The pixel
-    size widget in Targeting Setup is HIDDEN and ships at 0.363 (see
-    ``targeting_window``: "the spatial scale is taken from the WITec landmark fit
-    (abs(cal.transform.a)), which overrides this value when the pipeline runs"). So on a well that was
-    never registered against the stage, ``pixel_size_um`` is the shipped DEFAULT sitting untouched in
-    the file, not a measurement of anything.
+    Delegates to :func:`raman.session.manifest_scale.manifest_fit_um_per_px`: the recorded
+    ``fit_um_per_px``, else the fit RE-DERIVED from the manifest's own paired landmarks. That recovery
+    is what this module's own rule demands — a repair must recover a value, not merely avoid losing one —
+    and the landmarks are a second, independent source for the number, so a bundle written before the
+    key existed is repaired to its true fitted scale rather than to nothing.
 
-    Recorded because this function got it wrong first. It was added on 2026-07-28 to recover a
-    ``um_per_px`` an earlier build had overwritten with NaN, and it read the manifest number as
-    provenance. The operator caught the result: their plate drew a 50 um scale bar on a well whose
+    WHAT THIS NO LONGER DOES, and why. It used to return ``manifest["pixel_size_um"]`` whenever two
+    landmarks were paired. On Herb's well A5 (20 paired landmarks, fit 1.5182 µm/px) that key holds
+    0.363 — ``image_scale.PIXEL_SIZE_DEFAULT_UM``, the hidden widget's shipped placeholder, which the
+    landmark fit never touches — so a rebuilt record was handed 0.363 AS the measured scale: a 50 µm
+    bar drawn 137.7 px long where the truth is 32.9 px, and cell areas 17.5x too small. That is the
+    2026-07-28 mistake in a new costume (see the history below), and a scale bar is a claim a reader
+    measures off the page.
+
+    HISTORY, kept because this function got it wrong once already. It was added on 2026-07-28 to recover
+    a ``um_per_px`` an earlier build had overwritten with NaN, and it read ``pixel_size_um`` as
+    provenance. The operator caught the result: their plate drew a 50 µm scale bar on a well whose
     landmarks are all ``{"pixel": None, "stage": None}``, so no fit had ever run and there was no
     calibration behind the number. Recovering a default and calling it a measurement is worse than
-    recovering nothing, because a scale bar is a claim a reader measures off the page.
+    recovering nothing.
 
-    ``None`` therefore means "no scale this file can vouch for", and a well with no scale gets no bar.
-    """
-    if not _calibration_ran(manifest):
-        return None
+    ``None`` therefore still means "no scale this file can vouch for", and a well with no scale gets no
+    bar."""
+    from raman.session.manifest_scale import manifest_fit_um_per_px
+    return manifest_fit_um_per_px(manifest)
+
+
+def _capture_fit_um_per_px(bundle_path):
+    """The µm/px the CAPTURE this bundle is cut from was measured at, or None.
+
+    The same recovery argument as :func:`_manifest_um_per_px` one scope wider: a fit measures the
+    capture, not the well it was placed in, so a sibling with no landmarks of its own has a second,
+    independent source for its pixel size — the experiment index's capture record, itself derived from
+    a well bundle's own paired landmarks (:mod:`raman.session.capture_scale`). Without this a repaired
+    record would write the objective's number back over the measured one and the plate would go on
+    pooling two scales. A refused number does not come back (``capture_fit`` applies the same residual
+    and plausibility tests as a recovery), and None still means "no scale this file can vouch for"."""
+    from raman.session.capture_scale import capture_fit_for_bundle
     try:
-        val = float((manifest or {}).get("pixel_size_um"))
-    except (TypeError, ValueError):
+        detail = capture_fit_for_bundle(bundle_path)
+    except Exception:
+        _logger.debug("could not read the capture scale for %s", bundle_path, exc_info=True)
         return None
-    return val if np.isfinite(val) and val > 0 else None
+    return None if detail is None else detail.get("um_per_px")
 
 
 def _well_hw(manifest, fallback=None):
@@ -503,77 +604,204 @@ def _well_roi(bundle_hw, well_hw, origin):
     return (x, y, w, h)
 
 
-def _bundle_fl_stack(zf, bf_hw, manifest, *, parent_hw=None, roi=None):
-    """The bundle's fluorescence in the form the live app holds it: channels-FIRST ``(1, H, W)``,
-    single stain collapsed, cropped to this well, rotated the way the operator rotated it. ``None``
-    when there is none, or when it cannot be put in the bright field's frame.
+def _bundle_fl_entries(manifest) -> list:
+    """The bundle's fluorescence colours in slot order, each as
+    ``{cid, slot, stored_as, rot, collapse, name, provenance, legacy}``.
 
-    The stored member is the operator's ORIGINAL tiff bytes, not the array the app worked from — a
-    session re-embeds the file it loaded, because the in-memory stack cannot round-trip a colour
-    image. For the operator's plate that is ``(3468, 3612, 3)`` uint16: channels LAST, three planes,
-    un-rotated. Handing that straight to the record writer, as this did, recorded something with a
-    different geometry AND different values from what the same well records on a save.
+    A schema 4 manifest lists one ``fluorescence_channels`` entry per colour, each with its OWN
+    rotation, collapse rule and flat-field provenance. An entry whose collapse rule is not one this
+    build knows is left out (logged) rather than read by a guessed rule.
 
-    So it repeats ``targeting_display._read_fl_arrays``'s order of operations exactly, and the ORDER
-    is the whole point:
-
-    #. the channel axis is resolved against the PARENT's dimensions, because a crop's own shape
-       cannot identify which axis is the channel axis;
-    #. the planes are collapsed by max projection — quantitatively load-bearing, since the per-cell
-       readouts in this very bundle were measured on the collapsed image;
-    #. only THEN is the well's window cut out, because the recorded region is in the capture's frame;
-    #. and the rotation is applied last. A non-zero rotation together with a window is refused, for
-       the same reason the live loader refuses it: rotating first would crop the wrong pixels, and
-       that combination cannot have been produced by the app.
-
-    A KNOWN TENSION WITH ``well_view``'S CONTRACT (step 2)
-    ------------------------------------------------------
-    :mod:`raman.session.well_view` states the opposite rule for ``fl_image``: it is ``(C, h, w)`` and
-    channels are NOT reduced, because "this platform predicts MANY stains from one Raman spectrum —
-    dropping channels would lose data from a scientific record, and projecting them into one plane
-    would change the intensities" (module docstring, THE IMAGE SHAPE CONTRACT, and ``_downsample``).
-    ``collapse_single_stain`` here is exactly such a projection: a per-pixel MAX over the planes.
-
-    It is the right call TODAY and only today. The live FL loader
-    (``targeting_display._read_fl_arrays``) collapses too, so every record on disk is ``(1, h, w)``,
-    and — the part that actually decides it — the per-cell ``fl`` values inside this same bundle were
-    MEASURED on the collapsed image. A repair that stored the un-collapsed planes would put a
-    thumbnail beside a table that does not describe it. So the repair reproduces the app, deliberately.
-
-    What that costs: a genuinely multi-stain bundle would be silently reduced to a max projection,
-    which is not a measurement of any one stain — the max of a nucleus channel and a viability channel
-    is neither. The day the loader stops collapsing, THIS call must go with it, and the two must change
-    together: leaving one collapsed would make the repaired records and the saved records disagree
-    about what a channel is. The planes are not lost either way — the original tiff stays in the
-    bundle.
+    An older manifest has one ``fluorescence`` block for one image, whose readouts are keyed ``"0"``. It
+    becomes a single legacy entry under ``"0"``, read by the legacy per-pixel max, because the readouts
+    in that very bundle were measured on the max projection. The repair does NOT re-key it into a colour
+    row: the cells table beside it still says ``"0"``, and re-keying one without the other would put a
+    picture under one colour and its numbers under another. That migration belongs to opening the well,
+    after which a save writes schema 4.
     """
-    raw = _bundle_image(zf, _bundle_member(zf, manifest, _FL_STEM))
+    from raman.imaging import fl_slots as _fls
+    from raman.session.shared_capture import reference_of
+    m = manifest if isinstance(manifest, dict) else {}
+    listed = m.get("fluorescence_channels")
+    if isinstance(listed, list):
+        by_cid = {}
+        for raw in listed:
+            if isinstance(raw, dict) and str(raw.get("cid")) in _fls.SLOT_BY_CID:
+                by_cid[str(raw.get("cid"))] = raw
+        out = []
+        for slot in _fls.SLOTS:
+            raw = by_cid.get(slot.cid)
+            if raw is None:
+                continue
+            collapse = str(raw.get("collapse") or "plane")
+            if collapse not in ("plane", "max"):
+                _logger.info("the bundled %s fluorescence names an unknown collapse rule %r, so it is "
+                             "left out of the rebuild", slot.label, collapse)
+                continue
+            prov = raw.get("readout_flatfield")
+            out.append({"cid": slot.cid, "slot": slot.key, "stored_as": raw.get("stored_as"),
+                        "rot": int(raw.get("rot") or 0) % 4, "collapse": collapse,
+                        "name": str(raw.get("name") or ""),
+                        "provenance": ({slot.cid: dict(prov)} if isinstance(prov, dict) else {}),
+                        "legacy": False,
+                        # A reference to the experiment's kept copy (schema 5), or None.
+                        "shared": reference_of(raw, m)})
+        return out
+    block = m.get("fluorescence") if isinstance(m.get("fluorescence"), dict) else {}
+    prov = block.get("readout_flatfield")
+    return [{"cid": "0", "slot": _fls.SLOT_BY_CID["0"].key, "stored_as": block.get("stored_as"),
+             "rot": int(block.get("rot") or 0) % 4, "collapse": "max",
+             # The same name opening the well gives it (an unnamed channel is "ch0", the name its gate
+             # groups were exported under), so a repaired record and a re-saved one name it alike.
+             "name": _fls.legacy_channel_name(block.get("channel_names")) if block else "",
+             "provenance": ({str(k): dict(v or {}) for k, v in prov.items()}
+                            if isinstance(prov, dict) else {}),
+             "legacy": True}]
+
+
+def _colour_label(entry) -> str:
+    """How a log line names a colour entry."""
+    from raman.imaging import fl_slots as _fls
+    if entry.get("legacy"):
+        return "single-channel"
+    slot = _fls.SLOT_BY_KEY.get(str(entry.get("slot")))
+    return slot.label if slot is not None else str(entry.get("slot"))
+
+
+def _bundle_channel_member(zf, manifest, entry):
+    """The member holding one colour's file, or ``None``.
+
+    A legacy entry defers to :func:`_bundle_member` (the manifest's ``stored_as``, then the
+    ``fluorescence`` stem). A schema 4 colour asks its OWN ``stored_as`` first and then the
+    ``fluorescence_<colour>`` stem (a member stored under another extension), and never the bare
+    ``fluorescence`` stem, so another colour's file can never answer for this one. A colour recorded
+    without a file (``stored_as`` of ``None``) has none.
+    """
+    if entry.get("legacy"):
+        return _bundle_member(zf, manifest, _FL_STEM)
+    if entry.get("shared") is not None:        # kept once in the experiment folder (schema 5)
+        return _KeptFile(zf.filename, entry["shared"], f"{_colour_label(entry)} fluorescence")
+    stored = entry.get("stored_as")
+    if not stored:
+        return None
+    names = zf.namelist()
+    if stored in names:
+        return str(stored)
+    stem = f"{_FL_STEM}_{entry.get('slot')}"
+    for name in sorted(names):
+        base = os.path.basename(name)
+        if base and os.path.splitext(base)[0].lower() == stem:
+            return name
+    return None
+
+
+def _bundle_slot_plane(zf, member, slot_key, target_hw):
+    """Decode one colour member and return its OWN plane at ``target_hw``, or ``None`` when it will not
+    decode. Decoded by :func:`raman.imaging.fl_slots.read_fl_file` — the live loader's reader, handed the
+    member's bytes — so "is this file photometric RGB" is decided by one rule, not two. The plane is
+    selected BEFORE the resample, as the live loader does, so a third-resolution RGB export never
+    allocates three full-size planes."""
+    from raman.imaging import fl_slots as _fls
+    from raman.imaging.fl_channels import resample_fl_to_bf
+    data = _member_data(zf, member)      # a kept file that is missing or altered RAISES, not None
+    try:
+        arr, photometric_rgb = _fls.read_fl_file(
+            io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
+    except Exception:
+        _logger.info("could not decode the bundled fluorescence %s", member, exc_info=True)
+        return None
+    plane = _fls.select_slot_plane(arr, photometric_rgb, str(slot_key)).plane
+    matched = resample_fl_to_bf(plane, target_hw)
+    return plane if matched is None else matched
+
+
+def _bundle_max_plane(zf, member, target_hw):
+    """The legacy member collapsed by per-pixel max at ``target_hw`` — ``_read_fl_arrays``'s rule, kept
+    for bundles whose readouts were measured on the max projection. ``None`` when it will not decode."""
+    raw = _bundle_image(zf, member)
     if raw is None:
         return None
-    from raman.imaging.fl_channels import (as_channel_stack, collapse_single_stain, rotate_stack,
-                                           resample_fl_to_bf, validate_fl_dims)
+    from raman.imaging.fl_channels import as_channel_stack, collapse_single_stain, resample_fl_to_bf
+    matched = resample_fl_to_bf(raw, target_hw)
+    if matched is not None:
+        raw = matched
+    return collapse_single_stain(as_channel_stack(raw, target_hw))[0]
+
+
+def _bundle_channel_plane(zf, manifest, entry, bf_hw, *, parent_hw=None, roi=None):
+    """One colour's plane the way the live loader holds it, or ``None`` (logged) when it cannot be put
+    in the bright field's frame.
+
+    Repeats the live loader's order of operations for THAT colour's rule, and the order is the point:
+
+    * ``collapse == "plane"`` mirrors ``DisplayMixin._read_fl_channel``: the colour's own plane first
+      (:func:`_bundle_slot_plane`), then the same-field resample of that one plane;
+    * ``collapse == "max"`` mirrors ``_read_fl_arrays``: resample every plane, resolve the channel axis
+      against the parent, collapse by per-pixel max (:func:`_bundle_max_plane`);
+    * then, for both, this well's window is cut out of the parent frame, the rotation is applied LAST,
+      and the result is validated against the bright field. A rotation together with a window is
+      refused, as the live loader refuses it: rotating first would crop the wrong pixels.
+
+    The result is a contiguous copy, so neither the decoded file nor a whole capture plane stays alive
+    behind a well-sized crop.
+    """
+    member = _bundle_channel_member(zf, manifest, entry)
+    if not member:
+        return None
+    from raman.imaging.fl_channels import rotate_stack, validate_fl_dims
     from raman.session.well_source import apply_roi
-    rot = int(((manifest or {}).get("fluorescence") or {}).get("rot") or 0) % 4
+    target_hw = parent_hw or bf_hw
+    rot = int(entry.get("rot") or 0) % 4
     try:
         if roi is not None and rot:
             raise ValueError("a well cropped from a multi-well capture cannot also be rotated")
-        # Mirror _read_fl_arrays: a same-field FL exported at a different resolution is upscaled to the
-        # BF's size rather than triggering a rebuild-from-BF. resample_fl_to_bf returns None when it
-        # already fits or is unrelated, in which case the original raw is kept unchanged.
-        if raw is not None:
-            _matched = resample_fl_to_bf(raw, parent_hw or bf_hw)
-            if _matched is not None:
-                raw = _matched
-        stack = collapse_single_stain(as_channel_stack(raw, parent_hw or bf_hw))
+        if entry.get("collapse") == "plane":
+            plane = _bundle_slot_plane(zf, member, entry.get("slot"), target_hw)
+        else:
+            plane = _bundle_max_plane(zf, member, target_hw)
+        if plane is None:
+            return None
         if roi is not None:
-            stack = apply_roi(stack[0], roi)[None, ...]
-        stack = rotate_stack(stack, rot)
+            plane = apply_roi(plane, roi)
+        stack = rotate_stack(np.asarray(plane)[None, ...], rot)
         validate_fl_dims(stack, bf_hw)
     except (ValueError, IndexError, TypeError) as exc:
-        _logger.info("the bundled fluorescence %s does not fit the bright field %s (%s) — rebuilding "
-                     "the record without it", np.asarray(raw).shape, tuple(bf_hw), exc)
+        _logger.info("the bundled %s fluorescence %s does not fit the bright field %s (%s), so the "
+                     "record is rebuilt without it", _colour_label(entry), member, tuple(bf_hw), exc)
         return None
-    return stack
+    return np.ascontiguousarray(stack[0])
+
+
+def _bundle_fl_planes(zf, bf_hw, manifest, *, parent_hw=None, roi=None, cids=None) -> dict:
+    """The bundle's fluorescence as the live app holds it:
+    ``{"planes": {cid: 2-D plane}, "names": {cid: name}, "readout_flatfield": {cid: prov},
+    "colours_recorded": bool}``.
+
+    Colours are decoded ONE AT A TIME in slot order, and each decoded file is released before the next
+    is read, so the peak is one file plus the planes already kept (the planes a live well holds anyway).
+    ``cids`` limits which colours are DECODED (the figure board draws one); names and provenance are
+    returned for every colour regardless, because a colour whose file cannot be decoded still has
+    readouts on the cells.
+
+    ``colours_recorded`` is ``False`` for a schema 3 bundle: its one channel is kept under ``"0"`` (see
+    :func:`_bundle_fl_entries`), and that ``"0"`` names no colour, so a record written from it must say
+    so rather than let the id read as Blue.
+    """
+    wanted = None if cids is None else {str(c) for c in cids}
+    planes, names, prov = {}, {}, {}
+    entries = _bundle_fl_entries(manifest)
+    for entry in entries:
+        cid = str(entry.get("cid"))
+        if entry.get("name"):
+            names[cid] = str(entry.get("name"))
+        prov.update(entry.get("provenance") or {})
+        if wanted is not None and cid not in wanted:
+            continue
+        plane = _bundle_channel_plane(zf, manifest, entry, bf_hw, parent_hw=parent_hw, roi=roi)
+        if plane is not None:
+            planes[cid] = plane
+    return {"planes": planes, "names": names, "readout_flatfield": prov,
+            "colours_recorded": not any(entry.get("legacy") for entry in entries)}
 
 
 def _bundle_well_frame(zf, view_origin, well_hw_fallback=None):
@@ -632,14 +860,21 @@ def _same_field_of_view(prior: dict, bf_hw, origin) -> bool:
             and prior_origin == tuple(int(n) for n in origin)[:2])
 
 
+#: What a carry-forward keeps: the picture and, when the record has them, the colour of each plane.
+_CARRIED_FL_KEYS = ("fl_image", "fl_image_cids", "fl_image_names")
+
+
 def _carried_fl_image(view_path: str, well_id: str):
-    """The record's EXISTING ``fl_image``, read out BEFORE the rebuild overwrites the file. ``None``
-    when there is none, or when it will not decompress.
+    """The record's EXISTING fluorescence picture — ``fl_image`` plus, when present, the colour id and
+    name of each plane — read out BEFORE the rebuild overwrites the file, as a dict. ``None`` when there
+    is none, or when it will not decompress.
 
     Reached only on the one path where the bundle cannot redraw the picture, which is why this is the
     only place in the module that decompresses a thumbnail (~10 MB) rather than reading its header.
     Everywhere else that cost would be paid for every well of a plate on every open; here the
-    alternative is deleting the only surviving copy of a measured image.
+    alternative is deleting the only surviving copy of a measured image. The plane colours travel with
+    it: a carried picture whose planes lost their colour ids would be drawn under whichever colour a
+    consumer assumes.
 
     A thumbnail that cannot be read is reported and then treated as absent: the rebuild still repairs
     the per-cell table, which is the data.
@@ -648,21 +883,21 @@ def _carried_fl_image(view_path: str, well_id: str):
         with np.load(view_path, allow_pickle=False) as z:
             if "fl_image" not in z.files:
                 return None
-            return np.asarray(z["fl_image"])
+            return {k: np.asarray(z[k]) for k in _CARRIED_FL_KEYS if k in z.files}
     except Exception:
         _logger.warning("well %s: the record's existing fluorescence thumbnail could not be read, so "
                         "the repaired record will have none", well_id, exc_info=True)
         return None
 
 
-def _restore_fl_image(view_path: str, thumbnail, well_id: str) -> bool:
-    """Put a carried-forward thumbnail back into the record just rewritten. ``True`` on success.
+def _restore_fl_image(view_path: str, carried, well_id: str) -> bool:
+    """Put a carried-forward picture (``fl_image`` and its plane colours) back into the record just
+    rewritten. ``True`` on success.
 
     A second write of the record, and deliberately so. ``write_view_record`` owns the payload — the
-    shape contract, the flat-field scope, the obs columns — and re-implementing it here to slip one
-    extra key in would be a second writer to keep in step with the first. This path is rare (the
-    bundle lost its fluorescence file), so one extra ~4.5 MB round trip is the cheap side of that
-    trade.
+    shape contract, the flat-field scope, the obs columns — and re-implementing it here to slip extra
+    keys in would be a second writer to keep in step with the first. This path is rare (the bundle lost
+    its fluorescence files), so one extra ~4.5 MB round trip is the cheap side of that trade.
 
     A failure here leaves the record with its per-cell table REPAIRED and no picture, which is the
     right way round to fail: the numbers are the data, the thumbnail is for looking at.
@@ -670,7 +905,7 @@ def _restore_fl_image(view_path: str, thumbnail, well_id: str) -> bool:
     try:
         with np.load(view_path, allow_pickle=False) as z:
             payload = {k: z[k] for k in z.files}
-        payload["fl_image"] = np.asarray(thumbnail)
+        payload.update({k: np.asarray(v) for k, v in dict(carried).items()})
         np.savez_compressed(view_path, **payload)
         return True
     except Exception:
@@ -734,13 +969,18 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
             if bf is None:
                 _logger.info("no bright field in %s — nothing to rebuild", bundle_path)
                 return None
-            fl_stack = _bundle_fl_stack(zf, np.asarray(bf).shape[:2], manifest,
+            bundled = _bundle_fl_planes(zf, np.asarray(bf).shape[:2], manifest,
                                         parent_hw=parent_hw, roi=roi)
+    except SharedCaptureError as exc:
+        # The well's image is kept once in the experiment folder and that file is missing or altered:
+        # the record is left exactly as it is (never rebuilt from another image) and reported.
+        _logger.warning("well %s: its record was not rebuilt. %s", well_id, exc)
+        return None
     except (OSError, ValueError, zipfile.BadZipFile):
         _logger.info("could not open bundle %s", bundle_path, exc_info=True)
         return None
     carried = None
-    if fl_stack is None and prior.get("has_fl_image"):
+    if not bundled["planes"] and prior.get("has_fl_image"):
         bf_hw = tuple(int(n) for n in np.asarray(bf).shape[:2])
         if _same_field_of_view(prior, bf_hw, origin_out):
             _logger.warning(
@@ -761,16 +1001,40 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
     state = {
         "bf_img": bf,
         "mosaic_cells": bundle_cells(bundle_path),
-        # The record first, the bundle manifest second. Never NaN when either can answer.
+        # The record first, the bundle manifest second. Never NaN when either can answer, and the
+        # manifest answer is now the FIT (recorded, or re-derived from its own landmarks) rather than the
+        # pixel-size widget's placeholder — see _manifest_um_per_px.
         "um_per_px": prior.get("um_per_px") or _manifest_um_per_px(manifest),
-        "fl": {"stack": fl_stack,
-               "readout_flatfield": ((manifest or {}).get("fluorescence") or {})
-               .get("readout_flatfield") or {}},
+        # The fit measured in ANOTHER WELL of this record's capture, in its own slot so the
+        # rebuilt record reports it under its own provenance tag rather than as a fit this well
+        # does not have. RECOVERED, not merely preserved: a sibling of Herb's A5 whose record was
+        # written before the capture's scale was known gets it here (_capture_fit_um_per_px).
+        # WHAT THIS DOES NOT DO, corrected 2026-09-23 after a review finding read the claim that used
+        # to stand here: it does not put a stale plate back on one scale, because a rebuild only ever
+        # runs on a record `record_needs_repair` calls stale, and that predicate looks at the
+        # fluorescence column and the two thumbnails and never at the scale. Extending it was
+        # measured and rejected — a rebuild re-reads the capture's 770 MB bright field per well —
+        # so the comparison table resolves the capture's scale WHEN IT READS a record instead
+        # (capture_scale.record_with_capture_fit). This line is what keeps a rebuild that runs for
+        # some other reason from writing the objective's number back over the measured one.
+        "capture_fit_um_per_px": (prior.get("capture_fit_um_per_px")
+                                  or _capture_fit_um_per_px(bundle_path)),
+        # The measurement scale a well with no landmark fit reports its cell areas at, and the name of
+        # where it came from. Carried for the same reason as the fit above, and needed more often: the
+        # slide this build exists for has no landmarks at all.
+        "image_um_per_px": prior.get("image_um_per_px"),
+        "image_um_per_px_source": prior.get("image_um_per_px_source", ""),
+        "fl": fl_state_from_planes(bundled["planes"], names=bundled["names"],
+                                   readout_flatfield=bundled["readout_flatfield"]),
     }
+    # A schema 3 bundle's channel stays under "0" beside its "0"-keyed cells, and the record says that
+    # "0" is not a colour: labelling it Blue would contradict the migration that files the same stain
+    # under its display colour the moment the well is opened.
     written = write_view_record(state, view_path, well_id=well_id,
                                 capture_id=(prior.get("capture_id", "") if capture_id is None
                                             else capture_id),
-                                origin=origin_out, signature=prior.get("signature"))
+                                origin=origin_out, signature=prior.get("signature"),
+                                colours_recorded=bundled["colours_recorded"])
     if written is not None and carried is not None:
         _restore_fl_image(view_path, carried, well_id)
     return written

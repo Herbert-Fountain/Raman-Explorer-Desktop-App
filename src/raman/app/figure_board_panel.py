@@ -16,8 +16,8 @@ somewhere that has its own tests.
 **One way to draw a well.** The shading is Compare Wells' shading: the same normalisation, the same
 colour maps, the same default (Inferno, whose lightness rises monotonically so a brighter pixel always
 reads as more signal), and the same bright field treatment. :func:`_lut`, :func:`_resolve_cmap`,
-:func:`_percentile_range` and :func:`_fl_plane` are imported from
-:mod:`raman.app.well_compare_dialog` rather than reimplemented. The one thing that could not be
+:func:`_percentile_range` and :func:`_record_fl_plane` (which plane of a record is drawn) are imported
+from :mod:`raman.app.well_compare_dialog` rather than reimplemented. The one thing that could not be
 imported is the pixel path itself: that module hands back a ``QPixmap``, and a QPixmap may only be
 touched on the GUI thread, while a full resolution export has to paint on a worker thread for minutes.
 So :func:`_qimage` is a ``QImage`` twin of it, and
@@ -75,9 +75,9 @@ from qtpy.QtWidgets import (
 # second opinion. See the module docstring: these are private names, and importing them is the point.
 from raman.app.well_compare_dialog import (
     _FL_COLORMAPS,
-    _fl_plane,
     _lut,
     _percentile_range,
+    _record_fl_plane,
     _resolve_cmap,
 )
 from raman.core.app_logging import get_logger as _get_logger
@@ -428,6 +428,7 @@ def _export_work(plan, load_panel, labels, cmap_name, paths, records, task=None)
     painted = {"n": 0}
     no_bar = []
     deviating = []
+    noted = []
     painter = QPainter()
     if not painter.begin(figure):
         raise RuntimeError("could not open a painter on the figure")
@@ -455,6 +456,11 @@ def _export_work(plan, load_panel, labels, cmap_name, paths, records, task=None)
             shown = rendered.display
             if shown is not None and not shown.shared and shown.usable:
                 deviating.append((rendered.panel.well_id, float(shown.low), float(shown.high)))
+            # Why a panel came out without what it should show (its numbers' colour has no file, a
+            # channel it does not carry, a gate that could not be drawn). None of it is painted into
+            # the image, so the summary is the one place the operator is told.
+            if rendered.note:
+                noted.append((rendered.panel.well_id, rendered.note))
             painted["n"] += 1
             if task is not None:
                 task.report((painted["n"], total))
@@ -469,7 +475,7 @@ def _export_work(plan, load_panel, labels, cmap_name, paths, records, task=None)
         wrote_csv = True
     return {"report": report, "image": paths["image"], "csv": paths.get("csv"),
             "saved": saved, "wrote_csv": wrote_csv, "no_bar": no_bar,
-            "asked_for_bar": plan.scale_bar_um > 0, "deviating": deviating}
+            "asked_for_bar": plan.scale_bar_um > 0, "deviating": deviating, "noted": noted}
 
 
 # --- the panel ---------------------------------------------------------------------------------------
@@ -510,8 +516,11 @@ class FigureBoardPanel(QWidget):
         self._records = {}          # well id -> the view record, images included
         self._planes = {}           # well id -> the 2-D fluorescence plane a panel draws
         self._panel_notes = {}      # well id -> the sentences printed under that panel
+        self._colours = {}          # well id -> the colour key its plane is ranged with
+        self._colour_notes = {}     # well id -> why its numbers' colour has no picture, when that is why
         self._overrides = {}        # well id -> (low, high) the operator set for that panel alone
-        self._shared = None         # the one DisplayRange, pooled over the panels being drawn
+        self._shared = None         # the one DisplayRange when every panel drawn is one colour, else None
+        self._shared_by_colour = {}  # colour key -> the DisplayRange pooled over that colour's panels
         self._ranges = {}           # well id -> the DisplayRange that panel was drawn with
         self._layout_note = ""      # why the grid on screen is not the grid that was asked for
         self._override_note = ""    # why a brightness the operator typed was not applied
@@ -940,6 +949,8 @@ class FigureBoardPanel(QWidget):
             for well_id in got:
                 self._planes.pop(well_id, None)
                 self._panel_notes.pop(well_id, None)
+                self._colours.pop(well_id, None)
+                self._colour_notes.pop(well_id, None)
             self._unreadable = [w for w in wanted if w not in got]
         self._status.setText("")
         self._redraw()
@@ -949,10 +960,14 @@ class FigureBoardPanel(QWidget):
         """Rebuild the board from the records in hand. Cheap: no file is read here."""
         wells = [w for w in self.board_wells() if w in self._records]
         self._resolve_planes(wells)
-        self._shared = fb.pooled_display_range([self._planes[w] for w in wells
-                                                if self._planes.get(w) is not None])
+        # One range per COLOUR, never one over two stains (fb.colour_display_ranges); on a board of one
+        # colour that is exactly the one shared range it always was.
+        self._shared_by_colour = fb.colour_display_ranges(
+            [(self._colours.get(w), self._planes.get(w)) for w in wells])
+        self._shared = (next(iter(self._shared_by_colour.values()))
+                        if len(self._shared_by_colour) == 1 else None)
         try:
-            self._ranges = fb.panel_display_ranges(wells, self._shared, self._overrides)
+            self._ranges = self._colour_panel_ranges(wells)
         except ValueError as exc:
             # The model REFUSES an override it cannot honour rather than ignoring it, which is what
             # makes this reachable at all: an override for a well that has just left the board, or a
@@ -961,23 +976,53 @@ class FigureBoardPanel(QWidget):
             _logger.info("dropping a panel brightness the model refused: %s", exc)
             self._overrides = {w: pair for w, pair in self._overrides.items()
                                if w in set(wells) and _rises(pair)}
-            self._ranges = fb.panel_display_ranges(wells, self._shared, self._overrides)
+            self._ranges = self._colour_panel_ranges(wells)
         layout = self._layout_for(wells)
         self._refresh_override_wells(wells)
         self._paint_board(layout)
         self._refresh_notices(wells)
         self._refresh_export_note()
 
+    def _colour_panel_ranges(self, wells):
+        """``{well_id: DisplayRange}``: each drawn panel on its own colour's shared range, a deviation
+        where the operator set one.
+
+        A panel with no plane draws its bright field on its own stretch, so which range it is filed
+        under changes no pixel; it goes with the first colour so every well on the board has one. So
+        does an override naming a well that is no longer on the board, so the model refuses it exactly
+        as it did when there was one range, and :meth:`_redraw` drops it.
+        """
+        keys = list(self._shared_by_colour)
+        on_board = set(wells)
+
+        def _key(well_id):
+            return self._colours.get(well_id) if self._planes.get(well_id) is not None else keys[0]
+
+        ranges = {}
+        for key in keys:
+            members = [w for w in wells if _key(w) == key]
+            mine = {w: pair for w, pair in self._overrides.items()
+                    if w in members or (key == keys[0] and w not in on_board)}
+            ranges.update(fb.panel_display_ranges(members, self._shared_by_colour[key], mine))
+        return ranges
+
     def _resolve_planes(self, wells):
         """Decide what each panel draws, or what it says instead. Compare Wells' rule, not a second
-        one: the same reader, so a thumbnail this app calls damaged is called damaged here too."""
+        one: the same reader, so a thumbnail this app calls damaged is called damaged here too, and
+        the same plane, the colour of the numbers and rings drawn over it."""
         for well_id in wells:
             if well_id in self._planes:
                 continue
             record = self._records.get(well_id) or {}
-            plane, note = _fl_plane(record.get("fl_image"), record.get("bf"))
+            # A record's own "fl" is its per cell readout column; the picture is "fl_image".
+            plane, note, colour, label = _record_fl_plane(dict(record, fl=record.get("fl_image")))
             self._planes[well_id] = plane
             self._panel_notes[well_id] = note
+            self._colours[well_id] = colour
+            if plane is None and colour is None and label:
+                # A picture exists but not of the colour the numbers are: said under the panel in
+                # place of "no fluorescence", which would read as an unstained well.
+                self._colour_notes[well_id] = note
 
     def _layout_for(self, wells):
         """The grid, from the model, with the operator's rows and columns where they set them.
@@ -1076,7 +1121,7 @@ class FigureBoardPanel(QWidget):
         if plane is None:
             plane = record.get("bf")
             if plane is not None:
-                notes.append(_NO_FL_PANEL)
+                notes.append(self._colour_notes.get(well_id) or _NO_FL_PANEL)
         elif display is not None and display.usable:
             levels = (display.low, display.high)
         if plane is None:
@@ -1167,7 +1212,7 @@ class FigureBoardPanel(QWidget):
     # ---- the lines above and below the board ---------------------------------------------------------
     def _refresh_notices(self, wells):
         self._shared_lbl.setText(self._shared_text())
-        deviating = [w for w in wells if not self._ranges.get(w, self._shared).shared]
+        deviating = [w for w in wells if self._ranges.get(w) is not None and not self._ranges[w].shared]
         self._deviation_lbl.setVisible(bool(deviating))
         if len(deviating) == 1:
             self._deviation_lbl.setText(f"1 panel is on its own brightness: {deviating[0]}. It "
@@ -1194,16 +1239,26 @@ class FigureBoardPanel(QWidget):
         self._notice.setVisible(bool(lines))
 
     def _shared_text(self):
-        """The one range, in numbers, or the model's reason there is none."""
-        rng = self._shared
-        if rng is None:
+        """The one range, in numbers, or the model's reason there is none. A board of more than one
+        colour gets one range per colour, each named, and says why they are apart."""
+        from raman.session.well_compare import colour_name
+        if not self._shared_by_colour:
             return ""
-        if rng.note:
-            return rng.note
-        wells = "well" if rng.n_panels == 1 else "wells"
-        return (f"Shared range {rng.low:,.1f} to {rng.high:,.1f}. Pooled "
-                f"{rng.percentiles[0]:g} to {rng.percentiles[1]:g} percentile over {rng.n_panels} "
-                f"{wells}. A brighter panel holds brighter pixels.")
+        if self._shared is not None:
+            rng = self._shared
+            if rng.note:
+                return rng.note
+            wells = "well" if rng.n_panels == 1 else "wells"
+            return (f"Shared range {rng.low:,.1f} to {rng.high:,.1f}. Pooled "
+                    f"{rng.percentiles[0]:g} to {rng.percentiles[1]:g} percentile over {rng.n_panels} "
+                    f"{wells}. A brighter panel holds brighter pixels.")
+        parts = []
+        for colour, rng in self._shared_by_colour.items():
+            span = rng.note or f"{rng.low:,.1f} to {rng.high:,.1f} over {rng.n_panels}"
+            parts.append(f"{colour_name(colour)} {span}")
+        return (f"One range per colour, because two stains are not one brightness scale: "
+                f"{'; '.join(parts)}. A brighter panel holds brighter pixels only beside panels of its "
+                f"own colour.")
 
     def _refresh_override_wells(self, wells):
         """Keep the per panel brightness picker naming the panels that are actually on the board."""
@@ -1222,9 +1277,10 @@ class FigureBoardPanel(QWidget):
         # board already is rather than from zero. Once, and tracked by a flag rather than by "are
         # they still both zero": zero to zero is a range the operator could have typed, and reseeding
         # over it would undo their entry every time the board redrew.
-        if not self._levels_seeded and self._shared is not None and self._shared.usable:
-            self._override_low.setValue(float(self._shared.low))
-            self._override_high.setValue(float(self._shared.high))
+        seed = next((r for r in self._shared_by_colour.values() if r.usable), None)
+        if not self._levels_seeded and seed is not None:
+            self._override_low.setValue(float(seed.low))
+            self._override_high.setValue(float(seed.high))
             self._levels_seeded = True
 
     def _on_apply_override(self):
@@ -1269,7 +1325,8 @@ class FigureBoardPanel(QWidget):
         return self._cmap_name
 
     def display_range(self):
-        """The one shared :class:`raman.session.figure_board.DisplayRange`, or ``None``."""
+        """The one shared :class:`raman.session.figure_board.DisplayRange`, or ``None`` when there is
+        none, including when the panels are more than one colour (see :meth:`panel_range`)."""
         return self._shared
 
     def panel_range(self, well_id):
@@ -1349,12 +1406,12 @@ class FigureBoardPanel(QWidget):
         # follow any control in this box. It follows the threshold in Gate and Counts.
         text += (" The per cell table is written beside it." if plan.threshold is not None
                  else f" {_EXPORT_NO_GATE_CSV}")
-        if self._shared is not None and self._shared.note:
+        refused = next((r.note for r in self._shared_by_colour.values() if r.note), "")
+        if refused:
             # There is no shared range to carry into the export, so every panel will be stretched on
             # its own pixels. That is the failure this whole board is against, so it is stated here
             # rather than left for the reader to notice in the figure.
-            text += (f" {self._shared.note} Each panel in the figure will be stretched on its own "
-                     f"pixels instead.")
+            text += f" {refused} Each panel in the figure will be stretched on its own pixels instead."
         self._export_note.setText(text)
 
     def _on_export(self):
@@ -1458,6 +1515,8 @@ class FigureBoardPanel(QWidget):
             lines.append(f"Drawn on {'its' if one else 'their'} own brightness: {listing}. "
                          f"{'That panel' if one else 'Those panels'} cannot be compared with the "
                          f"rest of the figure by eye, and the figure does not say so on its face.")
+        for well_id, note in payload.get("noted") or []:
+            lines.append(f"{well_id}: {note}")
         return " ".join(lines)
 
 

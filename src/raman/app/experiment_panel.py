@@ -892,9 +892,12 @@ class _ExperimentPanel:
     container. Everything reads the container fresh through ``self._get_experiment()``."""
 
     def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None,
-                 pick_images=None, probe_shape=None, on_select_well=None):
+                 pick_images=None, probe_shape=None, on_select_well=None, on_open_slide=None):
         self._get_experiment = get_experiment
         self._on_open_well = on_open_well
+        # Open Slide: a slide's whole session kept in the experiment (slides/<capture id>.zip). None
+        # (a test double, the legacy bootstrap) builds no slides list.
+        self._on_open_slide = on_open_slide
         self._cluster_palette = list(cluster_palette or [])
         self._on_dirty = on_dirty
         # Injected so the panel stays Qt-only and headless-constructible: the file picker and the
@@ -1404,6 +1407,7 @@ class _ExperimentPanel:
         """
         from raman.app.well_compare_dialog import WellCompareView
         from raman.session.well_compare import compare_records
+        from raman.session.well_view import PICTURE_KEYS
         if token != self._compare_generation:
             return                                # a newer selection has already been asked for
         lay = self._clear_comparison()
@@ -1427,8 +1431,11 @@ class _ExperimentPanel:
                                   f"padding:4px 8px; border-radius:3px; font-size:11px;")
             lay.addWidget(skipped)
         result = compare_records([rec for _w, rec in records], unreadable=unreadable)
+        # The record's colour keys travel with its picture: without them the view can only draw plane
+        # 0, the first LOADED colour, under numbers that are the first colour with READOUTS.
         images = {(str(rec.get("well_id", "")) or well_id):
-                  {"bf": rec.get("bf"), "fl": rec.get("fl_image")}
+                  {"bf": rec.get("bf"), "fl": rec.get("fl_image"),
+                   **{key: rec[key] for key in PICTURE_KEYS if key in rec}}
                   for well_id, rec in records}
         counts = self._comparison_counts(records)
         # Remember WHICH gate these columns were counted at. The operator's way back to this tab is
@@ -1623,7 +1630,17 @@ class _ExperimentPanel:
         a method no plate has ever had — the guard around it was therefore always false and the
         narrowed gate silently counted all 24 wells while the tick box claimed otherwise. Measured
         before the fix: A1 selected, ``selected_only=True``, 24 wells asked for.
+
+        THE CAPTURE'S MEASURED PIXEL SIZE IS RESOLVED HERE, when the record is read, because this is the
+        table's one record supply (the gate tab and the trends tab share it). A record's ``um_per_px`` is
+        written only when a well is SAVED: all 15 records in Herb's real folder carry ``NaN``, nothing in
+        the app rewrites them, and the table therefore reported every well of one capture at the
+        objective's 0.754884 — A5 included, whose own bundle reports 1.5182 and 4.04x the median area
+        (review finding, 2026-09-23). ``capture_scale.record_with_capture_fit`` fills it in only where the
+        record states none of its own, joins on the BUNDLE's shared capture, and names the well that
+        measured it, so the Pixel Size From column never says "the landmark fit" for a well that has none.
         """
+        from raman.session.capture_scale import record_with_capture_fit
         from raman.session.well_view import read_view_obs
         exp = self._get_experiment()
         plate = getattr(self, "_plate", None)
@@ -1636,7 +1653,7 @@ class _ExperimentPanel:
             if not path or not os.path.exists(str(path)):
                 continue
             try:
-                out.append(read_view_obs(str(path)))
+                out.append(record_with_capture_fit(read_view_obs(str(path)), exp, well_id=wid))
             except Exception:
                 _logger.debug("could not read the view record for %s", wid, exc_info=True)
         return out
@@ -2253,12 +2270,61 @@ class _ExperimentPanel:
         self._breadcrumb.setVisible(False)
         v.addWidget(self._breadcrumb)
 
+        slides = self._build_slides_list()           # BEFORE the stretch (the Qt placement trap)
+        if slides is not None:
+            v.addWidget(slides)
+
         # "Add Well Images", "Open in Targeting" and "Compare Wells" are gone: clicking a well and
         # going to the Targeting Setup tab does the first two, the Compare Wells TAB beside the
         # parameter editor does the third, and a second route to the same place is one more thing to
         # explain. The setup button's guards live on in _on_setup_well for the menu path.
         v.addStretch(1)                              # all vertical slack in ONE place, below the group
         return pane
+
+    def _build_slides_list(self):
+        """The experiment's slides — each slide's whole session the floppy kept — each with Open Slide.
+        None when there are none (the page is then exactly as it was), or nothing to open them with."""
+        exp = self._get_experiment()
+        slides = dict(getattr(exp, "slides", None) or {})
+        if self._on_open_slide is None or not slides:
+            return None
+        box = QGroupBox("Slides")
+        box.setObjectName("exp_slides")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(4)
+        for cap, entry in sorted(slides.items(), key=lambda kv: str((kv[1] or {}).get("saved") or ""),
+                                 reverse=True):
+            entry = entry or {}
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            wells = entry.get("wells") or []
+            text = str(entry.get("bf_name") or cap)
+            if entry.get("saved"):
+                text += f" — saved {str(entry['saved']).replace('T', ' ')}"
+            if wells:
+                text += f", {len(wells)} well{'s' if len(wells) != 1 else ''}"
+            lbl = QLabel(text)
+            lbl.setWordWrap(True)
+            lbl.setToolTip(f"{cap}: this slide's whole session — its well circles, its whole-slide "
+                           f"segmentation, gates, points and any Raman loaded on it.")
+            h.addWidget(lbl, 1)
+            btn = QPushButton("Open Slide")
+            btn.setObjectName(f"btn_open_slide_{cap}")
+            btn.setToolTip("Open this slide's whole session in Targeting Setup, with no well open.")
+            btn.clicked.connect(lambda _=False, c=cap: self._open_slide(c))
+            h.addWidget(btn, 0)
+            lay.addWidget(row)
+        return box
+
+    def _open_slide(self, capture_id):
+        try:
+            self._on_open_slide(capture_id)
+        except Exception as exc:                     # never a dead click: say it where they look
+            _logger.exception("could not open slide %s", capture_id)
+            self._breadcrumb.setText(f"Could not open the slide — {exc}")
+            self._breadcrumb.setVisible(True)
 
     def _on_paint_well(self, well_id, is_first):
         """One well touched by a paint or erase stroke.
@@ -3356,7 +3422,7 @@ class _ExperimentPanel:
 
 
 def build_experiment_widget(*, get_experiment, on_open_well, cluster_palette, on_dirty=None,
-                            on_select_well=None) -> QWidget:
+                            on_select_well=None, on_open_slide=None) -> QWidget:
     """Thin factory (panel class-wrap): build the controller and return its assembled ``.root`` widget, so
     the ``main()`` mode wiring stays a one-liner. ``on_dirty`` (optional) fires whenever metadata is edited,
     so the app can mark the session dirty / persist the entered parameters."""
@@ -3366,4 +3432,5 @@ def build_experiment_widget(*, get_experiment, on_open_well, cluster_palette, on
         cluster_palette=cluster_palette,
         on_dirty=on_dirty,
         on_select_well=on_select_well,
+        on_open_slide=on_open_slide,
     ).root
