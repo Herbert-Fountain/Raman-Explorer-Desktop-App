@@ -206,10 +206,11 @@ def test_ideal_points_run_along_the_long_axis_and_d_is_the_straight_midpoint():
     assert p["G"]["col"] > 250                                    # the far end, not the near one
     mid = ((p["A"]["row"] + p["C"]["row"]) / 2, (p["A"]["col"] + p["C"]["col"]) / 2)
     assert math.hypot(p["D"]["row"] - mid[0], p["D"]["col"] - mid[1]) < 0.5   # R6, convex nucleus
-    # nuclear B mode: B at 0.5 r_n from C; E, F divide B..G evenly
-    assert p["B"]["arc_rn"] == pytest.approx(0.5)
-    assert p["E"]["arc_rn"] - p["B"]["arc_rn"] == pytest.approx(p["F"]["arc_rn"] - p["E"]["arc_rn"])
-    assert p["G"]["arc_rn"] - p["F"]["arc_rn"] == pytest.approx(p["F"]["arc_rn"] - p["E"]["arc_rn"])
+    # nuclear mode: E and F divide the span from b_offset_rn * r_n (0.5) to G evenly; B is halfway between C
+    # and E (Herb, 2026-10-02) - not at 0.5 r_n, where the spec's R7 had it.
+    e, f_, g = (p[k]["arc_rn"] for k in ("E", "F", "G"))
+    assert e - 0.5 == pytest.approx(f_ - e) and g - f_ == pytest.approx(f_ - e)
+    assert p["B"]["arc_rn"] == pytest.approx(e / 2.0) and p["B"]["arc_rn"] > 1.0
     assert f["b_mode_used"] == "nuclear" and f["runner_up_end"] is None
 
 
@@ -524,9 +525,9 @@ def test_fraction_mode_quarters_the_path():
 
 
 def test_short_cytoplasm_falls_back_to_fraction_mode_and_fails_spacing():
-    """B at b_offset_rn * r_n past S / 2 falls back to fraction mode (note). With the defaults that means
-    S <= r_n, so S / 4 < 0.25 r_n: the R8 drop fails G, F and E — and then B, because C-B itself is short
-    (the drop order continued past the spec's E, so the violation is never silent)."""
+    """b_offset_rn * r_n past S / 2 falls back to fraction mode (note). With the defaults that means S <= r_n,
+    so S / 4 < 0.25 r_n: the R8 drop fails G, F and E. B (S/4, halfway between C and E) is KEPT although C-B
+    is short (Herb, 2026-10-02: "Keep B") and the cell carries the R8 failure instead."""
     cell, nuc = _short_cytoplasm_cell()
     p, _path, f = cpp.place_points(cell, nuc)
     assert f["skip_reason"] is None
@@ -534,38 +535,41 @@ def test_short_cytoplasm_falls_back_to_fraction_mode_and_fails_spacing():
     assert "fallback from nuclear to fraction B mode" in f["notes"] and f["b_mode_used"] == "fraction"
     assert f["failures"] == ["insufficient cytoplasm length"]
     assert p["B"]["arc_rn"] < 0.25                                    # C-B shorter than min_spacing_rn
-    assert [p[k]["failed"] for k in cpp.LETTERS] == [False, True, False, False, True, True, True]
-    assert p["G"]["reasons"] == p["B"]["reasons"] == ["insufficient cytoplasm length"]
+    assert p["B"]["arc_rn"] == pytest.approx(p["E"]["arc_rn"] / 2.0)  # halfway between C and E
+    assert [p[k]["failed"] for k in cpp.LETTERS] == [False, False, False, False, True, True, True]
+    assert p["G"]["reasons"] == ["insufficient cytoplasm length"] and p["B"]["reasons"] == []
 
 
 @pytest.mark.parametrize("n", [2, 3, 4])
 def test_short_c_to_b_reports_the_failure_at_few_points_per_cell(n):
-    """With Points per Cell <= 4 the dropped E-G are not returned; the short C-B pair is (B at least), so
-    the cell must still carry the R8 failure — it used to come back with none and B acquired as clean."""
+    """With Points per Cell <= 4 the dropped E-G are not returned; B is (kept, Herb), so the cell must still
+    carry the R8 failure: a short C-B is never silent, though B itself is acquired."""
     cell, nuc = _short_cytoplasm_cell()
     p, _path, f = cpp.place_points(cell, nuc, cpp.PathParams(n_points=n))
     assert list(p) == list(cpp.LETTERS[:n])
     assert f["failures"] == ["insufficient cytoplasm length"]
-    assert p["B"]["failed"] and p["B"]["cell_failures"] == ["insufficient cytoplasm length"]
+    assert not p["B"]["failed"] and p["B"]["cell_failures"] == ["insufficient cytoplasm length"]
     a_only = cpp.place_points(cell, nuc, cpp.PathParams(n_points=1))
     assert a_only[2]["failures"] == [] and not a_only[0]["A"]["failed"]   # A alone: nothing spacing-related
 
 
 def test_spacing_drop_order_and_failures_of_returned_points_only():
     cell, nuc = scenario("ideal")
-    # min_spacing 3.0 r_n is wider than E-F (~2.4 r_n) AND than C-B (0.5 r_n): G, F, E, then B fail.
+    # min_spacing 3.0 r_n is wider than E-F (~2.4 r_n) AND than C-B (~1.5 r_n): G, F, E fail; B is kept (Herb)
+    # and the cell carries the failure.
     p, _path, f = cpp.place_points(cell, nuc, cpp.PathParams(min_spacing_rn=3.0))
-    assert [k for k in cpp.LETTERS if p[k]["failed"]] == ["B", "E", "F", "G"]
+    assert [k for k in cpp.LETTERS if p[k]["failed"]] == ["E", "F", "G"]
     assert f["failures"] == ["insufficient cytoplasm length"]
     p2, _path2, f2 = cpp.place_points(cell, nuc, cpp.PathParams(min_spacing_rn=3.0, n_points=4))
     assert list(p2) == ["A", "B", "C", "D"] and f2["failures"] == ["insufficient cytoplasm length"]
     # The positions never move because of a drop: the letter still means the same place.
     assert (p2["B"]["row"], p2["B"]["col"]) == (p["B"]["row"], p["B"]["col"])
-    # C-B passes (2.5 r_n >= 2.0) but E-F (~1.8 r_n) does not: G, F, E fail, B stays, and asking for A-D
-    # reports no failure — failures are those of the RETURNED points.
+    # C-B and B-E pass (~2.1 r_n >= 2.0, B halfway to E) but E-F (~1.8 r_n) does not: G then F fail, which
+    # leaves C, B, E spaced - E stays. Asking for A-D reports no failure: failures are those of the RETURNED
+    # points, and C-B is long enough.
     params = dict(min_spacing_rn=2.0, b_offset_rn=2.5)
     p3, _path3, f3 = cpp.place_points(cell, nuc, cpp.PathParams(**params))
-    assert [k for k in cpp.LETTERS if p3[k]["failed"]] == ["E", "F", "G"]
+    assert [k for k in cpp.LETTERS if p3[k]["failed"]] == ["F", "G"]
     assert f3["failures"] == ["insufficient cytoplasm length"] and f3["b_mode_used"] == "nuclear"
     p4, _path4, f4 = cpp.place_points(cell, nuc, cpp.PathParams(n_points=4, **params))
     assert list(p4) == ["A", "B", "C", "D"] and f4["failures"] == []

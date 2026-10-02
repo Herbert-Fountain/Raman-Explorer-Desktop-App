@@ -21,6 +21,13 @@ nucleus/short cell, thin process, branched cell, crescent nucleus) and `robust_r
 6. **Units**: placement must not depend on µm or pixel size. µm values MAY be reported next to the points
    (distances, QC notes such as neighbours closer than the laser spot or the landmark-fit error) for Herb's
    judgement; they never move a point.
+7. **B halfway between C and E** (amends R7, after seeing real A1 cells where B sat half a nuclear radius
+   past C, crowded against it): E, F and G stay where R7 puts them ("nuclear": E and F divide the span from
+   `b_offset_rn * r_n` to G evenly; "fraction": S/2, 3S/4, S), then B moves to the arc midpoint of C and E.
+   In fraction mode that is R7's own S/4. Typical A1 cell (S ≈ 11.5 r_n): B 0.5 → 2.1 r_n from C.
+8. **Keep B in short cells** (amends R8): the drop order stays G, then F, then E; B is never dropped. When
+   C–B itself is shorter than `min_spacing_rn * r_n` (every fraction-mode fallback with the defaults), B is
+   kept and acquired, and the cell still carries "insufficient cytoplasm length" whenever B is returned.
 
 ---
 

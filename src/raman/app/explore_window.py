@@ -192,10 +192,6 @@ class ExploreWindow:
     _thr_line: "pg.InfiniteLine"
     _thr_drag_cancelled: bool                  # the line's next "finished" signal is a right-click cancel
     _thr_preview: dict | None                  # cid -> group the dragged line's release would write
-    # NOTE: ``_brush`` is intentionally NOT declared here — it is a METHOD name
-    # (``def _brush(self, rgba)``) that the code also overwrites with an attribute
-    # (``self._brush = pg.mkBrush(...)``). Declaring it would collide with the method
-    # (no-redef); that pre-existing method/attribute clash is out of scope for D6.
     _pt_curves: list[Any]                      # per-point overlay pool (= []; PlotDataItems)
 
     # ── plain state (dicts / sets / list / timer / dataset) ─────────────────────
@@ -2021,12 +2017,15 @@ class ExploreWindow:
                     m_lo, m_hi = float(edges[0]), float(edges[-1])
                     cmax = float(counts.max())
                     cnt_hi = cmax * 1.08 if cmax > 0 else 1.0   # headroom
-            self._brush = _pg.mkBrush(90, 90, 90, 200)
+            # A LOCAL, never ``self._brush``: that name is the cached-brush METHOD every dot redraw calls.
+            # Assigning the attribute (B3.4, 2026-07-12) shadowed it after the first Cell Count histogram, so
+            # every later redraw raised and the dot plot stayed empty (Herb, 2026-10-02).
+            bar_brush = _pg.mkBrush(90, 90, 90, 200)
             if metric_is_x:
                 # VERTICAL bars: metric on X, count on Y (height).
                 if counts is not None:
                     self._hist.setOpts(x=centers, height=counts.astype(float),
-                                  width=span, brush=self._brush)
+                                  width=span, brush=bar_brush)
                 else:
                     self._hist.setOpts(x=[], height=[], width=0)
                 self._hist.setVisible(True); self._hist_h.setVisible(False)
@@ -2040,7 +2039,7 @@ class ExploreWindow:
                 if counts is not None:
                     self._hist_h.setOpts(x0=_np.zeros_like(counts, dtype=float),
                                     x1=counts.astype(float), y=centers,
-                                    height=span, brush=self._brush)
+                                    height=span, brush=bar_brush)
                 else:
                     self._hist_h.setOpts(x0=[], x1=[], y=[], height=0)
                 self._hist.setVisible(False); self._hist_h.setVisible(True)

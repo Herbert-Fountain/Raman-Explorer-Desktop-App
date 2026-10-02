@@ -19,10 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-492 entries across 5 months, newest first — the same order as the notebook itself.
+494 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 12 entries
+### 2026-10 — 14 entries
 
+- 2026-10-02 — [Explore's dot plot after a Cell Count histogram: an empty plot, and a gate line that was not saved](#2026-10-02--explores-dot-plot-after-a-cell-count-histogram-an-empty-plot-and-a-gate-line-that-was-not-saved)
+- 2026-10-02 — [A–G rules: B halfway between C and E, and B is never dropped (Herb's amendments to R7 and R8)](#2026-10-02--ag-rules-b-halfway-between-c-and-e-and-b-is-never-dropped-herbs-amendments-to-r7-and-r8)
 - 2026-10-02 — [Each cell keeps its own nucleus, and the A–G nucleus-to-edge point rules exist as a tested module](#2026-10-02--each-cell-keeps-its-own-nucleus-and-the-ag-nucleus-to-edge-point-rules-exist-as-a-tested-module)
 - 2026-10-02 — [Nucleus-seeded segmentation, version 2: each nucleus at its own edge, glass gaps between cells left open, borders along the bright field's ridges](#2026-10-02--nucleus-seeded-segmentation-version-2-each-nucleus-at-its-own-edge-glass-gaps-between-cells-left-open-borders-along-the-bright-fields-ridges)
 - 2026-10-02 — [Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override](#2026-10-02--targets-beyond-the-landmarks-an-expected-error-limit-replaces-the-hull-z-never-blocks-and-the-operator-can-override)
@@ -529,6 +531,90 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Explore's dot plot after a Cell Count histogram: an empty plot, and a gate line that was not saved
+
+**Motivation (Herb).** "If I am in the explore tab post computing the cell values and looking at the scatter
+plot then change the mode of the axis and then back again, on the return the plot no longer shows the data."
+His screenshot (Well A1, 349 cells) showed an empty plot with an area axis of 0–70,000 px² and a
+fluorescence axis of about 10–70, although the Blue readouts are thousands of counts.
+
+**Root cause.** Two independent investigators reproduced it on the real A1 data by driving the app's own
+axis-title menu, and agreed on the cause.
+- *What breaks.* `ExploreWindow` has a cached brush factory, the method `_brush`, which every dot redraw
+  calls. The Cell Count histogram branch assigned `self._brush = pg.mkBrush(...)`, and that instance
+  attribute hides the method for the rest of the window's life.
+- *What follows.* Every later redraw raised `TypeError: 'QBrush' object is not callable` before setting the
+  dots. The plot stayed empty and kept the histogram's ranges, which is the 10–70 axis in the screenshot.
+- *Where it came from.* The 2026-07-12 closure-to-method conversion (B3.4) rewrote a local variable as
+  `self._brush`. A comment in the class even recorded the clash as out of scope. No test drove an axis
+  change.
+
+**Data consequence.** Once a histogram had been shown, every redraw raised, and that includes releasing the
+gate line. So a threshold moved after looking at a Cell Count histogram updated Explore's display but was
+never written to the saved gate that **Export WITec Targets** reads. On Herb's numbers, releasing at 6,000
+gave 100 positive cells on screen while the saved gate stayed at 27,922 (2 cells).
+- *Who could be affected.* Any export since 2026-07-12 where the operator viewed a histogram and then moved
+  the line could have used the earlier gate.
+- *How to check.* The export's manifest records the gate actually used.
+
+**Fix.** The histogram's bar brush is a local variable again, as before 2026-07-12, and the misleading class
+comment is gone.
+
+**Guards.**
+- An Explore test (y and x axes) round-trips through Cell Count and back. It asserts that the RENDERED dots
+  and the view range return, and that a line released at a value different from the saved one is saved for
+  the export.
+- `src/test_no_method_shadowing.py` scans every class in `raman/` for `self.<name> = …` where `<name>` is one
+  of that class's own methods. Mechanical refactors can recreate this anywhere. This was the only such
+  assignment in the package.
+
+**Why it left no trace.** `napari.run()` enters `with notification_manager:`, whose `install_hooks()`
+replaces `sys.excepthook` with napari's GUI notifier for the whole session. That undoes the crash-log
+wrapper installed just before it, so every exception raised inside a button, menu action or timer reached
+only a napari notification and never `logs/crash.log`.
+- *Fix.* `crash_logging.wrap_napari_notifications` wraps the notifier's own `receive_error`, so the hook
+  napari installs also writes the crash log. It is called just before `napari.run()`.
+- *Test.* A test drives `install_hooks()` exactly as `napari.run()` does and checks that the exception lands
+  in the log and is still shown by napari.
+
+**Verification.**
+- The new tests fail on the old code (3 failed, 1 error) and pass on the new.
+- With the crash-log wrapper disabled, the crash-log test fails.
+- On the real A1 well, after the fix, all 375 points return to view after every axis round trip, and the
+  gate line is back.
+- Explore, crash-logging, app-helper and metric tests: all pass.
+
+## 2026-10-02 — A–G rules: B halfway between C and E, and B is never dropped (Herb's amendments to R7 and R8)
+
+**Motivation (Herb).** On the first real A1 overlays, B sat half a nuclear radius past C, at R7's
+`b_offset_rn * r_n`, crowded against C while E sat several radii farther out. Herb: "Put B halfway between C
+and E". Asked about short cells, where C–B is shorter than the minimum spacing, he chose "Keep B" over
+dropping it.
+
+**What changed** (`raman.imaging.cell_path_points`, `VERSION` 1 → 2).
+- **R7.** E, F and G stay exactly where the spec puts them:
+  - "nuclear" mode: E and F divide the span from `b_offset_rn * r_n` to G evenly;
+  - "fraction" mode and its fallback: S/2, 3S/4, S.
+
+  B then moves to the arc-length midpoint of C and E. In fraction mode that is the spec's own S/4, so short
+  cells are unchanged. A typical A1 cell (S ≈ 11.5 r_n) puts B at 2.1 r_n from C instead of 0.5. The ideal
+  test ellipse puts B at 1.47 r_n, with E at 2.94.
+- **R8.** The drop order is the spec's: G, then F, then E. B is never dropped. This undoes the earlier
+  extension that failed B. When C–B is still shorter than the minimum spacing after E is gone (every
+  fraction-mode fallback with the defaults), B is kept and acquired. The cell still carries "insufficient
+  cytoplasm length" whenever B is returned, so a short cell is never silent.
+
+**Data.** This moves B in every cell placed in "nuclear" mode, and keeps B in short cells. Placements are
+stamped with the rule version, so points made under version 1 can be told apart. No acquisition used
+version 1, which was never wired to the export.
+
+**Verification.**
+- All 64 module tests pass, including the 0.5×/1×/2× scale-invariance tests and the eight prototype
+  scenarios (B stays in usable cytoplasm in every one).
+- Tests were updated for the new B position and the kept B.
+- Mutation-checked: putting B back at `b_offset_rn * r_n` fails 2 tests; making R8 drop B again fails 5;
+  not flagging a short C–B fails 4.
 
 ## 2026-10-02 — Each cell keeps its own nucleus, and the A–G nucleus-to-edge point rules exist as a tested module
 

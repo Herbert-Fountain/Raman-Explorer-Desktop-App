@@ -17,19 +17,18 @@ mask (the nucleus is clipped to the cell here):
   branched cell instead of cutting its corners.
 * **C** the last path pixel inside the nucleus (R5) — on the nuclear perimeter by construction.
 * **D** the arc-length midpoint of the shortest route from A to C that stays inside the nucleus (R6).
-* **B, E, F** between C and G by arc length (R7): B at ``b_offset_rn * r_n`` from C, E and F dividing B–G
-  evenly ("nuclear" mode), or B, E, F, G at S/4, S/2, 3S/4, S ("fraction" mode, and the fallback when B
-  would lie past S/2).
+* **E, F, G** along the path by arc length (R7): "nuclear" mode — E and F divide the span from
+  ``b_offset_rn * r_n`` to G evenly; "fraction" mode (and the fallback when ``b_offset_rn * r_n`` would lie
+  past S/2) — S/2, 3S/4, S.
+* **B** halfway between C and E by arc length (Herb, 2026-10-02: "Put B halfway between C and E"; the
+  spec's R7 put B AT ``b_offset_rn * r_n``, half a nuclear radius past C, which on Well A1 crowded B against
+  C while E sat several radii farther out). In fraction mode the midpoint IS the spec's S/4. ``b_offset_rn`` still anchors the even E–F
+  division and the fallback test; E, F and G are exactly where the spec puts them.
 * **Spacing** (R8): adjacent points among C, B, E, F, G closer than ``min_spacing_rn * r_n`` along the path
-  drop G, then F, then E — failed "insufficient cytoplasm length". Because E, F and G divide B–G evenly,
-  dropping G alone never repairs E–F, so in practice the three go together. The spec's order stops at E;
-  this module continues it to **B** (:data:`R8_DROP_ORDER`, C the anchor) when C–B itself is too close.
-  That happens in every fraction-mode fallback with the defaults (the fallback means S <= r_n, so
-  S/4 < 0.25 r_n): B then sits a sliver of r_n past the nuclear edge — practically ON it (0.03 r_n on a
-  nearly filled ellipse) — and, returned as a clean "cytoplasm" point, it was acquired with NO failure at
-  Points per Cell <= 4 (A, B[, C, D] returned, E–G not). Failing B keeps the cell's failure visible at
-  any ``n_points`` >= 2 and keeps B out of acquisition unless Herb overrides (an extension of R8, logged
-  for him, 2026-10-02).
+  drop G, then F, then E — failed "insufficient cytoplasm length" — and B is never dropped (Herb,
+  2026-10-02: "Keep B"). When C–B itself is shorter than the minimum (every fraction-mode fallback with
+  the defaults: S <= r_n, so S/4 < 0.25 r_n), B is kept and acquired, and the CELL still carries
+  "insufficient cytoplasm length" whenever B is returned, so the short cell is never silent.
 
 **Scale invariance is the design requirement.** Every length is a ratio of one of three lengths the cell
 gives itself: ``r_n`` (nuclear equivalent radius, ``sqrt(area / pi)``), ``h_max`` (the maximum of the cell's
@@ -103,8 +102,9 @@ from typing import Any, Iterable, Optional, Sequence
 
 import numpy as np
 
-#: Spec version of this ruleset; bumped whenever a change would move a point.
-VERSION = 1
+#: Spec version of this ruleset; bumped whenever a change would move a point. 2 (2026-10-02): B halfway
+#: between C and E (Herb), and B never dropped by R8.
+VERSION = 2
 
 #: Priority order (R9): the first ``n_points`` of these are returned.
 LETTERS: tuple[str, ...] = ("A", "B", "C", "D", "E", "F", "G")
@@ -137,9 +137,9 @@ DEEPEST_TOL_PX = 0.5
 
 #: Failure reason of the R8 drop, exactly as the spec words it.
 R8_FAILURE = "insufficient cytoplasm length"
-#: R8's drop order, distal end first. The spec's order ends at E; B is the extension that keeps a short
-#: C–B from passing silently (see the module docstring). C is the anchor and is never dropped.
-R8_DROP_ORDER: tuple[str, ...] = ("G", "F", "E", "B")
+#: R8's drop order, distal end first — the spec's. B and C are never dropped (Herb, 2026-10-02: "Keep B");
+#: a C–B shorter than the minimum spacing flags the cell instead (see the module docstring).
+R8_DROP_ORDER: tuple[str, ...] = ("G", "F", "E")
 NOTE_A_MOVED = "A moved to deepest nuclear point"
 NOTE_G_RELAXED = "G edge distance relaxed"
 NOTE_AMBIGUOUS = "ambiguous branch"
@@ -160,7 +160,8 @@ class PathParams:
 
     ``edge_margin_frac`` — usable cytoplasm is at least this x ``h_max`` from the cell edge (R2).
     ``g_edge_frac`` — the preferred path end is at least this x ``h_max`` from the edge (R3).
-    ``b_mode`` — ``"nuclear"`` (B at ``b_offset_rn * r_n`` from C) or ``"fraction"`` (B at S/4) (R7).
+    ``b_mode`` — ``"nuclear"`` (E and F divide the span from ``b_offset_rn * r_n`` to G evenly) or
+    ``"fraction"`` (E, F, G at S/2, 3S/4, S) (R7); in both, B is halfway between C and E (Herb, 2026-10-02).
     ``min_spacing_rn`` — adjacent points along the path at least this x ``r_n`` apart (R8).
     ``centerline_weight`` / ``centerline_eps`` — the centre-line cost of R4.
     ``branch_ambiguity`` — candidates within this fraction of the farthest one are checked for a second
@@ -469,22 +470,25 @@ def _nuclear_route(n: np.ndarray, a: np.ndarray, cpt: tuple[int, int]) -> np.nda
 
 
 def _arc_positions(S: float, r_n: float, P: PathParams, notes: list) -> tuple[dict, str]:
-    """R7: arc length from C of B, E, F, G, and the B mode actually used."""
+    """R7: arc length from C of B, E, F, G, and the B mode actually used. E, F, G as the spec places them
+    ("nuclear": E and F divide the span from ``b_offset_rn * r_n`` to G evenly; "fraction": S/2, 3S/4, S);
+    then B halfway between C and E (Herb, 2026-10-02) — in fraction mode that is the spec's S/4."""
     mode = P.b_mode
     if mode == "nuclear":
-        sb = P.b_offset_rn * r_n
-        if sb >= S / 2.0:
+        b0 = P.b_offset_rn * r_n
+        if b0 >= S / 2.0:
             mode = "fraction"
             notes.append(NOTE_FRACTION)
         else:
-            return {"B": sb, "E": sb + (S - sb) / 3.0, "F": sb + 2.0 * (S - sb) / 3.0, "G": S}, mode
+            e = b0 + (S - b0) / 3.0
+            return {"B": e / 2.0, "E": e, "F": b0 + 2.0 * (S - b0) / 3.0, "G": S}, mode
     return {"B": S / 4.0, "E": S / 2.0, "F": 3.0 * S / 4.0, "G": S}, mode
 
 
-def _spacing_drops(s: dict, min_sp: float) -> list:
-    """R8: letters dropped from the distal end (G, then F, then E, then B) until adjacent points among C, B,
-    E, F, G are at least ``min_sp`` apart along the path. B goes only when C–B itself is too short — G, F
-    and E are gone by then, because a short C–B fails every check before it."""
+def _spacing_drops(s: dict, min_sp: float) -> tuple[list, bool]:
+    """R8: letters dropped from the distal end (G, then F, then E) until adjacent points among C, B, E, F, G
+    are at least ``min_sp`` apart along the path, and whether C–B is STILL too short once they are gone — B
+    is then kept (Herb, 2026-10-02: "Keep B") and the cell is flagged instead."""
     kept = ["C", "B", "E", "F", "G"]
     arc = dict(s, C=0.0)
     dropped = []
@@ -493,7 +497,8 @@ def _spacing_drops(s: dict, min_sp: float) -> list:
             break
         kept.remove(letter)
         dropped.append(letter)
-    return dropped
+    short_cb = arc["B"] - arc["C"] < min_sp
+    return dropped, short_cb
 
 
 def _rules(c, n, edt, h_max, r_n, P, cell_id):
@@ -526,11 +531,13 @@ def _rules(c, n, edt, h_max, r_n, P, cell_id):
     norm = {"A": None, "D": None, "C": 0.0}
     norm.update({k: (v / S if S > 0 else None) for k, v in s.items()})
     reasons = {k: [] for k in LETTERS}
-    for letter in _spacing_drops(s, P.min_spacing_rn * r_n):        # R8
+    dropped, short_cb = _spacing_drops(s, P.min_spacing_rn * r_n)   # R8
+    for letter in dropped:
         reasons[letter].append(R8_FAILURE)
     _qc(reasons, pos, s, c, n, cpt)
     returned = LETTERS[:int(P.n_points)]                             # R9
-    failures = []
+    # B kept but closer to C than the minimum: the cell carries the R8 failure whenever B is returned.
+    failures = [R8_FAILURE] if short_cb and "B" in returned else []
     for letter in returned:
         for why in reasons[letter]:
             item = R8_FAILURE if why == R8_FAILURE else f"{letter} {why}"

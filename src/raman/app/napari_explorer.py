@@ -3033,6 +3033,13 @@ def main():
         _wrap_excepthook()
     except Exception:
         _logger.debug("re-chaining crash-log excepthook wrapper", exc_info=True)
+    # napari.run() itself re-installs its notifier as sys.excepthook for the whole session, which
+    # replaces the chain above; wrap the notifier so errors in slots reach logs/crash.log (2026-10-02).
+    try:
+        from raman.core.crash_logging import wrap_napari_notifications as _wrap_napari_notifications
+        _wrap_napari_notifications()
+    except Exception:
+        _logger.debug("wrapping napari's notification manager for crash logging", exc_info=True)
     napari.run()
     _quiesce_background_work()
     # Clean exit: napari.run() returned normally (the user closed the window). Mark
