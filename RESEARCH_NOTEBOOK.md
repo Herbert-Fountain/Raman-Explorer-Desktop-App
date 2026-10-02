@@ -549,6 +549,26 @@ nuclear channel is what lets it find them. Not acted on: a nucleus-seeded split 
 (the CellProfiler primary/secondary pattern) would combine the two. Figure:
 `A1_texture_vs_cellpose.png`.
 
+**Nucleus-seeded texture segmentation, tried on the same patch (not in the app).** Seeds: Otsu on the log
+of the 3-px-smoothed Hoechst, objects ≥ 150 px, opened — 47 nuclei found automatically (the answer key,
+a fixed 8,000-count threshold, has 53; the two are correlated, so "nuclei covered" flatters this method).
+Each seed is grown through the texture mask (plus the nuclei themselves) by marker watershed on a flat
+surface, i.e. touching cells are split midway between their nuclei; texture reachable from no nucleus
+is dropped.
+
+| method | cells | key nuclei covered | cells with no key nucleus | cells with > 1 key nucleus | time |
+|---|---|---|---|---|---|
+| nucleus-seeded texture | 47 | 98% | 5 | 5 | 2.0 s |
+| Cellpose, bright field + Hoechst | 68 | 89% | 21 | 0 | 16.4 s |
+
+On the 47 cells both found, the outlines overlap at a median IoU of 0.43 and the seeded cells are 2.3×
+Cellpose's area: the seeded outline takes in the thin processes Cellpose leaves out, and is also widened
+by the 15-px texture window (≈ 7 px all round) — a whole-cell readout averaged over it would include a
+rim of background. Its failure modes: two nuclei too close to separate become one seed (5 merged cells),
+and a cell touching fibrous texture can take a ragged tail. Deterministic, 8× faster, and needs a nuclear
+stain. Figure: `A1_seeded_vs_cellpose.png`. Only this one image pair has bright field + a nuclear stain
+on disk, so this is one field of one well.
+
 ## 2026-10-01 — Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst
 
 **Motivation.** Herb's Well A1 40× segmentation was "all over the place from run to run": outlines and
