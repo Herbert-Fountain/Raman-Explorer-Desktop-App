@@ -2277,12 +2277,12 @@ def test_the_objective_picker_sets_a_measurement_scale_and_not_a_registration(_a
     tw.open()
     tw._apply_bf_loaded(_bf_apply_res("/B.tif"))          # no embedded scale -> nothing known yet
     assert measurement_scale(tw._state) == (None, None)   # control
-    tw._on_imaging_scale_changed()                        # combo defaults to 20x (0.45)
+    tw._on_imaging_scale_changed()                        # combo defaults to 40x (0.6) since 2026-10-02
     assert tw._state.get("um_per_px") is None, (
-        "the objective picker wrote the REGISTRATION scale; picking '20x' from a combo box would "
+        "the objective picker wrote the REGISTRATION scale; picking '40x' from a combo box would "
         "then re-arm the coordinate export on a re-mounted committed well")
     value, source = measurement_scale(tw._state)
-    assert value == pytest.approx(0.37744, abs=1e-4) and source == "objective"
+    assert value == pytest.approx(0.18872, abs=1e-4) and source == "objective"
 
 
 # --- _render_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------

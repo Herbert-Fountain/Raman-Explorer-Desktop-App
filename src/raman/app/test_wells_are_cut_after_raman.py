@@ -403,14 +403,14 @@ def test_the_predicate_survives_a_bare_dict_and_nothing_at_all():
 def _set_imaging(rig):
     """Put DISTINCT values in the imaging boxes — none of them the app's construction default."""
     tw = rig.tw
-    assert tw._imaging_obj_combo.currentText() == "20× (0.45)", "control: the default objective"
+    assert tw._imaging_obj_combo.currentText() == "40× (0.6)", "control: the default objective"
     assert tw._imaging_bin_spin.value() == 1 and tw._slide_wells_expected.value() == 18, "control"
-    tw._imaging_obj_combo.setCurrentText("40× (0.6)")
+    tw._imaging_obj_combo.setCurrentText("20× (0.45)")
     tw._imaging_bin_spin.setValue(3)
     tw._imaging_zoom_spin.setValue(2.5)
     tw._slide_wells_expected.setValue(4)
     tw._slide_wells_diameter_mm.setValue(6.0)
-    return {"imaging_objective": "40× (0.6)", "imaging_binning": 3, "imaging_zoom": 2.5,
+    return {"imaging_objective": "20× (0.45)", "imaging_binning": 3, "imaging_zoom": 2.5,
             "slide_wells_expected": 4}
 
 

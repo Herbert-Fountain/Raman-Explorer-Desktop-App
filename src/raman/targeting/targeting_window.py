@@ -1210,7 +1210,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         for _olbl, _omag in (("4× (0.13)", 4.0), ("10× (0.3)", 10.0), ("20× (0.45)", 20.0),
                              ("40× (0.6)", 40.0), ("20× (0.75, Apo)", 20.0), ("40× (0.95, Apo)", 40.0)):
             obj_combo.addItem(_olbl, _omag)
-        obj_combo.setCurrentIndex(2)                 # 20× (0.45) — a common default
+        # 40× (0.6) by default (Herb, 2026-10-02): his wells are imaged at 40x, NA 0.60. A saved session
+        # restores the objective it recorded (_restore_imaging_controls), so only new work starts here.
+        obj_combo.setCurrentIndex(obj_combo.findText("40× (0.6)"))
         obj_combo.wheelEvent = lambda e: e.ignore()
         obj_combo.setToolTip("The objective used to acquire this image (Keyence). Sets the pixel size "
                              "(µm/px), which drives the scale bar, the segmentation cell diameter, and "

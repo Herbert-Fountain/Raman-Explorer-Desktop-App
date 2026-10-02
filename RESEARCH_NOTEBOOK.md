@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-486 entries across 5 months, newest first — the same order as the notebook itself.
+487 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 6 entries
+### 2026-10 — 7 entries
 
+- 2026-10-02 — [The imaging objective defaults to 40× (NA 0.60)](#2026-10-02--the-imaging-objective-defaults-to-40-na-060)
 - 2026-10-02 — [Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed](#2026-10-02--overnight-review-of-the-fluorescence-and-nucleus-seeded-changes-what-was-wrong-and-what-was-fixed)
 - 2026-10-01 — [Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus](#2026-10-01--nucleus-seeded-segmentation-becomes-the-primary-method-one-cell-per-nucleus-never-a-split-nucleus)
 - 2026-10-01 — [Segment on bright field + fluorescence by default; how a plain texture filter compares](#2026-10-01--segment-on-bright-field--fluorescence-by-default-how-a-plain-texture-filter-compares)
@@ -523,6 +524,23 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — The imaging objective defaults to 40× (NA 0.60)
+
+**Change (Herb).** Targeting Setup's "Imaging objective" now starts at **40× (0.6)** instead of 20× (0.45):
+his wells are imaged on the Keyence at 40×, NA 0.60, and the 20× default had been left in place on Well A1
+(images at 40×), making every scale-derived number wrong by 2×.
+
+**Data.** For a new image without its own embedded scale and without a landmark fit, the pixel size taken
+from the objective is now 0.18872 µm/px instead of 0.37744 µm/px (S₁₁ = 7.54884 / magnification). That
+halves every µm length and quarters every µm² area derived from it (cell areas, the debris rule's µm²
+cutoffs converted to pixels, the laser-spot size in pixels, scale bars). A landmark fit or a file's own
+scale still takes precedence. A saved session restores the objective it recorded, so reopened work is
+unchanged. Nucleus-seeded segmentation does not use the pixel size.
+
+**Verification.** Targeting, app and session tests pass (3,743); three tests that pinned the 20× default
+were updated: the cut-well inheritance tests now pick 20× as their non-default value, and the
+objective-scale test expects 0.18872 µm/px.
 
 ## 2026-10-02 — Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed
 
