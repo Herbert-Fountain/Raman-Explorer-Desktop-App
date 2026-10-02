@@ -578,7 +578,9 @@ wells are 40× — the nucleus-seeded method no longer depends on it, but µm-ba
 **Verification.** Real app, `gui_flows --flow nucleus_seeded` (Expected wells at its default, a
 premature Segment Cells refused): 20/20 — 375 cells, all inside the well, all with a nucleus in the
 nucleus layer, readouts current. Targeting / imaging / well-swap tests and the metric ratchets pass; the
-full suite was re-run after these fixes (result in the commit that follows this entry).
+full suite was re-run after these fixes: 6,495 passed, 43 skipped, 0 failed (28 min). The run before the
+fixes had 8 failures — 2 were real (the flow registry test and the string-subscript ratchet, both fixed
+here); the other 6 passed when re-run on their own and in this final run.
 
 ## 2026-10-01 — Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus
 
