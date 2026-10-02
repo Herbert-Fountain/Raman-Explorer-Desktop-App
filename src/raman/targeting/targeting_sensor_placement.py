@@ -721,20 +721,23 @@ class SensorPlacementMixin(_Base):
         from raman.targeting.targeting_export import (
             plan_gated_targets as _pgt, export_needs_confirm as _enc)
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        hull = _lmk.convex_hull_polygon(self._corner_pts())
+        hull = self._accuracy_region(cal)          # the accuracy region, not the hull (2026-10-02)
         plan = _pgt(cells, hull, {}, cal.transform, npts=0, tile_um=0.0, fac=fac,
                     sampler=_sp.grids_sampler(grids))
         if not plan.summary.n_cells_exported:
             if (plan.summary.n_matched
                     and plan.summary.n_dropped_outside_hull == plan.summary.n_matched):
-                return "ERROR: no selected cells fall inside the landmark hull — add landmarks that enclose them."
+                return ("ERROR: every selected cell is beyond the targeting accuracy limit — add "
+                        "landmarks nearer them.")
             return "ERROR: all selected cells were dropped — nothing to export."
         if _enc(plan.summary):
             from raman.app import dialogs
+            # dialogs.confirm takes (owner, text): the title it was also handed raised a TypeError
+            # whenever a cell was dropped, so this confirm could never be answered.
             if not dialogs.confirm(
-                    self._central, "Cells outside the landmark hull",
-                    f"{plan.summary.n_dropped_outside_hull} selected cell(s) fall outside the "
-                    f"landmark trust region and will be DROPPED. Export the rest?",
+                    self._central,
+                    f"{plan.summary.n_dropped_outside_hull} selected cell(s) are beyond the targeting "
+                    f"accuracy limit and will be DROPPED. Export the rest?",
                     destructive=True):
                 return "Cancelled — no coordinates written."
 

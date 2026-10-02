@@ -132,6 +132,14 @@ def _placed_blank_wells(state):
     return _wells_of_points(state, list(state.get("blank_px") or []))
 
 
+#: Below this many complete landmarks the leave-one-out check is not assessed (2026-10-02). With three, each
+#: landmark is predicted from a fit to the other TWO — exactly determined, so two landmarks close together set
+#: the rotation from a short baseline: on the real Doxo A5 well, three central landmarks gave a 59.5 um
+#: held-out residual while the same three predicted the other 17 landmarks to a median 3.5 um (worst 8 um).
+#: The accuracy region (core.landmarks.AccuracyRegion) still bounds every target at three.
+LOO_MIN_LANDMARKS = 4
+
+
 class AcquisitionMixin(_Base):
     # ------------------------------------------------------------------ #
     # Phase-B methods — converted from `_state`-only closures in open().  #
@@ -429,8 +437,10 @@ class AcquisitionMixin(_Base):
         from raman.core import landmarks as _lmk
         from raman.imaging.height_map import HeightMap as _HM, stage_surface as _stage_surf
         px, z = _lmk.landmark_pixel_z_arrays(self._state["landmarks"])
-        if px.shape[0] < 6:
-            return None, f"need >=6 focus-Z landmarks, have {px.shape[0]}"
+        # One focus Z is enough for a flat sample (2026-10-02): 1-2 give a flat focus, 3+ a plane, 10+ the
+        # spline. Z is never what stops an export.
+        if px.shape[0] < 1:
+            return None, "enter a focus Z for at least one landmark"
         try:
             # Hand-typed landmark Z are DELIBERATE measurements — fit them all (no autofocus-style
             # outlier rejection, which would drop good points and shrink the trustworthy hull). A
@@ -439,8 +449,10 @@ class AcquisitionMixin(_Base):
         except Exception as _e:
             return None, f"surface fit failed: {_e}"
         surf = _stage_surf(hm, transform)
-        return surf, (f"surface: {hm.n_used} landmarks used, "
-                      f"RMS {hm.rms_residual_um:.2f} µm (BF-pixel frame)")
+        import math as _m_fs
+        _rms_txt = (f"RMS {hm.rms_residual_um:.2f} µm" if _m_fs.isfinite(hm.rms_residual_um)
+                    else "too few for an accuracy check")
+        return surf, (f"surface ({hm.kind}): {hm.n_used} landmark(s) used, {_rms_txt} (BF-pixel frame)")
 
     def _refresh_focus_accuracy(self, hm):
         """Surface the focus-Z surface's leave-one-out reliability — its RMS and the single worst landmark —
@@ -500,6 +512,31 @@ class AcquisitionMixin(_Base):
             return str(zc[k].get("label") or f"#{k + 1}")
         return f"#{k + 1}"
 
+    def _accuracy_region(self, cal=None):
+        """The targeting trust region for the complete landmarks (core.landmarks.AccuracyRegion), or
+        None below 3 complete landmarks. ``cal`` is a fit already in hand (its RMS sets the scatter);
+        otherwise the landmarks are fitted here. Carries the operator's export override
+        (``_export_include_low_accuracy``) while an export that chose it is running."""
+        import numpy as _np_ar
+        from raman.core import landmarks as _lmk
+        pix = self._corner_pts()
+        if len(pix) < 3:
+            return None
+        if cal is None:
+            stage = self._read_stage_pairs()
+            if stage is None:
+                return None
+            try:
+                from raman.imaging.landmark_fit import fit_pixel_to_stage as _fps
+                tcfg = self._cfg.get("targeting", {})
+                cal = _fps(_np_ar.array(pix, dtype=float), _np_ar.array(stage, dtype=float),
+                           min_landmarks=int(tcfg.get("landmark_min_count", 3)),
+                           source_size=self._state.get("bf_img").shape, auto_flip=True)
+            except Exception:
+                return None
+        return _lmk.AccuracyRegion(pix, float(cal.rms_residual_um),
+                                   include_all=bool(getattr(self, "_export_include_low_accuracy", False)))
+
     def _gated_cells_for_banding(self):
         """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
         CURRENT gated selection — the SAME cells the gated export would produce:
@@ -533,9 +570,11 @@ class AcquisitionMixin(_Base):
         cells = [c for c in _band_cand(
             cells_all, self._state.get("acquisition_sessions") or [], _has_draft)
             if not c.get("excluded")]
-        _hull = _lmk.convex_hull_polygon(self._corner_pts())
-        if _hull is not None and cells:
-            cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)
+        # The accuracy region, not the hull (2026-10-02): cells beyond the landmarks are banded too, unless
+        # their expected targeting error exceeds the limit.
+        _region = self._accuracy_region(cal)
+        if _region is not None and cells:
+            cells, _ = _region.filter_cells(cells, fac)
         # ONLY the gate chosen in "Gate used for targeting" — other colors' gates never select or exclude
         # cells (one color at a time, so a cell is never targeted twice under two colors' labels).
         from raman.imaging import fl_slots as _fls_gc
@@ -659,7 +698,10 @@ class AcquisitionMixin(_Base):
         # no focus Z, that hull is a superset of the surface hull, and only this gate stops a gap cell from
         # being acquired out of focus. Herb's wells (all landmarks Z-complete) have no gap, so this is a
         # no-op there and a safety net elsewhere.
-        plan = _fbx.assign_bands(stg, surf, tol, include_extrapolated=False)
+        # include_extrapolated=True since 2026-10-02: a cell beyond the focus-Z landmarks gets the band of
+        # its EXTRAPOLATED Z (a plane outside the landmarks, HeightMap.predict_pixel) instead of being
+        # dropped — Herb's samples are flat, and Z must not be what limits a run. Said, not hidden.
+        plan = _fbx.assign_bands(stg, surf, tol, include_extrapolated=True)
         cell_band = {}
         band_cells = {}
         for i, cid in enumerate(ids.tolist()):
@@ -670,9 +712,9 @@ class AcquisitionMixin(_Base):
             band_cells.setdefault(int(bidx), []).append(int(cid))
         _n_extrap = len(plan.extrapolated_indices)
         if _n_extrap:
-            self._log(f"[bands] {_n_extrap} gated cell(s) fall OUTSIDE the focus-surface hull and were "
-                      f"EXCLUDED from banding/export — their focus Z would be extrapolated. Add a landmark "
-                      f"with a focus Z near them (or they cannot be acquired in focus).", color="orange")
+            self._log(f"[bands] {_n_extrap} gated cell(s) lie beyond the landmarks with a focus Z; their "
+                      f"focus is extrapolated (a plane) and they are banded by it. Add a focus Z near them "
+                      f"if the sample is not flat there.", color="gray")
         # Distribute the PLACED blanks across the SAME bands by predicted Z, using
         # the cell plan's z0 + raw bins (via band_index_field, NOT a fresh
         # assign_bands) so blank band indices match the cells'. This is what makes
@@ -804,7 +846,9 @@ class AcquisitionMixin(_Base):
         from raman.targeting.targeting_export import plan_gated_targets as _pgt
         cells_all = self._state.get("mosaic_cells") or []
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        hull = _lmk.convex_hull_polygon(self._corner_pts())
+        # The accuracy region (2026-10-02) — each cell's expected targeting error against the limit — in
+        # place of the landmark hull; the planner treats it as its trust region.
+        hull = self._accuracy_region()
         # ONLY the gate chosen in "Gate used for targeting" ({} = no fluorescence gate): other colors'
         # gates are remembered but never select or exclude cells.
         from raman.imaging import fl_slots as _fls_pt
@@ -1025,12 +1069,28 @@ class AcquisitionMixin(_Base):
                 fiducial_labels=self._fiducial_labels(),
                 output_files=[_os.path.basename(p) for p in csv_paths],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
+            manifest["targeting_accuracy"] = self._accuracy_manifest()
             with open(f"{base}.manifest.json", "w", encoding="utf-8") as _mf:
                 _json.dump(manifest, _mf, indent=2)
         except Exception:
             _logger.warning("failed to write the export provenance manifest "
                             "sidecar (the point list was still written)",
                             exc_info=True)
+
+    def _accuracy_manifest(self):
+        """What the export's targeting accuracy was and what the operator decided about it (2026-10-02):
+        the 95% limit, the fit's scatter, the worst expected error among the cells, and whether low-accuracy
+        cells were included or a poor fit was exported anyway. Recorded because these are judgement calls
+        made at the microscope, and the point list alone cannot show them afterwards."""
+        region = self._accuracy_region()
+        cells = [c for c in (self._state.get("mosaic_cells") or []) if not c.get("excluded")]
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        return {"model": "expected-error-95", "limit_um": None if region is None else region.limit_um,
+                "sigma_um": None if region is None else round(region.sigma_um, 3),
+                "worst_expected_error_um": (None if region is None or not cells
+                                            else round(region.worst_error_um(cells, fac), 2)),
+                "low_accuracy_cells_included": bool(getattr(self, "_export_include_low_accuracy", False)),
+                "poor_fit_exported_anyway": bool(getattr(self, "_export_override_fit", False))}
 
     # ---- provenance / preview helpers (Stage 2) ------------------------- #
     def _now_stamp(self):
@@ -1326,6 +1386,8 @@ class AcquisitionMixin(_Base):
         _loo_max = None
         try:
             from raman.imaging.landmark_fit import loo_residuals_um as _loo
+            if len(self._corner_pts()) < LOO_MIN_LANDMARKS:
+                raise ValueError(f"fewer than {LOO_MIN_LANDMARKS} landmarks: leave-one-out not meaningful")
             _loo_vals = _loo(_np.array(self._corner_pts(), dtype=float),
                              _np.array(stage_pairs, dtype=float),
                              source_size=bf.shape, auto_flip=True)
@@ -1830,6 +1892,14 @@ class AcquisitionMixin(_Base):
             self._state.get("landmarks"), getattr(self._state.get("bf_img"), "shape", None),
             crop_origin=self._state.get("crop_origin"))
 
+    def _only_the_fit_blocks(self, prev):
+        """True when the export is blocked ONLY by the landmark fit's accuracy (in-sample RMS or the
+        leave-one-out check) — the block the operator may override (2026-10-02). Every other block (no
+        calibration, nothing to export, the reopen and frame interlocks, an unnamed well) stays a block."""
+        if self._export_block(prev) is None:
+            return False
+        return self._export_block(dict(prev, rms_ok=True, loo_ok=True)) is None
+
     def _export_block(self, prev):
         """The reason the export is blocked (a string) or None — the reopen guard, the landmark FRAME,
         then the pure calibration/RMS/empty checks plus the band-selection gate."""
@@ -1957,8 +2027,11 @@ class AcquisitionMixin(_Base):
         reason = self._export_block(prev)
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
-            btn.setEnabled(reason is None)
-            btn.setToolTip(reason or "Write the WITec point list + provenance manifest")
+            # A poor fit alone leaves the button usable: Export explains and asks (2026-10-02).
+            _fit_only = reason is not None and self._only_the_fit_blocks(prev)
+            btn.setEnabled(reason is None or _fit_only)
+            btn.setToolTip(("Warning — " + reason + " Export will ask before writing.") if _fit_only
+                           else (reason or "Write the WITec point list + provenance manifest"))
         self._render_acq_estimate(prev)
 
     def _band_scope_note(self, prev):
@@ -1994,8 +2067,17 @@ class AcquisitionMixin(_Base):
         from raman.targeting import targeting_export as _tex
         prev = self._preview_plan(force_whole=force_whole)
         reason = self._export_block(prev)
+        override_fit = False
         if reason:
-            return f"ERROR: {reason}"
+            if not self._only_the_fit_blocks(prev):
+                return f"ERROR: {reason}"
+            # The operator's call at the microscope (Herb, 2026-10-02): a poor fit warns, it does not stop.
+            if not dialogs.confirm(
+                    self, f"{reason}\n\nExport anyway? The targets may land off their cells; you can "
+                          f"judge that at the microscope. This choice is recorded with the point list.",
+                    destructive=True):
+                return "Cancelled — the landmark fit is below the accuracy limit."
+            override_fit = True
         if prev.get("band_idx") is not None:
             # Band cells come from the band plan (already gated + hull-clipped),
             # so no confirm-on-hull-drop is possible; write the band + a manifest.
@@ -2012,6 +2094,35 @@ class AcquisitionMixin(_Base):
                     gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"))
             self._refresh_band_list(); self._refresh_band_overlay()
             return msg
+        include_low = False
+        s0 = prev["summary"]
+        if s0 is not None and s0.n_dropped_outside_hull:
+            _region = self._accuracy_region()
+            _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _worst = (_region.worst_error_um([c for c in (self._state.get("mosaic_cells") or [])
+                                              if not c.get("excluded")], _fac) if _region else None)
+            _limit = _region.limit_um if _region else 10.0
+            include_low = dialogs.question(
+                self, f"{s0.n_dropped_outside_hull} cell(s) are beyond the targeting accuracy limit: their "
+                      f"expected error is over {_limit:.0f} µm"
+                      + (f" (up to {_worst:.0f} µm)" if _worst else "")
+                      + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes exports "
+                        "them too; No leaves them out. The choice is recorded with the point list.",
+                default_no=True)                 # including them is a deliberate choice, never an Enter
+        if include_low or override_fit:
+            self._export_include_low_accuracy = include_low
+            self._export_override_fit = override_fit
+            try:
+                if include_low:
+                    self._log(f"Including {s0.n_dropped_outside_hull} cell(s) beyond the targeting accuracy "
+                              f"limit, as chosen.", color="orange")
+                if override_fit:
+                    self._log("Exporting with a landmark fit below the accuracy limit, as chosen.",
+                              color="orange")
+                return self._export_gated_targets()
+            finally:
+                self._export_include_low_accuracy = False
+                self._export_override_fit = False
         if _tex.export_needs_confirm(prev["summary"]):
             s = prev["summary"]
             # On a slide the aggregate is N different losses. Name the wells and their RATES here,
@@ -2026,11 +2137,10 @@ class AcquisitionMixin(_Base):
                            "shrinks this.") if _by_well else ""
             if not dialogs.confirm(
                 self,
-                f"{s.n_dropped_outside_hull} cell(s) fall outside the landmark "
-                f"hull and will NOT be measured — their stage coordinates would "
-                f"extrapolate the fit past the outer fiducials.{_per_well}\n\nExport the "
-                f"remaining {s.n_cells_exported} cell(s)?", destructive=True):
-                return "Cancelled — cells outside the landmark hull were not exported."
+                f"{s.n_dropped_outside_hull} cell(s) beyond the targeting accuracy limit will NOT be "
+                f"measured.{_per_well}\n\nExport the remaining {s.n_cells_exported} cell(s)?",
+                destructive=True):
+                return "Cancelled — the cells beyond the targeting accuracy limit were not exported."
         return self._export_gated_targets()
 
     def _export_targets_bridge(self):
@@ -2077,7 +2187,7 @@ class AcquisitionMixin(_Base):
         if bn:
             extras.append(str(bn))
         if s.n_dropped_outside_hull:
-            extras.append(f"dropped {s.n_dropped_outside_hull} outside landmark hull")
+            extras.append(f"left out {s.n_dropped_outside_hull} beyond the targeting accuracy limit")
         if s.n_gate_excluded:
             extras.append(f"dropped {s.n_gate_excluded} gate-excluded")
         if s.points_per_cell > 1:
@@ -2144,7 +2254,7 @@ class AcquisitionMixin(_Base):
         # calibration would place every target off its cell, so refuse rather
         # than write coordinates the laser can't trust.
         max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
-        if float(cal2.rms_residual_um) > max_rms:
+        if float(cal2.rms_residual_um) > max_rms and not getattr(self, "_export_override_fit", False):
             return (f"ERROR: fit RMS {cal2.rms_residual_um:.2f} µm exceeds "
                     f"{max_rms:.1f} µm — recheck the landmark or stage "
                     f"coordinate with the largest residual before exporting.")
@@ -2156,6 +2266,8 @@ class AcquisitionMixin(_Base):
         _max_loo = float(tcfg.get("landmark_max_loo_residual_um", max_rms))
         try:
             from raman.imaging.landmark_fit import loo_residuals_um as _loo2
+            if len(self._corner_pts()) < LOO_MIN_LANDMARKS:
+                raise ValueError(f"fewer than {LOO_MIN_LANDMARKS} landmarks: leave-one-out not meaningful")
             _lv = _loo2(_np.array(self._corner_pts(), dtype=float),
                         _np.array(stage_pairs, dtype=float),
                         source_size=self._state["bf_img"].shape, auto_flip=True)
@@ -2163,7 +2275,7 @@ class AcquisitionMixin(_Base):
         except Exception as _le2:
             _logger.debug(f"[export] leave-one-out abort not assessed: {_le2}")
             _lmax = None
-        if _lmax is not None and _lmax > _max_loo:
+        if _lmax is not None and _lmax > _max_loo and not getattr(self, "_export_override_fit", False):
             _worst = int(_np.argmax(_lv))
             return (f"ERROR: landmark accuracy fails the leave-one-out check — the worst held-out "
                     f"residual is {_lmax:.2f} µm (limit {_max_loo:.1f} µm), at landmark #{_worst + 1}. "
@@ -2177,8 +2289,8 @@ class AcquisitionMixin(_Base):
             # Distinguish the two empty outcomes the way the old code did.
             if (plan.summary.n_matched
                     and plan.summary.n_dropped_outside_hull == plan.summary.n_matched):
-                return ("ERROR: no cells fall inside the landmark convex "
-                        "hull — add landmarks that enclose the cells.")
+                return ("ERROR: every cell is beyond the targeting accuracy limit — add landmarks "
+                        "nearer the cells, or include them when Export asks.")
             return "ERROR: all cells are excluded — nothing to export."
         blanks = self._build_blank_targets(cal2.transform)
         plan = self._plan_targets(cal2.transform, blanks, design_detail=True)

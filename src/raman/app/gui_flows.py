@@ -3852,11 +3852,88 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
     return True
 
 
+A5_SESSION = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))), "data", "targeting", "sessions",
+    "Doxo Aquisition Test Attempt 2 9_22_26.rexp", "wells", "A5.zip")
+
+
+def flow_extrapolated_export(objs, workdir, session=None, **_unused):
+    """Targets beyond the landmarks are exported (2026-10-02), on a REAL 40x well with real landmarks:
+
+        python -m raman.app.gui_flows --flow extrapolated_export [--session <well.zip>]
+
+    Opens the well (default: Doxo A5, 20 measured landmarks), keeps only the THREE landmarks nearest their
+    centroid — the operator's "a few landmarks in the middle" — and exports. Cells beyond those three
+    landmarks, which the old hull rule dropped, must be in the file; the export's manifest must record the
+    accuracy model and the operator's choices. Every question is answered Yes."""
+    import json as _json
+    import numpy as _np
+    from raman.app import gui_probe
+    from raman.core import landmarks as _lmk
+    src = session or A5_SESSION
+    if not step("the 40x well session exists (real data, not tracked)", os.path.exists(src), src):
+        return
+    ops = objs["targeting_session_ops"]
+    with DialogRecorder() as rec_load:
+        ops.get("load_path")(src)
+        gui_probe.settle(1500)
+    tw = objs["targeting_window"]
+    objs["open_targeting_setup_window"]()
+    gui_probe.settle(800)
+    lms = [lm for lm in (tw._state.get("landmarks") or []) if lm.get("pixel") and lm.get("stage")]
+    step("the well opens with its measured landmarks", len(lms) >= 6, f"{len(lms)} complete landmarks; "
+         f"messages={rec_load.texts}")
+    if len(lms) < 6:
+        return
+    px = _np.array([lm["pixel"] for lm in lms], float)
+    keep = _np.argsort(_np.hypot(*(px - px.mean(0)).T))[:3]
+    tw._state.update(landmarks=[lms[i] for i in sorted(keep)])
+    tw._refresh_fit_accuracy()
+    tw._redraw_corners()
+    cells = [c for c in (tw._state.get("mosaic_cells") or []) if not c.get("excluded")]
+    hull = _lmk.convex_hull_polygon(tw._corner_pts())
+    fac = (tw._state.get("stitch") or {}).get("overview_factor", 1) or 1
+    old_kept, old_dropped = _lmk.cells_inside_hull(cells, hull, fac)
+    step("with 3 central landmarks the old hull rule would have dropped most cells",
+         old_dropped > len(old_kept), f"inside the 3-landmark hull {len(old_kept)}, outside {old_dropped}")
+    # 1. Focal bands, recomputed from the three landmarks (three focus Z: a plane) — Z must not limit it.
+    with MessageBoxDriver(answer_yes=True), DialogRecorder():
+        tw._on_compute_bands()
+        gui_probe.settle(800)
+    bp = tw._state.get("band_plan") or {}
+    banded = sum(len(v) for v in (bp.get("band_cells") or {}).values())
+    step("Compute Bands bands the cells beyond the landmarks too (focus extrapolated, a plane)",
+         banded > len(old_kept), f"{banded} cells banded vs {len(old_kept)} inside the hull; "
+         f"log={log_text(tw)[-240:]!r}")
+    # 2. The whole-well export (no band selected): clear the band plan, as an operator not banding would.
+    tw._state.update(band_plan=None, selected_band=None)
+    out = os.path.join(str(workdir), "a5_extrapolated_point_list.csv")
+    tw._out_csv_edit.setText(out)
+    tw._refresh_export_preview()
+    with MessageBoxDriver(answer_yes=True) as boxes, DialogRecorder() as rec:
+        tw._on_export_coords()
+        gui_probe.settle(500)
+    rows = []
+    if os.path.exists(out):
+        with open(out, encoding="latin-1") as fh:
+            rows = [ln for ln in fh.read().splitlines() if ln.strip() and not ln.startswith("blank")]
+    exported_cells = {r.split("_p")[0] for r in rows}
+    step("the export wrote cells beyond the three landmarks", len(exported_cells) > len(old_kept),
+         f"{len(exported_cells)} cells exported vs {len(old_kept)} inside the hull; asked="
+         f"{[m[1][:120] for m in boxes.messages]}; log={log_text(tw)[-300:]!r}")
+    man_path = os.path.splitext(out)[0] + ".manifest.json"
+    acc = (_json.load(open(man_path, encoding="utf-8")).get("targeting_accuracy")
+           if os.path.exists(man_path) else None)
+    step("  ...and its manifest records the accuracy model and the operator's choices",
+         isinstance(acc, dict) and acc.get("model") == "expected-error-95", f"{acc}")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
          "one_image_is_one_well": flow_one_image_is_one_well,
-         "nucleus_seeded": flow_nucleus_seeded}
+         "nucleus_seeded": flow_nucleus_seeded, "extrapolated_export": flow_extrapolated_export}
 
 
 def main(argv=None):

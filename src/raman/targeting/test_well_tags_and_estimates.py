@@ -388,7 +388,8 @@ def _planned_total(st, *, ppc, cap):
     from raman.targeting.targeting import TargetPoint
     from raman.targeting.targeting_common import _sample_points_for_cell
     from raman.targeting.targeting_export import plan_gated_targets
-    hull = _lmk.convex_hull_polygon([lm["pixel"] for lm in st["landmarks"]])
+    # The accuracy region the export uses (2026-10-02); the landmarks are exact, so the scatter is the floor.
+    hull = _lmk.AccuracyRegion([lm["pixel"] for lm in st["landmarks"]], 0.0)
     blanks = [TargetPoint(name=f"blank_{i:03d}", x_um=0.0, y_um=0.0, kind="blank", source_label=0)
               for i in range(len(st["blank_px"]))]
     plan = plan_gated_targets(stamp_wells(st["mosaic_cells"], st["slide_regions"]), hull, {},

@@ -84,8 +84,10 @@ class HeightMap:
     _hull: "Delaunay | None"
     rms_residual_um: float          # leave-one-out CV RMS of the SELECTED model
     n_used: int
-    kind: str = "plane"             # "tps" | "plane"
-    coef: "np.ndarray | None" = None    # (3,) plane [a, b, c]; None for a TPS
+    kind: str = "plane"             # "tps" | "plane" | "flat"
+    # (3,) plane [a, b, c]. For a TPS it is the plane through ALL its points, used OUTSIDE the hull
+    # (2026-10-02): a spline extrapolates steeply, a plane does not. "flat" is [0, 0, mean z].
+    coef: "np.ndarray | None" = None
     _rbf: "RBFInterpolator | None" = None   # the thin-plate-spline; None for a plane
     # Per-landmark leave-one-out SIGNED residual (µm), aligned to the FINITE fit points in input order.
     # Its worst entry flags a likely mistyped landmark Z; empty when there were too few points.
@@ -95,29 +97,36 @@ class HeightMap:
     @classmethod
     def fit_pixel_frame(cls, px, z) -> "HeightMap":
         """Fit the focus surface: a thin-plate-spline RBF (the original method) once there are
-        ≥``_TPS_MIN_POINTS`` landmarks, else an offset+tilt plane for a sparse re-visit. Needs ≥4 finite
-        points (3 for the plane + 1 to over-determine it, and ≥3 non-collinear for a convex hull)."""
+        ≥``_TPS_MIN_POINTS`` landmarks, else an offset+tilt plane. With 3 points the plane is exact (no
+        leave-one-out check is possible), and with 1–2 the focus is FLAT at their mean (2026-10-02, Herb:
+        "my samples these days are much flatter and will require less measures" — Z must not be the
+        limiting factor)."""
         px = np.asarray(px, dtype=float).reshape(-1, 2)
         z = np.asarray(z, dtype=float).reshape(-1)
         # Drop any non-finite (pixel, z) sample: a single NaN/inf landmark Z would otherwise poison the
         # whole fit and hand a NaN focus Z to every in-hull cell (the hull is built from finite pixels).
         finite = np.isfinite(px).all(axis=1) & np.isfinite(z)
         px, z = px[finite], z[finite]
-        if len(px) < 4:
-            raise ValueError(f"need >= 4 finite pixel samples to fit a focus surface, got {len(px)}")
+        if len(px) < 1:
+            raise ValueError("need at least 1 landmark with a focus Z to fit a focus surface")
+        if len(px) < 3:
+            return cls(_hull=None, rms_residual_um=float("inf"), n_used=int(len(px)), kind="flat",
+                       coef=np.array([0.0, 0.0, float(np.mean(z))]), _rbf=None,
+                       loo_residuals_um=np.empty(0), kept_mask=finite)
         try:
             hull = Delaunay(px)
         except Exception:
             hull = None
+        coef, *_ = np.linalg.lstsq(_plane_design(px), z, rcond=None)
         if len(px) >= _TPS_MIN_POINTS:
             try:
                 rbf = RBFInterpolator(px, z, kernel="thin_plate_spline", smoothing=_TPS_SMOOTHING)
                 _res = _tps_loo_residuals(px, z, _TPS_SMOOTHING)
                 return cls(_hull=hull, rms_residual_um=_rms(_res), n_used=int(len(px)),
-                           kind="tps", coef=None, _rbf=rbf, loo_residuals_um=_res, kept_mask=finite)
+                           kind="tps", coef=np.asarray(coef, dtype=float), _rbf=rbf,
+                           loo_residuals_um=_res, kept_mask=finite)
             except Exception:
                 pass                     # singular/degenerate spline -> fall back to the plane
-        coef, *_ = np.linalg.lstsq(_plane_design(px), z, rcond=None)
         _res = _plane_loo_residuals(px, z)
         return cls(_hull=hull, rms_residual_um=_rms(_res), n_used=int(len(px)), kind="plane",
                    coef=np.asarray(coef, dtype=float), _rbf=None, loo_residuals_um=_res, kept_mask=finite)
@@ -128,6 +137,13 @@ class HeightMap:
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
         if self._rbf is not None:
             z = np.asarray(self._rbf(xy), dtype=float).reshape(-1)
+            if self.coef is not None and self._hull is not None:
+                # Outside the landmarks the spline would extrapolate steeply; the plane through all of
+                # them takes over there (2026-10-02, extrapolated targets are now acquired, not dropped).
+                out = self._hull.find_simplex(xy) < 0
+                if out.any():
+                    z = z.copy()
+                    z[out] = _plane_design(xy[out]) @ self.coef
         else:
             z = _plane_design(xy) @ self.coef
         return float(z[0]) if z.size == 1 else z

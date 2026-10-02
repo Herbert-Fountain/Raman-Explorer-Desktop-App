@@ -368,7 +368,12 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     hull_dropped_by_well = {}
     if hull is not None and kept:
         _well_before = _count_by_well(kept)
-        kept, n_dropped_outside_hull = _lmk.cells_inside_hull(kept, hull, fac)
+        # An AccuracyRegion (2026-10-02) holds back only cells whose EXPECTED error exceeds its limit; a
+        # polygon is the old hull clip, still accepted from callers that pass one.
+        if hasattr(hull, "filter_cells"):
+            kept, n_dropped_outside_hull = hull.filter_cells(kept, fac)
+        else:
+            kept, n_dropped_outside_hull = _lmk.cells_inside_hull(kept, hull, fac)
         _well_after = _count_by_well(kept)
         hull_dropped_by_well = {w: (n - _well_after.get(w, 0), n)
                                 for w, n in _well_before.items() if n > _well_after.get(w, 0)}
@@ -1004,8 +1009,8 @@ def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
                 f"toward itself — recheck that landmark's stage coordinate before exporting.")
     if not summary.n_cells_exported:
         if summary.n_matched and summary.n_dropped_outside_hull == summary.n_matched:
-            return ("No cells fall inside the landmark convex hull — add "
-                    "landmarks that enclose the cells.")
+            return ("Every cell is beyond the targeting accuracy limit — add landmarks nearer the "
+                    "cells, or include them when Export asks.")
         return "All cells are excluded — nothing to export."
     return None
 
@@ -1039,7 +1044,7 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
         lines.append(f"Cells in this band: {s.n_cells_exported}")
     else:
         trust = (f"Cells: {s.n_matched} in scope → {s.n_dropped_outside_hull} "
-                 f"outside hull")
+                 f"beyond the accuracy limit")
         if s.n_gate_excluded:
             trust += f", {s.n_gate_excluded} gate-excluded"
         if s.n_dropped_over_cap:

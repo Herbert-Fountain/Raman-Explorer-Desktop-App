@@ -434,7 +434,7 @@ def _state_all_outside_hull():
 
 def test_error_path_does_not_build_blanks(tmp_path):
     win, out, msg = _run_gated(tmp_path, state=_state_all_outside_hull())
-    assert str(msg).startswith("ERROR") and "hull" in msg.lower(), msg
+    assert str(msg).startswith("ERROR") and "accuracy limit" in msg.lower(), msg
     assert win.blank_builds == 0, "blanks were built on an error-return path"
     assert not os.path.exists(out)
 

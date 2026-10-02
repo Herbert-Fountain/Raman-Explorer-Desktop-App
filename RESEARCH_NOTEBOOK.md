@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-489 entries across 5 months, newest first — the same order as the notebook itself.
+490 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 9 entries
+### 2026-10 — 10 entries
 
+- 2026-10-02 — [Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override](#2026-10-02--targets-beyond-the-landmarks-an-expected-error-limit-replaces-the-hull-z-never-blocks-and-the-operator-can-override)
 - 2026-10-02 — [Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs](#2026-10-02--segment-cells-always-visibly-does-something-and-targeting-setup-shows-what-one-well-per-image-needs)
 - 2026-10-02 — [Bright fields open at a usable brightness, and the WITec objective defaults to 50×](#2026-10-02--bright-fields-open-at-a-usable-brightness-and-the-witec-objective-defaults-to-50)
 - 2026-10-02 — [The imaging objective defaults to 40× (NA 0.60)](#2026-10-02--the-imaging-objective-defaults-to-40-na-060)
@@ -526,6 +527,69 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override
+
+**Motivation (Herb).** Placing landmarks around the whole well to satisfy the convex-hull rule costs time at
+the microscope: "if I measured a few landmark points in say the center of the image, then we could estimate
+the grid/positions of everything fairly confidently in at least the x and y dimensions." He asked that Z not
+be a limiting factor ("my samples these days are much much flatter and will require less measures") and that
+a low-accuracy export be his decision, not a stop ("I am not completely stopped during a planned imaging
+session at the machine").
+
+**Is extrapolation sound? Measured on the real landmark sets on disk.** The pixel→stage map is one
+similarity transform; the stage is square (0.0097° off, 2026-07-17 entry). Fitting on the 3–8 landmarks
+nearest the centroid and predicting every other measured landmark:
+
+| session | landmarks (span) | all-landmark fit RMS | 3 central: miss median / worst | 6 central: median / worst |
+|---|---|---|---|---|
+| Doxo A5 40× (2026-09-22) | 20 (4.5 × 4.2 mm) | 2.19 µm | 3.5 / 8.0 µm | 4.1 / 7.3 µm |
+| Session 21 (2026-07-07) | 40 (9.2 × 9.3 mm) | 2.21 µm | 2.0 / 5.8 µm | 2.7 / 5.9 µm |
+| Session 22 (2026-07-15) | 40 (9.2 × 9.3 mm) | 2.21 µm | 3.3 / 6.3 µm | 2.0 / 4.8 µm |
+| Plate A A2 (2026-07-25) | 27 (9.6 × 9.6 mm) | 4.85 µm | 9.0 / 16.1 µm | 4.5 / 8.1 µm |
+
+Misses 3–9 mm from the landmarks are no worse than the instrument's own scatter on a normal day.
+
+**The rule.** `core.landmarks.AccuracyRegion`: each target's 95% expected error
+`r95 = 2.45 · σ · √(1 + 1/n + |p − c|² / S)` (least-squares prediction band of the fit; `c`, `S` the
+landmarks' centroid and squared spread; the "1 +" is the point's own click/stage error; σ the fit's scatter
+on 2n − 4 degrees of freedom, floored at 2.0 µm). Cells with `r95` over **10 µm** are held back; the region is
+a disc, drawn on the image where the hull outline was. Coverage of real misses by `r95`: Session 21, 200
+random subsets of 3–8 landmarks, ≥ 94% in 9 of 10; Doxo A5 0.93–0.94; Session 22 1.00; **Plate A A2 (a
+noisy day) 0.50 with 3 central landmarks, 0.71 with 6** — with 3–4 landmarks the scatter of a bad day is not
+visible. A small-sample (F-distribution) multiplier fixed that (≥ 0.83 everywhere) but flagged every cell at
+3 landmarks (r95 17–34 µm against real misses of ~3 µm), which defeats the purpose; it was not adopted. The
+limitation is stated here and in the module: on a noisy day with 3–4 landmarks the estimate can be
+optimistic; with ≥ 4 landmarks the leave-one-out check still runs.
+
+**Operator override.** A poor fit (in-sample RMS or leave-one-out over the 5 µm gate) no longer disables
+Export: the button stays live with the reason as a warning, and Export asks "Export anyway?". Cells beyond the
+accuracy limit are offered with "Include them anyway?" (default No; No then asks to export the rest, as
+before). Both choices are logged in orange and written to the export manifest under `targeting_accuracy`
+(model, limit, σ, worst expected error, `low_accuracy_cells_included`, `poor_fit_exported_anyway`). The
+leave-one-out check is skipped below 4 landmarks (`LOO_MIN_LANDMARKS`): with 3, each held-out fit has 2
+points, and on Doxo A5 three central landmarks gave a 59.5 µm held-out residual while predicting the other 17
+landmarks to 3.5 µm median.
+
+**Z.** The focus surface needs one focus Z instead of six: 1–2 landmarks give a flat focus at their mean, 3
+an exact plane, 4–9 a fitted plane, 10+ the spline — and outside its landmarks the spline hands over to the
+plane through all of them (a spline extrapolates steeply). Cells beyond the Z landmarks are banded by their
+extrapolated Z and said in grey, no longer excluded. On Doxo A5 (Z range 0–1.4 µm) a plane through 3–6
+central landmarks predicted the others to ≤ 1.7 µm.
+
+**Also fixed.** Sensor placement's drop confirmation passed `dialogs.confirm` a title as an extra positional
+argument, a TypeError whenever a cell was dropped.
+
+**Data.** Changes which cells are exported and banded: cells beyond the landmark hull but within the
+accuracy limit are now targeted; a band can be assigned from an extrapolated Z.
+
+**Verification.** Real app (`gui_flows --flow extrapolated_export`, Doxo A5, 20 landmarks trimmed to the
+3 nearest the centroid): the old hull would keep 3 of 828 cells; Compute Bands banded 828 (Z from 3 landmarks,
+a plane) and the whole-well export wrote 828 cells / 8,280 points with no question asked (worst expected error
+7.88 µm, under the limit); the manifest carries `targeting_accuracy` — 6/6. Tests: targeting, app, core,
+imaging, session (5,080) pass; tests that pinned the hull were re-derived (the single-image export now
+includes c5, which sits just beyond its landmarks at an expected 6.6 µm), and `AccuracyRegion` has a unit
+test pinning the disc radius to the limit and the override.
 
 ## 2026-10-02 — Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs
 
