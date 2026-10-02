@@ -1137,6 +1137,18 @@ class SlideRegionsMixin(_Base):
                 ov.image, stride=ov.stride, expected=(want or None), notes=notes,
                 radius_px=radius_px,
                 progress=(task.report if task is not None else None))
+            if not found and radius_px is None and want in (0, 1):
+                # A single-well crop: the slide detector refuses it and asks for one drawn circle. Try
+                # the well's dark floor first (2026-10-01); a floor that is not a clean disc is refused
+                # too, and then the drawn circle is still the way on.
+                _single_notes = []
+                one = well_detection.find_single_well(ov.image, stride=ov.stride, notes=_single_notes)
+                if one is not None:
+                    found = [one]
+                    notes = ["Found one round well from its dark floor. Check that the circle sits on the "
+                             "well's wall; drag it if not."]
+                else:
+                    notes = notes + _single_notes
             return [self._well_record(w, ov.stride) for w in found], notes
 
         def _done(result):

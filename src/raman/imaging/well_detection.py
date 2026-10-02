@@ -1522,3 +1522,63 @@ def circle_from_state(record):
     by, so a record this refuses is exactly a record membership reads as a rectangle.
     """
     return circle_geometry(record)
+
+
+#: The detector id a single well found by :func:`find_single_well` carries in its saved record.
+SINGLE_WELL_DETECTOR = "single-well dark floor v1"
+#: How closely the dark region must match its own equal-area circle to be taken as the well. Set on the
+#: real 40x single-well crops of 2026-10-01: Well A1 0.984 (a clean disc — accepted); Well A5 0.931 and
+#: Well B5 0.814 (refused: B5's floor carries a bright ring inside the wall, so its dark region is not
+#: the well, and a circle fitted to it cut off part of the floor).
+SINGLE_WELL_MIN_IOU = 0.95
+
+
+def find_single_well(overview, *, stride, notes=None):
+    """The ONE round well of a single-well crop, found by its floor being darker than everything around
+    it, or None.
+
+    :func:`find_wells` refuses a single-well crop (its search cue cannot see a radius whose outer ring
+    leaves the frame) and asks for one drawn circle. This is the step before that request: smooth the
+    overview, split it at Otsu's threshold, keep the largest dark region with its holes filled (cells
+    on the floor are bright in places), and take the circle of the same area at its centroid. It is
+    accepted only when the region IS a disc — its intersection-over-union with that circle at least
+    :data:`SINGLE_WELL_MIN_IOU` — because a wrong circle would silently drop every real cell it cuts
+    off. A refusal appends an operator sentence to ``notes``.
+
+    The wall itself is not read, so the record's fit numbers are None and ``radius_fixed`` is True:
+    "check this fit", in the panel's words."""
+    import cv2
+    from scipy import ndimage as ndi
+    from skimage.filters import threshold_otsu
+    ov = np.asarray(overview, dtype=np.float32)
+    if ov.ndim != 2 or min(ov.shape) < 32:
+        raise ValueError(f"overview must be a 2-D image of at least 32 px, got shape {ov.shape}")
+    s = float(stride)
+
+    def _no(said):
+        _refuse(notes, said)
+        return None
+    sm = cv2.GaussianBlur(ov, (0, 0), 8)
+    if not float(sm.max()) > float(sm.min()):
+        return _no("The image is uniform, so no well can be seen on it. Draw one circle on the "
+                              "well and press Find Wells again.")
+    lab, n = ndi.label(sm < threshold_otsu(sm))
+    if n == 0:
+        return _no("No dark well floor was found on this image. Draw one circle on the well "
+                              "and press Find Wells again.")
+    region = ndi.binary_fill_holes(lab == (int(np.argmax(np.bincount(lab.ravel())[1:])) + 1))
+    ys, xs = np.nonzero(region)
+    cy, cx, r = float(ys.mean()), float(xs.mean()), float(np.sqrt(region.sum() / np.pi))
+    yy, xx = np.ogrid[:region.shape[0], :region.shape[1]]
+    disc = (yy - cy) ** 2 + (xx - cx) ** 2 <= r * r
+    iou = float((region & disc).sum() / max((region | disc).sum(), 1))
+    if iou < SINGLE_WELL_MIN_IOU:
+        return _no(f"The dark floor on this image is not a clean circle ({100 * iou:.0f}% "
+                              f"overlap with a circle, {100 * SINGLE_WELL_MIN_IOU:.0f}% needed), so the well "
+                              f"was not placed automatically. Draw one circle on the well and press Find "
+                              f"Wells again.")
+    _logger.info("single-well detection: centre (%.0f, %.0f), radius %.0f parent px, disc overlap %.3f",
+                 cx * s, cy * s, r * s, iou)
+    return Well(cx=cx * s, cy=cy * s, r=r * s, row=0, col=0, rms_px=None, inlier_frac=None,
+                ang_coverage=None, texture_cue_frac=None, radius_fixed=True, score=iou,
+                detector=SINGLE_WELL_DETECTOR)

@@ -673,6 +673,17 @@ def run_segmentation_by_regions(image, regions, *, shapes=None, diameter, knobs,
         if _stop():
             return CANCELLED
         crop = apply_roi(image, roi)
+        shape = shapes.get(well_id)
+        # The circle in the CROP's own frame — the frame this well's cells come back in. The box is
+        # clipped and the circle is not, so the shift is the box origin, never the circle's.
+        local = (None if shape is None else
+                 {"kind": "circle", "cx": float(shape["cx"]) - float(roi[0]),
+                  "cy": float(shape["cy"]) - float(roi[1]), "r": float(shape["r"])})
+        if local is not None:
+            # Cellpose never sees what lies outside the well (2026-10-01): the box's corners are the
+            # well wall / PDMS / an overexposed rim, and left in they set the contrast of every block
+            # that touches them and produce detections there. They become the floor's own median level.
+            crop = fill_outside_circle(crop, local)
         if enhance is not None:
             crop = enhance(crop)
         ch, cw = int(crop.shape[0]), int(crop.shape[1])
@@ -683,12 +694,7 @@ def run_segmentation_by_regions(image, regions, *, shapes=None, diameter, knobs,
             progress=progress, is_cancelled=is_cancelled)
         if cells is CANCELLED:
             return CANCELLED
-        shape = shapes.get(well_id)
-        if shape is not None:
-            # The circle in the CROP's own frame — the frame this well's cells came back in. The box
-            # is clipped and the circle is not, so the shift is the box origin, never the circle's.
-            local = {"kind": "circle", "cx": float(shape["cx"]) - float(roi[0]),
-                     "cy": float(shape["cy"]) - float(roi[1]), "r": float(shape["r"])}
+        if local is not None:
             kept = [c for c in cells if in_circle(local, c.get("x"), c.get("y"))]
             n_dropped = len(cells) - len(kept)
             cells = kept
@@ -698,6 +704,25 @@ def run_segmentation_by_regions(image, regions, *, shapes=None, diameter, knobs,
         if on_region is not None:
             on_region(well_id, index, len(items), len(cells))
     return combine_region_segmentations(regions, region_cells)
+
+
+def fill_outside_circle(crop, circle):
+    """A COPY of ``crop`` (2-D, or (H, W, C)) with every pixel outside ``circle`` (crop-frame ``cx``,
+    ``cy``, ``r``) set to the median of the pixels inside it, per channel — segmentation input only; the
+    displayed image and every readout keep the raw pixels. ``crop`` itself is returned when the circle
+    covers all of it or none of it."""
+    a = np.asarray(crop)
+    h, w = int(a.shape[0]), int(a.shape[1])
+    yy, xx = np.ogrid[:h, :w]
+    outside = (xx - float(circle["cx"])) ** 2 + (yy - float(circle["cy"])) ** 2 > float(circle["r"]) ** 2
+    if not outside.any() or outside.all():
+        return crop
+    out = np.array(a, dtype=np.float32, copy=True)
+    inside = ~outside
+    planes = [out] if out.ndim == 2 else [out[..., c] for c in range(out.shape[2])]
+    for p in planes:
+        p[outside] = float(np.median(p[inside][::7]))   # every 7th pixel: same median, a fraction of the time
+    return out
 
 
 def _enable_sparse_invariant_checks():

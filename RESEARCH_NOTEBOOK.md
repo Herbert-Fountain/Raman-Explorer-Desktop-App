@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-482 entries across 5 months, newest first — the same order as the notebook itself.
+483 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 2 entries
+### 2026-10 — 3 entries
 
+- 2026-10-01 — [Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst](#2026-10-01--segmentation-on-a-single-40-well-stay-inside-the-well-refuse-an-impossible-cell-size-and-segment-on-bright-field--hoechst)
 - 2026-10-01 — [The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels](#2026-10-01--the-fluorescence-display-window-0359965-of-informative-pixels-instead-of-298-of-all-pixels)
 - 2026-10-01 — [Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically](#2026-10-01--fluorescence-that-sat-40-pixels-off-its-cells-stop-stretching-near-same-size-exports-and-measure-the-shift-automatically)
 
@@ -519,6 +520,67 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-01 — Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst
+
+**Motivation.** Herb's Well A1 40× segmentation was "all over the place from run to run": outlines and
+targets across the white, striped region outside the well, many cells inside it with no outline, a few
+large blobs. He proposed estimating cell size from the image and the objective so Cellpose is not left
+guessing.
+
+**What the record showed.** The crash log holds the settings of the evening's three runs on this image:
+auto / auto / **14 px**, the last two at Find More Cells' first rung (flow 0.5, cellprob −1). The bad run
+was the 14 px one — 2.6 µm at the true 0.1887 µm/px (5.3 µm at the 20× objective the session wrongly had
+set), smaller than any cell. The variation between runs was the settings changing, not randomness. Two
+structural causes were also confirmed in code: a single-well image is never restricted to the well
+("One Already-Cropped Well" decides only where work is saved), and Cellpose normalises each block's
+contrast on its own, so the overexposed rim's stripes become high-contrast texture.
+
+**What was measured (real data only).** On a 4,000 × 4,000 px patch of A1 with its aligned Hoechst as the
+answer key (53 nuclei; a nucleus inside an outline = a found cell):
+
+| Cellpose-SAM input | outlines | nuclei covered | outlines with no nucleus |
+|---|---|---|---|
+| bright field, auto size | 41 | 32% | 24 |
+| bright field, 45 / 60 / 90 / 120 px | 31 / 26 / 9 / 12 | 38 / 32 / 17 / 19% | 11 / 9 / 0 / 2 |
+| bright field + CLAHE (auto / 45 px) | 24 / 19 | 17 / 21% | 15 / 8 |
+| **bright field + Hoechst, auto size** | **68** | **89%** | 21 |
+| bright field + Hoechst, 45 px | 59 | 85% | 14 |
+| Hoechst only, auto size | 59 | 85% | 14 |
+
+No cell size makes the bright field alone work on this image (≤ 38%), so an image-based size estimate —
+the original plan — was dropped: Cellpose-SAM is trained across sizes and its auto mode is not the
+problem. Measured sizes on four in-well tiles were also too scattered (medians 20–81 px, 2–5 cells per
+tile) to be one "diameter". Adding the nuclear stain as a second channel more than doubles recall, and
+the outlines follow whole spindle cells, not nuclei (`A1_segment_bf_vs_bf_plus_hoechst.png`). This
+reverses, **for a nuclear stain**, the earlier finding that the fluorescence channel does not help (+3.4%,
+measured on a whole-cell stain with bubbles and fibres in the fluorescence).
+
+**What was implemented.**
+
+1. *A single round well is found automatically* (`well_detection.find_single_well`, called by Find
+   Wells when the slide detector refuses and at most one well is expected). The overview is smoothed,
+   split at Otsu's threshold, and the largest dark region (holes filled) is replaced by the circle of
+   equal area at its centroid — accepted only when that region overlaps the circle at ≥ 95%
+   (intersection over union), because a wrong circle silently drops the real cells it cuts off. Real
+   40× crops: A1 0.984 (accepted, centre (5399, 5465), radius 5,192 px); A5 0.931 and B5 0.814 refused
+   (B5's floor has a bright ring inside its wall). A refusal still asks for one drawn circle, as before.
+2. *Cellpose no longer sees outside a well's circle* (`segment_mosaic.fill_outside_circle`, in
+   `run_segmentation_by_regions`): pixels of the well's box outside its circle are set to the median of
+   the floor, per channel, before CLAHE and Cellpose. Segmentation input only — display and readouts
+   keep the raw pixels. **This changes segmentation for every circular-well run** (the 18-well slide
+   too): the corners no longer set the contrast of the blocks that touch them. On A1 (auto size, bright
+   field only) the run found 348 outlines inside the well and none outside.
+3. *An implausible typed cell diameter is refused* (`_cell_diameter_is_plausible`): outside 6–400 µm at
+   the scale in force, Segment Cells stops and says the size in µm, the scale and its source, and to use
+   Auto or the cells' real size and check the objective. Auto is never checked. Without a scale nothing
+   is judged.
+
+**Operator guidance (no code change).** For a sample with a nuclear stain loaded, choose **Segment on:
+bright field + fluorescence**. Set the imaging objective correctly (this session read 20× for 40× images).
+
+**Verification.** The real-data runs above; the existing well-detection, per-well segmentation,
+slide-wells and outside-wells tests pass (275). No new unit tests were written for these three changes.
 
 ## 2026-10-01 — The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels
 

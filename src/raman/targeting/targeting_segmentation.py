@@ -40,6 +40,10 @@ _SEG_RUN_COUNT = 0
 #: These two constants are ONE change. Lifting the iteration count without this would trade a ceiling
 #: for a silent, hardware-dependent loss that appears only on a busy GPU.
 MIN_SEGMENTATION_MARGIN_PX = 256
+#: The range of cell diameters (µm) a typed Cellpose diameter must fall in at the scale in force. Run #3
+#: of 2026-10-01 segmented a 40x well at 14 px = 2.6 µm (0.1887 µm/px; 5.3 µm at the wrongly chosen 20x
+#: scale) — smaller than any cell — and outlined fragments and the striped rim instead of the cells.
+PLAUSIBLE_CELL_DIAMETER_UM = (6.0, 400.0)
 
 
 def _seg_run_note(knobs, diam, W, H):
@@ -1184,6 +1188,27 @@ class SegmentationMixin(_Base):
             self._refresh_cell_edit_lock()
             self._refresh_sensitivity_label()
 
+    def _cell_diameter_is_plausible(self, diam_px):
+        """False (and says why, in red) when a TYPED Cellpose diameter is not a cell's size at the scale
+        in force — outside :data:`PLAUSIBLE_CELL_DIAMETER_UM`. Without a scale nothing can be judged and
+        the run goes ahead. Auto (0) is never checked: Cellpose-SAM is trained across cell sizes and
+        needs no diameter."""
+        from raman.imaging.image_scale import measurement_scale, SCALE_SOURCE_WORDS
+        upp, src = measurement_scale(self._state)
+        if not upp:
+            return True
+        d_um = float(diam_px) * float(upp)
+        lo, hi = PLAUSIBLE_CELL_DIAMETER_UM
+        if lo <= d_um <= hi:
+            return True
+        _from = SCALE_SOURCE_WORDS.get(src, "the image's scale") if src else "the image's scale"
+        self._log(f"A cell diameter of {diam_px:.0f} px is {d_um:.1f} µm at {upp:.4f} µm/px ({_from}) — "
+                  f"{'smaller' if d_um < lo else 'larger'} than a cell, so Cellpose would look for the "
+                  f"wrong objects. Set the cell diameter to 0 (Auto; Cellpose-SAM does not need one), or "
+                  f"to the cells' real size, and check the imaging objective is right; then press Segment "
+                  f"Cells again.", color="red")
+        return False
+
     def _on_segment_mosaic(self):
         # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
         # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
@@ -1361,8 +1386,10 @@ class SegmentationMixin(_Base):
                 read_block = _seg.make_array_reader(_enhance(_src))
             else:
                 read_block = _seg.make_array_reader(_src)
-        self._log(f"Segmenting on {_mode_label}.")
         diam = float(self._seg_mosaic_diam.value())
+        if diam and not self._cell_diameter_is_plausible(diam):
+            return
+        self._log(f"Segmenting on {_mode_label}.")
         # Which model: cellpose-SAM in-process, or cyto3 in the cellpose-3 sidecar. Resolve + gate on the
         # GUI thread so a missing sidecar (or a model that needs the in-memory image) is reported before
         # any worker starts, not swallowed inside one.
