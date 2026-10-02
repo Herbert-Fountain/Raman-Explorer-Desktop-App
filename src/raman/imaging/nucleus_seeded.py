@@ -27,7 +27,8 @@ Steps (all deterministic):
    the nucleus mask, and odd nuclei are FLAGGED, never removed.
 3. **Where cells are.** Local standard deviation of the bright field in a :data:`TEXTURE_WINDOW_PX`
    window, Otsu on its log (inside the well), closed; holes filled — except glass gaps between touching
-   cells, which stay open (:mod:`raman.imaging.seeded_partition`, 2026-10-02).
+   cells, which stay open (:mod:`raman.imaging.seeded_partition`, 2026-10-02). Herb's bright field is DIC
+   (differential interference contrast), so a cell shows as relief texture against the flat glass floor.
 4. **One cell per nucleus.** Each nucleus (with the rest of its stained object) is grown through the
    texture mask. A region with one nucleus is flooded as before; where nuclei share a region the cells are
    divided by a geodesic partition refined onto the bright field's ridges within one median nucleus
@@ -35,10 +36,12 @@ Steps (all deterministic):
    along straight horizontal / vertical / 45-degree lines. Texture that no nucleus reaches — debris,
    fibres, scratches, cells without a nucleus — is dropped.
 
-This produces cell outlines (some carrying a ``flag``) and the nucleus mask for the app's nucleus layer;
-the per-cell readouts are computed afterwards, as for any segmentation. The nucleus mask decides which
-Raman points are labelled nuclear, so version 2's tighter nuclei (A1 median 672 px vs 1,206) move points in
-the old perinuclear skirt from "nucleus" to "cytoplasm".
+This produces cell outlines (some carrying a ``flag``), on every cell the exact record of the nucleus that
+grew it (``cell["nucleus"]``, :mod:`raman.imaging.nucleus_link`, 2026-10-02 — Herb: "keep track of nuclear
+data and the cell it belongs to"), and the nucleus mask for the app's nucleus layer; the per-cell readouts
+are computed afterwards, as for any segmentation. The nucleus decides which Raman points are labelled
+nuclear — since 2026-10-02 the cell's OWN nucleus, not any nucleus in the frame — so version 2's tighter
+nuclei (A1 median 672 px vs 1,206) move points in the old perinuclear skirt from "nucleus" to "cytoplasm".
 """
 from __future__ import annotations
 
@@ -171,6 +174,7 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     ``progress(done, total)`` and ``is_cancelled()`` as in ``segment_mosaic``.
 
     Returns ``(cells, info)``: cells in the app's format (``id``, ``x``, ``y``, ``area_px``, ``outline``,
+    ``nucleus`` — the exact record of the nucleus that grew the cell, :mod:`raman.imaging.nucleus_link` —
     and ``flag`` — a reason string — on a cell whose nucleus does not look like one ordinary nucleus; a
     flagged cell is a cell like any other), and ``info`` with the thresholds (in stain counts), the nucleus
     count, how many touching nuclei were split, how many texture regions held no nucleus, the glass holes
@@ -351,10 +355,16 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
 
 
 def _cells_of(lab, sl, seeds, flags):
-    """The app's cell dicts for one region's labels ``lab`` (window ``sl``): centroid, area, outline and —
-    when the nucleus stage flagged it, or its nucleus is more than :data:`FILLS_CELL_FRAC` of the cell — a
-    ``flag``. A flag never excludes a cell (Herb, 2026-10-02)."""
+    """The app's cell dicts for one region's labels ``lab`` (window ``sl``): centroid, area, outline, the
+    cell's own ``nucleus`` record and — when the nucleus stage flagged it, or its nucleus is more than
+    :data:`FILLS_CELL_FRAC` of the cell — a ``flag``. A flag never excludes a cell (Herb, 2026-10-02).
+
+    The cell labels and the seeds share ids, so the nucleus that grew each cell is KNOWN here; since
+    2026-10-02 it is kept, as the exact ``"seeded"`` record of :mod:`raman.imaging.nucleus_link` (the seed's
+    pixels inside its own cell, which on Well A1 is every pixel of every seed), instead of leaving only the
+    whole-frame bool mask for every consumer to re-guess from."""
     from scipy import ndimage as ndi
+    from raman.imaging import nucleus_link as _nl
     from raman.imaging.segment_mosaic import _cell_outline
     ox, oy = sl[1].start, sl[0].start
     sub_sl = ndi.find_objects(lab)
@@ -371,6 +381,9 @@ def _cells_of(lab, sl, seeds, flags):
         poly = _cell_outline(lab, int(cid), s2, ox, oy)
         if poly is not None:
             cell["outline"] = poly
+        nucleus = _nl.seeded_record((seeds[sl][s2] == cid) & mm, (oy + s2[0].start, ox + s2[1].start))
+        if nucleus is not None:
+            cell["nucleus"] = nucleus
         reasons = [flags[int(cid)]] if int(cid) in flags else []
         if np.count_nonzero(seeds[sl][s2] == cid) > FILLS_CELL_FRAC * area:
             reasons.append("nucleus fills its cell")

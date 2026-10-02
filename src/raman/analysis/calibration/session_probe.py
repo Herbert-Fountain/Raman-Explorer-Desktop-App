@@ -105,7 +105,9 @@ def _cells_from_csv(text):
 
     The ``outline`` column is parsed deliberately: the per-point positions are reconstructed from it
     by the acquisition sampler, so dropping it silently collapses every cell to a single point and
-    the nuclear/cytoplasm pairing comes back empty."""
+    the nuclear/cytoplasm pairing comes back empty. So is ``nucleus`` (the cell's own nucleus,
+    ``nucleus_link``): it decides which nucleus pixels count as nuclear for that cell's points."""
+    from raman.imaging.nucleus_link import decode as _nucleus_decode
     out = []
     for i, r in enumerate(csv.DictReader(io.StringIO(text))):
         cell = {"id": int(r["id"]) if r.get("id") else i + 1,
@@ -119,8 +121,16 @@ def _cells_from_csv(text):
                     _logger.debug("mosaic_cells row %d: unparsable %s", i, key)
         if str(r.get("excluded", "")).strip().lower() in ("true", "1", "yes"):
             cell["excluded"] = True
+        nucleus = _nucleus_decode(r.get("nucleus"))
+        if nucleus is not None:
+            cell["nucleus"] = nucleus
         out.append(cell)
     return out
+
+
+def _has_nucleus_column(text):
+    """Does this cells table store the cell<->nucleus link (written since 2026-10-02)?"""
+    return "nucleus" in (csv.DictReader(io.StringIO(text)).fieldnames or ())
 
 
 def load_real_well(session_zip, config):
@@ -139,7 +149,12 @@ def load_real_well(session_zip, config):
         manifest = json.loads(z.read("manifest.json"))
         labels = np.load(io.BytesIO(z.read("labels.npz")))["labels"]
         nucleus = np.load(io.BytesIO(z.read("nucleus_mask.npz")))["nucleus_mask"]
-        cells = _cells_from_csv(z.read("mosaic_cells.csv").decode())
+        _cells_text = z.read("mosaic_cells.csv").decode()
+        cells = _cells_from_csv(_cells_text)
+        if not _has_nucleus_column(_cells_text):
+            # An older table: the link the app derives once on load, derived here the same way.
+            from raman.imaging.nucleus_link import link_nuclei
+            link_nuclei(cells, nucleus)
         with tempfile.TemporaryDirectory() as scratch:
             npz = os.path.join(scratch, "band_results.npz")
             with open(npz, "wb") as fh:
@@ -172,7 +187,9 @@ def load_real_well(session_zip, config):
 
     by_id = {int(c["id"]): c for c in cells if not c.get("excluded")}
     points = built.get("point_spectra") or {}
-    labelled = _ncp.label_points(_ncp.reconstruct_point_positions(by_id, points), nucleus)
+    # Each cell's points against its OWN nucleus, judged against EVERY cell (an excluded neighbour still
+    # owns the nucleus it holds most of) — nucleus_link.
+    labelled = _ncp.label_points(_ncp.reconstruct_point_positions(by_id, points), nucleus, cells=cells)
     deltas, paired_ids, counts = _ncp.paired_cell_deltas(points, labelled)
 
     fl_by_channel = {ch: v for ch, v in (built.get("fl") or {}).items()} if built.get("fl") else {}

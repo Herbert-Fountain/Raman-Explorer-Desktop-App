@@ -561,6 +561,7 @@ class SessionMixin(_Base):
             # the debris metrics and policy could be added to a cell and reach neither writer.
             from raman.session.slide_bundle import CELL_COLUMNS as _CELL_COLUMNS
             from raman.session.slide_bundle import debris_columns as _debris_columns
+            from raman.session.slide_bundle import nucleus_column as _nucleus_column
             _mcb = _io.StringIO()
             _wm = _csv_mc.writer(_mcb)
             _wm.writerow(list(_CELL_COLUMNS))
@@ -581,7 +582,9 @@ class SessionMixin(_Base):
                               _fl_s, _flr_s,
                               _c.get("provenance", "auto"),
                               *_debris_columns(_c),
-                              _c.get("flag", "")])
+                              _c.get("flag", ""),
+                              # the cell's own nucleus (nucleus_link), so the link survives a reopen
+                              _nucleus_column(_c)])
             mosaic_cells_csv = _mcb.getvalue()
 
         # Results snapshot (small arrays; computed on the main thread).
@@ -1155,6 +1158,7 @@ class SessionMixin(_Base):
             # migrate_fl_identity on a v4 key set drops or MERGES non-contiguous ids — a lone Red
             # readout "2" would land on Blue's "0" — putting one stain's values on another.
             self._log(f"  restored {len(bundle['cells'])} segmented cells")
+            self._link_nuclei_of_older_session(bundle)
         # UNCONDITIONAL: clear the in-memory preview cache the instant the
         # cell list is replaced, independent of whether a display manifest
         # exists — otherwise a session with no "display" block would reuse
@@ -1176,6 +1180,28 @@ class SessionMixin(_Base):
             self._show_mosaic_cells()
         except Exception:
             _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
+
+    def _link_nuclei_of_older_session(self, bundle):
+        """The restored cells' own-nucleus records (``cell["nucleus"]``, nucleus_link) when the session's
+        cells table predates the ``nucleus`` column (2026-10-02). ``session_io`` normally derives them ONCE
+        from the session's own nucleus mask while reading (on the reading thread: a worker for an interactive
+        open, the calling thread for the synchronous well-swap load) and says so with
+        ``cells_nucleus_derived``; this says it in the log, and derives them here only if that did not
+        happen. A table with the column is taken as saved — its exact seeded records stay exact — and a
+        session with no nucleus mask has nothing to derive from. A failure costs the link, never the load."""
+        nm = self._state.get("nucleus_mask")
+        cells = self._state.get("mosaic_cells") or []
+        if bundle.get("cells_nucleus_column") or nm is None or not cells:
+            return
+        try:
+            if not bundle.get("cells_nucleus_derived"):
+                from raman.imaging.nucleus_link import link_nuclei
+                link_nuclei(cells, nm)
+            n_with = sum(1 for c in cells if isinstance(c.get("nucleus"), dict))
+            self._log(f"  linked each cell to its own nucleus from the saved nucleus mask (a session saved "
+                      f"before the link was stored): {n_with} of {len(cells)} cells have one")
+        except Exception:
+            _logger.warning("deriving the cell-nucleus link of an older session failed", exc_info=True)
 
     def _restore_gates_and_overlays(self, bundle, manifest, names, path):
         # 11/12/13. Gates / region polys / blanks

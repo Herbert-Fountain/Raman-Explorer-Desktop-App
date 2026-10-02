@@ -653,11 +653,14 @@ def assign_cells_to_regions(cells, regions: dict, shapes: dict | None = None) ->
 
 def _translated_cell(cell: dict, ox: float, oy: float) -> dict:
     """A COPY of ``cell`` with every coordinate shifted from the parent frame into a region frame
-    whose origin is ``(ox, oy)``: the centroid, and the ``outline`` polygon if the cell has one.
+    whose origin is ``(ox, oy)``: the centroid, the ``outline`` polygon if the cell has one, and the
+    cell's own ``nucleus`` record (its centroid and outline, ``raman.imaging.nucleus_link``) if it has one.
 
     A copy, never in place — the parent-frame cells are shared with the whole-slide export, and moving
-    them here would silently shift every exported target by one region's origin. Only coordinate fields
-    are touched; ``area_px``, readouts, id and exclusion pass through unchanged.
+    them here would silently shift every exported target by one region's origin. The nucleus record is
+    copied too, never shared: a per-well bundle's nucleus left in the slide's frame would sit one region
+    origin away from its own cell. Only coordinate fields are touched; ``area_px``, readouts, id and
+    exclusion pass through unchanged.
     """
     out = dict(cell)
     out["x"] = float(cell["x"]) - ox
@@ -665,6 +668,14 @@ def _translated_cell(cell: dict, ox: float, oy: float) -> dict:
     outline = cell.get("outline")
     if outline is not None:
         out["outline"] = [[float(px) - ox, float(py) - oy] for px, py in outline]
+    nucleus = cell.get("nucleus")
+    if isinstance(nucleus, dict):
+        nuc = dict(nucleus)
+        nuc["x"] = float(nucleus["x"]) - ox
+        nuc["y"] = float(nucleus["y"]) - oy
+        if nucleus.get("outline") is not None:
+            nuc["outline"] = [[float(px) - ox, float(py) - oy] for px, py in nucleus["outline"]]
+        out["nucleus"] = nuc
     return out
 
 

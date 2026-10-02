@@ -1337,8 +1337,12 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             try:
                 import csv as _csv_mc2
                 import json as _json_mc2
-                _rows = list(_csv_mc2.DictReader(
-                    _io.StringIO(z.read("mosaic_cells.csv").decode())))
+                from raman.imaging.nucleus_link import decode as _nucleus_decode
+                _mcr = _csv_mc2.DictReader(_io.StringIO(z.read("mosaic_cells.csv").decode()))
+                _rows = list(_mcr)
+                # Whether this table stores the cell<->nucleus link at all. A table written before
+                # 2026-10-02 does not, and the load derives it once from the nucleus mask instead.
+                bundle["cells_nucleus_column"] = "nucleus" in (_mcr.fieldnames or ())
 
                 def _row_to_cell(i, r):
                     cell = {
@@ -1382,6 +1386,11 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                     _flag = (r.get("flag") or "").strip()
                     if _flag:
                         cell["flag"] = _flag
+                    # The cell's own nucleus (nucleus_link, 2026-10-02). Absent for a cell with no
+                    # nucleus and for every older table; an unreadable record costs that cell its link.
+                    _nrec = _nucleus_decode(r.get("nucleus"))
+                    if _nrec is not None:
+                        cell["nucleus"] = _nrec
                     # The EVIDENCE behind a debris exclusion: the cell's own metrics and the policy
                     # record that judged them. Restored so `debris_exclusion.redecide` can RE-DERIVE
                     # the verdict after a reopen instead of answering "cannot be re-derived" — which
@@ -1403,6 +1412,21 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _ce:
                 bundle["skipped"].append("cells")
                 _log.warning("cells parse skipped: %s", _ce)
+            # A table written before the cell<->nucleus link was stored: the link is derived ONCE per read
+            # from this session's own nucleus mask (read above), here on the reading thread (~0.6 ms a cell).
+            # That is off the UI thread for an interactive open (a worker reads); the well swap reads
+            # synchronously (_load_session_path), so there it is the calling thread — with the rest of the
+            # bundle, images included. The derived records are not marked dirty (a load never is), so an
+            # old table is re-derived on each reopen until it is saved. A failure costs the link, never
+            # the cells.
+            if (bundle["cells"] and not bundle.get("cells_nucleus_column")
+                    and bundle.get("nucleus_mask") is not None):
+                try:
+                    from raman.imaging.nucleus_link import link_nuclei as _link_nuclei
+                    _link_nuclei(bundle["cells"], bundle["nucleus_mask"])
+                    bundle["cells_nucleus_derived"] = True
+                except Exception as _le:
+                    _log.warning("cell-nucleus link not derived: %s", _le)
 
         # Gates / region polys / blank spots (small JSON).
         bundle["gates"] = None

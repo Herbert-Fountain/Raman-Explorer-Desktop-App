@@ -30,8 +30,10 @@ touching cells were divided by city-block midlines — horizontal, vertical and 
    take the far side of a neighbour's arm;
 2. a ridge map of the bright field: Hessian "lineness" (lines bend one way, granules both ways, so
    granules do not act as walls) at :data:`RIDGE_SIGMAS_NUC` median-nucleus diameters, bright and dark
-   lines (in phase contrast a cell–cell border is a thin bright halo or a dark line), divided by its own
-   :data:`RIDGE_NORM_PCT` th percentile over the cells and clipped at :data:`RIDGE_CLIP`;
+   lines (Herb's bright field is DIC, where a cell–cell border shows as a relief line — bright on one side
+   and dark on the other along the shear direction, so it can read as a bright line, a dark line or
+   both), divided by its own :data:`RIDGE_NORM_PCT` th percentile over the cells and clipped at
+   :data:`RIDGE_CLIP`;
 3. every pixel within :data:`RIDGE_BAND_NUC` median-nucleus diameters of a border from (1) is re-decided by a
    compact marker watershed on that ridge map, the cell cores and nuclei as markers: a border can move at
    most that far, onto the strongest ridge there — a misleading ridge can misplace a border by about one

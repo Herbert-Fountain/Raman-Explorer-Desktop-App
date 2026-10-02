@@ -129,6 +129,7 @@ def bundle_cells(bundle_path: str) -> list:
     except (OSError, zipfile.BadZipFile):
         _logger.debug("could not read cells from %s", bundle_path, exc_info=True)
         return []
+    from raman.imaging.nucleus_link import decode as _nucleus_decode
     out = []
     for row in csv.DictReader(io.StringIO(text)):
         out.append({
@@ -145,6 +146,12 @@ def bundle_cells(bundle_path: str) -> list:
             "excl_reason": str(row.get("excl_reason") or "").strip(),
             "flag": str(row.get("flag") or "").strip(),
         })
+        # The cell's own nucleus (nucleus_link, 2026-10-02): small, and the one record that says which
+        # nucleus is this cell's, so it is carried although the cell outline is not. Absent for a cell
+        # with no nucleus and for a table written before the column existed.
+        _nrec = _nucleus_decode(row.get("nucleus"))
+        if _nrec is not None:
+            out[-1]["nucleus"] = _nrec
     return out
 
 

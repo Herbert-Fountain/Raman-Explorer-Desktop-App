@@ -196,14 +196,43 @@ def reconstruct_point_positions(cells_by_id, point_spectra, **kwargs):
         cells_by_id, point_spectra, **kwargs).positions
 
 
-def label_points(positions, nucleus_mask):
+def label_points(positions, nucleus_mask, cells=None):
     """positions : {(cell_id, sub_idx): (x, y)} in full-res BF px.
-    Returns {(cell_id, sub_idx): 'nuclear'|'cytoplasm'} — in-mask -> 'nuclear'."""
+    Returns {(cell_id, sub_idx): 'nuclear'|'cytoplasm'}.
+
+    ``cells`` ({cell_id: cell} or a list of cells — hand EVERY cell of the frame, not only those with
+    points: a neighbour is what a shared nucleus is judged against), when given: a point is 'nuclear' only
+    inside its OWN cell's nucleus (``nucleus_link.own_nucleus_masks``) — a point that lands in a
+    neighbour's nucleus is cytoplasm of its own cell (Herb, 2026-10-02: keep nuclear data tied to the cell
+    it belongs to). The cell's stored record (``cell["nucleus"]``, :mod:`raman.imaging.nucleus_link`) names
+    that nucleus; a cell without one is judged on the spot from this mask exactly as the link would judge
+    it, so a cell the link found to have no nucleus of its own — the state it leaves such a cell in is "no
+    record" — has every point in cytoplasm, rather than falling back to "any nucleus" (2026-10-02 review: a
+    recorded XY left outside an outline redrawn smaller, or an old single-point export's raw centroid, sat
+    in a neighbour's nucleus and paired the anucleate cell with the neighbour's nucleus). Only a point of a
+    cell with no usable outline, or with no ``cells`` at all, keeps the rule this function always had: in
+    ANY nucleus pixel of the frame -> 'nuclear'. The pixel a point falls on is rounded the same way in
+    both (``nucleus_seg.points_in_mask``)."""
     keys = list(positions.keys())
     if not keys:
         return {}
     pts = np.array([positions[k] for k in keys], dtype=float)
     inside = nucleus_seg.points_in_mask(pts, nucleus_mask)
+    if cells:
+        from raman.imaging import nucleus_link as _nl
+        own = _nl.own_nucleus_masks(cells, nucleus_mask, {int(k[0]) for k in keys})
+        for i, k in enumerate(keys):
+            cid = int(k[0])
+            if cid not in own:
+                continue                     # no such cell, or no usable outline: the any-nucleus rule
+            got = own[cid]
+            if got is None:
+                inside[i] = False
+                continue
+            m, (r0, c0) = got
+            rr = int(np.round(pts[i, 1])) - r0
+            cc = int(np.round(pts[i, 0])) - c0
+            inside[i] = bool(0 <= rr < m.shape[0] and 0 <= cc < m.shape[1] and m[rr, cc])
     return {k: ("nuclear" if bool(inside[i]) else "cytoplasm")
             for i, k in enumerate(keys)}
 

@@ -407,7 +407,8 @@ class SensorPlacementMixin(_Base):
             for cid, pts in self._sensor_grids.items():
                 for k, (x, y) in enumerate(pts):
                     positions[(int(cid), int(k))] = (float(x), float(y))
-            return _np_lbl.label_points(positions, nm)
+            # Each cell's grid against its OWN nucleus (nucleus_link), judged against every cell.
+            return _np_lbl.label_points(positions, nm, cells=self._state.get("mosaic_cells") or [])
         except Exception:
             _logger.debug("sensor-placement: region labelling skipped", exc_info=True)
             return {}

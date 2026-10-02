@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-491 entries across 5 months, newest first — the same order as the notebook itself.
+492 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 11 entries
+### 2026-10 — 12 entries
 
+- 2026-10-02 — [Each cell keeps its own nucleus, and the A–G nucleus-to-edge point rules exist as a tested module](#2026-10-02--each-cell-keeps-its-own-nucleus-and-the-ag-nucleus-to-edge-point-rules-exist-as-a-tested-module)
 - 2026-10-02 — [Nucleus-seeded segmentation, version 2: each nucleus at its own edge, glass gaps between cells left open, borders along the bright field's ridges](#2026-10-02--nucleus-seeded-segmentation-version-2-each-nucleus-at-its-own-edge-glass-gaps-between-cells-left-open-borders-along-the-bright-fields-ridges)
 - 2026-10-02 — [Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override](#2026-10-02--targets-beyond-the-landmarks-an-expected-error-limit-replaces-the-hull-z-never-blocks-and-the-operator-can-override)
 - 2026-10-02 — [Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs](#2026-10-02--segment-cells-always-visibly-does-something-and-targeting-setup-shows-what-one-well-per-image-needs)
@@ -528,6 +529,135 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Each cell keeps its own nucleus, and the A–G nucleus-to-edge point rules exist as a tested module
+
+**Motivation (Herb).** Herb specified a new way to place Raman points
+(`docs/superpowers/specs/2026-10-02-geodesic-point-placement-A-to-G.md`): up to seven points, A to G, along a
+geodesic path from the nucleus into the cytoplasm. Every length is a ratio of three references measured on
+the cell itself:
+- r_n, the nuclear equivalent radius;
+- h_max, the cell's largest half-width;
+- S, the path length.
+
+This is so the rules behave identically at any magnification. Two things were needed before the rules could
+reach the microscope, and this entry records both:
+1. **The link between each cell and its own nucleus.** Herb: "The link should be stored so that we keep track
+   of nuclear data and the cell it belongs to". The segmenter knew which nucleus grew each cell, then threw
+   that away.
+2. **The rules themselves**, written and tested exactly as specified.
+
+Wiring the rules into the point planner and the WITec export is a separate entry. Herb's decisions on the
+spec:
+- the bright field is DIC;
+- adapt the existing planner rather than build a parallel one;
+- cells cut by the well wall count as touching the border;
+- keep the A→G visit order within each cell;
+- placement never depends on µm, though µm may be reported.
+
+**What was built — the link** (`raman.imaging.nucleus_link`; segmenter, session and edit hooks).
+- *The record.* A cell with a nucleus carries `cell["nucleus"] = {x, y, area_px, outline, n_components,
+  source}`, in the same pixel frame as the cell. The whole-frame `nucleus_mask` is unchanged for every
+  existing consumer.
+- *Nucleus-seeded cells* get the exact record from the seed that grew them (source "seeded"). On Well A1:
+  - 375 of 375 cells have a record;
+  - each record's area equals its seed's pixel count, and its centroid matches to under 1e-6 px;
+  - the record areas sum to the mask (315,297 px).
+- *Other cells* (Cellpose, aiSEGcell nuclei, hand edits, old sessions) get a record derived from the mask:
+  - the cell's outline is rasterised on the integer pixel grid and intersected with the mask;
+  - a nucleus piece belongs to the cell unless another cell holds strictly more of that same nucleus, so a
+    sliver of a neighbour's nucleus inside an outline is ceded to the neighbour;
+  - `n_components` counts pieces of at least 10% of the largest.
+- *Keeping it current.* Nucleus draw, redraw and delete re-derive only the cells the edit touches, plus every
+  cell sharing a nucleus the edit reached. Cell edits pass their old and new outlines. A seeded run keeps its
+  exact records. An aiSEGcell run derives records on the worker thread.
+- *Saved* as a new last column `nucleus` (JSON) of the cells table, written by both writers. Old tables
+  without the column load unchanged. An old session with a nucleus mask derives its links once, while loading
+  (Save_Session_23, 3,999 cells: 3.9 s).
+- *Shifted* by `capture_split._translated_cell` together with the cell, so per-well bundles and per-region
+  runs keep correct nucleus coordinates. Before, only the cell's own centroid and outline moved.
+- *Faster rasterisation.* A polygon rasteriser was written for this (`fill_polygon`). It uses skimage's
+  crossing rule but evaluates it only near each edge crossing: identical pixels on 13,875 test outlines and
+  about 9× faster. A test compares it with the existing rasteriser.
+
+**Methodological change — nucleus/cytoplasm labels of Raman points.**
+- *What changed.* `label_points` used to call a point "nuclear" when it fell in ANY nucleus pixel of the
+  frame. It now uses the point's own cell's nucleus. A point in a neighbour's nucleus (possible where outlines
+  overlap) is cytoplasm of its own cell, and a cell with no nucleus of its own has only cytoplasm points.
+- *Callers.* All of them now pass the cells: the nucleus-vs-cytoplasm comparison (Ask), the acquired-point
+  display, sensor placement and the calibration probe.
+- *Measured effect.*
+  - Save_Session_23 (a real acquisition, aiSEGcell nuclei): 4 of 5,327 acquired points change, all from
+    nuclear to cytoplasm, all in a sliver of a neighbour's nucleus. Paired cells drop from 296 to 294.
+  - A1 (nucleus-seeded): 0.
+- *Not yet changed.* `point_provenance` (field reconstruction) still uses the whole-frame mask cropped to the
+  cell's box; recorded as a follow-up.
+
+**What was built — the A–G rules** (`raman.imaging.cell_path_points`, a pure module with no I/O and no
+pixel size). R0–R10, the QC failures and notes, and the outputs are as specified:
+- `place_points(cell_mask, nucleus_mask, params)`, returning points, path and flags;
+- a batch function that works from per-cell crops;
+- per-point and per-cell CSVs;
+- the QC overlay in the specified colours, with failed points drawn as an X.
+
+The implementation decisions that affect positions, each with its reason:
+- *Path smoothing.* The C→G pixel path is simplified to within 1 px before arc length, S and straightness
+  are taken. Without this, a straight cell at 22.5° read as 0.92 straight and got a false "curved path" note;
+  with it, above 0.99. C and G are kept exactly.
+- *D.* The in-nucleus A→C route is pulled taut before D is taken. A uniform-cost path search has many
+  equal staircases, which moved D by pixels; for a convex nucleus D is now the straight-line midpoint, as R6
+  says.
+- *A on a crescent.* When the centroid is outside the nucleus, A is the deepest point. Any pixel within
+  0.5 px of the maximum depth counts, and the one nearest the centroid wins. With an exact maximum, A jumped
+  between scales on a horseshoe.
+- *Cost semantics, verified.* In this skimage version, negative and infinite costs are impassable.
+- *R8 extended (for Herb to confirm).* The spec drops G, then F, then E when adjacent points are too close.
+  When C–B itself is shorter than the minimum spacing, dropping those never satisfies the rule, so the module
+  also fails B. B keeps its position and is only kept out of acquisition unless overridden. With the defaults
+  this happens exactly when a short cell falls back to "fraction" mode, since S/4 < 0.25 r_n whenever
+  S ≤ r_n. Two small round cells on A1's wall patch were affected.
+- *Border.* The image edge is always a border. For a well, the border is the segmenter's inner band
+  r·(1 − `WALL_BAND_FRAC`), not the physical circle. The segmenter stops cells at that band, so a cell cut by
+  the wall ends there. With the physical circle, 5 of 42 cells on the wall patch were skipped; with the band,
+  10.
+
+**Real-data check (A1, 5,000 px central patch).**
+- 76 cells: 61 placed with no failures, 15 skipped for touching the patch edge, 0 for nucleus count.
+- About 19 ms per cell.
+- Medians: S/r_n 11.5, straightness 0.97, r_n 14 px, h_max 35 px.
+- Notes, which are informational:
+  - "ambiguous branch" on 16 cells: bipolar fibroblasts with a central nucleus, where either arm is a valid
+    end; the other end is recorded;
+  - "curved path" on 17 cells.
+- QC overlays of three central fields and the wall patch: `C:/Code/Raman Analysis Archive/2026-10-02 A-G
+  point placement/`.
+
+**Verification.**
+- `test_cell_path_points.py`, 64 tests:
+  - the eight scenarios of Herb's prototype (ideal, tilted, off-axis, curved, large nucleus in a short cell,
+    thin process, branched, crescent);
+  - the required scale-invariance test at 0.5×, 1× and 2×, plus four cells that exercise the fallback,
+    relaxed-G, R8 and ambiguity paths across scales;
+  - the edge cases and n_points 1–7;
+  - determinism;
+  - a check that the module's source contains no units or pixel size.
+  - Reviewer finding: the first version of the scale test could not detect a pixel-unit leak in the usable
+    cytoplasm rule. The new thin-rim and relaxed-G cells fail it for every leak tested from 1 to 8 px.
+- `test_nucleus_link.py`, 28 tests. These cover slivers, ties, a nucleus extending past its cell, edits that
+  re-judge sharers, and real Save_Session_23 cells. Every guard was mutation-checked.
+- The real-A1 segmentation test gains an exact-record check.
+- `gui_flows --flow nucleus_seeded`: 22/22, and 26/26 with four extra link steps (save writes the column for
+  all 375 rows; reopen restores them).
+- Review: each part was reviewed adversarially, and each finding went to a skeptic who had to reproduce it.
+  - Link: 3 of 4 findings confirmed and fixed:
+    - a neighbour's sliver could become a cell's only nucleus;
+    - a cell with no nucleus fell back to the any-nucleus rule;
+    - link derivation ran on the UI thread.
+  - Rules: 4 of 4 confirmed and fixed:
+    - a supplied well border switched off the image-edge rule;
+    - a short C–B passed silently;
+    - the scale test gap above;
+    - the batch dropped skipped cells' reasons.
 
 ## 2026-10-02 — Nucleus-seeded segmentation, version 2: each nucleus at its own edge, glass gaps between cells left open, borders along the bright field's ridges
 

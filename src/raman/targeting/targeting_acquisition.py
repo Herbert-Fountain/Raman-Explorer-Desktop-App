@@ -202,7 +202,9 @@ class AcquisitionMixin(_Base):
                         # Label each acquired point nuclear/cytoplasm against the
                         # current nucleus mask, so points recolor as soon as nuclei
                         # are segmented (no need to run the Ask analysis first).
-                        _labs = _ncp.label_points(pos, _mask)
+                        # ...each cell's points against its OWN nucleus (nucleus_link), judged against
+                        # EVERY cell: an excluded neighbour still owns the nucleus it holds most of.
+                        _labs = _ncp.label_points(pos, _mask, cells=cells)
                         out = [(pos[k][0], pos[k][1], _labs.get(k)) for k in pos]
                     else:
                         out = [(pos[k][0], pos[k][1], None) for k in pos]

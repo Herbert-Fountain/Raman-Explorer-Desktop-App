@@ -166,10 +166,13 @@ def test_the_live_session_save_writes_the_cells_table_with_the_same_columns():
     header = next(csv.reader(io.StringIO(slide_bundle._cells_csv([]))))
     assert header == list(slide_bundle.CELL_COLUMNS)
     i = header.index("debris_metrics")
-    assert header[i:i + 2] == ["debris_metrics", "debris_policy"] and header[-1] == "flag"
+    assert header[i:i + 2] == ["debris_metrics", "debris_policy"] and header[-2:] == ["flag", "nucleus"]
     src = inspect.getsource(targeting_session)
     assert '_c.get("flag", "")' in src, \
-        "the live save's per-cell row no longer writes the segmenter's flag (the last column)"
+        "the live save's per-cell row no longer writes the segmenter's flag"
+    assert "_nucleus_column(_c)" in src, \
+        "the live save's per-cell row no longer writes the cell's own nucleus (the last column, via " \
+        "slide_bundle.nucleus_column), so a reopened session loses which nucleus belongs to which cell"
     assert "_CELL_COLUMNS" in src, \
         "the live save no longer takes its header from slide_bundle.CELL_COLUMNS, so the two writers " \
         "of mosaic_cells.csv can diverge again"
