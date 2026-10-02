@@ -103,6 +103,11 @@ def _export_self(tmp_path, cell_ids, blank_ids, *, npts):
     ns._cfg = {"maps": [{"laser_nm": LASER_NM}]}
     ns._pts_per_cell_spin.value = lambda: int(npts)
     ns._out_csv_edit.text = lambda: str(tmp_path / "out.csv")
+    # The REAL path rule, so the box above decides where the file goes (a MagicMock method would invent
+    # a path and write into the working directory).
+    import types as _types_pl
+    from raman.targeting import targeting_window as _tw_pl
+    ns._point_list_out_path = _types_pl.MethodType(_tw_pl.TargetingWindow._point_list_out_path, ns)
     # The live blank re-bin is a separate, separately-tested unit; give it the placed blanks with
     # their STABLE ids so the export names them through the real `blank_point_name`.
     ns._live_band_blanks = lambda bp: {
