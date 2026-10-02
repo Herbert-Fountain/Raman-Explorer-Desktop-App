@@ -688,8 +688,7 @@ class SensorPlacementMixin(_Base):
         _frame = self._landmark_frame_block()
         if _frame is not None:
             return f"ERROR: {_frame}"
-        out_base = (self._out_csv_edit.text().strip()
-                    or self._out_csv_edit.placeholderText().strip())
+        out_base = self._point_list_out_path()
         if not out_base:
             return "ERROR: set an Output CSV path in Targeting Setup."
 

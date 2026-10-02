@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-488 entries across 5 months, newest first — the same order as the notebook itself.
+489 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 8 entries
+### 2026-10 — 9 entries
 
+- 2026-10-02 — [Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs](#2026-10-02--segment-cells-always-visibly-does-something-and-targeting-setup-shows-what-one-well-per-image-needs)
 - 2026-10-02 — [Bright fields open at a usable brightness, and the WITec objective defaults to 50×](#2026-10-02--bright-fields-open-at-a-usable-brightness-and-the-witec-objective-defaults-to-50)
 - 2026-10-02 — [The imaging objective defaults to 40× (NA 0.60)](#2026-10-02--the-imaging-objective-defaults-to-40-na-060)
 - 2026-10-02 — [Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed](#2026-10-02--overnight-review-of-the-fluorescence-and-nucleus-seeded-changes-what-was-wrong-and-what-was-fixed)
@@ -525,6 +526,41 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs
+
+**Motivation (Herb).** "When I press the segment cells button there is no progress indicator. Nothing appears
+to happen and the cells did not get segmented." The press had been refused — nucleus-seeded will not run
+without a well circle (entry below) — and the reason went only to the status box, which was scrolled out
+of sight. He also asked to hide Cellpose's settings unless Cellpose is in use, to hide the Output CSV box,
+and to cut the Slide Wells panel down now that he uploads one well per image.
+
+**What changed.**
+- *Segment Cells places the well itself.* With nucleus-seeded and no well placed, it runs the single-well
+  finder (`find_single_well`) through the same applier Find Wells uses, says so, and segments inside it.
+  Only when the floor is not a clean disc does it stop, and then —
+- *a press that starts no run says why under the button,* in red (`_on_segment_cells_pressed`: the last
+  line the app logged during the press, whatever the refusal). Hidden again on the next press.
+- *Cellpose's own settings* (cell diameter, cell size, shape tolerance, detection threshold, CLAHE, segment
+  each coverslip, Find More / Fewer Cells and the sensitivity line) and "Segment on" are shown only when
+  the model is Cellpose-SAM or cyto3. For nucleus-seeded the colour row reads "Nuclear stain:" and stays
+  visible whatever "Segment on" reads.
+- *Output CSV row hidden.* The point list goes to the path a session restored or Browse set; otherwise
+  beside the saved session (`<session>_point_list.csv`, the per-well default reopened sessions already
+  used); otherwise beside the bright field; and every export logs the full path and opens the folder.
+  This removes the old fall-back to a bare relative `output/point_list.csv`, which wrote into whatever
+  folder the app was started from — two wells exported before saving would have overwritten each other.
+- *The wells panel follows "This Image Is".* Answered "A Slide Holding Several Coverslips" it is the full
+  Slide Wells panel; otherwise (one well per image) it is a compact "Well" panel: Find Well, the well's
+  row, Lock Well Outlines and the status lines, with a three-line explanation. Hidden controls keep their
+  values.
+
+**Verification.** Real app on the Well A1 pair (`gui_flows --flow nucleus_seeded`, Herb's click path:
+load, then Segment Cells straight away): compact panel, Cellpose settings and Output CSV hidden, no well
+placed before the press; the press placed the well ((5399, 5465), r 5,192), segmented 375 cells inside it
+in ~30 s, filled the nucleus layer, readouts current — 22/22. Targeting (1,408) and app / session / core /
+imaging (3,674) tests pass; tests that build the SLIDE panel now answer "a slide" in their fixtures, and
+the colour-row test checks both models.
 
 ## 2026-10-02 — Bright fields open at a usable brightness, and the WITec objective defaults to 50×
 

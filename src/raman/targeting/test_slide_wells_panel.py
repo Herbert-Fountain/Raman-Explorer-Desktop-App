@@ -146,6 +146,11 @@ def _panel(state=None, extent=(50000.0, 24933.0), experiment=None):
     f._state = AppState()                      # the REAL AppState: routed keys cannot be popped
     for k, v in (state or {}).items():
         f._state[k] = v
+    # This is the SLIDE panel: since 2026-10-02 an image not answered as a slide gets the compact
+    # one-well panel instead, so the fixture answers "a slide" unless the caller said otherwise.
+    from raman.session import image_layout as _il
+    if _il.answer_in(f._state) is None:
+        _il.record_answer(f._state, _il.SLIDE)
     f._targeting_shared = {"get_experiment": (lambda: experiment)}
     f._logged = []
     f._log = lambda msg, color=None: f._logged.append(str(msg))

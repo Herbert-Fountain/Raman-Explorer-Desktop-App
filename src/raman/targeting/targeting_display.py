@@ -2174,6 +2174,10 @@ class DisplayMixin(_Base):
                 rb.setChecked(key == answer)
             finally:
                 rb.blockSignals(False)
+        # The Slide Wells panel follows the answer: in full for a slide, compact for one well.
+        _sync_wells = getattr(self, "_sync_slide_wells_mode", None)
+        if callable(_sync_wells):
+            _sync_wells()
 
     def _on_image_layout_chosen(self, answer):
         """The permanent control: the operator changing their mind, with no dialog and no rework.

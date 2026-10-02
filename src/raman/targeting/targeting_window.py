@@ -692,7 +692,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ---- Include ("keep only these areas") polygons -----------------------
         btn_clear_includes.clicked.connect(self._clear_include_polys)
 
-        btn_segment_mosaic.clicked.connect(self._on_segment_mosaic)
+        btn_segment_mosaic.clicked.connect(self._on_segment_cells_pressed)
 
         browse_btn.clicked.connect(self._on_browse_csv)
 
@@ -1177,6 +1177,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         out_row_layout.addWidget(out_csv_edit)
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
+        # Hidden (Herb, 2026-10-02): the point list goes beside the saved session, or beside the bright
+        # field before the first save (AcquisitionMixin._point_list_out_path), and every export names the
+        # file it wrote. The box still carries a path a session restores or the Browse button sets.
+        out_row.setVisible(False)
+        _out_lbl = grp4_layout.labelForField(out_row)
+        if _out_lbl is not None:
+            _out_lbl.setVisible(False)
 
         # NO bulk "Load Band Results" here. Results come back the way they go out:
         # ONE file per focal band, through "Load Band Result" in "4. Focal Z-banding".
@@ -1446,7 +1453,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_fl_row = QWidget()
         _seg_fl_h = QHBoxLayout(_seg_fl_row)
         _seg_fl_h.setContentsMargins(0, 0, 0, 0)
-        _seg_fl_h.addWidget(QLabel("Fluorescence channel:"))
+        self._lbl_seg_fl_channel = QLabel("Fluorescence channel:")   # "Nuclear stain:" for nucleus-seeded
+        _seg_fl_h.addWidget(self._lbl_seg_fl_channel)
         seg_fl_channel_combo = QComboBox()
         seg_fl_channel_combo.setObjectName("cmb_seg_fl_channel")
         seg_fl_channel_combo.setToolTip(
@@ -1606,10 +1614,18 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
-            "Run Cellpose over the loaded Bright Field image to detect cells "
-            "(tiled, with a progress bar). Does NOT need the stage calibration — "
-            "do that after, then export targets.")
+            "Find the cells, with the Model chosen above (nucleus-seeded by default: one cell per nucleus "
+            "of the nuclear stain, inside the well). Places the well first if none is placed. Does NOT "
+            "need the stage calibration — do that after, then export targets.")
         grp_seg_layout.addWidget(btn_segment_mosaic)
+        # Why a press did not start a run, in red under the button (2026-10-02) — hidden until then.
+        lbl_seg_reason = QLabel("")
+        lbl_seg_reason.setObjectName("lbl_seg_reason")
+        lbl_seg_reason.setWordWrap(True)
+        lbl_seg_reason.setStyleSheet("color: #b00; font-size: 11px;")
+        lbl_seg_reason.setVisible(False)
+        self._lbl_seg_reason = lbl_seg_reason
+        grp_seg_layout.addWidget(lbl_seg_reason)
 
         # The plain-language front door to the two knobs above. "Shape tolerance" and "Detection
         # threshold" are Cellpose's names for real quantities, but nothing about them tells an operator
@@ -1647,6 +1663,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # cellprob/diameter widgets exist, so the handler can touch them — and after the combo was
         # populated above, so building the combo does not fire a spurious reset.
         self._seg_model_combo.currentIndexChanged.connect(self._on_seg_model_changed)
+        # Cellpose's own settings are shown only when Cellpose is the model (Herb, 2026-10-02): nucleus-
+        # seeded takes none of them, and a box that changes nothing is a box to wonder about.
+        self._seg_input_row = _seg_input_row
+        self._cellpose_only_widgets = [_seg_diam_row, _seg_diam_um_row, _seg_flow_row, _seg_prob_row,
+                                       _seg_clahe_row, chk_seg_by_region, btn_find_more, btn_find_fewer,
+                                       lbl_sensitivity]
+        self._seg_model_combo.currentIndexChanged.connect(lambda *_a: self._sync_seg_model_controls())
+        self._sync_seg_model_controls()
 
         chk_show_outlines = QCheckBox("Show cell outlines")
         chk_show_outlines.setChecked(True)

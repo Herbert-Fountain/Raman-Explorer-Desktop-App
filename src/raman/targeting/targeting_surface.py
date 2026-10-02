@@ -295,6 +295,13 @@ class _TargetingSurface(Protocol):
     def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
     def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # GatingMixin; used by _fl_label_to_name
     def _refresh_seg_fl_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _apply_found_wells(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; Segment Cells places a well
+    def _well_record(self, *args: Any, **kwargs: Any) -> Any: ...          # SlideRegionsMixin (static)
+    def _place_single_well_now(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin
+    def _on_segment_cells_pressed(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _sync_seg_model_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _point_list_out_path(self, *args: Any, **kwargs: Any) -> Any: ...      # AcquisitionMixin; SensorPlacement too
+    def _sync_slide_wells_mode(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; Display calls it
     def _on_seg_fl_channel_chosen(self, *args: Any, **kwargs: Any) -> Any: ...     # SegmentationMixin
     def _set_gate_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin
     def _refresh_gate_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # GatingMixin; Acquisition + Segmentation call it

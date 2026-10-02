@@ -435,6 +435,70 @@ class SegmentationMixin(_Base):
         self._log(f"Nuclei from the nuclear stain are in the nucleus layer: {_with} of {len(_st)} cells "
                   f"have one.")
 
+    def _sync_seg_model_controls(self):
+        """Show Cellpose's settings (diameter, cell size, shape tolerance, detection threshold, CLAHE,
+        per-coverslip, Find More / Fewer) and "Segment on" only for a Cellpose model; for nucleus-seeded,
+        the colour row reads "Nuclear stain:". Run at build and on every model change."""
+        _mc = getattr(self, "_seg_model_combo", None)
+        cellpose = _mc is None or _mc.currentData() in ("cpsam", "cyto3")
+        for w in getattr(self, "_cellpose_only_widgets", None) or []:
+            w.setVisible(cellpose)
+        row = getattr(self, "_seg_input_row", None)
+        if row is not None:
+            row.setVisible(cellpose)
+        lbl = getattr(self, "_lbl_seg_fl_channel", None)
+        if lbl is not None:
+            lbl.setText("Fluorescence channel:" if cellpose else "Nuclear stain:")
+        _refresh = getattr(self, "_refresh_seg_fl_channel_combo", None)
+        if callable(_refresh):
+            _refresh()
+
+    def _place_single_well_now(self):
+        """Place the one round well of this image from its dark floor (well_detection.find_single_well),
+        through the same applier Find Wells uses, and say so. True when a well is now placed. Synchronous:
+        on a reduced overview it is about a second."""
+        bf = self._state.get("bf_img")
+        if bf is None:
+            return False
+        from raman.imaging import well_detection
+        notes = []
+        try:
+            ov = well_detection.overview_from_array(bf)
+            well = well_detection.find_single_well(ov.image, stride=ov.stride, notes=notes)
+        except Exception as exc:
+            self._log(f"The well could not be found automatically: {exc}", color="orange")
+            return False
+        if well is None:
+            for one in notes:
+                self._log(one, color="orange")
+            return False
+        self._log("No well was placed yet — placed this image's round well automatically (as Find Wells "
+                  "does). Check that its circle sits on the wall; drag it if not.")
+        self._apply_found_wells([self._well_record(well, ov.stride)],
+                                for_well=self._state.get("active_well_id"), plane=bf,
+                                notes=["Found the round well from its dark floor."])
+        return bool(self._state.get("slide_regions"))
+
+    def _on_segment_cells_pressed(self):
+        """The Segment Cells button. Runs the segmentation; if no run started, the reason the app logged
+        is ALSO shown in red under the button — the status box is often scrolled out of sight, and a press
+        that does nothing visible reads as a hang (Herb, 2026-10-02: "nothing appears to happen")."""
+        box = getattr(self, "_status_box", None)
+        before = box.toPlainText() if box is not None else ""
+        launched = getattr(self, "_seg_launches", 0)
+        lbl = getattr(self, "_lbl_seg_reason", None)
+        if lbl is not None:
+            lbl.setVisible(False)
+        self._on_segment_mosaic()
+        if getattr(self, "_seg_launches", 0) != launched or lbl is None:
+            return
+        after = box.toPlainText() if box is not None else ""
+        added = after[len(before):] if after.startswith(before) else after
+        lines = [ln.strip() for ln in added.splitlines() if ln.strip()]
+        lbl.setText("Segmentation did not start: " + (lines[-1] if lines else
+                    "no reason was given — check the status box below."))
+        lbl.setVisible(True)
+
     def _sensitivity_steps_do_not_apply(self):
         """True (and says so) when the model is nucleus-seeded: Find More / Find Fewer Cells step
         Cellpose's two thresholds, and nucleus-seeded has neither — it finds one cell per nucleus."""
@@ -1511,13 +1575,17 @@ class SegmentationMixin(_Base):
                 # With wells on the image it segments inside them even when "Segment each well
                 # separately" is unticked; with none it stops and says what to do.
                 if not _by_region:
+                    if not _regions and self._place_single_well_now():
+                        # One well per image (2026-10-02): no well placed yet, so place it now, exactly
+                        # as Find Wells would, rather than stopping the operator at the microscope.
+                        _regions = self._state.get("slide_regions") or None
+                        _shapes = self._state.get("slide_region_wells") or None
                     if _regions:
                         _by_region = True
                     else:
-                        self._log("Nucleus-seeded segmentation works inside the well, and no well is "
-                                  "placed on this image yet. Press Find Wells (or draw one circle on the "
-                                  "well and press Find Wells again), then press Segment Cells.",
-                                  color="red")
+                        self._log("Nucleus-seeded segmentation works inside the well, and the well could "
+                                  "not be placed automatically on this image. Draw one circle on the well "
+                                  "and press Find Wells, then press Segment Cells.", color="red")
                         return
                 _nuc_plane = self._segmentation_fl_plane()     # the chosen colour, aligned to the BF
                 if _nuc_plane is None:
@@ -1903,7 +1971,11 @@ class SegmentationMixin(_Base):
         if row is not None:
             # Only with a colour to choose: Bright field + Fluorescence is the default, and an empty
             # disabled list under it while nothing is loaded would ask for a choice that does not exist.
-            row.setVisible(self._seg_input_combo.currentData() in ("fl", "both") and combo.count() > 0)
+            # Nucleus-seeded always needs its nuclear stain, whatever "Segment on" reads.
+            _mc = getattr(self, "_seg_model_combo", None)
+            _seeded = _mc is not None and _mc.currentData() == "nucleus_seeded"
+            row.setVisible((_seeded or self._seg_input_combo.currentData() in ("fl", "both"))
+                           and combo.count() > 0)
 
     def _on_flatfield_method_changed(self, *_):
         """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it

@@ -3789,38 +3789,23 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
          lv is not None and float(lv[1]) > 10000, f"base_levels={lv}")
 
     root = ctx.central
-    # Segment Cells BEFORE any well is placed: nucleus-seeded must refuse, not run over the whole frame
-    # (review 2026-10-02: whole-frame thresholds took cytoplasm for nuclei — 533 giant cells).
-    before = log_text(tw)
-    with DialogRecorder() as rec0:
-        click(root, "Segment Cells")
-        gui_probe.settle(300)
-    said0 = text_added(before, log_text(tw))
-    step("Segment Cells before Find Wells refuses and says to place the well",
-         not tw._state.get("mosaic_cells") and not tw._segmentation_in_flight() and "Find Wells" in said0,
-         f"cells={len(tw._state.get('mosaic_cells') or [])}; said={said0.strip()[-200:]!r}; {rec0.texts}")
-    shape = next((w for w in find_widgets(root, QRadioButton, "Circles")), None)
-    if shape is not None:
-        shape.setChecked(True)
-    # "Expected wells" is left at its default (18): the operator does not change it for a single well, and
-    # setting it to 1 here is what hid, on 2026-10-01, that the single-well finder never ran at 18.
-    spin = getattr(tw, "_slide_wells_expected", None)
-    step("'Expected wells' is at its default", spin is not None, f"{spin.value() if spin else None}")
-    with DialogRecorder() as rec:
-        click(root, "Find Wells")
-        found = wait_for(lambda: bool(getattr(tw, "_slide_region_rows", [])), timeout_s=300)
-        gui_probe.settle(400)
-    wells = dict(tw._state.get("slide_region_wells") or {})
-    step("Find Wells places the one well from its dark floor", found and len(wells) == 1,
-         f"wells={ {k: (round(v['cx']), round(v['cy']), round(v['r'])) for k, v in wells.items()} }; "
-         f"messages={rec.texts}")
-    if not wells:
-        return
-    chk = find_widgets(root, QCheckBox, "separately")
-    step("  ...and 'Segment each well separately' is ticked for it", bool(chk) and chk[0].isChecked(),
-         f"found={len(chk)} checked={[c.isChecked() for c in chk]}")
+    # The panels for one well per image (2026-10-02): a compact "Well" group, Cellpose's own settings and
+    # the Output CSV row hidden while nucleus-seeded is the model.
+    grp_w = getattr(tw, "_grp_slide_regions", None)
+    step("the wells panel is the compact one-well panel",
+         grp_w is not None and grp_w.title() == "Well" and tw._slide_wells_find_btn.text() == "Find Well"
+         and tw._slide_regions_btn.isHidden() and tw._slide_regions_save_btn.isHidden(),
+         f"title={grp_w.title() if grp_w else None!r}")
+    hidden = [w for w in getattr(tw, "_cellpose_only_widgets", [])]
+    step("Cellpose's settings are hidden while nucleus-seeded is the model",
+         hidden and all(w.isHidden() for w in hidden) and tw._seg_input_row.isHidden()
+         and tw._lbl_seg_fl_channel.text() == "Nuclear stain:", f"{len(hidden)} widgets")
+    step("the Output CSV row is hidden", tw._out_csv_edit.parentWidget().isHidden(), "")
+    # The operator's own click path: Segment Cells straight away, with no well placed. It places the
+    # well itself (as Find Well would) and segments inside it.
     step("the segmentation model defaults to nucleus-seeded",
          tw._seg_model_combo.currentData() == "nucleus_seeded", f"{tw._seg_model_combo.currentData()!r}")
+    step("there is no well placed before Segment Cells", not tw._state.get("slide_region_wells"), "")
     t0 = time.time()
     with DialogRecorder() as rec2:
         click(root, "Segment Cells")
@@ -3833,6 +3818,11 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
          f"messages={rec2.texts}")
     step("  ...and records that nucleus-seeded made them", params.get("model") == "nucleus_seeded",
          f"seg_params={ {k: params.get(k) for k in ('model', 'input', 'fl_cid', 'n_cells')} }")
+    wells = dict(tw._state.get("slide_region_wells") or {})
+    step("  ...and placed the one well itself first", len(wells) == 1,
+         f"wells={ {k: (round(v['cx']), round(v['cy']), round(v['r'])) for k, v in wells.items()} }")
+    if len(wells) != 1:
+        return
     (cx, cy, r), = [(w["cx"], w["cy"], w["r"]) for w in wells.values()]
     outside = [c for c in cells if (c["x"] - cx) ** 2 + (c["y"] - cy) ** 2 > r * r]
     step("  ...every cell inside the well", not outside, f"outside={len(outside)} of {len(cells)}")

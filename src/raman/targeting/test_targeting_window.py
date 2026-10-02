@@ -4893,6 +4893,10 @@ def _slide_regions_panel(state=None):
 
     f = _tw.TargetingWindow.__new__(_tw.TargetingWindow)
     f._state = dict(state or {})
+    # The SLIDE panel (an image not answered as a slide gets the compact one-well panel, 2026-10-02).
+    from raman.session import image_layout as _il
+    if _il.answer_in(f._state) is None:
+        _il.record_answer(f._state, _il.SLIDE)
     f._on_draw_slide_regions = lambda *a: None
     f._on_save_slide_wells = lambda *a: None
 

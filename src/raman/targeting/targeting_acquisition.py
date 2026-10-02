@@ -2049,6 +2049,8 @@ class AcquisitionMixin(_Base):
                               else "black"))
         self._refresh_export_preview()
         if not (str(msg).startswith("ERROR") or str(msg).startswith("Cancelled")):
+            if self._state.get("point_list_path"):     # the Output CSV box is hidden: say where it went
+                self._log(f"Point list written to {self._state.get('point_list_path')}", color="gray")
             _reveal_folder(self._state.get("point_list_path"))
 
     def _plan_summary_text(self, plan, out_path, paths=None):
@@ -2121,8 +2123,7 @@ class AcquisitionMixin(_Base):
         if stage_pairs is None:
             return ("ERROR: fill in the stage coordinates for every placed "
                     "landmark in Targeting Setup, then export.")
-        out_path = (self._out_csv_edit.text().strip()
-                    or self._out_csv_edit.placeholderText().strip())
+        out_path = self._point_list_out_path()
         if not out_path:
             return "ERROR: set an Output CSV path in Targeting Setup."
         try:
@@ -2356,8 +2357,7 @@ class AcquisitionMixin(_Base):
             self._log(f"[bands] {_msg}", color=_col)
         _setz = {b.index: b.set_z_um
                  for b in bp["plan"].bands}.get(int(band_idx), 0.0)
-        out = (self._out_csv_edit.text().strip()
-               or self._out_csv_edit.placeholderText().strip())
+        out = self._point_list_out_path()
         base, ext = _os_b.path.splitext(out)
         path = f"{base}_band_{int(band_idx):02d}_z{_setz:+.1f}{ext or '.csv'}"
         _wplc(tgts, path)
@@ -3360,6 +3360,25 @@ class AcquisitionMixin(_Base):
                     _cm.setChecked(False)
                 except Exception:
                     _logger.debug("unchecking other click-mode checkboxes failed", exc_info=True)
+
+    def _point_list_out_path(self):
+        """Where the WITec point list is written: the path in the (hidden) Output CSV box when one is set;
+        else beside the saved session (``<session>_point_list.csv``, the per-well default a reopened
+        session already gets); else beside the bright-field image before the first save; else the old
+        placeholder. Never a bare relative "output/…" path when either file is known, so a well's list
+        cannot land in — and overwrite — whatever folder the app was started from."""
+        import os as _os_p
+        from raman.targeting.pointlist_export import default_point_list_path as _dplp
+        typed = self._out_csv_edit.text().strip()
+        if typed:
+            return typed
+        sess = _dplp(self._state.get("session_path"))
+        if sess:
+            return sess
+        bf_path = self._state.get("bf_path")
+        if bf_path:
+            return _os_p.path.splitext(str(bf_path))[0] + "_point_list.csv"
+        return self._out_csv_edit.placeholderText().strip()
 
     def _on_browse_csv(self):
         from raman.app import dialogs

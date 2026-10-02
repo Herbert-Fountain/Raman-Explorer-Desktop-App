@@ -143,8 +143,15 @@ def test_the_built_panel_has_the_fluorescence_channel_row_under_segment_on(_app)
     tw._state["fl"] = {"channels": {"0": dict(fl_slots.new_channel("0"), plane=np.zeros((4, 4), np.uint16))}}
     tw._refresh_seg_fl_channel_combo()
     assert not combo.parentWidget().isHidden()
+    # Nucleus-seeded (the default model) always needs its nuclear stain: the row stays, named for it,
+    # and "Segment on" — a Cellpose setting — is not shown.
     tw._seg_input_combo.setCurrentIndex(tw._seg_input_combo.findData("bf"))
-    assert combo.parentWidget().isHidden()
+    assert not combo.parentWidget().isHidden() and tw._lbl_seg_fl_channel.text() == "Nuclear stain:"
+    assert tw._seg_input_row.isHidden()
+    # Under Cellpose the row follows "Segment on" as before, and Cellpose's own settings come back.
+    tw._seg_model_combo.setCurrentIndex(tw._seg_model_combo.findData("cpsam"))
+    assert combo.parentWidget().isHidden() and not tw._seg_input_row.isHidden()
+    assert not tw._btn_find_more_cells.isHidden() and tw._lbl_seg_fl_channel.text() == "Fluorescence channel:"
 
 
 # ---- per-color readouts (Task 2b.5) ---------------------------------------------------------------

@@ -631,6 +631,8 @@ class SlideRegionsMixin(_Base):
         intro.setWordWrap(True)
         intro.setStyleSheet("color: #333; font-size: 11px; padding: 2px;")
         v.addWidget(intro)
+        self._slide_wells_intro = intro
+        self._slide_wells_intro_slide_text = intro.text()
         # How MANY coverslips, asked up front. One button that adds a single box left the operator
         # with one box and no cue that pressing again would give another — they reported exactly
         # that ("what about multiple boxes, this is just one"). Saying "3" once puts three boxes on
@@ -648,6 +650,7 @@ class SlideRegionsMixin(_Base):
         _cl.addWidget(spin)
         _cl.addStretch(1)
         v.addWidget(_count_row)
+        self._slide_regions_count_row = _count_row
 
         # The well-diameter entry's two memories (_on_well_diameter_changed): a request held until there
         # are wells to measure, and the scale the wells replaced — each stamped with its image.
@@ -709,6 +712,7 @@ class SlideRegionsMixin(_Base):
             cov_layout.insertWidget(_stretch, grp)
         self._grp_slide_regions = grp          # so the left column can scroll the operator to it
         self._refresh_slide_regions_summary()
+        self._sync_slide_wells_mode()
 
     def _build_find_wells_row(self):
         """"Find Wells", the shape choice and the expected count, stacked in a form layout.
@@ -750,6 +754,8 @@ class SlideRegionsMixin(_Base):
         sl.addWidget(self._slide_wells_shape_rects)
         sl.addStretch(1)
         form.addRow("Shape", shape_row)
+        self._slide_wells_form = form
+        self._slide_wells_shape_row = shape_row
 
         spin = QSpinBox()
         spin.setRange(0, 24)                 # 0 = let the detector decide; 24 = the plate's own limit
@@ -806,6 +812,42 @@ class SlideRegionsMixin(_Base):
         self._chk_lock_wells = lock
         outer.addWidget(lock)
         return box
+
+    #: The panel for ONE well per image (Herb, 2026-10-02: "I will only be doing one well upload at a time").
+    _ONE_WELL_INTRO = ("Find Well places this image's round well; Segment Cells also places it if none is "
+                       "placed yet. Cells are found inside it. If the circle is off the well's wall, drag "
+                       "it, or draw one circle on the well and press Find Well again.")
+
+    def _sync_slide_wells_mode(self):
+        """The Slide Wells panel in full only for an image answered "A Slide Holding Several Coverslips";
+        otherwise — one well per image, the operator's workflow — a compact "Well" panel: Find Well, the
+        well's row, Lock Well Outlines and the status lines. Hidden controls keep their values."""
+        from raman.session import image_layout as _il
+        grp = getattr(self, "_grp_slide_regions", None)
+        if grp is None:
+            return
+        slide = _il.answer_in(self._state or {}) == _il.SLIDE
+        grp.setTitle("Slide Wells" if slide else "Well")
+        intro = getattr(self, "_slide_wells_intro", None)
+        if intro is not None:
+            intro.setText(self._slide_wells_intro_slide_text if slide else self._ONE_WELL_INTRO)
+        find = getattr(self, "_slide_wells_find_btn", None)
+        if find is not None:
+            find.setText("Find Wells" if slide else "Find Well")
+        for name in ("_slide_regions_count_row", "_slide_regions_btn", "_slide_regions_add_btn",
+                     "_slide_regions_save_btn"):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.setVisible(slide)
+        form = getattr(self, "_slide_wells_form", None)
+        for name in ("_slide_wells_shape_row", "_slide_wells_expected", "_slide_wells_diameter_mm"):
+            w = getattr(self, name, None)
+            if w is None:
+                continue
+            w.setVisible(slide)
+            lbl = form.labelForField(w) if form is not None else None
+            if lbl is not None:
+                lbl.setVisible(slide)
 
     def _well_outlines_locked(self):
         chk = getattr(self, "_chk_lock_wells", None)
