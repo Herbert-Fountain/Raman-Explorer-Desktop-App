@@ -535,8 +535,8 @@ built — **a single solid nucleus must never be split, however elongated**.
    background, and a second Otsu **on the stained pixels only** separates nucleus from cytoplasm.
    Measured on A1: a single threshold found whole cells (Hoechst lights the cytoplasm), and a three-class
    Otsu moved with the amount of empty floor in view (10,036 counts on a patch, 3,959 over the well — the
-   latter is cytoplasm); the two-stage cut gave 12,729 / 10,870. Holes filled; objects under 10 µm²
-   (150 px without a scale) dropped.
+   latter is cytoplasm); the two-stage cut gave 12,729 / 10,870. Holes filled; objects under 0.25× the
+   median nucleus dropped (see "Size rules made relative" below).
 2. *Touching nuclei.* A first attempt split nuclei at narrow necks of their shape (distance transform).
    It cut single elongated nuclei and bright whole cells (12 of 48 objects split on the patch), and was
    removed. The rule now: an object is split only where the smoothed stain (σ 3 px) dips ≥ 25% between
@@ -551,8 +551,8 @@ built — **a single solid nucleus must never be split, however elongated**.
    nuclei** — filling every hole filled the whole A1 well, because the textured rim at the wall is a
    closed ring. The texture mask stops 3% of the radius short of the wall.
 4. *One cell per nucleus.* Each nucleus grows through the texture mask by marker watershed on a flat
-   surface (touching cells divide midway between their nuclei), no farther than 150 µm from a nucleus
-   (800 px without a scale) — a guard against a texture region running on. Texture no nucleus reaches is
+   surface (touching cells divide midway between their nuclei), no farther than 20 median-nucleus
+   diameters from a nucleus — a guard against a texture region running on. Texture no nucleus reaches is
    dropped.
 
 **Whole A1 well (real data):** 378 nuclei → 378 cells, 5 touching pairs split, 4,518 nucleus-free
@@ -572,6 +572,19 @@ areas.
 **Data.** Changes which cells exist, their outlines, and therefore every per-cell readout, gate and Raman
 target, for every new segmentation with a nuclear stain loaded. Outlines include thin processes
 (Cellpose's are tighter); a readout averaged over the cell includes them.
+
+**Size rules made relative (same night).** The first real-app run (`gui_flows --flow nucleus_seeded`)
+found 394 cells where the script had found 378: the flow left the objective at its default, so the µm/px
+in force was wrong — the same trap as Herb's session — and the two size rules were in µm (smallest nucleus
+10 µm², reach 150 µm). Both are now relative to the image's own median nucleus: smallest nucleus 0.25×
+the median (among objects ≥ 20 px), reach 20 median-nucleus diameters (~780 px on A1). The app then
+found 378, the true-scale count. `um_per_px` is no longer used by the method.
+
+**Real-app check.** `python -m raman.app.gui_flows --flow nucleus_seeded` drives the Well A1 40× pair
+through Targeting Setup: bright field, Hoechst into Blue (auto-aligned (−41, −40), canvas fit, display
+window 293–19,969), Find Wells (one well, (5399, 5465) r 5,192), "Segment each well separately" ticked,
+Segment Cells (nucleus-seeded by default; 378 cells, ~20 s, none outside the well, `seg_params.model`
+recorded), Compute Per-Cell Readouts (378 of 378, current). 17/17 steps.
 
 **Verification.** Real-data runs above; existing targeting / imaging / well-swap tests pass (2,476). Tests
 that exercise Cellpose now select it explicitly (`test_segmentation_records_its_input`,

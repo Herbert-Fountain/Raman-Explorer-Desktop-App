@@ -3740,10 +3740,115 @@ def flow_one_image_is_one_well(objs, workdir, shot=None, **_unused):
     return True
 
 
+# ---- nucleus-seeded segmentation on a real single well (2026-10-01) ---------------------------------------
+
+A1_BF = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "Well A1 Bright Field 40x.tif")
+A1_HOECHST = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "Well A1 Hoechst 40x.tif")
+
+
+def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
+    """One single round well with its nuclear stain, the way the operator works it on 2026-10-01:
+
+        python -m raman.app.gui_flows --flow nucleus_seeded
+
+    Add the bright field, add the Hoechst in the Blue row (it is aligned automatically and drawn with the
+    automatic display window), press Find Wells (one well, found from its dark floor), press Segment
+    Cells (nucleus-seeded is the default), then Compute Per-Cell Readouts. Real files only — the Well A1
+    40x pair by default (``--bf`` / ``--fl-blue`` override)."""
+    import time
+    from types import SimpleNamespace
+    from qtpy.QtWidgets import QCheckBox, QRadioButton, QSpinBox
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    from raman.imaging import fl_slots
+    # The LaminB1 defaults of --bf / --fl-blue belong to the fl_channels flow; anything else was asked for.
+    bf = str(bf) if bf and str(bf) != DEFAULT_BF else A1_BF
+    blue = (fl or {}).get("blue") if isinstance(fl, dict) else None
+    blue = str(blue) if blue and str(blue) != DEFAULT_FL["blue"] else A1_HOECHST
+    if not step("the bright field and the nuclear stain exist", os.path.exists(bf) and os.path.exists(blue),
+                f"bf={bf} blue={blue}"):
+        return
+    tw = objs["targeting_window"]
+    ctx = SimpleNamespace(objs=objs, tw=tw, workdir=Path(workdir), bf=str(bf), rss={},
+                          fl={"blue": str(blue)})
+    ctx.central = objs["open_targeting_setup_window"]()
+    gui_probe.settle(600)
+    if not step("Targeting Setup opens", ctx.central is not None):
+        return
+    if _flc_load_bright_field(ctx) is False:
+        return
+    said = _flc_add(ctx, "blue", ctx.fl["blue"])
+    fl_state = tw._state.get("fl") or {}
+    ch = fl_slots.channel(fl_state, "0") or {}
+    off = list(ch.get("offset") or [0, 0])
+    step("the stain loads into Blue and is aligned automatically",
+         ch.get("plane") is not None and off != [0, 0] and "aligned automatically" in said,
+         f"offset={off}; size_fit={ch.get('size_fit')}; said={said.strip()[-300:]!r}")
+    lv = ch.get("base_levels")
+    step("  ...and drawn with the automatic display window (not 2/98 %)",
+         lv is not None and float(lv[1]) > 10000, f"base_levels={lv}")
+
+    root = ctx.central
+    shape = next((w for w in find_widgets(root, QRadioButton, "Circles")), None)
+    if shape is not None:
+        shape.setChecked(True)
+    spin = next((w for w in find_widgets(root, QSpinBox) if w is getattr(tw, "_slide_wells_expected", None)),
+                None)
+    if spin is not None:
+        spin.setValue(1)
+    with DialogRecorder() as rec:
+        click(root, "Find Wells")
+        found = wait_for(lambda: bool(getattr(tw, "_slide_region_rows", [])), timeout_s=300)
+        gui_probe.settle(400)
+    wells = dict(tw._state.get("slide_region_wells") or {})
+    step("Find Wells places the one well from its dark floor", found and len(wells) == 1,
+         f"wells={ {k: (round(v['cx']), round(v['cy']), round(v['r'])) for k, v in wells.items()} }; "
+         f"messages={rec.texts}")
+    if not wells:
+        return
+    chk = find_widgets(root, QCheckBox, "separately")
+    step("  ...and 'Segment each well separately' is ticked for it", bool(chk) and chk[0].isChecked(),
+         f"found={len(chk)} checked={[c.isChecked() for c in chk]}")
+    step("the segmentation model defaults to nucleus-seeded",
+         tw._seg_model_combo.currentData() == "nucleus_seeded", f"{tw._seg_model_combo.currentData()!r}")
+    t0 = time.time()
+    with DialogRecorder() as rec2:
+        click(root, "Segment Cells")
+        done = wait_for(lambda: bool(tw._state.get("mosaic_cells")) and not tw._segmentation_in_flight(),
+                        timeout_s=1800)
+    cells = tw._state.get("mosaic_cells") or []
+    params = tw._state.get("seg_params") or {}
+    step("Segment Cells makes one cell per nucleus", done and len(cells) > 50,
+         f"{time.time() - t0:.0f}s; cells={len(cells)}; model={params.get('model')!r}; "
+         f"messages={rec2.texts}")
+    step("  ...and records that nucleus-seeded made them", params.get("model") == "nucleus_seeded",
+         f"seg_params={ {k: params.get(k) for k in ('model', 'input', 'fl_cid', 'n_cells')} }")
+    (cx, cy, r), = [(w["cx"], w["cy"], w["r"]) for w in wells.values()]
+    outside = [c for c in cells if (c["x"] - cx) ** 2 + (c["y"] - cy) ** 2 > r * r]
+    step("  ...every cell inside the well", not outside, f"outside={len(outside)} of {len(cells)}")
+    with DialogRecorder() as rec3:
+        click(root, "Compute Per-Cell Readouts")
+        ok = wait_for(lambda: not tw._state.get("_readouts_running"), timeout_s=1800)
+        gui_probe.settle(300)
+    cells = tw._state.get("mosaic_cells") or []
+    have = [c for c in cells if (c.get("fl") or {}).get("0") is not None]
+    step("Compute Per-Cell Readouts gives every cell a Blue readout", ok and cells and len(have) == len(cells),
+         f"{len(have)} of {len(cells)}; status={tw._lbl_readouts.text()!r}; messages={rec3.texts}")
+    step("  ...and they are current (measured at the automatic offset, on the pixel-for-pixel file)",
+         not fl_slots.readouts_out_of_date(tw._state.get("fl") or {}, "0"),
+         f"prov={(tw._state.get('fl') or {}).get('readout_flatfield', {}).get('0')}")
+    if shot:
+        gui_probe.settle(300)
+        objs["viewer"].window._qt_window.grab().save(str(shot))
+        step("a screenshot of the window was written", os.path.isfile(str(shot)), str(shot))
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
-         "one_image_is_one_well": flow_one_image_is_one_well}
+         "one_image_is_one_well": flow_one_image_is_one_well,
+         "nucleus_seeded": flow_nucleus_seeded}
 
 
 def main(argv=None):

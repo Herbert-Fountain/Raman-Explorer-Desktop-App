@@ -13,8 +13,8 @@ Steps (all deterministic):
    on the STAINED pixels alone — separates nucleus from cytoplasm. Hoechst here also lights the cytoplasm
    (~3,100 counts vs nuclei ~12,500), so one threshold finds whole cells, and a three-class split over the
    whole frame moves with how much empty floor is in view (10,036 on a patch vs 3,959 over the well);
-   the two-stage cut held at 12,729 / 10,870. Holes are filled; objects under
-   :data:`MIN_NUCLEUS_UM2` (or :data:`MIN_NUCLEUS_PX` without a scale) are dropped.
+   the two-stage cut held at 12,729 / 10,870. Holes are filled; objects under :data:`MIN_NUCLEUS_FRAC`
+   of the median nucleus are dropped.
 2. **Touching nuclei.** A nucleus object is split ONLY where (a) the smoothed stain dips by at least
    :data:`SEAM_DIP` between two bright regions and (b) every resulting piece looks like a whole nucleus on
    its own — solidity >= :data:`PIECE_MIN_SOLIDITY` and area within :data:`PIECE_AREA_RANGE` x the median
@@ -49,10 +49,13 @@ SEAM_DIP = 0.25
 PIECE_MIN_SOLIDITY = 0.93
 #: ... and this size, relative to the median nucleus of the image.
 PIECE_AREA_RANGE = (0.5, 2.0)
-#: Smallest nucleus kept, in µm² when the pixel size is known (far below a real nucleus, ~100 µm²)...
-MIN_NUCLEUS_UM2 = 10.0
-#: ... and in pixels when it is not.
-MIN_NUCLEUS_PX = 150
+#: Smallest nucleus kept, as a fraction of the image's own median nucleus (measured among objects of at
+#: least :data:`MIN_OBJECT_PX`). Relative, not in µm², because the µm/px in force can be wrong: the
+#: objective dropdown read 20x for 40x images on 2026-10-01, and a µm² floor then let 16 extra specks
+#: through on Well A1 (394 cells instead of 378). A cutoff fitted to one scale is not portable.
+MIN_NUCLEUS_FRAC = 0.25
+#: Objects smaller than this (px) are never nuclei, and do not vote on the median.
+MIN_OBJECT_PX = 20
 #: Bright-field texture window, px. 15 px widened every outline by ~7 px; 7 px is tighter (A1: median
 #: cell area 14,092 -> 11,852 px).
 TEXTURE_WINDOW_PX = 7
@@ -61,10 +64,11 @@ TEXTURE_WINDOW_PX = 7
 MAX_HOLE_NUCLEI = 20
 #: The texture mask stops this fraction of the radius short of the well's wall (the rim is textured).
 WALL_BAND_FRAC = 0.03
-#: No cell reaches farther than this from its nucleus (µm; px without a scale) — a guard, so a texture
-#: region that runs on (a rim, a scratch) cannot turn into a giant cell.
-MAX_REACH_UM = 150.0
-MAX_REACH_PX = 800
+#: No cell reaches farther than this many median-nucleus diameters from its nucleus — a guard, so a
+#: texture region that runs on (a rim, a scratch) cannot turn into a giant cell. Relative for the same
+#: reason as :data:`MIN_NUCLEUS_FRAC`; on A1 (median nucleus ~1,200 px, ~39 px across) it is ~780 px,
+#: ~150 µm at 0.1887 µm/px.
+MAX_REACH_NUCLEI = 20
 
 
 def _otsu(v):
@@ -132,7 +136,8 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     """Cells of ``bf`` (2-D) grown from the nuclei in ``stain`` (2-D, same frame, already aligned).
 
     ``circle`` — optional ``{"cx", "cy", "r"}`` in this frame: nothing outside it is a nucleus or a cell,
-    and the thresholds are computed inside it. ``um_per_px`` sets the smallest nucleus in µm².
+    and the thresholds are computed inside it. ``um_per_px`` is accepted for the record only: every size
+    rule is relative to the image's own median nucleus, so a wrong objective cannot shift it.
     ``progress(done, total)`` and ``is_cancelled()`` as in ``segment_mosaic``.
 
     Returns ``(cells, info)``: cells in the app's format (``id``, ``x``, ``y``, ``area_px``, ``outline``),
@@ -163,10 +168,8 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
         inside = d2 <= float(circle["r"]) ** 2
         inner = d2 <= (float(circle["r"]) * (1.0 - WALL_BAND_FRAC)) ** 2
         del d2
-    reach = (MAX_REACH_UM / float(um_per_px)) if um_per_px else MAX_REACH_PX
-    min_px = (max(20, int(round(MIN_NUCLEUS_UM2 / float(um_per_px) ** 2))) if um_per_px
-              else MIN_NUCLEUS_PX)
-    info = {"method": METHOD_ID, "min_nucleus_px": int(min_px)}
+
+    info = {"method": METHOD_ID}
 
     # 1. nuclei
     log_stain = np.log1p(np.maximum(cv2.GaussianBlur(stain.astype(np.float32), (0, 0), NUC_SMOOTH_SIGMA), 0))
@@ -176,8 +179,14 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     del log_stain
     if inside is not None:
         nuc &= inside
-    nuc = remove_small_objects(ndi.binary_fill_holes(nuc), min_px)
+    nuc = remove_small_objects(ndi.binary_fill_holes(nuc), MIN_OBJECT_PX)
     comp, n = ndi.label(nuc)
+    if n:
+        sizes = np.bincount(comp.ravel())[1:]
+        min_px = max(MIN_OBJECT_PX, int(round(MIN_NUCLEUS_FRAC * float(np.median(sizes)))))
+        nuc = remove_small_objects(nuc, min_px)
+        comp, n = ndi.label(nuc)
+        info["min_nucleus_px"] = int(min_px)
     del nuc
     if progress is not None:
         progress(1, 4)
@@ -185,6 +194,7 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
         info.update(n_nuclei=0, n_split=0, n_without_nucleus=0)
         return [], info
     median_area = float(np.median(np.bincount(comp.ravel())[1:]))
+    reach = MAX_REACH_NUCLEI * 2.0 * float(np.sqrt(median_area / np.pi))
     # 2. touching nuclei
     seeds, n_split = _split_touching(comp, n, stain, median_area=median_area)
     del comp
