@@ -1414,9 +1414,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "fragments) but needs a one-time setup: run  python tools/setup_cellpose3_env.py")
         _seg_model_h.addWidget(seg_model_combo, 1)
         grp_seg_layout.addWidget(_seg_model_row)
-        # Which channel(s) Cellpose segments on. Bright field alone misses the confluent, low-contrast
-        # cells that fluorescence resolves; combined lets the model use both. Default bright field, so
-        # nothing changes until asked.
+        # Which channel(s) Cellpose segments on. Default Bright field + Fluorescence (2026-10-01): on the
+        # Well A1 40x Hoechst it found 89% of the nuclei against <=38% for bright field alone at any cell
+        # size. With no fluorescence loaded the run segments the bright field alone and says so.
         _seg_input_row = QWidget()
         _seg_input_h = QHBoxLayout(_seg_input_row)
         _seg_input_h.setContentsMargins(0, 0, 0, 0)
@@ -1426,10 +1426,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         seg_input_combo.addItem("Bright field", "bf")
         seg_input_combo.addItem("Fluorescence", "fl")
         seg_input_combo.addItem("Bright field + Fluorescence", "both")
+        seg_input_combo.setCurrentIndex(seg_input_combo.findData("both"))
         seg_input_combo.setToolTip(
-            "Which image Cellpose segments. Bright field is the default. Fluorescence usually finds "
-            "many more cells in a dense, low-contrast field (but only where the stain marks them). "
-            "Bright field + Fluorescence hands the model both as one 2-channel image.")
+            "Which image Cellpose segments. Bright field + Fluorescence (the default) hands the model "
+            "both as one 2-channel image; with a nuclear stain it finds far more cells than bright field "
+            "alone. When no fluorescence is loaded, the bright field is segmented on its own. "
+            "Fluorescence alone finds cells only where the stain marks them.")
         _seg_input_h.addWidget(seg_input_combo, 1)
         grp_seg_layout.addWidget(_seg_input_row)
         # Which loaded COLOR "Fluorescence" / "Bright field + Fluorescence" segments on (per-color

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-483 entries across 5 months, newest first — the same order as the notebook itself.
+484 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 3 entries
+### 2026-10 — 4 entries
 
+- 2026-10-01 — [Segment on bright field + fluorescence by default; how a plain texture filter compares](#2026-10-01--segment-on-bright-field--fluorescence-by-default-how-a-plain-texture-filter-compares)
 - 2026-10-01 — [Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst](#2026-10-01--segmentation-on-a-single-40-well-stay-inside-the-well-refuse-an-impossible-cell-size-and-segment-on-bright-field--hoechst)
 - 2026-10-01 — [The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels](#2026-10-01--the-fluorescence-display-window-0359965-of-informative-pixels-instead-of-298-of-all-pixels)
 - 2026-10-01 — [Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically](#2026-10-01--fluorescence-that-sat-40-pixels-off-its-cells-stop-stretching-near-same-size-exports-and-measure-the-shift-automatically)
@@ -520,6 +521,33 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-01 — Segment on bright field + fluorescence by default; how a plain texture filter compares
+
+**Change.** "Segment on" now starts at **Bright field + Fluorescence** (Herb's decision, from the A1
+measurement in the entry below: 89% of Hoechst nuclei covered vs ≤ 38% for bright field alone). With no
+fluorescence loaded, Segment Cells segments the bright field alone and says so in the log, instead of
+refusing. The choice is recorded with the cells as before (`seg_params` input). **This changes which
+image every new segmentation sees whenever a fluorescence colour is loaded**, including whole-cell
+stains, where the earlier measurement found no gain (+3.4%, mostly churn) and fluorescence added bubbles
+and fibres; on such data the operator can switch back to Bright field.
+
+**Texture filter vs Cellpose (question from Herb; same real A1 patch and answer key, 53 nuclei).** A
+local-standard-deviation filter (15-px window, Otsu on its log, closing, holes filled, objects under
+800 px² removed) against Cellpose-SAM:
+
+| method | objects | nuclei covered | objects with no nucleus | objects with > 1 nucleus | time |
+|---|---|---|---|---|---|
+| texture filter | 86 | 96% | 63 | 6 | 1.2 s |
+| Cellpose, bright field | 41 | 32% | 24 | 0 | 15.6 s |
+| Cellpose, bright field + Hoechst | 68 | 89% | 21 | 0 | 15.1 s |
+
+The texture filter is the best detector of *where* cells are and an order of magnitude faster, but it
+does not separate touching cells (the branching group at the top-left is one object) and it also
+outlines non-cell texture (fibres, debris, a scratch). Cellpose's strength is splitting cells; the
+nuclear channel is what lets it find them. Not acted on: a nucleus-seeded split of the texture mask
+(the CellProfiler primary/secondary pattern) would combine the two. Figure:
+`A1_texture_vs_cellpose.png`.
 
 ## 2026-10-01 — Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst
 

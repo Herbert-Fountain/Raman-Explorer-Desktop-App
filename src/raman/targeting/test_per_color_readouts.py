@@ -138,9 +138,13 @@ def test_the_built_panel_has_the_fluorescence_channel_row_under_segment_on(_app)
     seg = next(g for g in central.findChildren(QGroupBox) if g.title() == "Segment Cells")
     combo = seg.findChild(QComboBox, "cmb_seg_fl_channel")
     assert combo is tw._seg_fl_channel_combo
-    assert combo.parentWidget().isHidden()                 # "Segment on:" defaults to bright field
-    tw._seg_input_combo.setCurrentIndex(tw._seg_input_combo.findData("fl"))
+    assert tw._seg_input_combo.currentData() == "both"     # the default since 2026-10-01
+    assert combo.parentWidget().isHidden()                 # no colour loaded: nothing to choose
+    tw._state["fl"] = {"channels": {"0": dict(fl_slots.new_channel("0"), plane=np.zeros((4, 4), np.uint16))}}
+    tw._refresh_seg_fl_channel_combo()
     assert not combo.parentWidget().isHidden()
+    tw._seg_input_combo.setCurrentIndex(tw._seg_input_combo.findData("bf"))
+    assert combo.parentWidget().isHidden()
 
 
 # ---- per-color readouts (Task 2b.5) ---------------------------------------------------------------

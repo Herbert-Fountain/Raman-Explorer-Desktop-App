@@ -139,6 +139,12 @@ def _next_cell_id(state):
     return max(ids, default=0) + 1
 
 
+def _fls_loaded(state):
+    """True when at least one fluorescence colour has a plane loaded."""
+    from raman.imaging import fl_slots as _fls
+    return bool(_fls.loaded_cids((state or {}).get("fl") or {}))
+
+
 class SegmentationMixin(_Base):
     def _ensure_blank_labels(self):
         """Return the label mask, reconstructing it from the cell outlines (and
@@ -1289,6 +1295,10 @@ class SegmentationMixin(_Base):
         # model use BF morphology AND FL signal. FL/combined need the fluorescence loaded and the same
         # pixel frame as BF (they are, being acquired/stitched together).
         _mode = self._seg_input_combo.currentData()          # "bf" | "fl" | "both"
+        if _mode == "both" and not _fls_loaded(self._state):
+            # The default; with no fluorescence loaded there is nothing to add to the bright field.
+            self._log("No fluorescence is loaded, so the bright field is segmented on its own.", color="gray")
+            _mode = "bf"
         _fl2d = None
         _seg_input = {"input": _mode}                        # recorded with the cells (seg_params)
         if _mode in ("fl", "both"):
@@ -1745,7 +1755,9 @@ class SegmentationMixin(_Base):
         combo.setEnabled(combo.count() > 0)
         row = combo.parentWidget()
         if row is not None:
-            row.setVisible(self._seg_input_combo.currentData() in ("fl", "both"))
+            # Only with a colour to choose: Bright field + Fluorescence is the default, and an empty
+            # disabled list under it while nothing is loaded would ask for a choice that does not exist.
+            row.setVisible(self._seg_input_combo.currentData() in ("fl", "both") and combo.count() > 0)
 
     def _on_flatfield_method_changed(self, *_):
         """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it
