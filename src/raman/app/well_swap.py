@@ -435,6 +435,12 @@ class WellSwapDriver:
         # (well_view.write_view_record's `origin`, read from the handle's own source), and it is
         # re-derivable from ResolvedSource.origin whenever it is wanted.
         for cid, path, res in reads:
+            # A fresh well has no alignment of its own yet: measure it, exactly as Add Tiff File does
+            # (2026-10-02 review — this path never aligned, so a well opened from the Experiment page
+            # kept its Hoechst ~(41, 40) px off). Qt-free and never raises; a failed measurement is
+            # said in orange by the apply.
+            from raman.targeting.targeting_display import DisplayMixin as _DM
+            res.setdefault("auto_align", _DM._measure_fl_offset(bf["img"], res["plane"]))
             # The per-colour applier returns True or raises (Section 2a); a False would be a contract
             # break and fails the swap loudly. An exception it raises propagates with its own reason.
             if self._tw._apply_fl_channel_loaded(res, cid, orig_name=os.path.basename(path)) is False:

@@ -1501,6 +1501,11 @@ class DisplayMixin(_Base):
         pointing at the manual controls. No measurement (``auto_align`` absent) -> nothing."""
         aa = res.get("auto_align")
         if not isinstance(aa, dict):
+            if res.get("size_fit") in ("canvas", "resampled"):
+                # A refitted file arriving with no measurement is the case that needs one most.
+                self._log(f"{slot.label} fluorescence was not aligned automatically on this load — check "
+                          f"the overlay, and press Auto-Align Fluorescence under Show Advanced Options.",
+                          color="orange")
             return
         prev = [int(v) for v in (ch.get("offset") or [0, 0])]
         if aa.get("ok") and aa.get("offset") is not None:

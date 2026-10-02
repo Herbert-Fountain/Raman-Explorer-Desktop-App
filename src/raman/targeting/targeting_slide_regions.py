@@ -1137,10 +1137,11 @@ class SlideRegionsMixin(_Base):
                 ov.image, stride=ov.stride, expected=(want or None), notes=notes,
                 radius_px=radius_px,
                 progress=(task.report if task is not None else None))
-            if not found and radius_px is None and want in (0, 1):
+            if not found and radius_px is None:
                 # A single-well crop: the slide detector refuses it and asks for one drawn circle. Try
                 # the well's dark floor first (2026-10-01); a floor that is not a clean disc is refused
-                # too, and then the drawn circle is still the way on.
+                # too, and then the drawn circle is still the way on. Whatever "Expected wells" says:
+                # it defaults to 18, and on 2026-10-02 the operator uploads one well per image.
                 _single_notes = []
                 one = well_detection.find_single_well(ov.image, stride=ov.stride, notes=_single_notes)
                 if one is not None:

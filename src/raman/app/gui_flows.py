@@ -3789,13 +3789,23 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
          lv is not None and float(lv[1]) > 10000, f"base_levels={lv}")
 
     root = ctx.central
+    # Segment Cells BEFORE any well is placed: nucleus-seeded must refuse, not run over the whole frame
+    # (review 2026-10-02: whole-frame thresholds took cytoplasm for nuclei — 533 giant cells).
+    before = log_text(tw)
+    with DialogRecorder() as rec0:
+        click(root, "Segment Cells")
+        gui_probe.settle(300)
+    said0 = text_added(before, log_text(tw))
+    step("Segment Cells before Find Wells refuses and says to place the well",
+         not tw._state.get("mosaic_cells") and not tw._segmentation_in_flight() and "Find Wells" in said0,
+         f"cells={len(tw._state.get('mosaic_cells') or [])}; said={said0.strip()[-200:]!r}; {rec0.texts}")
     shape = next((w for w in find_widgets(root, QRadioButton, "Circles")), None)
     if shape is not None:
         shape.setChecked(True)
-    spin = next((w for w in find_widgets(root, QSpinBox) if w is getattr(tw, "_slide_wells_expected", None)),
-                None)
-    if spin is not None:
-        spin.setValue(1)
+    # "Expected wells" is left at its default (18): the operator does not change it for a single well, and
+    # setting it to 1 here is what hid, on 2026-10-01, that the single-well finder never ran at 18.
+    spin = getattr(tw, "_slide_wells_expected", None)
+    step("'Expected wells' is at its default", spin is not None, f"{spin.value() if spin else None}")
     with DialogRecorder() as rec:
         click(root, "Find Wells")
         found = wait_for(lambda: bool(getattr(tw, "_slide_region_rows", [])), timeout_s=300)
@@ -3830,7 +3840,7 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
     status = tw._state.get("nucleus_cell_status") or {}
     with_nuc = sum(1 for v in status.values() if v != "none")
     step("  ...and its nuclei fill the nucleus layer, one per cell",
-         nm is not None and nm.shape == tw._state["bf_img"].shape[:2] and len(status) == len(cells)
+         nm is not None and nm.shape == tw._state.get("bf_img").shape[:2] and len(status) == len(cells)
          and with_nuc >= 0.98 * len(cells),
          f"mask={None if nm is None else (nm.shape, int(nm.sum()))}; cells with a nucleus "
          f"{with_nuc} of {len(status)}")

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-485 entries across 5 months, newest first — the same order as the notebook itself.
+486 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 5 entries
+### 2026-10 — 6 entries
 
+- 2026-10-02 — [Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed](#2026-10-02--overnight-review-of-the-fluorescence-and-nucleus-seeded-changes-what-was-wrong-and-what-was-fixed)
 - 2026-10-01 — [Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus](#2026-10-01--nucleus-seeded-segmentation-becomes-the-primary-method-one-cell-per-nucleus-never-a-split-nucleus)
 - 2026-10-01 — [Segment on bright field + fluorescence by default; how a plain texture filter compares](#2026-10-01--segment-on-bright-field--fluorescence-by-default-how-a-plain-texture-filter-compares)
 - 2026-10-01 — [Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst](#2026-10-01--segmentation-on-a-single-40-well-stay-inside-the-well-refuse-an-impossible-cell-size-and-segment-on-bright-field--hoechst)
@@ -522,6 +523,62 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed
+
+**Motivation.** Herb asked for the app to be "sorted out by the morning", and said he will upload one well
+per image from now on. The day's changes (auto-align, canvas fit, display window, single-well circle,
+nucleus-seeded segmentation) were reviewed by three independent reviewers — developer, data-scientist
+and operator lenses — and every reported defect was handed to a separate skeptic who had to reproduce it
+(on the real Well A1 files where it mattered). 19 findings; 18 confirmed, 1 refuted.
+
+**Fixed (each re-checked on the real A1 pair or in the real app):**
+
+- *Find Wells never tried the single-well finder at the default "Expected wells" (18)* — the gate asked
+  for 0 or 1, and the real-app flow had hidden it by setting 1. It now tries the dark-floor finder
+  whenever the slide detector places nothing; the flow leaves the default and passes.
+- *Nucleus-seeded could run with no well circle* (Segment Cells before Find Wells, or after Find Wells
+  refused). Over the whole frame the dark surround becomes Otsu's background class and cytoplasm passes
+  as nucleus: on A1, 533 cells, median 119,667 px (vs 15,690), 52 centred outside the well. It now
+  segments inside the placed wells even with "Segment each well separately" unticked, and with no well it
+  refuses in red and says to press Find Wells. Checked in the real app.
+- *A well opened from the Experiment page was never auto-aligned* (only Add Tiff File measured), so its
+  Hoechst stayed ~(41, 40) px off and nucleus-seeded centroids moved by a median 30 px. The fresh-well
+  build now measures every colour before applying it; a refitted file that arrives unmeasured is said in
+  orange.
+- *An empty well could turn noise into cells* (both thresholds and the size floor are relative). If the
+  nucleus cut is under 1.5× the stained cut (A1: 3.07; an empty floor: ~1.1) the pass returns no cells
+  and says why.
+- *Glare and debris at the wall became top-ranked "cells".* Objects touching the 3% wall band are now
+  dropped when they are over 10× the median nucleus or > 30% camera-saturated. A first version dropped
+  every wall-touching object; inspected on A1 that removed 14, of which 11 were real nuclei by the wall —
+  the size/saturation rule drops exactly the 3 junk ones (two glare patches 15× and 31× the median, one
+  saturated speck).
+- *A stain that does not mark every nucleus (EdU) silently drops cells.* Each pass counts cell-sized
+  textured areas with no nucleus; above 20% of the cell count the log says so in orange and suggests
+  Cellpose-SAM. It also warns when the median nucleus exceeds 20% of the median cell (A1: 7.8%) — the
+  cut may be in the cytoplasm. A1: 8 nucleus-free cell-sized areas for 376 cells — no warning.
+- *Find More / Find Fewer Cells left their stepped knobs behind when Segment Cells refused* (e.g. the
+  diameter guard), so the next press stepped from a rung that never ran. Knobs are restored when no run
+  starts (counted launches, so a synchronous run is not mistaken for a refusal).
+- *An "Apply to" nucleus-seeded run recorded its nuclei as hand-drawn ("manual").* New cells are seeded
+  "auto" before the status is re-derived from the mask.
+- *Flat-field background fit read the bright-field cell mask in the bright-field frame on the shifted
+  fluorescence plane* — with the now-default non-zero offset, a ~40 px rim of every cell entered the
+  background sample. The mask is shifted into each colour's plane frame first. **Changes flat-field
+  corrected readouts** (flat-field is off by default).
+
+**Not fixed (low; recorded):** (1) A pre-2026-10-01 session whose offset was set by hand on the old
+stretched image: once readouts are recomputed the "out of date" flag clears although that offset may no
+longer fit the pixel-for-pixel file — re-run Auto-Align on such sessions. (2) The canvas fit is
+top-left anchored, so the |dx|, |dy| px a shift needs at the far edge are cropped before the shift (A1:
+41/40 px at the right/bottom, outside the well). (3) The objective dropdown defaults to 20× while Herb's
+wells are 40× — the nucleus-seeded method no longer depends on it, but µm-based quantities do.
+
+**Verification.** Real app, `gui_flows --flow nucleus_seeded` (Expected wells at its default, a
+premature Segment Cells refused): 20/20 — 375 cells, all inside the well, all with a nucleus in the
+nucleus layer, readouts current. Targeting / imaging / well-swap tests and the metric ratchets pass; the
+full suite was re-run after these fixes (result in the commit that follows this entry).
 
 ## 2026-10-01 — Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus
 

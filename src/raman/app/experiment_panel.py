@@ -3029,7 +3029,8 @@ class _ExperimentPanel:
         except Exception as exc:
             return f"could not read the fluorescence image ({exc})"
         # Accept an exact match, a same-pixel-size file on a slightly different canvas (two exports of one
-        # stitched scan differ by their stitch margins; the loader crops/pads it and auto-aligns), OR a
+        # stitched scan differ by their stitch margins; the loader crops/pads it, and opening the well
+        # measures its alignment — well_swap._build_fresh), OR a
         # same-field copy at a different resolution (a Keyence "Full Scale" FL is 1/3 the BF; the loader
         # resamples it). A different-shaped / rotated FL fails all three and is refused here.
         if (not fl_fits_bf(bf_shape[:2], fl_shape) and not canvas_fits_bf(bf_shape[:2], fl_shape)

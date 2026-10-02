@@ -69,6 +69,19 @@ WALL_BAND_FRAC = 0.03
 #: reason as :data:`MIN_NUCLEUS_FRAC`; on A1 (median nucleus ~1,200 px, ~39 px across) it is ~780 px,
 #: ~150 µm at 0.1887 µm/px.
 MAX_REACH_NUCLEI = 20
+#: The nucleus cut must be at least this many times the stained cut for any nucleus to stand out. A1:
+#: 10,906 / 3,552 = 3.1; an empty floor: ~1.1 (review 2026-10-02). Below it the well is reported empty
+#: instead of turning noise into cells.
+MIN_NUCLEUS_CONTRAST = 1.5
+#: An object touching the wall band is glare or debris, not a nucleus, when it is larger than this many
+#: median nuclei or more than :data:`WALL_MAX_SATURATED` of it is camera-saturated. On A1, 14 objects
+#: touch the band: 2 glare patches (15x and 31x the median) and 1 saturated speck are dropped; the other
+#: 11 are nuclei of real cells by the wall and are kept (dropping every wall object lost them).
+WALL_MAX_NUCLEI = 10.0
+WALL_MAX_SATURATED = 0.3
+#: Above this median-nucleus / median-cell area the nucleus cut is probably in the cytoplasm (A1: 0.078;
+#: a failure case in review: 0.34). Reported, not acted on.
+MAX_NUCLEUS_TO_CELL = 0.2
 
 
 def _otsu(v):
@@ -175,12 +188,42 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     log_stain = np.log1p(np.maximum(cv2.GaussianBlur(stain.astype(np.float32), (0, 0), NUC_SMOOTH_SIGMA), 0))
     t_st, t_nuc = nucleus_thresholds(log_stain, inside)
     info.update(stained_above=float(np.expm1(t_st)), nucleus_above=float(np.expm1(t_nuc)))
+    contrast = float(np.expm1(t_nuc) / max(float(np.expm1(t_st)), 1e-9))
+    info["nucleus_contrast"] = contrast
+    if contrast < MIN_NUCLEUS_CONTRAST:
+        info.update(n_nuclei=0, n_split=0, n_without_nucleus=0, n_cells=0,
+                    nucleus_mask=np.zeros(bf.shape, bool),
+                    no_nuclei_reason=f"no nuclei stand out in the stain (its nucleus cut is only "
+                                     f"{contrast:.2f}x its stained cut) — an empty well, or not a nuclear "
+                                     f"stain")
+        return [], info
     nuc = log_stain > t_nuc
     del log_stain
     if inside is not None:
         nuc &= inside
     nuc = remove_small_objects(ndi.binary_fill_holes(nuc), MIN_OBJECT_PX)
     comp, n = ndi.label(nuc)
+    if n and inner is not None:
+        # Glare and debris at the wall pass the nucleus threshold (review 2026-10-02: out-of-well glare
+        # inside the circle topped the Hoechst ranking). Of the objects touching the wall band, the ones
+        # too big to be a nucleus or mostly saturated are dropped WHOLE; nuclei of cells by the wall stay.
+        on_wall = np.unique(comp[(comp > 0) & ~inner])
+        on_wall = on_wall[on_wall > 0]
+        sizes0 = np.bincount(comp.ravel())
+        med0 = float(np.median(sizes0[1:][sizes0[1:] >= MIN_OBJECT_PX])) if n else 0.0
+        top = np.iinfo(stain.dtype).max if np.issubdtype(stain.dtype, np.integer) else np.inf
+        drop = []
+        slices0 = ndi.find_objects(comp)
+        for i in on_wall:
+            sl = slices0[i - 1]
+            m = comp[sl] == i
+            sat = float((stain[sl][m] >= top).mean())
+            if sizes0[i] > WALL_MAX_NUCLEI * med0 or sat > WALL_MAX_SATURATED:
+                drop.append(i)
+        if drop:
+            nuc &= ~np.isin(comp, drop)
+            comp, n = ndi.label(nuc)
+        info["n_on_wall"] = len(drop)
     if n:
         sizes = np.bincount(comp.ravel())[1:]
         min_px = max(MIN_OBJECT_PX, int(round(MIN_NUCLEUS_FRAC * float(np.median(sizes)))))
@@ -191,7 +234,8 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     if progress is not None:
         progress(1, 4)
     if n == 0:
-        info.update(n_nuclei=0, n_split=0, n_without_nucleus=0)
+        info.update(n_nuclei=0, n_split=0, n_without_nucleus=0, n_cells=0,
+                    nucleus_mask=np.zeros(bf.shape, bool), no_nuclei_reason="no nucleus-sized objects")
         return [], info
     median_area = float(np.median(np.bincount(comp.ravel())[1:]))
     reach = MAX_REACH_NUCLEI * 2.0 * float(np.sqrt(median_area / np.pi))
@@ -232,10 +276,14 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
         progress(3, 4)
 
     # 4. one cell per nucleus, grown through the region; regions no nucleus reaches are dropped
-    n_reg, reg = cv2.connectedComponents(region.astype(np.uint8), connectivity=8)
+    n_reg, reg, reg_stats, _c = cv2.connectedComponentsWithStats(region.astype(np.uint8), connectivity=8)
     del region
     seeded_regions = np.unique(reg[seeds > 0])
     info["n_without_nucleus"] = int(n_reg - 1 - np.count_nonzero(seeded_regions))
+    _unseeded = np.ones(n_reg, bool)
+    _unseeded[0] = False
+    _unseeded[seeded_regions] = False
+    _unseeded_areas = reg_stats[_unseeded, cv2.CC_STAT_AREA]
     cells = []
     slices = ndi.find_objects(reg)
     flat = None
@@ -274,6 +322,12 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     if progress is not None:
         progress(4, 4)
     info["n_cells"] = len(cells)
+    if cells:
+        med_cell = float(np.median([c["area_px"] for c in cells]))
+        info["nucleus_to_cell_area"] = float(median_area / med_cell) if med_cell else None
+        # Cell-sized textured areas that no nucleus reached: many of them means the stain does not mark
+        # every nucleus (e.g. EdU marks dividing cells only), and those cells were not segmented.
+        info["n_cell_sized_without_nucleus"] = int(np.count_nonzero(_unseeded_areas >= 0.5 * med_cell))
     return cells, info
 
 

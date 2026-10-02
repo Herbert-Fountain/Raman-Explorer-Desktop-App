@@ -373,6 +373,32 @@ class SegmentationMixin(_Base):
         return {"flow_threshold": _val("_seg_flow_thr", 0.4),
                 "cellprob_threshold": _val("_seg_prob_thr", 0.0)}
 
+    def _log_seeded_info(self, info, where=""):
+        """One nucleus-seeded pass, said: its threshold and counts, and — in orange — the three things that
+        mean its cells should not be trusted as they stand (no nuclei at all; a nucleus cut that sits in
+        the cytoplasm; many cell-sized areas with no nucleus, i.e. a stain that does not mark every
+        nucleus)."""
+        from raman.imaging import nucleus_seeded as _ns
+        if info.get("no_nuclei_reason"):
+            self._log(f"  {where}no cells: {info['no_nuclei_reason']}.", color="orange")
+            return
+        n_cells = int(info.get("n_cells", 0))
+        self._log(f"  {where}{info.get('n_nuclei', 0)} nuclei (nucleus above "
+                  f"{info.get('nucleus_above', 0):,.0f} counts; {info.get('n_split', 0)} touching pair(s) "
+                  f"split along a dim seam; {info.get('n_on_wall', 0)} on the well wall left out) → "
+                  f"{n_cells} cells; {info.get('n_without_nucleus', 0)} textured area(s) with no nucleus "
+                  f"left out.")
+        ratio = info.get("nucleus_to_cell_area")
+        if ratio is not None and ratio > _ns.MAX_NUCLEUS_TO_CELL:
+            self._log(f"  {where}the nuclei are {100 * ratio:.0f}% of their cells' area (typically under "
+                      f"{100 * _ns.MAX_NUCLEUS_TO_CELL:.0f}%): the nucleus threshold may have landed in the "
+                      f"cytoplasm. Check the nuclei on the image.", color="orange")
+        n_bare = int(info.get("n_cell_sized_without_nucleus", 0))
+        if n_cells and n_bare > 0.2 * n_cells:
+            self._log(f"  {where}{n_bare} cell-sized area(s) have no nucleus in the chosen colour and were "
+                      f"not segmented. If that stain does not mark every nucleus (EdU marks dividing cells "
+                      f"only), choose Cellpose-SAM under Model.", color="orange")
+
     def _install_seeded_nuclei(self, nuclei_out, for_well=None):
         """Put a nucleus-seeded run's nuclei into the nucleus layer, AFTER its cells are installed, and
         re-derive each cell's nucleus status and the overlay through the same resync a nucleus edit uses.
@@ -391,7 +417,18 @@ class SegmentationMixin(_Base):
                 new[y:y + h, x:x + w] = mask[y:y + h, x:x + w]
         else:
             new = _np.asarray(mask, dtype=bool)
-        self._state["nucleus_mask"] = new
+        # Through update(), i.e. the mapping's __setitem__: these are saved keys, so the write must reach
+        # the dirty tracking exactly as a subscript would.
+        self._state.update(nucleus_mask=new)
+        # The cells this run just made carry no status yet; seeded as "auto" so the resync (which calls a
+        # cell it has no status for "manual" once a map exists — an "Apply to" run keeps the map) records
+        # the machine-found nucleus as found, and still writes "none" where no nucleus overlaps a cell.
+        _st = self._state.get("nucleus_cell_status")
+        if _st is not None:
+            _known = {str(k) for k in _st}
+            self._state.update(nucleus_cell_status={
+                **_st, **{int(c["id"]): "auto" for c in (self._state.get("mosaic_cells") or [])
+                          if c.get("id") is not None and str(c["id"]) not in _known}})
         self._resync_after_nuc_edit()
         _st = self._state.get("nucleus_cell_status") or {}
         _with = sum(1 for v in _st.values() if v != "none")
@@ -458,7 +495,7 @@ class SegmentationMixin(_Base):
                   + (f" (was {before} cells)." if before else ".")
                   + (" If its cells are missed whole rather than in pieces, the cell diameter is the "
                      "better lever — see the tooltip on “Apply to”." if well else ""), color="gray")
-        self._on_segment_mosaic()
+        self._run_step_or_restore(knobs)
 
     def _on_find_fewer_cells(self):
         """Step the detector one rung LESS sensitive and segment again — the mirror of the button
@@ -497,7 +534,18 @@ class SegmentationMixin(_Base):
         self._refresh_sensitivity_label()
         self._log(f"Segmenting {f'well {well} ' if well else ''}again, one rung back — {step['label']}"
                   + (f" (was {before} cells)." if before else "."), color="gray")
+        self._run_step_or_restore(knobs)
+
+    def _run_step_or_restore(self, knobs):
+        """Segment at the rung just written; if Segment Cells refused and no run started (a refused cell
+        size, a missing input…), put the knobs back to ``knobs`` so the next press steps from the rung
+        that made the cells on screen, not from one that never ran (review 2026-10-02)."""
+        launched = getattr(self, "_seg_launches", 0)
         self._on_segment_mosaic()
+        if getattr(self, "_seg_launches", 0) == launched:
+            self._seg_flow_thr.setValue(float(knobs["flow_threshold"]))
+            self._seg_prob_thr.setValue(float(knobs["cellprob_threshold"]))
+            self._refresh_sensitivity_label()
 
     def _segmentation_baseline(self):
         """The settings to measure "more sensitive" AGAINST: those that produced the cells currently
@@ -1457,6 +1505,20 @@ class SegmentationMixin(_Base):
                           f"{_why} — segmenting with Cellpose-SAM instead.", color="orange")
                 _model = "cpsam"
             else:
+                # Never on the whole frame: both of its thresholds are taken inside the well, and over a
+                # frame the dark surround becomes the background class, so cytoplasm passes as nucleus
+                # (review 2026-10-02, real A1 with no circle: 533 cells, median 119,667 px vs 15,690).
+                # With wells on the image it segments inside them even when "Segment each well
+                # separately" is unticked; with none it stops and says what to do.
+                if not _by_region:
+                    if _regions:
+                        _by_region = True
+                    else:
+                        self._log("Nucleus-seeded segmentation works inside the well, and no well is "
+                                  "placed on this image yet. Press Find Wells (or draw one circle on the "
+                                  "well and press Find Wells again), then press Segment Cells.",
+                                  color="red")
+                        return
                 _nuc_plane = self._segmentation_fl_plane()     # the chosen colour, aligned to the BF
                 if _nuc_plane is None:
                     return
@@ -1686,11 +1748,7 @@ class SegmentationMixin(_Base):
                 _upd(0, 0)                       # the bar and the count land exactly on this well
             elif kind == "seeded_info":
                 _, well_id, info = msg
-                _where = f"{_unit.capitalize()} {well_id}: " if well_id else ""
-                self._log(f"  {_where}{info.get('n_nuclei', 0)} nuclei (nucleus above "
-                          f"{info.get('nucleus_above', 0):,.0f} counts; {info.get('n_split', 0)} touching pair(s) "
-                          f"split along a dim seam) → {info.get('n_cells', 0)} cells; "
-                          f"{info.get('n_without_nucleus', 0)} textured area(s) with no nucleus left out.")
+                self._log_seeded_info(info, (f"{_unit.capitalize()} {well_id}: " if well_id else ""))
             elif kind == "dropped":
                 _, well_id, n = msg
                 self._log(f"  {well_id}: {n} detection(s) outside the well's circle were dropped "
@@ -1753,6 +1811,7 @@ class SegmentationMixin(_Base):
         # Un-grouped on purpose: group supersession calls cancel() on the previous task, and a
         # cancelled Task delivers no callbacks at all. The in-flight guard already prevents a second
         # run, so there is nothing for a group to supersede.
+        self._seg_launches = getattr(self, "_seg_launches", 0) + 1   # a run started (Find More reads it)
         self._seg_task = _qt_worker.run_task(
             _work, on_done=_on_done, on_error=_on_error, on_progress=_on_progress,
             name="cell-segmentation",
@@ -1953,9 +2012,15 @@ class SegmentationMixin(_Base):
                     # model fitted over that whole capture; refitting per crop would leave the
                     # between-well illumination difference uncorrected. The ONE bright-field cell mask
                     # is shared by every color (built above via _ensure_blank_labels).
+                    # The bright-field cell mask moved into THIS colour's plane frame before the flat-field
+                    # fit reads it: with a non-zero alignment offset (the default since auto-align) the
+                    # unshifted mask left a rim of every cell in the "background" (review 2026-10-02).
+                    _off = self._fl_offset(cid_key)
+                    _cm = (None if cmask is None else
+                           _fls.shift_plane_to_bf(cmask, (-int(round(_off[0])), -int(round(_off[1])))))
                     raw, active, prov = _flc.compute_readouts_dual(
-                        cells, ch["plane"], flatfield_on=flatfield_on, cell_mask=cmask, method=method,
-                        field=ch.get("capture_field"), offset=self._fl_offset(cid_key))
+                        cells, ch["plane"], flatfield_on=flatfield_on, cell_mask=_cm, method=method,
+                        field=ch.get("capture_field"), offset=_off)
                 except Exception as _exc:
                     # Per color: earlier readouts (if any) stay, but the color is marked failed so the
                     # indicator and the export preview never present them as a current ✓.
