@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-481 entries across 5 months, newest first — the same order as the notebook itself.
+482 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 1 entry
+### 2026-10 — 2 entries
 
+- 2026-10-01 — [The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels](#2026-10-01--the-fluorescence-display-window-0359965-of-informative-pixels-instead-of-298-of-all-pixels)
 - 2026-10-01 — [Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically](#2026-10-01--fluorescence-that-sat-40-pixels-off-its-cells-stop-stretching-near-same-size-exports-and-measure-the-shift-automatically)
 
 ### 2026-09 — 123 entries
@@ -518,6 +519,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-01 — The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels
+
+**Motivation.** Herb saw nuclei on the microscope but whole cells in the app for the Well A1 40× Hoechst.
+The data are nuclear (background ~1,700 counts, cytoplasm ~3,100, nuclei ~12,500 with per-nucleus peaks
+~41,500, measured over 199 nuclei), but the overlay's automatic window was the 2nd–98th percentile of
+all pixels, 329–5,598: with nuclei covering ~1% of the frame the top landed in the cytoplasm, so nuclei
+and cytoplasm saturated together, and in-well background sat at ~25% opacity (a blue haze). The
+brightness/contrast sliders could raise the top only to ~13,500.
+
+**What changed.** `raman.core.rgba_overlay.fl_display_window` sets the window to the 0.35th and 99.65th
+percentiles of the *informative* pixels — exact zeros (canvas padding) and, for integer images, the dtype
+maximum (camera-saturated pixels, often a whole debris blob) are left out. Targeting Setup computes each
+colour's base levels with it (`_show_fl_channel`); the exported cell figure reuses those stored levels.
+The bright field keeps its 2/98 window. Levels are not saved in sessions, so reopened sessions use the
+new rule.
+
+**Data.** Display only — no readout, gate or statistic uses the window.
+
+**How it was chosen (real files only).** Current vs candidates on eight of Herb's fluorescence files
+(Well A1 Hoechst 40×, HDF7 2B Hoechst, EdU 20×, EdU 4× pHDFs, HDF7 2C Live/Dead blue, DAPI Sample A,
+LaminB1 green, XY01 A2 FL). A1: 329–5,598 → 293–19,969, nuclei distinct, cytoplasm faint, no haze; EdU 20×
+and XY01 roughly double their top; the dense fields look as before. Rejected on the same files: a
+noise-floor + top-of-foreground rule and a fixed median–99.9% window (the top was set by debris and blobs,
+cells too dim), and a per-object rule (picked noise specks). Limits: no global window fixes uneven
+illumination (LaminB1), and a stain covering under ~0.35% of the frame would again top out below it.
+Sheets: `C:/Code/Raman Analysis Archive/2026-10-01 FL display window/`.
+
+**Verification.** The function reproduces the compared windows on all eight files exactly; unit tests in
+`core/test_rgba_overlay.py` (mutation-checked); targeting, core and cell-figure tests green (1801), and the
+`fl_channels` flow 114/114.
 
 ## 2026-10-01 — Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically
 

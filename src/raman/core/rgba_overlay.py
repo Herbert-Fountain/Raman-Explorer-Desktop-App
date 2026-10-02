@@ -58,3 +58,39 @@ def fl_lut(color_name):
     lut[:, 2] = b
     lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha proportional to intensity
     return lut
+
+
+#: Share of informative pixels drawn as "off" (below the window) and as full colour (above it). The 2/98
+#: split used before 2026-10-01 put the top of the window at the 98th percentile, which for a SPARSE stain
+#: lands in the cytoplasm or the background: on the Well A1 40x Hoechst (nuclei ~1% of the frame) the
+#: window was 329-5,598 counts while nuclei sit at ~12,500 (peaks ~41,500), so nuclei and cytoplasm
+#: saturated together and the whole cell looked stained. 0.35% (the saturation ImageJ's contrast tools
+#: default to) gave 293-19,969 there, and was no worse than 2/98 on seven other real files (dense
+#: Hoechst, EdU 4x/20x, Live/Dead blue, DAPI, LaminB1, an unlabelled FL), 2026-10-01 notebook entry.
+FL_WINDOW_CLIP_PCT = 0.35
+
+
+def fl_display_window(image):
+    """The automatic display window ``(lo, hi)`` a fluorescence channel is drawn over (display only —
+    no readout uses it).
+
+    The 0.35th and 99.65th percentiles of the pixels that carry information: an exact 0 (the zero
+    padding a near-same-size file is placed on, a canvas border) and, for integer images, the dtype
+    maximum (camera-saturated pixels, often a whole debris blob) are left out, because a large patch of
+    either moves the percentiles without telling anything about the stain. When nothing informative
+    remains, every finite pixel is used; ``hi`` is always above ``lo``."""
+    import numpy as _np
+    a = _np.asarray(image)
+    if _np.issubdtype(a.dtype, _np.integer):
+        keep = (a > 0) & (a < _np.iinfo(a.dtype).max)
+    else:
+        keep = _np.isfinite(a) & (a != 0)
+    v = a[keep]
+    if v.size == 0:
+        v = a[_np.isfinite(a)] if not _np.issubdtype(a.dtype, _np.integer) else a.ravel()
+    if v.size == 0:
+        return 0.0, 1.0
+    lo, hi = (float(x) for x in _np.percentile(v, [FL_WINDOW_CLIP_PCT, 100.0 - FL_WINDOW_CLIP_PCT]))
+    if hi <= lo:
+        hi = lo + 1.0
+    return lo, hi

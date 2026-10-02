@@ -929,9 +929,9 @@ class DisplayMixin(_Base):
         return ov, ds, H, W
 
     def _show_fl_channel(self, cid):
-        """(Re)draw color ``cid``: build its overview, recompute its 2/98 % base levels into its record,
-        map the overview onto the full-res box at its offset, give both of its items its LUT and the
-        own opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
+        """(Re)draw color ``cid``: build its overview, recompute its base levels into its record
+        (``rgba_overlay.fl_display_window``), map the overview onto the full-res box at its offset, give
+        both of its items its LUT and the own opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
         loaded — composite its full-res detail for that box right away. Leaving the detail to
         _lod_update_single drew NOTHING while zoomed in, because that method returns early while the
         view stays inside the loaded box. Other colors' items and levels are not touched."""
@@ -945,11 +945,8 @@ class DisplayMixin(_Base):
             return
         item, detail = self._fl_item_pair(cid)
         ov, ds, H_full, W_full = self._make_overview(_np.asarray(plane))
-        lo = float(_np.percentile(ov, 2.0))
-        hi = float(_np.percentile(ov, 98.0))
-        if hi <= lo:
-            hi = lo + 1.0
-        ch["base_levels"] = (lo, hi)
+        from raman.core.rgba_overlay import fl_display_window
+        ch["base_levels"] = fl_display_window(ov)    # 0.35/99.65 % of informative pixels (2026-10-01)
         item.setOpts(autoDownsample=False)
         item.setImage(ov, autoLevels=False)
         # Always set the rect (even at ds == 1) so the offset applies and a stale rect from a previous,

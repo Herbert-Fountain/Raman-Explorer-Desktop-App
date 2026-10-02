@@ -231,3 +231,54 @@ def test_the_targeting_canvas_delegates_to_the_shared_lut():
         "the canvas still builds its own LUT; the two can drift apart again"
     made = DisplayMixin._fl_lut(object(), "magenta")
     assert made.tobytes() == fl_lut("magenta").tobytes()
+
+
+# ---- the automatic fluorescence display window (2026-10-01) ----------------------------------------------
+
+def _sparse_nuclear_field():
+    """Background ~1,700 with ~2.5% cytoplasm at ~3,000 and ~1% nuclei at ~12,000-40,000 — the proportions
+    measured on the Well A1 40x Hoechst — in a 1000x1000 uint16 plane."""
+    import numpy as np
+    rng = np.random.default_rng(0)
+    a = rng.normal(1700, 60, (1000, 1000))
+    cyto = np.zeros((1000, 1000), bool); cyto[:25, :] = True             # 2.5% of pixels
+    nuc = np.zeros((1000, 1000), bool); nuc[25:35, :] = True               # 1% of pixels
+    a[cyto] = rng.normal(3000, 300, cyto.sum())
+    a[nuc] = rng.uniform(12000, 40000, nuc.sum())
+    return np.clip(a, 1, 65534).astype(np.uint16)
+
+
+def test_a_sparse_stain_puts_the_window_top_among_the_nuclei_not_the_cytoplasm():
+    from raman.core.rgba_overlay import fl_display_window
+    lo, hi = fl_display_window(_sparse_nuclear_field())
+    assert 12000 < hi < 40000, hi        # 2/98 would put it in the cytoplasm (~3,000)
+    assert lo < 1700, lo                 # background sits at the bottom: drawn transparent
+
+
+def test_padding_zeros_and_saturated_pixels_do_not_move_the_window():
+    import numpy as np
+    from raman.core.rgba_overlay import fl_display_window
+    a = _sparse_nuclear_field()
+    padded = np.zeros((1300, 1300), np.uint16); padded[:1000, :1000] = a      # ~40% zero canvas
+    padded[1000:1200, 1000:1200] = 65535                                     # a saturated blob
+    assert fl_display_window(padded) == fl_display_window(a)
+
+
+def test_degenerate_images_still_give_an_increasing_window():
+    import numpy as np
+    from raman.core.rgba_overlay import fl_display_window
+    for img in (np.zeros((50, 50), np.uint16), np.full((50, 50), 65535, np.uint16),
+                np.full((50, 50), 7, np.uint8), np.full((40, 40), 3.5, np.float32),
+                np.zeros((0, 0), np.float32)):
+        lo, hi = fl_display_window(img)
+        assert hi > lo, (img.dtype, img.shape, lo, hi)
+
+
+def test_float_planes_ignore_zeros_and_non_finite_pixels():
+    import numpy as np
+    from raman.core.rgba_overlay import fl_display_window
+    a = _sparse_nuclear_field().astype(np.float32)
+    b = a.copy(); b[:100, :100] = np.nan; b[-100:, -100:] = 0
+    lo_a, hi_a = fl_display_window(a)
+    lo_b, hi_b = fl_display_window(b)
+    assert abs(hi_b - hi_a) < 0.05 * hi_a and np.isfinite(lo_b)
