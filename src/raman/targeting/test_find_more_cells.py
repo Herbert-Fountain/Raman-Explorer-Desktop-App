@@ -43,7 +43,8 @@ def _ns(flow=0.4, prob=0.0, cells=0):
     ns._seg_mosaic_diam = QDoubleSpinBox(); ns._seg_mosaic_diam.setRange(0.0, 999.0)
     for name in ("_segmentation_knobs", "_on_find_more_cells", "_refresh_sensitivity_label",
                  "_segmentation_in_flight", "_set_segmentation_running",
-                 "_segmentation_baseline", "_record_segmentation_params"):
+                 "_segmentation_baseline", "_record_segmentation_params",
+                 "_sensitivity_steps_do_not_apply"):
         setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
     return ns
 

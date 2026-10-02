@@ -398,6 +398,8 @@ LADDER_EXHAUSTED_HINT = (
 #: coincide today but are kept per-model so either can be retuned from evidence without touching the
 #: other. ``diameter_px`` 0 means auto — the important one for cyto3, which is diameter-sensitive.
 MODEL_DEFAULTS = {
+    # Nucleus-seeded takes none of these; they are the Cellpose fallback's when no stain is loaded.
+    "nucleus_seeded": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
     "cpsam": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
     "cyto3": {"flow_threshold": 0.4, "cellprob_threshold": 0.0, "diameter_px": 0},
 }

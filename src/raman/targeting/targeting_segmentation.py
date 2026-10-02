@@ -373,6 +373,17 @@ class SegmentationMixin(_Base):
         return {"flow_threshold": _val("_seg_flow_thr", 0.4),
                 "cellprob_threshold": _val("_seg_prob_thr", 0.0)}
 
+    def _sensitivity_steps_do_not_apply(self):
+        """True (and says so) when the model is nucleus-seeded: Find More / Find Fewer Cells step
+        Cellpose's two thresholds, and nucleus-seeded has neither — it finds one cell per nucleus."""
+        _combo = getattr(self, "_seg_model_combo", None)
+        if _combo is None or _combo.currentData() != "nucleus_seeded":
+            return False
+        self._log("Find More / Find Fewer Cells step Cellpose's thresholds; nucleus-seeded segmentation "
+                  "has none to step — it makes one cell per nucleus. Choose Cellpose-SAM under Model to "
+                  "use them.", color="orange")
+        return True
+
     def _on_find_more_cells(self):
         """Step the detector one rung more sensitive and segment again.
 
@@ -385,6 +396,8 @@ class SegmentationMixin(_Base):
         if self._segmentation_in_flight():
             self._log("A segmentation is already running — wait for it to finish before asking for "
                       "more cells.", color="orange")
+            return
+        if self._sensitivity_steps_do_not_apply():
             return
         # Step from what produced the cells ON SCREEN, not from whatever the widgets happen to show.
         # MEASURED 2026-07-27: a saved well held 9941 cells made at flow 0.8 / cellprob -3.0, the
@@ -438,6 +451,8 @@ class SegmentationMixin(_Base):
         if self._segmentation_in_flight():
             self._log("A segmentation is already running — wait for it to finish before stepping "
                       "back.", color="orange")
+            return
+        if self._sensitivity_steps_do_not_apply():
             return
         # Same baseline as the forward walk: step down from what produced the cells on screen, not
         # from whatever the widgets happen to show after a well was reopened.
@@ -948,6 +963,11 @@ class SegmentationMixin(_Base):
         self._seg_flow_thr.setValue(float(d["flow_threshold"]))
         self._seg_prob_thr.setValue(float(d["cellprob_threshold"]))
         self._seg_mosaic_diam.setValue(int(d["diameter_px"]))     # 0 = auto; also drives the µm field
+        if model == "nucleus_seeded":
+            self._log("Nucleus-seeded selected — one cell per nucleus of the loaded nuclear stain, grown "
+                      "through the bright field. Cell diameter and the Cellpose thresholds are not used "
+                      "(they apply only if it falls back to Cellpose-SAM).")
+            return
         name = "cyto3" if model == "cyto3" else "Cellpose-SAM"
         diam_txt = "auto diameter" if not d["diameter_px"] else f"{int(d['diameter_px'])} px diameter"
         self._log(f"{name} selected — reset to its defaults: shape tolerance "
@@ -1397,13 +1417,30 @@ class SegmentationMixin(_Base):
             else:
                 read_block = _seg.make_array_reader(_src)
         diam = float(self._seg_mosaic_diam.value())
-        if diam and not self._cell_diameter_is_plausible(diam):
+        # Which model: nucleus-seeded (the primary), cellpose-SAM in-process, or cyto3 in the cellpose-3
+        # sidecar. Resolved + gated on the GUI thread so a missing input is reported before any worker.
+        _model = self._seg_model_combo.currentData()
+        _nuc_plane = None
+        if _model == "nucleus_seeded":
+            _why = None
+            if not _fls_loaded(self._state):
+                _why = "no nuclear stain is loaded"
+            elif _bf is None or (st and st.get("plan")):
+                _why = "it needs the loaded bright-field image, and this is a restored mosaic"
+            if _why:
+                self._log(f"Nucleus-seeded segmentation needs a nuclear stain and the bright field, and "
+                          f"{_why} — segmenting with Cellpose-SAM instead.", color="orange")
+                _model = "cpsam"
+            else:
+                _nuc_plane = self._segmentation_fl_plane()     # the chosen colour, aligned to the BF
+                if _nuc_plane is None:
+                    return
+                _seg_input = {"input": "both", **self._segmentation_fl_source()}
+                _mode_label = "bright field + nuclear stain (nucleus-seeded)"
+        _seg_input["model"] = _model                          # what actually ran, fallback included
+        if _model != "nucleus_seeded" and diam and not self._cell_diameter_is_plausible(diam):
             return
         self._log(f"Segmenting on {_mode_label}.")
-        # Which model: cellpose-SAM in-process, or cyto3 in the cellpose-3 sidecar. Resolve + gate on the
-        # GUI thread so a missing sidecar (or a model that needs the in-memory image) is reported before
-        # any worker starts, not swallowed inside one.
-        _model = self._seg_model_combo.currentData()
         _cp3_py = None
         if _model == "cyto3":
             from raman.imaging import cellpose3_env as _cp3env
@@ -1418,6 +1455,8 @@ class SegmentationMixin(_Base):
             self._log("Segmenting with cyto3 (cellpose-3 sidecar).")
         # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
         seg_knobs = self._segmentation_knobs()
+        from raman.imaging.image_scale import measurement_scale as _mscale
+        _seeded_upp = _mscale(self._state)[0]         # the smallest nucleus is set in µm² when known
         # The well this run belongs to. Captured NOW so a result that arrives after a well swap can be
         # recognised as belonging elsewhere and discarded rather than applied to whatever is open.
         seg_for_well = self._state.get("active_well_id")
@@ -1467,6 +1506,9 @@ class SegmentationMixin(_Base):
         if _model == "cyto3":
             _dlg_msg = "Loading cyto3 model…"
             self._log("Segmenting cells — loading cyto3 (cellpose-3 sidecar)…")
+        elif _model == "nucleus_seeded":
+            _dlg_msg = "Finding nuclei and growing cells…"
+            self._log("Segmenting cells — nucleus-seeded…")
         else:
             _dlg_msg = "Loading Cellpose-SAM model…"
             self._log("Segmenting cells — loading Cellpose-SAM model…")
@@ -1573,6 +1615,15 @@ class SegmentationMixin(_Base):
             is_cancelled = cancel_ev.is_set
             on_region = lambda w, i, n, c: task.report(("region", w, i, n, c))
             on_dropped = lambda w, n: task.report(("dropped", w, n))
+            if _model == "nucleus_seeded":
+                from raman.imaging.nucleus_seeded import segment_nucleus_seeded_regions
+                on_start()
+                return segment_nucleus_seeded_regions(
+                    _np.asarray(_bf), _nuc_plane, (_regions if _by_region else None), shapes=_shapes,
+                    um_per_px=_seeded_upp, progress=progress,
+                    on_region=(on_region if _by_region else None),
+                    on_info=lambda w, info: task.report(("seeded_info", w, info)),
+                    is_cancelled=is_cancelled)
             if _model == "cyto3":
                 # cyto3 can't run in this interpreter (cellpose 4) — hand the whole job to the cellpose-3
                 # sidecar process. The raw _src + the enhance SPEC cross the boundary (the closure can't);
@@ -1604,6 +1655,13 @@ class SegmentationMixin(_Base):
                 _wells["total"] = int(count) or _wells["total"]
                 _wells["done"] = int(index)
                 _upd(0, 0)                       # the bar and the count land exactly on this well
+            elif kind == "seeded_info":
+                _, well_id, info = msg
+                _where = f"{_unit.capitalize()} {well_id}: " if well_id else ""
+                self._log(f"  {_where}{info.get('n_nuclei', 0)} nuclei (nucleus above "
+                          f"{info.get('nucleus_above', 0):,.0f} counts; {info.get('n_split', 0)} touching pair(s) "
+                          f"split along a dim seam) → {info.get('n_cells', 0)} cells; "
+                          f"{info.get('n_without_nucleus', 0)} textured area(s) with no nucleus left out.")
             elif kind == "dropped":
                 _, well_id, n = msg
                 self._log(f"  {well_id}: {n} detection(s) outside the well's circle were dropped "

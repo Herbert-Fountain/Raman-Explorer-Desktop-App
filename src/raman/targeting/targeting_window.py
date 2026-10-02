@@ -1407,6 +1407,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_model_h.addWidget(QLabel("Model:"))
         seg_model_combo = QComboBox()
         self._seg_model_combo = seg_model_combo
+        # Nucleus-seeded is the primary method (2026-10-01): one cell per nucleus of a loaded nuclear
+        # stain, grown through the bright field's texture. Without a stain loaded, Segment Cells falls
+        # back to Cellpose-SAM and says so.
+        seg_model_combo.addItem("Nucleus-seeded (needs a nuclear stain)", "nucleus_seeded")
         seg_model_combo.addItem("Cellpose-SAM (in-app)", "cpsam")
         seg_model_combo.addItem("cyto3 (better for spindly cells)", "cyto3")
         seg_model_combo.setToolTip(

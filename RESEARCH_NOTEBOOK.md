@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-484 entries across 5 months, newest first — the same order as the notebook itself.
+485 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 4 entries
+### 2026-10 — 5 entries
 
+- 2026-10-01 — [Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus](#2026-10-01--nucleus-seeded-segmentation-becomes-the-primary-method-one-cell-per-nucleus-never-a-split-nucleus)
 - 2026-10-01 — [Segment on bright field + fluorescence by default; how a plain texture filter compares](#2026-10-01--segment-on-bright-field--fluorescence-by-default-how-a-plain-texture-filter-compares)
 - 2026-10-01 — [Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst](#2026-10-01--segmentation-on-a-single-40-well-stay-inside-the-well-refuse-an-impossible-cell-size-and-segment-on-bright-field--hoechst)
 - 2026-10-01 — [The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels](#2026-10-01--the-fluorescence-display-window-0359965-of-informative-pixels-instead-of-298-of-all-pixels)
@@ -521,6 +522,61 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-01 — Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus
+
+**Decision (Herb).** Make the nucleus-seeded method the primary segmentation; ignore cells without a
+nucleus; split two nuclei only where there is a gap between them, halfway; and — added while it was being
+built — **a single solid nucleus must never be split, however elongated**.
+
+**Method** (`raman.imaging.nucleus_seeded`; constants named in the module):
+
+1. *Nuclei.* Stain smoothed (σ 1.5 px), log-scaled; Otsu inside the well separates stained from
+   background, and a second Otsu **on the stained pixels only** separates nucleus from cytoplasm.
+   Measured on A1: a single threshold found whole cells (Hoechst lights the cytoplasm), and a three-class
+   Otsu moved with the amount of empty floor in view (10,036 counts on a patch, 3,959 over the well — the
+   latter is cytoplasm); the two-stage cut gave 12,729 / 10,870. Holes filled; objects under 10 µm²
+   (150 px without a scale) dropped.
+2. *Touching nuclei.* A first attempt split nuclei at narrow necks of their shape (distance transform).
+   It cut single elongated nuclei and bright whole cells (12 of 48 objects split on the patch), and was
+   removed. The rule now: an object is split only where the smoothed stain (σ 3 px) dips ≥ 25% between
+   two bright regions **and every resulting piece looks like a whole nucleus** — solidity ≥ 0.93 and
+   0.5–2× the median nucleus area. Over the whole A1 well the dip alone proposed 14 splits; by eye 5 were
+   touching pairs and 9 were not (7 bright whole cells, 2 small nuclei with internal texture). The piece
+   rule kept all 5 and rejected all 9 (measured table in the evening's working; the boundary values were
+   chosen from these 14, so this is fitted on one well). A solid nucleus cannot yield two whole-nucleus
+   pieces, so it is never cut.
+3. *Where cells are.* Local standard deviation of the bright field in a 7-px window (15 px widened every
+   outline ~7 px), Otsu on its log inside the well, closed, and holes filled **only up to 20 median
+   nuclei** — filling every hole filled the whole A1 well, because the textured rim at the wall is a
+   closed ring. The texture mask stops 3% of the radius short of the wall.
+4. *One cell per nucleus.* Each nucleus grows through the texture mask by marker watershed on a flat
+   surface (touching cells divide midway between their nuclei), no farther than 150 µm from a nucleus
+   (800 px without a scale) — a guard against a texture region running on. Texture no nucleus reaches is
+   dropped.
+
+**Whole A1 well (real data):** 378 nuclei → 378 cells, 5 touching pairs split, 4,518 nucleus-free
+textured areas left out, median cell 552 µm², **14.6 s** (Cellpose-SAM, bright field only, same well:
+164 s). Figures: `A1_nucleus_seeded_whole_well.png`, `A1_seeded_cells_and_nuclei.png` (cells yellow,
+nuclei magenta).
+
+**In the app.** Model "Nucleus-seeded (needs a nuclear stain)" is first and the default. It uses the
+colour chosen under "Fluorescence channel", shifted by that colour's alignment offset, and the bright
+field; per well (inside each circle) when "Segment each well separately" / "Apply to" is used, else the
+whole image. With no fluorescence loaded, or on a restored mosaic without the bright-field array, it
+falls back to Cellpose-SAM and says so in orange; the method that actually ran is recorded in
+`seg_params["model"]`. The cell diameter, the Cellpose thresholds and Find More / Find Fewer Cells do not
+apply (those buttons say so). Each pass logs its nucleus threshold, nucleus count, splits and dropped
+areas.
+
+**Data.** Changes which cells exist, their outlines, and therefore every per-cell readout, gate and Raman
+target, for every new segmentation with a nuclear stain loaded. Outlines include thin processes
+(Cellpose's are tighter); a readout averaged over the cell includes them.
+
+**Verification.** Real-data runs above; existing targeting / imaging / well-swap tests pass (2,476). Tests
+that exercise Cellpose now select it explicitly (`test_segmentation_records_its_input`,
+`test_find_more_per_well`), and the Find More stand-in binds the new guard. No new unit tests were written
+for the method itself (Herb asked for progress over test-writing this evening).
 
 ## 2026-10-01 — Segment on bright field + fluorescence by default; how a plain texture filter compares
 

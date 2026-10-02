@@ -65,6 +65,10 @@ def _window(tmp_path, monkeypatch):
     tw, logged = _well_slide_window(tmp_path, monkeypatch)
     assert sorted(tw._state.get("slide_regions") or {}) == _ALL, "control: Find Wells named A1 to B3"
     tw._debris_decide = lambda metrics, policy: True       # a verdict on record stays debris
+    # Find More steps Cellpose's thresholds; the default model is nucleus-seeded since 2026-10-01.
+    tw._seg_model_combo.blockSignals(True)
+    tw._seg_model_combo.setCurrentIndex(tw._seg_model_combo.findData("cpsam"))
+    tw._seg_model_combo.blockSignals(False)
     return tw, logged, _stub_engine(monkeypatch)
 
 
