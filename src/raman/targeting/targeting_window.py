@@ -2846,6 +2846,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         for _oname, _ona in [("20×", 0.50),
                              ("50×", 0.55)]:
             laser_obj_combo.addItem(_oname, _ona)
+        # 50× by default (Herb, 2026-10-02): the WITec objective he measures with. Set before the
+        # currentIndexChanged connection below, with the NA box built to match.
+        laser_obj_combo.setCurrentText("50×")
         # Keep the combo narrow so it does NOT force the right panel wider than
         # its scroll area (which clipped the stage-coordinate fields), and so the
         # NA box sits right next to it instead of being pushed off the edge.
@@ -2855,7 +2858,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # while still narrow enough not to force the right panel past its scroll area.
         laser_obj_combo.setMinimumContentsLength(5)
         laser_obj_combo.setMaximumWidth(76)
-        na_edit = _QLineLS("0.50")
+        na_edit = _QLineLS(f"{float(laser_obj_combo.currentData()):.2f}")   # the default objective's NA
         self._na_edit = na_edit   # Phase-B: objective NA field; read by the laser-spot methods
         na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
         na_edit.setMaximumWidth(64)

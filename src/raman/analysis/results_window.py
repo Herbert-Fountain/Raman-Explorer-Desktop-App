@@ -164,10 +164,9 @@ class ResultsWindow:
             _lv = st.get("bf_base_levels")
             if _lv:
                 lo, hi = float(_lv[0]), float(_lv[1])
-            else:
-                lo = float(np.percentile(_ov, 2)); hi = float(np.percentile(_ov, 98))
-                if hi <= lo:
-                    hi = lo + 1.0
+            else:                                # the same default Targeting Setup stores (2026-10-02)
+                from raman.core.rgba_overlay import bf_display_window
+                lo, hi = bf_display_window(_ov)
             self._bf_img.setOpts(autoDownsample=False)
             self._bf_img.setImage(_ov, levels=(lo, hi), autoLevels=False)
             if _ds > 1:

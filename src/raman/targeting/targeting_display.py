@@ -1613,10 +1613,10 @@ class DisplayMixin(_Base):
             from raman.session.well_source import apply_roi as _apply_roi
             img = _apply_roi(img, roi)
         ov, ds, H_full, W_full = self._make_overview(img)
-        lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
-        hi = float(_np.percentile(ov, 98.0))
-        if hi <= lo:
-            hi = lo + 1.0
+        # Off the overview: fast + representative. The 2/98 window slid so the well floor sits a little
+        # below mid-grey (rgba_overlay.bf_display_window, 2026-10-02).
+        from raman.core.rgba_overlay import bf_display_window
+        lo, hi = bf_display_window(ov)
         from raman.imaging import image_scale as _iscale
         return {"path": path, "img": img, "ov": ov, "ds": ds,
                 "lo": lo, "hi": hi, "H": H_full, "W": W_full,

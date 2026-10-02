@@ -94,3 +94,41 @@ def fl_display_window(image):
     if hi <= lo:
         hi = lo + 1.0
     return lo, hi
+
+
+#: Where the bright field's FLOOR (its most common grey level — the empty well bottom / background) is
+#: placed in the display window: a little below mid-grey, so both darker and brighter cell features read.
+BF_FLOOR_AT = 0.45
+
+
+def bf_display_window(image):
+    """The automatic display window ``(lo, hi)`` of a bright field (display only).
+
+    The 2nd–98th percentile window, as before, but SLID so the floor — the histogram mode of the
+    informative pixels — sits at :data:`BF_FLOOR_AT` of it; the
+    width (the contrast) is unchanged. Herb's 40x single-well images (2026-10-02) put 19–29% of the frame
+    in the overexposed area outside the well, which pins the 98th percentile at 65,535, so the floor
+    displayed at 2–19% grey (Well A1: 2%) — "too dark"; he brightened it to a floor of ~46% grey at the
+    same contrast. A field whose floor already sits there is not moved."""
+    import numpy as _np
+    a = _np.asarray(image)
+    if a.size == 0:
+        return 0.0, 1.0
+    lo, hi = (float(x) for x in _np.percentile(a, [2.0, 98.0]))
+    if hi <= lo:
+        return lo, lo + 1.0
+    # Pixels exactly at the image's own maximum or minimum are clipping (an overexposed rim) or padding,
+    # whatever the dtype — the app hands this a float32 grey, where "the dtype maximum" means nothing. On
+    # A1 the 21% clipped at 65,535 would otherwise be the histogram's mode, i.e. the "floor".
+    finite = a[_np.isfinite(a)] if not _np.issubdtype(a.dtype, _np.integer) else a.ravel()
+    if finite.size == 0:
+        return lo, hi
+    v = finite[(finite > finite.min()) & (finite < finite.max())]
+    if v.size == 0:
+        return lo, hi
+    counts, edges = _np.histogram(v, bins=512)
+    k = int(_np.argmax(counts))
+    floor = 0.5 * float(edges[k] + edges[k + 1])
+    width = hi - lo
+    lo = floor - BF_FLOOR_AT * width
+    return lo, lo + width

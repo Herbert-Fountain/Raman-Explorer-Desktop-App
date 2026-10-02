@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-487 entries across 5 months, newest first — the same order as the notebook itself.
+488 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 7 entries
+### 2026-10 — 8 entries
 
+- 2026-10-02 — [Bright fields open at a usable brightness, and the WITec objective defaults to 50×](#2026-10-02--bright-fields-open-at-a-usable-brightness-and-the-witec-objective-defaults-to-50)
 - 2026-10-02 — [The imaging objective defaults to 40× (NA 0.60)](#2026-10-02--the-imaging-objective-defaults-to-40-na-060)
 - 2026-10-02 — [Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed](#2026-10-02--overnight-review-of-the-fluorescence-and-nucleus-seeded-changes-what-was-wrong-and-what-was-fixed)
 - 2026-10-01 — [Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus](#2026-10-01--nucleus-seeded-segmentation-becomes-the-primary-method-one-cell-per-nucleus-never-a-split-nucleus)
@@ -524,6 +525,29 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Bright fields open at a usable brightness, and the WITec objective defaults to 50×
+
+**Bright-field default brightness (Herb: "the picture is too dark… I have to increase the brightness").**
+The bright field's automatic display window was the 2nd–98th percentile of the overview. On Herb's 40×
+single-well images 19–29% of the frame is the overexposed area outside the well, which pins the 98th
+percentile at 65,535, so the well floor displayed at 2–19% grey (Well A1 2%, B5 8%, A5 19%); the LaminB1
+bright field had the opposite problem (floor at 98%). `rgba_overlay.bf_display_window` keeps the 2/98
+WIDTH (the contrast) but slides the window so the floor — the histogram mode of the pixels strictly between
+the image's own minimum and maximum (clipped and padding pixels left out, whatever the dtype: the app
+hands it a float32 grey, where 21% of A1 sits at exactly 65,535 and would otherwise be the mode) — sits at
+45% grey. A1's new window is −4,776 to 44,300, essentially what Herb set by hand (brightness +88 → about
+−5,100 to 43,900); all four real images now show the floor at 45%. Targeting Setup stores it; Explore and
+Results use the same function when no level was stored. Display only.
+
+**WITec objective default (Herb).** "Fit Accuracy & Laser Spot" now starts at **50×** with its NA (0.55,
+Zeiss LD EC Epiplan-Neofluar) instead of 20× / 0.50; the laser-spot size in µm follows. Saved sessions are
+unaffected (this control's value is not restored from them; the spot is display only).
+
+**Verification.** Real images rendered before/after (`BF_default_brightness_before_after.png`);
+targeting / app / analysis / core / session tests 5,310 passed with 2 failures: the test pinning the 2/98
+bright-field levels (updated to the shared function) and an animation-viewer test that passes on its own
+(a timing flake under load).
 
 ## 2026-10-02 — The imaging objective defaults to 40× (NA 0.60)
 

@@ -2611,10 +2611,9 @@ class ExploreWindow:
         _lv = (self._targeting_bridge.state or {}).get("bf_base_levels")
         if _lv:
             lo, hi = float(_lv[0]), float(_lv[1])
-        else:
-            lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
-            if hi <= lo:
-                hi = lo + 1.0
+        else:                                    # the same default Targeting Setup stores (2026-10-02)
+            from raman.core.rgba_overlay import bf_display_window
+            lo, hi = bf_display_window(_ov)
         # The whole slide's levels, kept for a chosen well too so the wells stay comparable by eye. A new
         # image resets the Well chooser to All wells; the same image keeps the chosen well's full-res view.
         self._bf_levels = (lo, hi)
@@ -2988,11 +2987,9 @@ class ExploreWindow:
                 _lv = _base_levels
                 if _lv:
                     lo, hi = float(_lv[0]), float(_lv[1])
-                else:
-                    lo = float(_np.percentile(ov, 2))
-                    hi = float(_np.percentile(ov, 98))
-                    if hi <= lo:
-                        hi = lo + 1.0
+                else:                            # the same default Targeting Setup stores (2026-10-02)
+                    from raman.core.rgba_overlay import bf_display_window
+                    lo, hi = bf_display_window(ov)
                 # Join per-cell FL readouts onto the Raman cells BY CELL ID, aligned to out["ids"], so
                 # the Fluorescence scatter axis works in Raman mode. Sourced from the recipe (the single
                 # input snapshot), NOT a fresh _state read — keeps the build's inputs pure and symmetric
