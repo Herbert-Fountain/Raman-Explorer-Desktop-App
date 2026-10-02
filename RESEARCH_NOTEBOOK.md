@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-490 entries across 5 months, newest first — the same order as the notebook itself.
+491 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 10 entries
+### 2026-10 — 11 entries
 
+- 2026-10-02 — [Nucleus-seeded segmentation, version 2: each nucleus at its own edge, glass gaps between cells left open, borders along the bright field's ridges](#2026-10-02--nucleus-seeded-segmentation-version-2-each-nucleus-at-its-own-edge-glass-gaps-between-cells-left-open-borders-along-the-bright-fields-ridges)
 - 2026-10-02 — [Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override](#2026-10-02--targets-beyond-the-landmarks-an-expected-error-limit-replaces-the-hull-z-never-blocks-and-the-operator-can-override)
 - 2026-10-02 — [Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs](#2026-10-02--segment-cells-always-visibly-does-something-and-targeting-setup-shows-what-one-well-per-image-needs)
 - 2026-10-02 — [Bright fields open at a usable brightness, and the WITec objective defaults to 50×](#2026-10-02--bright-fields-open-at-a-usable-brightness-and-the-witec-objective-defaults-to-50)
@@ -527,6 +528,134 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Nucleus-seeded segmentation, version 2: each nucleus at its own edge, glass gaps between cells left open, borders along the bright field's ridges
+
+**Motivation (Herb).** Herb reviewed seven screenshots of the nucleus-seeded result on Well A1 (Keyence 40×,
+bright field + Hoechst, primary fibroblasts). He pointed at five faults:
+- touching cells cut apart by straight lines;
+- nucleus masks that ran into the cytoplasm (comet tails, hooks, half a cell body);
+- whole odd-shaped cells taken as nuclei;
+- a small stain fragment that started a cell of its own;
+- a ring of glass between touching cells counted as cell.
+
+His answers to the questions that followed set the rules for this work:
+1. That ring is "3 separate cells that are touching each other forming a ring of empty space in the middle of them", not one cell and not a vacuole.
+2. Hook, worm and triangle cells may be dying, but "we can't make that assumption": they "can be flagged but should be included".
+3. Long thin processes "matter but are not critical".
+4. Fix the borders and the nuclei first.
+
+**Diagnosis of version 1, measured on the whole A1 well (375 cells).**
+- *Straight cuts.* Cells were grown by a marker watershed on an all-zero surface with skimage's default 4-connectivity. That is a breadth-first flood: each pixel goes to the nucleus with the fewest city-block steps, and city-block midlines are made of horizontal, vertical and 45° segments. The image was never consulted.
+  - 26.7% of all cell–cell border pixels lay on straight 15-px horizontal or vertical runs.
+  - Those borders sat on weaker bright-field edges than the cells' interiors: mean gradient ratio 0.92.
+- *Leaks.* One well-wide nucleus cut (the two-stage Otsu threshold) cannot serve both a thin cell and a thick one, whose cytoplasm, or granule-rich zone around the nucleus, carries enough Hoechst to clear it.
+  - 78 nuclei were over twice the median and 42 over three times.
+  - 16 cells had a "nucleus" larger than half the cell.
+- *Gap.* Holes in the texture mask were filled up to 20 median nuclei in area, which filled glass gaps enclosed by cells.
+
+**How the method was chosen.**
+- *Workbench.* A copy of version 1, split into its stages and returning label images, reproduced the app function cell for cell (375 cells, identical areas).
+- *Shared crops.* Sixteen crops were picked automatically by the problems themselves, not by hand: 6 clusters of touching cells, the 6 worst nuclei (largest, least solid), the largest filled glass gap, and 3 ordinary isolated cells as controls that must not change.
+- *Candidates.* Seven candidates were built and scored on the whole well against those crops:
+  - three border methods: watershed on gradient magnitude; the ridge band below; CellProfiler-style propagation;
+  - three nucleus methods: local re-threshold; the sharpest-edge contour below; Cellpose-SAM on the Hoechst channel;
+  - one hole rule.
+- *Judging.* Two independent reviewers looked at every panel, one through a segmentation lens and one through a Raman-targeting and data-integrity lens. Both chose the ridge band for borders and the hole rule.
+  - Propagation was rejected because its image term is unbounded: it handed a whole process to a neighbour.
+  - Cellpose-SAM on Hoechst was rejected: it took about 2 min on the GPU, and it put a seed on the bright cytoplasm of the triangle cell, splitting one cell in two.
+  - For nuclei, one reviewer preferred the local re-threshold (it leaves ordinary nuclei untouched) and one the sharpest edge (one rule for every nucleus; it fixed leaks the re-threshold missed). The sharpest edge was taken, with each of its weaknesses fixed (below).
+- *Combination.* The three winners were then run together, and that combined run exposed a coupling: smaller nuclei used as grow markers moved borders by about 30 px. This led to the object markers below.
+
+**What was implemented** (`raman.imaging.nucleus_refine`, `raman.imaging.seeded_partition`, orchestrated by `raman.imaging.nucleus_seeded`, now `VERSION = 2`).
+
+1. *Each nucleus at its own sharpest edge.* Each object of the global cut is scanned at 40 log-spaced stain levels, from its own surroundings (the median stain in a ring around it) up to its peak.
+   - Every connected piece at every level is a candidate. It scores the mean stain-gradient magnitude along its contour × its solidity.
+   - The best piece is the nucleus, unless a compact core inside it (≤ half its area, scoring ≥ 0.9 of it) exists; the core then replaces it.
+   - Contour pixels near clipped stain (≥ 0.999 of the camera maximum, within 2σ + 1 px) are left out of the score. Otherwise the clip edge wins and truncates elongated saturated nuclei.
+   - **Never split a solid nucleus:** one object gives one nucleus, and a second only when the existing seam rule holds for the refined pieces. That happened once on A1, for two nuclei joined by bright cytoplasm.
+   - A piece smaller than half the median that does not stand out from its own surroundings (peak < 2× its ring) and lies within 2 median diameters of a bigger nucleus is cytoplasmic stain. It leaves the nucleus mask, keeps its pixels as cell, and seeds no cell (1 on A1: Herb's image 3 fragment).
+2. *Glass gaps stay open.* A hole of the texture mask (under the old 20-nuclei cap) stays open only when all four hold:
+   - it holds no nucleus pixel;
+   - it is at least 0.25 median nuclei in area;
+   - at least half its core looks like this well's own open floor (bright-field intensity within the floor's 1st–99th percentiles, and fine texture under its 99th);
+   - its median raw stain is at or below the floor's 95th percentile.
+   On A1: 916 candidate holes; 24 opened (42,187 px); 2 Hoechst-lit pockets kept as cytoplasm. The stain-gate margin is thin and is recorded in `info["holes"]`: highest open hole 2,148 counts, floor p95 2,254, lowest gated 2,620.
+   A hole enclosed by ONE cell is given back to that cell after the borders are drawn (5,327 px on A1). A stored outline has no inner ring, so an opened hole inside one cell would be glass inside its outline that its area did not count, and the targeting sampler would still place points there. Only gaps BETWEEN cells open.
+3. *Borders follow the image.* Where two or more nuclei share a region:
+   - Each pixel first goes to the nucleus with the shortest 8-connected path inside the region (a geodesic partition, near-Euclidean).
+   - Every pixel within one median nucleus diameter D of a resulting border (A1: D = 39 px) is then re-decided by a compact marker watershed on a ridge map of the bright field. The map uses Hessian lineness at 0.05 D and 0.10 D, with bright and dark lines both counting: in phase contrast a cell–cell border is a thin halo or a dark line, and granules are discounted.
+   - The ridge map is divided by its 90th percentile over the cells and clipped at 4. A ridge of height 1 costs 4 D of distance.
+   - A majority vote smooths pixel-scale zigzags, and every cell keeps only its piece 4-connected to its own nucleus.
+   - A border can therefore move at most one D, about 7 µm, from the geodesic midline. A misleading ridge cannot hand a whole process to a neighbour.
+   - Regions with one nucleus are flooded exactly as before.
+   - The grow markers are each nucleus plus the rest of its global-cut stained object (its own Hoechst-lit perinuclear cytoplasm). Tightening the nucleus contour therefore moves no border.
+4. *Flags, never exclusions.* A cell is flagged when its nucleus is very large (> 3× the refined median), irregular (solidity < 0.85), has saturated stain (> 2% clipped), or was chosen on a near tie (core-to-outer score ratio < 1.1), or when the nucleus is more than half the cell.
+   - A flagged cell is a cell like any other: segmented, targeted, exported, analysed.
+   - It is drawn with an orange outline and keeps its reason in `cell["flag"]`, saved as a new last column `flag` of `mosaic_cells.csv`. Both writers produce it, and older sessions read without it.
+   - The export manifest lists `flagged_cells` (id → reason), so those cells' spectra can be looked at separately.
+   - A1: 35 flagged (10 saturated stain, 8 nucleus fills its cell, 6 ambiguous nucleus, 5 large, the rest combinations), including the hook and worm cells, whose stain is saturated along their whole length so no contour separates a nucleus.
+5. *Provenance.* `info["version"] = 2`, and the segmentation record (`seg_params`) of a nucleus-seeded run now carries `version`. The well-level warning that the nucleus cut may sit in the cytoplasm is still computed on the global cut's objects, which is what its 0.2 threshold was set on (A1: 0.079).
+
+**Methodological decisions that change the data.**
+- **The nucleus is redefined.** Its boundary moves from about 25% of the stain's height (the global cut) to about its half-maximum, the sharpest edge.
+  - Worked example, control cell 3: plateau about 45,000 counts, surrounding cytoplasm about 5,000. The global cut was 35 px across, the half-maximum crossing 29 px, the new contour 27 px (about 1 px inside the half-maximum on each side).
+  - The bright field shows the new contour on the nuclear envelope; the old one sat about 4 px outside it, in the blur tail.
+  - The median nucleus falls from 1,206 to 672 px (0.56×).
+  - **Raman points in the old perinuclear skirt are now labelled cytoplasm, not nucleus.** Nucleus-versus-cytoplasm results from version 1 and version 2 masks are not comparable. Sessions keep the masks they were saved with, and the version is recorded.
+- **Cell areas change where cells touch:** 1.85% of version 1's cell pixels change owner and 33,932 px of glass leave cells. Each version 1 cell was matched to the version 2 cell it overlaps most: 60 cells change area by more than 5%, 14 by more than 25%, 1 by more than 50% (median ratio 1.00, 5th–95th percentile 0.90–1.08). Per-cell fluorescence readouts of those cells change accordingly. The three control cells are identical, pixel for pixel.
+- **Glass between cells is no longer cell**, so glass-like pixels inside cells fall from 0.74% to 0.33% of cell area. This matters because glass carries the ~1097/569 cm⁻¹ substrate bands.
+- **Glass enclosed by a single cell still counts as that cell**, as before, until outlines can carry inner rings.
+- **A float stain on a 0–1 scale is still not log-scaled** by the nucleus threshold step. `log1p` is log-like only on a camera's count scale, and on a real A1 crop the same stain as 0–1 floats gave 18 nuclei instead of 27. This was already true in version 1. Keyence exports are uint16, which is what the app passes.
+- **Every constant was fitted on one well (A1, 40×, fibroblasts).** The LaminB1 field in Downloads was not a usable second test: it is not a well, its blue background is ~17,000 counts and > 1% of it is saturated, and both versions fail there in different ways. A second Hoechst well is needed before these constants are trusted.
+
+**Whole-well result on A1, version 1 → version 2.**
+
+| | v1 | v2 |
+|---|---|---|
+| Cells | 375 | 375 |
+| Nuclei > 2× / > 3× median | 78 / 42 | 34 / 9 |
+| Nuclei with solidity < 0.85 | 29 | 4 |
+| Cells whose nucleus > half the cell | 16 | 9 |
+| Straight runs in cell–cell borders | 26.7% | 0.9% |
+| Border edge strength vs cell interior | 0.92 | 1.07 |
+| Glass-like pixels inside cells | 0.74% | 0.33% |
+| Time, whole well (function alone) | 14 s | 40 s |
+
+Still wrong, judged by eye:
+- Where the centre cell meets a narrow neighbour, the border sits 30–50 px inside the centre cell, short of the neighbour's halo.
+- A neck between two cells with no visible edge is cut arbitrarily.
+- At an X-crossing of two thin processes, there is a short lengthwise cut (~65 px).
+- Debris fields beside cells are still owned by cells.
+
+**Review.** Three independent reviewers read the change (code, data-science and app-integration lenses), and each finding went to a separate skeptic who had to reproduce it. 12 were confirmed and 6 refuted; all 12 are fixed:
+1. *Border vote cost.* The border majority vote blurred the whole region window once per cell, so its cost grew with cells × region area. A confluent well, where the cells form one region, would have taken hours. Each cell now votes inside its own box: labels are identical on A1, the vote is 30–190× faster on large synthetic regions, and Cancel is honoured inside a large region.
+2. *Wrong version stamp.* The method version was stamped from the Model dropdown, so a run that fell back to Cellpose-SAM could be recorded as nucleus-seeded version 2. It now follows what actually ran.
+3. *Gap count.* The log counted glass gaps that were later given back to a single cell ("24 left open" when 16 were).
+4. *Float stains.* For a float stain, the fragment test divided by a 1-count floor (every small nucleus on a 0–1 scale was dropped), and its brightest pixel counted as clipped. A float stain now has no clip level, and the floor scales with it.
+5. *Cytoplasm warning.* It now says what it measures (the global cut's objects) and quotes the refined nuclei beside it.
+6. *Redrawn cells.* A redrawn cell kept "nucleus fills its cell", which was about its old outline. That reason is dropped on redraw and the nucleus-derived ones are kept; a flagged hand-edited cell is now drawn orange too, so the screen matches the saved table.
+7. *Manifest scope.* `flagged_cells` in the export manifest now lists only cells that export wrote.
+8. *Outline toggles.* Show Cell Outlines also hides the orange and cyan outlines. Separately, and pre-existing: an empty view now clears the cyan outlines.
+
+**Verification.**
+- The app function reproduces the workbench result exactly on the whole real well: the nucleus mask is identical, and the cell labels are identical except the 5,327 px given back.
+- `test_nucleus_seeded_real.py` runs the app's own call on Herb's A1 files (skipped where they are absent). It checks four things:
+  - every nucleus lies whole in one cell;
+  - the cell–cell border is under 5% straight runs;
+  - a point 27 px inside the three-cell glass gap is in no cell;
+  - the worm cell is flagged and kept, and cells = nuclei.
+- Each check was mutation-tested, and fails alone when its fix is reverted:
+  - a flat 4-connected flood gives 22.8% straight runs;
+  - no hole opened puts the gap point in a cell;
+  - dropping flagged cells loses the worm cell;
+  - nuclei dilated by 25 px are shared by 20 cells.
+- A save/reopen test carries a flag through the real writer and reader.
+- Real app, `gui_flows --flow nucleus_seeded` on A1: 22/22 (Segment Cells 59 s, 375 cells, one nucleus each, readouts current). The flow now also requires `seg_params` version 2, and that the orange outlines are actually drawn: 35 flagged cells, all included.
+- Tests:
+  - after the review fixes, the real-data tests plus the targeting, session and metric tests: 1,443 passed;
+  - after the port and before the review: targeting, imaging, session, core and app 5,086 passed, and analysis plus the top-level tests 1,417 passed, 43 skipped.
+- Before/after panels for all 16 crops and the metrics: `C:/Code/Raman Analysis Archive/2026-10-02 Segmentation v2/`.
 
 ## 2026-10-02 — Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override
 

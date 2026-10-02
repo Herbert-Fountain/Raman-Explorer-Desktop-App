@@ -213,6 +213,7 @@ class _TargetingSurface(Protocol):
     _cell_sel_item: "pg.PlotCurveItem"
     _mosaic_outlines_item: "pg.PlotCurveItem"
     _mosaic_manual_outlines_item: "pg.PlotCurveItem"
+    _mosaic_flagged_outlines_item: "pg.PlotCurveItem"
     _mosaic_excl_outlines_item: "pg.PlotCurveItem"
     _mosaic_region_outlines_item: "pg.PlotCurveItem"
     _polygon_item: "pg.PlotCurveItem | None"          # the ONLY Optional item (None in the except branch)

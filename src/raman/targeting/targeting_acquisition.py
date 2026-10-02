@@ -1070,6 +1070,14 @@ class AcquisitionMixin(_Base):
                 output_files=[_os.path.basename(p) for p in csv_paths],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
             manifest["targeting_accuracy"] = self._accuracy_manifest()
+            # Cells the segmenter flagged (kept and exported like any other), among the cells THIS export
+            # wrote: id -> reason, so their spectra can be looked at separately afterwards.
+            _in_files = {int(t.source_label) for f in getattr(plan, "files", ()) for t in f.targets
+                         if t.kind == "cell"}
+            manifest["flagged_cells"] = {str(c.get("id")): c["flag"]
+                                         for c in (self._state.get("mosaic_cells") or [])
+                                         if c.get("flag") and not c.get("excluded")
+                                         and int(c.get("id", 0)) in _in_files}
             with open(f"{base}.manifest.json", "w", encoding="utf-8") as _mf:
                 _json.dump(manifest, _mf, indent=2)
         except Exception:

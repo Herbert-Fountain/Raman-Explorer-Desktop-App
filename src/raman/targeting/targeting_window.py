@@ -2013,6 +2013,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             pen=_pg_setup.mkPen((0, 220, 220), width=1), connect='finite')
         _mosaic_manual_outlines_item.setZValue(5)
         plot.addItem(_mosaic_manual_outlines_item)
+        # Flagged cells (nucleus-seeded, 2026-10-02: a nucleus that does not look like one ordinary nucleus —
+        # hook / worm / triangle cells, saturated stain, an ambiguous core) render ORANGE. They are INCLUDED
+        # like any other cell (Herb: "They can be flagged but should be included"); the colour only says
+        # "look at this one".
+        _mosaic_flagged_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 140, 0), width=1), connect='finite')
+        _mosaic_flagged_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_flagged_outlines_item)
         # Selected-cell highlight (white, thick) for the Edit-cells mode.
         _cell_sel_item = _pg_setup.PlotCurveItem(
             pen=_pg_setup.mkPen((255, 255, 255), width=3))
@@ -2064,6 +2072,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._sample_pts_item = _sample_pts_item
         self._mosaic_outlines_item = _mosaic_outlines_item
         self._mosaic_manual_outlines_item = _mosaic_manual_outlines_item
+        self._mosaic_flagged_outlines_item = _mosaic_flagged_outlines_item
         self._mosaic_excl_dots_item = _mosaic_excl_dots_item
         self._mosaic_excl_outlines_item = _mosaic_excl_outlines_item
         self._mosaic_region_dots_item = _mosaic_region_dots_item

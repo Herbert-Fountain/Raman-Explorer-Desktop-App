@@ -40,7 +40,7 @@ _SCHEMA_VERSION = 4
 #: ``analysis.calibration.session_probe._cells_from_csv``), so appending a column here does not need a
 #: session schema bump: an older build reads the columns it knows by name and ignores the rest.
 CELL_COLUMNS = ("id", "x_px", "y_px", "area_px", "outline", "excluded", "excl_reason",
-                "fl", "fl_raw", "provenance", "debris_metrics", "debris_policy")
+                "fl", "fl_raw", "provenance", "debris_metrics", "debris_policy", "flag")
 
 
 def debris_columns(cell) -> list:
@@ -77,7 +77,7 @@ def _cells_csv(cells) -> str:
         w.writerow([c.get("id"), f"{float(c['x']):.1f}", f"{float(c['y']):.1f}",
                     int(c.get("area_px") or 0), ol,
                     "true" if c.get("excluded") else "false", c.get("excl_reason", ""),
-                    fl, fl_raw, c.get("provenance", "auto"), *debris_columns(c)])
+                    fl, fl_raw, c.get("provenance", "auto"), *debris_columns(c), c.get("flag", "")])
     return buf.getvalue()
 
 

@@ -1377,6 +1377,11 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                     _prov = (r.get("provenance") or "").strip().lower()
                     cell["provenance"] = (_prov if _prov in
                                           ("auto", "manual") else "auto")
+                    # Why the segmenter flagged the cell (nucleus-seeded, 2026-10-02). A flag never excludes;
+                    # absent for older sessions (DictReader gives None for a missing column).
+                    _flag = (r.get("flag") or "").strip()
+                    if _flag:
+                        cell["flag"] = _flag
                     # The EVIDENCE behind a debris exclusion: the cell's own metrics and the policy
                     # record that judged them. Restored so `debris_exclusion.redecide` can RE-DERIVE
                     # the verdict after a reopen instead of answering "cannot be re-derived" — which

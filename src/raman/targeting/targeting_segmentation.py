@@ -388,11 +388,25 @@ class SegmentationMixin(_Base):
                   f"split along a dim seam; {info.get('n_on_wall', 0)} on the well wall left out) → "
                   f"{n_cells} cells; {info.get('n_without_nucleus', 0)} textured area(s) with no nucleus "
                   f"left out.")
+        holes = info.get("holes") or {}
+        n_gaps = int(holes.get("n_left_open", holes.get("n_open", 0)) or 0)
+        if n_gaps:
+            self._log(f"  {where}{n_gaps} gap(s) of glass between touching cells left open (not counted as "
+                      f"cell).")
+        n_flag = int(info.get("n_flagged", 0))
+        if n_flag:
+            self._log(f"  {where}{n_flag} cell(s) flagged in orange — the nucleus is not one ordinary nucleus "
+                      f"(very large, irregular, saturated stain, an unclear core, or it fills its cell). They are "
+                      f"kept; check them on the image.")
         ratio = info.get("nucleus_to_cell_area")
         if ratio is not None and ratio > _ns.MAX_NUCLEUS_TO_CELL:
-            self._log(f"  {where}the nuclei are {100 * ratio:.0f}% of their cells' area (typically under "
-                      f"{100 * _ns.MAX_NUCLEUS_TO_CELL:.0f}%): the nucleus threshold may have landed in the "
-                      f"cytoplasm. Check the nuclei on the image.", color="orange")
+            _ref = info.get("refined_nucleus_to_cell_area")
+            self._log(f"  {where}the stain above the nucleus threshold covers {100 * ratio:.0f}% of each "
+                      f"cell's area (typically under {100 * _ns.MAX_NUCLEUS_TO_CELL:.0f}%"
+                      + (f"; the nuclei themselves {100 * _ref:.0f}%" if _ref is not None else "")
+                      + "): the threshold may have landed in the cytoplasm, so the borders between touching "
+                        "cells may follow cytoplasmic stain. Check the nuclei and the cell borders on the "
+                        "image.", color="orange")
         n_bare = int(info.get("n_cell_sized_without_nucleus", 0))
         if n_cells and n_bare > 0.2 * n_cells:
             self._log(f"  {where}{n_bare} cell-sized area(s) have no nucleus in the chosen colour and were "
@@ -670,6 +684,13 @@ class SegmentationMixin(_Base):
         }
         # Fresh lists: the record is saved state and must not alias the launch's capture.
         rec.update({k: (list(v) if isinstance(v, (list, tuple)) else v) for k, v in (seg_input or {}).items()})
+        if rec.get("model") == "nucleus_seeded":     # what actually RAN (seg_input), not the combo now
+            # Which version of the method: 2 (2026-10-02) changed the nucleus contour, the borders between
+            # touching cells and the glass gaps, so cells and nucleus labels from 1 and 2 are not alike.
+            from raman.imaging.nucleus_seeded import VERSION as _seeded_version
+            rec["version"] = int(_seeded_version)
+        else:
+            rec.pop("version", None)
         if well is not None:
             whole = dict(self._state.get("seg_params") or {})
             whole["per_well"] = {**(whole.get("per_well") or {}), str(well): rec}
@@ -1153,6 +1174,8 @@ class SegmentationMixin(_Base):
         if not cells:
             self._mosaic_cells_item.setData([], [])
             self._mosaic_outlines_item.setData([], [])
+            self._mosaic_flagged_outlines_item.setData([], [])
+            self._mosaic_manual_outlines_item.setData([], [])
             self._mosaic_excl_dots_item.setData([], [])
             self._mosaic_excl_outlines_item.setData([], [])
             self._mosaic_measured_dots_item.setData([], [])
@@ -1223,8 +1246,12 @@ class SegmentationMixin(_Base):
                                                 [c["y"] / fac for c in meas])
         _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
         _inc_man = [c for c in inc if c.get("provenance") == "manual"]
-        self._mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
-        self._mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
+        # Orange = a flagged cell (nucleus-seeded: its nucleus is not one ordinary nucleus), hand-edited or
+        # not, so the screen says what the saved table and the export manifest say. Still included.
+        _inc_flag = [c for c in inc if c.get("flag")]
+        self._mosaic_outlines_item.setData(*_outline_xy([c for c in _inc_auto if not c.get("flag")]))
+        self._mosaic_flagged_outlines_item.setData(*_outline_xy(_inc_flag))
+        self._mosaic_manual_outlines_item.setData(*_outline_xy([c for c in _inc_man if not c.get("flag")]))
         self._mosaic_excl_outlines_item.setData(*_outline_xy(exc))
         self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
         self._mosaic_measured_outlines_item.setData(*_outline_xy(meas))
@@ -2493,6 +2520,12 @@ class SegmentationMixin(_Base):
             _tgt["x"], _tgt["y"] = _ce.polygon_centroid(_verts)
             _tgt["area_px"] = _ce.polygon_area(_verts)
             _tgt["provenance"] = "manual"
+            # A flag about the nucleus stays; "nucleus fills its cell" was about the OLD outline.
+            _keep = [r for r in str(_tgt.get("flag") or "").split("+") if r and r != "nucleus fills its cell"]
+            if _keep:
+                _tgt["flag"] = "+".join(_keep)
+            else:
+                _tgt.pop("flag", None)
             self._log(f"Redrew cell {_sel} (now manual).")
         else:
             # Past every id EVER used, not just the ones on screen: a cell a per-well run replaced is still

@@ -21,14 +21,24 @@ Steps (all deterministic):
    nucleus. A single solid nucleus, however elongated, cannot pass (b), so it is never cut. On A1 this
    kept all 5 touching pairs and rejected all 9 other candidates (bright whole cells; texture inside
    small nuclei). Fitted on one well.
+   **2b. Each nucleus at its own edge** (:mod:`raman.imaging.nucleus_refine`, 2026-10-02): the one global
+   cut leaked into bright cytoplasm (A1: 78 of 375 nuclei over twice the median); each object now gets the
+   contour of its own sharpest stain edge (about its half-maximum), fragments of cytoplasmic stain leave
+   the nucleus mask, and odd nuclei are FLAGGED, never removed.
 3. **Where cells are.** Local standard deviation of the bright field in a :data:`TEXTURE_WINDOW_PX`
-   window, Otsu on its log (inside the well), closed and hole-filled.
-4. **One cell per nucleus.** Each nucleus is grown through the texture mask (nucleus pixels always
-   included) by marker watershed on a FLAT surface, so touching cells are divided midway between their
-   nuclei. Texture that no nucleus reaches — debris, fibres, scratches, cells without a nucleus — is
-   dropped.
+   window, Otsu on its log (inside the well), closed; holes filled — except glass gaps between touching
+   cells, which stay open (:mod:`raman.imaging.seeded_partition`, 2026-10-02).
+4. **One cell per nucleus.** Each nucleus (with the rest of its stained object) is grown through the
+   texture mask. A region with one nucleus is flooded as before; where nuclei share a region the cells are
+   divided by a geodesic partition refined onto the bright field's ridges within one median nucleus
+   diameter (:mod:`raman.imaging.seeded_partition`) — until 2026-10-02 a flat 4-connected flood cut them
+   along straight horizontal / vertical / 45-degree lines. Texture that no nucleus reaches — debris,
+   fibres, scratches, cells without a nucleus — is dropped.
 
-Display and readouts are untouched: this produces outlines only.
+This produces cell outlines (some carrying a ``flag``) and the nucleus mask for the app's nucleus layer;
+the per-cell readouts are computed afterwards, as for any segmentation. The nucleus mask decides which
+Raman points are labelled nuclear, so version 2's tighter nuclei (A1 median 672 px vs 1,206) move points in
+the old perinuclear skirt from "nucleus" to "cytoplasm".
 """
 from __future__ import annotations
 
@@ -39,6 +49,10 @@ import numpy as np
 _logger = logging.getLogger(__name__)
 
 METHOD_ID = "nucleus_seeded"
+#: 1: one global nucleus cut, cells by a flat 4-connected flood (2026-10-01). 2 (2026-10-02): each nucleus at
+#: its own sharpest edge, glass gaps between cells left open, borders along bright-field ridges. Recorded
+#: in ``info`` so cells made before and after can be told apart.
+VERSION = 2
 #: Smoothing of the stain before the nucleus threshold, px.
 NUC_SMOOTH_SIGMA = 1.5
 #: Smoothing of the stain when looking for a dim seam between two touching nuclei, px.
@@ -82,6 +96,9 @@ WALL_MAX_SATURATED = 0.3
 #: Above this median-nucleus / median-cell area the nucleus cut is probably in the cytoplasm (A1: 0.078;
 #: a failure case in review: 0.34). Reported, not acted on.
 MAX_NUCLEUS_TO_CELL = 0.2
+#: A cell is flagged "nucleus fills its cell" when its nucleus is more than this fraction of it: a whole
+#: stain-bright cell taken as a nucleus, or a rounded cell (Herb's hook / worm / triangle cells). Kept.
+FILLS_CELL_FRAC = 0.5
 
 
 def _otsu(v):
@@ -153,14 +170,17 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     rule is relative to the image's own median nucleus, so a wrong objective cannot shift it.
     ``progress(done, total)`` and ``is_cancelled()`` as in ``segment_mosaic``.
 
-    Returns ``(cells, info)``: cells in the app's format (``id``, ``x``, ``y``, ``area_px``, ``outline``),
-    and ``info`` with the thresholds (in stain counts), the nucleus count, how many touching nuclei were
-    split, and how many texture regions held no nucleus. Returns ``(None, info)`` when cancelled."""
+    Returns ``(cells, info)``: cells in the app's format (``id``, ``x``, ``y``, ``area_px``, ``outline``,
+    and ``flag`` — a reason string — on a cell whose nucleus does not look like one ordinary nucleus; a
+    flagged cell is a cell like any other), and ``info`` with the thresholds (in stain counts), the nucleus
+    count, how many touching nuclei were split, how many texture regions held no nucleus, the glass holes
+    left open (``holes``) and ``version``. Returns ``(None, info)`` when cancelled."""
     import cv2
     from scipy import ndimage as ndi
     from skimage.morphology import remove_small_objects
     from skimage.segmentation import watershed
-    from raman.imaging.segment_mosaic import _cell_outline
+    from raman.imaging import nucleus_refine as _nr
+    from raman.imaging import seeded_partition as _sp
 
     def _stop():
         try:
@@ -182,7 +202,7 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
         inner = d2 <= (float(circle["r"]) * (1.0 - WALL_BAND_FRAC)) ** 2
         del d2
 
-    info = {"method": METHOD_ID}
+    info = {"method": METHOD_ID, "version": VERSION}
 
     # 1. nuclei
     log_stain = np.log1p(np.maximum(cv2.GaussianBlur(stain.astype(np.float32), (0, 0), NUC_SMOOTH_SIGMA), 0))
@@ -239,11 +259,20 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
         return [], info
     median_area = float(np.median(np.bincount(comp.ravel())[1:]))
     reach = MAX_REACH_NUCLEI * 2.0 * float(np.sqrt(median_area / np.pi))
-    # 2. touching nuclei
-    seeds, n_split = _split_touching(comp, n, stain, median_area=median_area)
+    # 2. touching nuclei: the OBJECTS of the global cut (each one nucleus, or two split along a seam)
+    objects, n_split = _split_touching(comp, n, stain, median_area=median_area)
     del comp
+    if _stop():
+        return None, info
+    # 2b. each nucleus at its own sharpest edge; fragments leave; odd nuclei flagged (kept)
+    seeds, flags, rdet = _nr.refine_nuclei(
+        objects, stain, median_area, float(np.expm1(t_st)), float(np.expm1(t_nuc)), sigma=NUC_SMOOTH_SIGMA,
+        piece_min_solidity=PIECE_MIN_SOLIDITY, piece_area_range=PIECE_AREA_RANGE, seam_dip=SEAM_DIP,
+        min_object_px=MIN_OBJECT_PX)
     n_nuclei = int(seeds.max())
-    info.update(n_nuclei=n_nuclei, n_split=int(n_split), median_nucleus_px=median_area)
+    info.update(n_nuclei=n_nuclei, n_split=int(n_split + rdet["n_extra"]),
+                median_nucleus_px=rdet["median_refined"], median_object_px=median_area,
+                n_fragments=len(rdet["fragments"]), n_saturated=rdet["n_saturated"])
     # The nuclei themselves, for the app's nucleus layer (a pixel mask in this call's frame).
     info["nucleus_mask"] = seeds > 0
     if _stop():
@@ -251,42 +280,29 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     if progress is not None:
         progress(2, 4)
 
-    # 3. where cells are: local standard deviation of the bright field
-    w = TEXTURE_WINDOW_PX
-    a = bf.astype(np.float32)
-    a -= float(np.median(a[::7, ::7]))             # centred first: keeps float32 m2 - m^2 well conditioned
-    m = cv2.blur(a, (w, w))
-    m2 = cv2.blur(a * a, (w, w))
-    del a
-    lsd = np.log1p(np.sqrt(np.maximum(m2 - m * m, 0)))
-    del m, m2
-    samp = lsd[::3, ::3][inside[::3, ::3]] if inside is not None else lsd[::3, ::3].ravel()
-    tex = (lsd > _otsu(samp)).astype(np.uint8)
-    del lsd
-    tex = cv2.morphologyEx(tex, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).astype(bool)
-    from skimage.morphology import remove_small_holes
-    tex = remove_small_holes(tex, int(MAX_HOLE_NUCLEI * median_area))
-    if inner is not None:
-        tex &= inner
-    region = tex | (seeds > 0)
-    del tex
+    # 3. where cells are: bright-field texture; glass gaps between cells stay open
+    region, opened, info["holes"] = _sp.cell_region(bf, stain, objects, seeds, inside, inner, median_area,
+                                                    TEXTURE_WINDOW_PX, MAX_HOLE_NUCLEI)
+    markers_all = _sp.grow_markers(seeds, objects)
+    del objects
     if _stop():
         return None, info
     if progress is not None:
         progress(3, 4)
 
-    # 4. one cell per nucleus, grown through the region; regions no nucleus reaches are dropped
+    # 4. one cell per nucleus; touching cells divided along the bright field's ridges
     n_reg, reg, reg_stats, _c = cv2.connectedComponentsWithStats(region.astype(np.uint8), connectivity=8)
-    del region
     seeded_regions = np.unique(reg[seeds > 0])
     info["n_without_nucleus"] = int(n_reg - 1 - np.count_nonzero(seeded_regions))
     _unseeded = np.ones(n_reg, bool)
     _unseeded[0] = False
     _unseeded[seeded_regions] = False
     _unseeded_areas = reg_stats[_unseeded, cv2.CC_STAT_AREA]
+    D = 2.0 * float(np.sqrt(median_area / np.pi))
+    scale = None
     cells = []
     slices = ndi.find_objects(reg)
-    flat = None
+    n_given = n_holes_given = 0
     for k in seeded_regions:
         if k == 0:
             continue
@@ -294,41 +310,74 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
             return None, info
         sl = slices[k - 1]
         mask = reg[sl] == k
-        markers = np.where(mask, seeds[sl], 0)
+        markers = np.where(mask, markers_all[sl], 0)
         # The reach guard: nothing farther than `reach` from any nucleus of this region.
         if max(mask.shape) > reach:
             mask &= ndi.distance_transform_edt(markers == 0) <= reach
-        if flat is None or flat.shape != mask.shape:
-            flat = np.zeros(mask.shape, np.float32)
-        lab = watershed(flat, markers=markers, mask=mask)
-        ox, oy = sl[1].start, sl[0].start
-        sub_sl = ndi.find_objects(lab)
-        for cid in np.unique(lab[lab > 0]):
-            s2 = sub_sl[cid - 1]
-            if s2 is None:
-                continue
-            mm = lab[s2] == cid
-            area = int(mm.sum())
-            ys_, xs_ = np.nonzero(mm)
-            cell = {"x": float(ox + s2[1].start + xs_.mean()), "y": float(oy + s2[0].start + ys_.mean()),
-                    "area_px": area}
-            poly = _cell_outline(lab, int(cid), s2, ox, oy)
-            if poly is not None:
-                cell["outline"] = poly
-            cells.append(cell)
+        if np.unique(markers).size <= 2:            # one nucleus: nothing to divide
+            lab = watershed(np.zeros(mask.shape, np.float32), markers=markers, mask=mask)
+        else:
+            if scale is None:
+                scale = _sp.ridge_scale(bf, region, D)
+            lab = _sp.divide(bf, sl, markers, mask, np.where(mask, seeds[sl], 0), D, scale, stop=_stop)
+            if lab is None:
+                return None, info
+        px, holes = _sp.refill_single_cell_holes(lab, opened[sl])
+        n_given += px
+        n_holes_given += holes
+        cells.extend(_cells_of(lab, sl, seeds, flags))
+    del region, reg, opened, markers_all
+    # Holes enclosed by one cell went back to it: what stays open is the glass BETWEEN cells.
+    info["holes"].update(given_back_px=int(n_given), n_given_back=int(n_holes_given),
+                         n_left_open=max(0, int(info["holes"]["n_open"]) - int(n_holes_given)))
+    info["ridge_scale"] = scale
     cells.sort(key=lambda c: (c["y"], c["x"]))       # a stable order: same image, same ids
     for i, c in enumerate(cells, 1):
         c["id"] = i
     if progress is not None:
         progress(4, 4)
     info["n_cells"] = len(cells)
+    info["n_flagged"] = sum(1 for c in cells if c.get("flag"))
     if cells:
         med_cell = float(np.median([c["area_px"] for c in cells]))
+        # The GLOBAL cut's objects against the cells, as before 2026-10-02: the check is whether that cut
+        # sits in the cytoplasm, and MAX_NUCLEUS_TO_CELL was set on it. The refined nuclei are smaller.
         info["nucleus_to_cell_area"] = float(median_area / med_cell) if med_cell else None
+        info["refined_nucleus_to_cell_area"] = float(rdet["median_refined"] / med_cell) if med_cell else None
         # Cell-sized textured areas that no nucleus reached: many of them means the stain does not mark
         # every nucleus (e.g. EdU marks dividing cells only), and those cells were not segmented.
         info["n_cell_sized_without_nucleus"] = int(np.count_nonzero(_unseeded_areas >= 0.5 * med_cell))
     return cells, info
+
+
+def _cells_of(lab, sl, seeds, flags):
+    """The app's cell dicts for one region's labels ``lab`` (window ``sl``): centroid, area, outline and —
+    when the nucleus stage flagged it, or its nucleus is more than :data:`FILLS_CELL_FRAC` of the cell — a
+    ``flag``. A flag never excludes a cell (Herb, 2026-10-02)."""
+    from scipy import ndimage as ndi
+    from raman.imaging.segment_mosaic import _cell_outline
+    ox, oy = sl[1].start, sl[0].start
+    sub_sl = ndi.find_objects(lab)
+    out = []
+    for cid in np.unique(lab[lab > 0]):
+        s2 = sub_sl[cid - 1]
+        if s2 is None:
+            continue
+        mm = lab[s2] == cid
+        area = int(mm.sum())
+        ys_, xs_ = np.nonzero(mm)
+        cell = {"x": float(ox + s2[1].start + xs_.mean()), "y": float(oy + s2[0].start + ys_.mean()),
+                "area_px": area}
+        poly = _cell_outline(lab, int(cid), s2, ox, oy)
+        if poly is not None:
+            cell["outline"] = poly
+        reasons = [flags[int(cid)]] if int(cid) in flags else []
+        if np.count_nonzero(seeds[sl][s2] == cid) > FILLS_CELL_FRAC * area:
+            reasons.append("nucleus fills its cell")
+        if reasons:
+            cell["flag"] = "+".join(reasons)
+        out.append(cell)
+    return out
 
 
 def segment_nucleus_seeded_regions(bf, stain, regions=None, *, shapes=None, um_per_px=None, progress=None,

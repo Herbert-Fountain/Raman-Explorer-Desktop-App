@@ -345,8 +345,9 @@ class DisplayMixin(_Base):
         self._mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
         self._mosaic_region_outlines_item.setPen(_cos_pen(_REGION_GREY, _wid))
         self._mosaic_manual_outlines_item.setPen(_cos_pen((0, 220, 220), _wid))
+        self._mosaic_flagged_outlines_item.setPen(_cos_pen((255, 140, 0), _wid))
         for _it in (self._mosaic_outlines_item, self._mosaic_manual_outlines_item,
-                    self._mosaic_region_outlines_item):
+                    self._mosaic_flagged_outlines_item, self._mosaic_region_outlines_item):
             _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
         # Manually-excluded (purple) outlines + dots are ALSO gated by the
         # separate 'Excluded cells' toggle, so you can keep the good outlines.
@@ -2319,5 +2320,7 @@ class DisplayMixin(_Base):
 
     def _toggle_outlines(self, on):
         self._mosaic_outlines_item.setVisible(on)
+        self._mosaic_flagged_outlines_item.setVisible(on)
+        self._mosaic_manual_outlines_item.setVisible(on)
         self._mosaic_excl_outlines_item.setVisible(on)
         self._mosaic_region_outlines_item.setVisible(on)

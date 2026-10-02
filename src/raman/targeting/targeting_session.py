@@ -580,7 +580,8 @@ class SessionMixin(_Base):
                               _c.get("excl_reason", ""),
                               _fl_s, _flr_s,
                               _c.get("provenance", "auto"),
-                              *_debris_columns(_c)])
+                              *_debris_columns(_c),
+                              _c.get("flag", "")])
             mosaic_cells_csv = _mcb.getvalue()
 
         # Results snapshot (small arrays; computed on the main thread).

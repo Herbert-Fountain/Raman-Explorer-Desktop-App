@@ -143,6 +143,7 @@ def bundle_cells(bundle_path: str) -> list:
             # can recover it — and must: "Debris Removed" reads it, and a repair that wrote the column
             # back empty turned a rule's real removals into a measured-looking zero.
             "excl_reason": str(row.get("excl_reason") or "").strip(),
+            "flag": str(row.get("flag") or "").strip(),
         })
     return out
 

@@ -165,8 +165,11 @@ def test_the_live_session_save_writes_the_cells_table_with_the_same_columns():
     from raman.targeting import targeting_session
     header = next(csv.reader(io.StringIO(slide_bundle._cells_csv([]))))
     assert header == list(slide_bundle.CELL_COLUMNS)
-    assert header[-2:] == ["debris_metrics", "debris_policy"]
+    i = header.index("debris_metrics")
+    assert header[i:i + 2] == ["debris_metrics", "debris_policy"] and header[-1] == "flag"
     src = inspect.getsource(targeting_session)
+    assert '_c.get("flag", "")' in src, \
+        "the live save's per-cell row no longer writes the segmenter's flag (the last column)"
     assert "_CELL_COLUMNS" in src, \
         "the live save no longer takes its header from slide_bundle.CELL_COLUMNS, so the two writers " \
         "of mosaic_cells.csv can diverge again"
@@ -176,3 +179,15 @@ def test_the_live_session_save_writes_the_cells_table_with_the_same_columns():
     assert '"fl_raw", "provenance"' not in src, \
         "the cells-table header is spelled out a second time in targeting_session: write it from " \
         "slide_bundle.CELL_COLUMNS instead"
+
+
+def test_a_flagged_cell_comes_back_flagged_and_included(tmp_path):
+    """Nucleus-seeded flags a cell whose nucleus is not one ordinary nucleus (2026-10-02); Herb: such
+    cells "can be flagged but should be included". The flag must survive a save, and must not exclude."""
+    cell = {"id": 3, "x": 20.0, "y": 20.0, "area_px": 300, "outline": [[19.0, 19.0], [21.0, 19.0], [21.0, 21.0]],
+            "flag": "large+irregular+saturated stain"}
+    plain = dict(cell, id=4)
+    plain.pop("flag")
+    back = _reopened(slide_bundle._cells_csv([cell, plain]), tmp_path)
+    assert back[0]["flag"] == cell["flag"] and not back[0].get("excluded")
+    assert "flag" not in back[1], "an unflagged cell came back with a flag"

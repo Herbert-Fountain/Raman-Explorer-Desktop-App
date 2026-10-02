@@ -3816,8 +3816,17 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
     step("Segment Cells makes one cell per nucleus", done and len(cells) > 50,
          f"{time.time() - t0:.0f}s; cells={len(cells)}; model={params.get('model')!r}; "
          f"messages={rec2.texts}")
-    step("  ...and records that nucleus-seeded made them", params.get("model") == "nucleus_seeded",
-         f"seg_params={ {k: params.get(k) for k in ('model', 'input', 'fl_cid', 'n_cells')} }")
+    from raman.imaging.nucleus_seeded import VERSION as _seeded_version
+    step("  ...and records that nucleus-seeded made them, and which version",
+         params.get("model") == "nucleus_seeded" and params.get("version") == _seeded_version,
+         f"seg_params={ {k: params.get(k) for k in ('model', 'version', 'input', 'fl_cid', 'n_cells')} }")
+    import numpy as np
+    _flagged = [c for c in cells if c.get("flag")]
+    _orange = tw._mosaic_flagged_outlines_item.getData()[0]          # the RENDERED orange outlines
+    _n_orange = 0 if _orange is None else int(np.count_nonzero(np.isfinite(_orange)))
+    step("  ...and odd cells are flagged but kept (drawn orange)",
+         bool(_flagged) and not any(c.get("excluded") for c in _flagged) and _n_orange > 0,
+         f"flagged={len(_flagged)} of {len(cells)}; orange outline vertices drawn={_n_orange}")
     wells = dict(tw._state.get("slide_region_wells") or {})
     step("  ...and placed the one well itself first", len(wells) == 1,
          f"wells={ {k: (round(v['cx']), round(v['cy']), round(v['r'])) for k, v in wells.items()} }")
