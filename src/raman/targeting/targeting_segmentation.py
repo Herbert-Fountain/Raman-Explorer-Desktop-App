@@ -373,6 +373,31 @@ class SegmentationMixin(_Base):
         return {"flow_threshold": _val("_seg_flow_thr", 0.4),
                 "cellprob_threshold": _val("_seg_prob_thr", 0.0)}
 
+    def _install_seeded_nuclei(self, nuclei_out, for_well=None):
+        """Put a nucleus-seeded run's nuclei into the nucleus layer, AFTER its cells are installed, and
+        re-derive each cell's nucleus status and the overlay through the same resync a nucleus edit uses.
+        Only the boxes the run covered are replaced (one well under "Apply to"); elsewhere the layer is
+        kept. Nothing happens for another model, or for a result discarded for another well."""
+        import numpy as _np
+        mask = (nuclei_out or {}).get("mask")
+        active = self._state.get("active_well_id")
+        if mask is None or (for_well and active and for_well != active):
+            return                       # the cells were discarded for this, and that was said once
+        boxes = nuclei_out.get("boxes")
+        old = self._state.get("nucleus_mask")
+        if boxes and old is not None and _np.shape(old) == mask.shape:
+            new = _np.asarray(old, dtype=bool).copy()
+            for x, y, w, h in boxes:
+                new[y:y + h, x:x + w] = mask[y:y + h, x:x + w]
+        else:
+            new = _np.asarray(mask, dtype=bool)
+        self._state["nucleus_mask"] = new
+        self._resync_after_nuc_edit()
+        _st = self._state.get("nucleus_cell_status") or {}
+        _with = sum(1 for v in _st.values() if v != "none")
+        self._log(f"Nuclei from the nuclear stain are in the nucleus layer: {_with} of {len(_st)} cells "
+                  f"have one.")
+
     def _sensitivity_steps_do_not_apply(self):
         """True (and says so) when the model is nucleus-seeded: Find More / Find Fewer Cells step
         Cellpose's two thresholds, and nucleus-seeded has neither — it finds one cell per nucleus."""
@@ -1556,11 +1581,15 @@ class SegmentationMixin(_Base):
                              f"   eta {_fmt_dur(eta)}")
             dlg.setValue(done)
 
+        _nuclei_out = {}                    # nucleus-seeded: its nuclei, written by the worker before it returns
+
         def _finish_ok(cells):
             if _one:                                # ONE well: its cells replaced, and nothing else
                 self._apply_one_well_result(_one, cells, for_well=seg_for_well, seg_input=_seg_input)
+                self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well)
                 return
             self._apply_segmentation_result(cells, for_well=seg_for_well, seg_input=_seg_input)
+            self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well)
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
@@ -1623,7 +1652,7 @@ class SegmentationMixin(_Base):
                     um_per_px=_seeded_upp, progress=progress,
                     on_region=(on_region if _by_region else None),
                     on_info=lambda w, info: task.report(("seeded_info", w, info)),
-                    is_cancelled=is_cancelled)
+                    is_cancelled=is_cancelled, nuclei_out=_nuclei_out)
             if _model == "cyto3":
                 # cyto3 can't run in this interpreter (cellpose 4) — hand the whole job to the cellpose-3
                 # sidecar process. The raw _src + the enhance SPEC cross the boundary (the closure can't);

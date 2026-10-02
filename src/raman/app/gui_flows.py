@@ -3826,6 +3826,14 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
     (cx, cy, r), = [(w["cx"], w["cy"], w["r"]) for w in wells.values()]
     outside = [c for c in cells if (c["x"] - cx) ** 2 + (c["y"] - cy) ** 2 > r * r]
     step("  ...every cell inside the well", not outside, f"outside={len(outside)} of {len(cells)}")
+    nm = tw._state.get("nucleus_mask")
+    status = tw._state.get("nucleus_cell_status") or {}
+    with_nuc = sum(1 for v in status.values() if v != "none")
+    step("  ...and its nuclei fill the nucleus layer, one per cell",
+         nm is not None and nm.shape == tw._state["bf_img"].shape[:2] and len(status) == len(cells)
+         and with_nuc >= 0.98 * len(cells),
+         f"mask={None if nm is None else (nm.shape, int(nm.sum()))}; cells with a nucleus "
+         f"{with_nuc} of {len(status)}")
     with DialogRecorder() as rec3:
         click(root, "Compute Per-Cell Readouts")
         ok = wait_for(lambda: not tw._state.get("_readouts_running"), timeout_s=1800)
@@ -3839,7 +3847,7 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
          f"prov={(tw._state.get('fl') or {}).get('readout_flatfield', {}).get('0')}")
     if shot:
         gui_probe.settle(300)
-        objs["viewer"].window._qt_window.grab().save(str(shot))
+        ctx.central.grab().save(str(shot))         # Targeting Setup itself, not the window in front
         step("a screenshot of the window was written", os.path.isfile(str(shot)), str(shot))
     return True
 

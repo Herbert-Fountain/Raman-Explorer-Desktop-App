@@ -200,6 +200,8 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
     del comp
     n_nuclei = int(seeds.max())
     info.update(n_nuclei=n_nuclei, n_split=int(n_split), median_nucleus_px=median_area)
+    # The nuclei themselves, for the app's nucleus layer (a pixel mask in this call's frame).
+    info["nucleus_mask"] = seeds > 0
     if _stop():
         return None, info
     if progress is not None:
@@ -276,22 +278,32 @@ def segment_nucleus_seeded(bf, stain, *, circle=None, um_per_px=None, progress=N
 
 
 def segment_nucleus_seeded_regions(bf, stain, regions=None, *, shapes=None, um_per_px=None, progress=None,
-                                   on_region=None, on_info=None, is_cancelled=None):
+                                   on_region=None, on_info=None, is_cancelled=None, nuclei_out=None):
     """:func:`segment_nucleus_seeded` over the whole image (``regions`` None) or one well/coverslip box at a
     time (``regions`` = ``{well_id: (x, y, w, h)}``, ``shapes`` = ``slide_region_wells``; a circular well
     is segmented inside its circle only, a rectangle over its whole box). Cells come back in the slide frame
     with one id sequence, exactly as ``segment_mosaic.run_segmentation_by_regions`` returns them, or
     ``segment_mosaic.CANCELLED``. ``on_info(well_id_or_None, info)`` receives each pass's thresholds and
-    counts; ``on_region(well_id, index, count, n_cells)`` mirrors the Cellpose driver."""
+    counts; ``on_region(well_id, index, count, n_cells)`` mirrors the Cellpose driver. ``nuclei_out``, a
+    dict, receives ``"mask"`` — the nuclei as one bool mask in the slide frame — and ``"boxes"``, the regions
+    it covers (None for the whole image), for the app's nucleus layer."""
     from raman.imaging.segment_mosaic import CANCELLED
     from raman.session.capture_split import combine_region_segmentations, normalize_well_shapes
     from raman.session.well_source import apply_roi
+    def _report(well_id, info):
+        if on_info is not None:
+            on_info(well_id, {k: v for k, v in info.items() if k != "nucleus_mask"})
+
     if not regions:
         cells, info = segment_nucleus_seeded(bf, stain, um_per_px=um_per_px, progress=progress,
                                              is_cancelled=is_cancelled)
-        if on_info is not None:
-            on_info(None, info)
-        return CANCELLED if cells is None else cells
+        _report(None, info)
+        if cells is None:
+            return CANCELLED
+        if nuclei_out is not None and info.get("nucleus_mask") is not None:
+            nuclei_out.update(mask=info["nucleus_mask"], boxes=None)
+        return cells
+    full = np.zeros(np.asarray(bf).shape[:2], bool) if nuclei_out is not None else None
     shapes = normalize_well_shapes(shapes)
     items = sorted(regions.items())
     region_cells = {}
@@ -303,11 +315,16 @@ def segment_nucleus_seeded_regions(bf, stain, regions=None, *, shapes=None, um_p
         cells, info = segment_nucleus_seeded(
             np.asarray(apply_roi(bf, roi)), np.asarray(apply_roi(stain, roi)), circle=circle,
             um_per_px=um_per_px, progress=progress, is_cancelled=is_cancelled)
-        if on_info is not None:
-            on_info(well_id, info)
+        _report(well_id, info)
         if cells is None:
             return CANCELLED
+        if full is not None and info.get("nucleus_mask") is not None:
+            x, y = int(roi[0]), int(roi[1])
+            m = info["nucleus_mask"]
+            full[y:y + m.shape[0], x:x + m.shape[1]] |= m
         region_cells[well_id] = cells
         if on_region is not None:
             on_region(well_id, index, len(items), len(cells))
+    if full is not None:
+        nuclei_out.update(mask=full, boxes=[tuple(int(v) for v in roi) for _w, roi in items])
     return combine_region_segmentations(regions, region_cells)

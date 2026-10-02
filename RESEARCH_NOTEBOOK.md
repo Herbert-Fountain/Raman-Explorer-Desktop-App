@@ -586,6 +586,14 @@ window 293–19,969), Find Wells (one well, (5399, 5465) r 5,192), "Segment each
 Segment Cells (nucleus-seeded by default; 378 cells, ~20 s, none outside the well, `seg_params.model`
 recorded), Compute Per-Cell Readouts (378 of 378, current). 17/17 steps.
 
+**Nuclei go into the nucleus layer.** A nucleus-seeded run now also installs its nuclei as the app's
+`nucleus_mask` — after the cells, so the cell install cannot clear them — and re-derives each cell's
+nucleus status and the overlay through the same resync a hand-drawn nucleus uses. Under "Apply to" only
+that well's box is replaced. Until now the only nucleus source was the bright-field aiSEGcell model,
+which does not find nuclei on this data; with a nuclear stain loaded, the nucleus-vs-cytoplasm tools
+have a real nucleus mask. Real app, A1: 378 of 378 cells have a nucleus (mask 798,578 px). The flow
+now checks this (19/19), and its screenshot is of Targeting Setup (`flow_nucleus_seeded.png`).
+
 **Verification.** Real-data runs above; existing targeting / imaging / well-swap tests pass (2,476). Tests
 that exercise Cellpose now select it explicitly (`test_segmentation_records_its_input`,
 `test_find_more_per_well`), and the Find More stand-in binds the new guard. No new unit tests were written
