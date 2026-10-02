@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import getpass as _getpass
 
+from raman.targeting import targeting_point_layout as _tpl
+from raman.targeting.targeting_point_layout import point_layout_of as _point_layout_of
 from raman.targeting.targeting_common import (
     _landmark_z_list,
     _logger,
@@ -14,6 +16,9 @@ from raman.targeting.targeting_common import (
     _band_of_index,
     _reveal_folder,
     _sample_points_for_cell,
+    POINTS_PER_CELL_TOOLTIP_AG,
+    POINTS_PER_CELL_TOOLTIP_SPREAD,
+    SPREAD_MAX_POINTS_PER_CELL,
 )
 
 
@@ -149,12 +154,32 @@ class AcquisitionMixin(_Base):
     def _invalidate_sample_pts_cache(self):
         """Drop all cached preview geometry. Call on any mosaic_cells swap
         (re-segmentation or session load): cell ids are re-numbered from
-        scratch, so old cached points would be reused for new geometry."""
-        self._state["sample_pts_cache"] = {}
+        scratch, so old cached points would be reused for new geometry.
+
+        ...and end the point-layout epoch (:meth:`_point_layout`), so the next question re-reads the
+        nucleus layer and the cells. The A–G placements themselves are kept: each is keyed on a hash of
+        its exact inputs (raster, own nucleus, wall band), so an unchanged cell is reused and a changed one
+        placed again — never served stale."""
+        self._state.update(sample_pts_cache={})
+        self._ag_epoch = None
         try:                                  # cell set changed -> refresh export preview
             self._refresh_export_preview()
         except Exception:
             _logger.debug("export preview refresh skipped", exc_info=True)
+
+    def _on_well_geometry_changed(self):
+        """A well's outline moved, appeared or went (SlideRegionsMixin's sync, on a real change only). The A–G
+        rules judge a cell against where its well's segmenter cut cells off, so the layout epoch ends and
+        the sample-point cache is dropped HERE (review 2026-10-02: a circle dragged after segmenting kept
+        serving the old wall's points, and after a save and reopen the point list contradicted its own
+        manifest). The layout's identity carries the well geometry too (``point_layout.border_signature``),
+        so this is the prompt redraw, not the only guard; re-placing costs only the cells near the wall."""
+        self._invalidate_sample_pts_cache()
+        try:
+            if self._chk_preview_pts.isChecked():
+                self._update_sample_preview()
+        except Exception:
+            _logger.debug("sample-point preview refresh after a well edit skipped", exc_info=True)
 
     def _band_index_at_pixel(self, x_px, y_px):
         """Band index at a BF pixel, or None if no plan / outside the hull."""
@@ -172,9 +197,12 @@ class AcquisitionMixin(_Base):
         return int(idx[0])
 
     def _acquired_points_disp(self):
-        """The Raman points actually acquired per cell, reconstructed from the
-        band results (cell outline + sub-point index -> full-res BF position),
-        as (x, y, None) with no nuclear/cytoplasm label yet. Cached in
+        """The Raman points actually acquired per cell, at the positions the EXPORT RECORDED
+        (``MergedResult.sample_points`` — fixed 2026-10-02: the overlay used to ignore them and replay
+        every cell from its outline with the surviving-spectra count, a guess), replaying only the cells
+        with no record — from the recorded points-per-cell of their band — and never a cell the A–G rules
+        placed (``nucleus_points.replay_refused``: its unrecorded points are not drawn). As (x, y, label)
+        with the nuclear/cytoplasm label once a nucleus layer exists. Cached in
         _state['acquired_points_disp']; returns [] if no band results."""
         cached = self._state.get("acquired_points_disp")
         if cached is not None:
@@ -196,7 +224,11 @@ class AcquisitionMixin(_Base):
                     # dropped from all analysis at the ingest choke-point).
                     _cbi = {int(c["id"]): c for c in cells
                             if c.get("id") is not None and not c.get("excluded")}
-                    pos = _ncp.reconstruct_point_positions(_cbi, by_cell)
+                    pos = _ncp.reconstruct_point_positions(
+                        _cbi, by_cell, sample_points=getattr(br, "sample_points", None) or None,
+                        band_npts=self._state.get("band_npts"),
+                        cell_band=(self._state.get("band_plan") or {}).get("cell_band"),
+                        um_per_px=self._measurement_um_per_px())
                     _mask = self._state.get("nucleus_mask")
                     if _mask is not None:
                         # Label each acquired point nuclear/cytoplasm against the
@@ -300,20 +332,59 @@ class AcquisitionMixin(_Base):
         return _ms(self._state)[0]
 
     def _cached_sample_points(self, cell, n):
-        """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
+        """Memoized per-cell sample points (see sample_pts_cache.py): full-res
         points keyed by (N, cell_id). First preview at a given N pays the
         compute; every later toggle (exclude, gate colour, band scope, show/hide)
         is a pure cache hit + the cheap ÷fac / brush re-apply.
 
-        The µm/px in force rides along as the cache's ``variant`` — not as part of the
-        key — because the sampler's physical limits are converted with it, so a scale
-        change has to drop the cache rather than serve the previous scale's geometry."""
+        WHICH rules place them is :meth:`_point_layout` (2026-10-02): the A–G rules whenever the session
+        has a nucleus layer — ``(k, x, y)`` with k the FIXED letter index, a QC-failed letter left out
+        unless "Include Points That Fail QC" is ticked, a skipped cell ``[]`` — else the old spread
+        sampler, ``(x, y)``. Read them through ``point_layout.indexed_points``.
+
+        The layout's ``variant`` rides along — not as part of the key: for the spread layout the µm/px
+        in force (its physical limits are converted with it), for the A–G layout the layout id, the
+        nucleus layer's signature, the parameters and the QC choice — so any of those changing drops the
+        cache rather than serving points placed under the previous one."""
         from raman.core import sample_pts_cache as _spc
-        umpp = self._measurement_um_per_px()
+        lay = _point_layout_of(self)         # a module function: a stand-in window reaches the real one
+        if lay.is_ag:
+            return _spc.cached_points(self._state.setdefault("sample_pts_cache", {}), cell, n,
+                                      lay.points, variant=lay.variant)
+        umpp = lay.um_per_px
         return _spc.cached_points(
             self._state.setdefault("sample_pts_cache", {}),
             cell, n, lambda c, k: _sample_points_for_cell(c, k, um_per_px=umpp),
             variant=umpp)
+
+    def _include_failed_points(self):
+        """The "Include Points That Fail QC" tick (``targeting_point_layout.include_failed_points``)."""
+        return _tpl.include_failed_points(self)
+
+    def _sample_points_variant(self):
+        """The sample-point cache's variant for the layout in force, without placing anything
+        (``targeting_point_layout.sample_points_variant``) — what a session save tags its cache with."""
+        return _tpl.sample_points_variant(self)
+
+    def _on_include_failed_toggled(self):
+        """"Include Points That Fail QC" changed: the cache variant carries the choice, so the preview, the
+        time estimate and the export preview re-plan from the SAME placements with the failed points in or
+        out. Ticking it is a departure from the A–G rules, so it is said in orange."""
+        if self._include_failed_points():
+            self._log("“Include Points That Fail QC” is on: points that fail the A–G QC will be written to the "
+                      "point list (recorded in the manifest).", color="orange")
+        if self._chk_preview_pts.isChecked():
+            self._update_sample_preview()
+        try:
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh skipped", exc_info=True)
+
+    def _point_layout(self):
+        """The point layout the planner, the preview and the exports place with: the A–G rules whenever the
+        session has a nucleus layer, else the older spread layout and why
+        (``targeting_point_layout.point_layout_of``)."""
+        return _point_layout_of(self)
 
     def _live_band_blanks(self, bp, sync_ids=True):
         """Return ``{band_idx: [(blank_id, x_um, y_um, in_hull), ...]}`` for the
@@ -583,6 +654,10 @@ class AcquisitionMixin(_Base):
         gates = _fls_gc.gates_for_targeting(self._state.get("fl") or {})
         g_excl, g_targets = _flcx.resolve_gates(cells, gates)
         cells = [c for c in cells if c.get("id") not in g_excl]
+        # The cells the A–G rules give no point, out BEFORE the gate's top N and the per-well sample size —
+        # the whole-population planner's step 3a (review 2026-10-02): drawn first, they spent the operator's
+        # "Cells to collect per well", and banded, they stood in the coverage as targets never measured.
+        cells, g_targets = self._drop_cells_the_layout_skips(cells, g_targets)
         cell_group = {}
         if g_targets:
             # Match the gated export: keep only the (capped) target-gate cells,
@@ -611,6 +686,33 @@ class AcquisitionMixin(_Base):
         ids = _np_gc.array([int(c.get("id", i + 1))
                             for i, c in enumerate(cells)], dtype=int)
         return cells, stg, ids, cal.transform, cell_group
+
+    def _drop_cells_the_layout_skips(self, cells, g_targets):
+        """``(cells, g_targets)`` without the cells the A–G layout gives no point (R0), said in the log with
+        the reasons; unchanged with the spread layout. For the focal-band candidates: a banded cell the rules
+        skip would use up a place in the per-well sample and stay "remaining" in the coverage for ever.
+
+        Not for a round whose bands were already exported without the A–G rules (every round before
+        2026-10-02, or one begun before nuclei were segmented): its band plan is recomputed on reopen, and
+        taking cells out of it then would move the band membership — and with it the band indices its
+        recorded ``band_npts`` / ``bands_exported`` are keyed by — of a round already in progress. Kept, and
+        said; a new round drops them."""
+        lay = _point_layout_of(self)
+        if not getattr(lay, "is_ag", False) or not cells:
+            return cells, g_targets
+        r0 = lay.skipped([int(c.get("id", -1)) for c in cells])
+        if not r0:
+            return cells, g_targets
+        from raman.targeting.point_layout import skip_reason_counts as _src_b, skipped_text as _skt_b
+        if _tpl.round_started_without_ag(self):
+            self._log(f"[bands] The A–G rules give {len(r0)} cell(s) no points — {_skt_b(_src_b(r0))}; they "
+                      f"stay in this round's focal-band plan, whose bands were exported with the older spread "
+                      f"layout, so its band membership does not move.", color="gray")
+            return cells, g_targets
+        self._log(f"[bands] The A–G rules give {len(r0)} cell(s) no points — "
+                  f"{_skt_b(_src_b(r0))}; they are left out of the focal-band plan.", color="gray")
+        return ([c for c in cells if int(c.get("id", -1)) not in r0],
+                {lab: [i for i in ids if int(i) not in r0] for lab, ids in (g_targets or {}).items()})
 
     def _cap_banding_cells_per_well(self, cells):
         """Apply the operator's per-well sample size to the FOCAL-BAND candidate list.
@@ -920,7 +1022,10 @@ class AcquisitionMixin(_Base):
                     # and this method is what the live preview re-plans through on every spin-box
                     # click, so the preview asks for the O(1) half alone — enough to quote the floor
                     # that was really used — and the manifest, written once, carries the provenance.
-                    design_detail=bool(design_detail))
+                    design_detail=bool(design_detail),
+                    # WHICH rules the sampler places with (the A–G rules with a nucleus layer), so the
+                    # plan can say which cells they gave no point and which points QC left out.
+                    layout=_point_layout_of(self))
 
     def _on_max_per_well_changed(self, *_a):
         """Cells to collect per well was edited. The whole-population plan follows on its own (the preview
@@ -1034,11 +1139,16 @@ class AcquisitionMixin(_Base):
             _logger.debug("no export time estimate: bad integration/accumulation", exc_info=True)
             return None
 
-    def _write_plan(self, plan, out_path, *, scope="all gated cells"):
+    def _write_plan(self, plan, out_path, *, scope="all gated cells", fit_rms_um=None):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
         {base}{suffix}{ext}, plus a {base}.manifest.json provenance sidecar
         (WITec imports the CSV; the manifest stays separate so it can't break
-        WITec's parser). Records point_list_path. Returns the written CSV paths."""
+        WITec's parser). Records point_list_path. Returns the written CSV paths.
+
+        Since 2026-10-02 it also RECORDS, in the session, the planned pixel of every point written and
+        the layout that placed it (``targeting_point_layout.record_exported_points`` — the whole-population
+        export never did, so reopening had to replay the plan), and with the A–G layout writes
+        ``{base}.points.csv`` and ``{base}.cells.csv`` beside the point list (``write_point_sidecars``)."""
         import os as _os
         from raman.targeting.pointlist_export import write_point_list_csv as _wplc
         base, ext = _os.path.splitext(out_path)
@@ -1047,6 +1157,12 @@ class AcquisitionMixin(_Base):
             p = f"{base}{f.suffix}{ext}"
             _wplc(f.targets, p)
             paths.append(p)
+        lay = _point_layout_of(self)
+        _written = {int(t.source_label) for f in plan.files for t in f.targets if t.kind == "cell"}
+        _tpl.record_exported_points(self, plan.planned_px, _written, lay, plan.summary.points_per_cell)
+        sidecars = _tpl.write_point_sidecars(
+            self, base, [t for f in plan.files for t in f.targets], plan.staged_ids,
+            plan.summary.points_per_cell, lay, fit_rms_um)
         # The BASE path, even when a suffixed export (per well, per gate group, focal tiles) wrote
         # nothing there: it is the one name that stands for the whole round, and the files it wrote are
         # read back from the manifest beside it (``pointlist_export.written_point_lists``, which the
@@ -1054,15 +1170,19 @@ class AcquisitionMixin(_Base):
         # instead would make those two answer for one well of eighteen — 100 % measured, nothing
         # remaining — which is worse than the refusal they used to give.
         self._state["point_list_path"] = out_path
-        self._write_export_manifest(plan, base, paths, scope)
+        self._write_export_manifest(plan, base, paths, scope, sidecars=sidecars)
         return paths
 
-    def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None, readouts_used=None):
+    def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None, readouts_used=None,
+                               sidecars=None, layout_change=None):
         """Write the {base}.manifest.json provenance sidecar. Best-effort: a
         manifest failure must never block the point-list export the operator
         needs, so it is logged, not raised. ``gates``: the {cid: gate} that
         selected these cells (None = the live targeting gate); ``readouts_used``:
-        the readouts that gate read (None = the live readouts; see _gates_meta)."""
+        the readouts that gate read (None = the live readouts; see _gates_meta).
+        ``sidecars``: the A–G per-point / per-cell CSVs written beside the point list.
+        ``layout_change``: a band exported with a different point layout than this round's other bands
+        (``targeting_point_layout.round_layout_change``), recorded as ``layout_changed_mid_round``."""
         import os as _os, json as _json
         from raman.targeting.targeting_export import build_export_manifest as _bem
         try:
@@ -1080,6 +1200,11 @@ class AcquisitionMixin(_Base):
                                          for c in (self._state.get("mosaic_cells") or [])
                                          if c.get("flag") and not c.get("excluded")
                                          and int(c.get("id", 0)) in _in_files}
+            if sidecars:
+                manifest["point_sidecars"] = list(sidecars)
+            if layout_change:
+                manifest["layout_changed_mid_round"] = {k: layout_change.get(k)
+                                                        for k in ("earlier", "now", "text")}
             with open(f"{base}.manifest.json", "w", encoding="utf-8") as _mf:
                 _json.dump(manifest, _mf, indent=2)
         except Exception:
@@ -1277,7 +1402,8 @@ class AcquisitionMixin(_Base):
                     blanks=_dummy_blank_targets(n_blanks), fac=fac,
                     sampler=self._cached_sample_points,
                     um_per_px=self._measurement_um_per_px(),
-                    design_detail=False)          # a preview; see _plan_targets
+                    design_detail=False,          # a preview; see _plan_targets
+                    layout=_point_layout_of(self))
 
     def _planned_run(self, prev=None):
         """What the export would write for the WHOLE run: ``(scope, n_cells, n_blanks, n_spectra, bands)``.
@@ -1977,6 +2103,7 @@ class AcquisitionMixin(_Base):
         the SAME plan the export would write — and the Acquisition & Time Estimate group
         from that plan too (_render_acq_estimate), so the two never state different times."""
         from raman.targeting import targeting_export as _tex
+        self._sync_points_per_cell_limit()
         lbl = getattr(self, "_export_preview_lbl", None)
         if lbl is None:
             self._render_acq_estimate()      # the export panel is not built yet; the estimate may be
@@ -2044,6 +2171,36 @@ class AcquisitionMixin(_Base):
                            else (reason or "Write the WITec point list + provenance manifest"))
         self._render_acq_estimate(prev)
 
+    def _sync_points_per_cell_limit(self):
+        """Points per Cell is 1–7 with the A–G rules (A … G; R9 returns the first n) and 1–50 with the older
+        spread layout. Follows the layout in force; a value above 7 is brought down to 7 and that is SAID,
+        because the time estimate and the export change with it."""
+        from raman.targeting.point_layout import AG_MAX_POINTS
+        spin = getattr(self, "_pts_per_cell_spin", None)
+        if spin is None or not callable(getattr(spin, "setMaximum", None)):
+            return                            # no box, or a headless stand-in's: nothing to limit
+        try:
+            ag = _point_layout_of(self).is_ag
+        except Exception:
+            _logger.debug("point layout not resolvable for the Points per Cell limit", exc_info=True)
+            return
+        _tpl.sync_legend(self, ag)            # the preview's A–G colour key follows the layout too
+        want = AG_MAX_POINTS if ag else SPREAD_MAX_POINTS_PER_CELL
+        if spin.maximum() == want:
+            return
+        before = int(spin.value())
+        spin.blockSignals(True)               # the caller is re-rendering everything that reads it anyway
+        try:
+            spin.setMaximum(want)
+        finally:
+            spin.blockSignals(False)
+        spin.setToolTip(POINTS_PER_CELL_TOOLTIP_AG if ag else POINTS_PER_CELL_TOOLTIP_SPREAD)
+        if int(spin.value()) != before:
+            self._log(f"Points per Cell is 1–{AG_MAX_POINTS} with the A–G rules (one point per letter, A … G), "
+                      f"so it is now {int(spin.value())} (was {before}).", color="orange")
+            if self._chk_preview_pts.isChecked():
+                self._update_sample_preview()
+
     def _band_scope_note(self, prev):
         """Why "Wells to export" does not divide THIS file, when a focal band is the scope — or "".
 
@@ -2089,6 +2246,15 @@ class AcquisitionMixin(_Base):
                 return "Cancelled — the landmark fit is below the accuracy limit."
             override_fit = True
         if prev.get("band_idx") is not None:
+            # A round whose other bands were placed with another layout (spread before 2026-10-02, or nuclei
+            # segmented after some bands were exported) would mix two sampling designs, split by focal band
+            # — asked here, said in orange and recorded by the band export (review 2026-10-02). Never
+            # silently kept on the old layout: Herb's decision 3 keeps it only for reopening.
+            _chg = _tpl.round_layout_change(self, prev["band_idx"], _point_layout_of(self))
+            if _chg and not dialogs.confirm(
+                    self, f"{_chg['text']}\n\nExport this band anyway? The change is recorded with the "
+                          f"point list.", destructive=True):
+                return "Cancelled — this round's other bands were placed with a different point layout."
             # Band cells come from the band plan (already gated + hull-clipped),
             # so no confirm-on-hull-drop is possible; write the band + a manifest.
             msg = self._export_one_band(prev["band_idx"])
@@ -2101,7 +2267,9 @@ class AcquisitionMixin(_Base):
                 self._write_export_manifest(
                     prev["plan"], _base,
                     [_osm.path.basename(self._state["point_list_path"])], prev["scope"],
-                    gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"))
+                    gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"),
+                    sidecars=getattr(self, "_band_sidecars", None),
+                    layout_change=getattr(self, "_band_layout_change", None))
             self._refresh_band_list(); self._refresh_band_overlay()
             return msg
         include_low = False
@@ -2202,6 +2370,15 @@ class AcquisitionMixin(_Base):
             extras.append(f"dropped {s.n_gate_excluded} gate-excluded")
         if s.points_per_cell > 1:
             extras.append(f"{s.points_per_cell} pts/cell")
+        if s.n_cells_skipped_by_layout:
+            # The A–G rules' own selection (border, well wall, nucleus count), apart from the operator's.
+            from raman.targeting.point_layout import skipped_text as _skt
+            extras.append(f"{s.n_cells_skipped_by_layout} cell(s) got no A–G points "
+                          f"({_skt(s.layout_skipped_by_reason)})")
+        if s.n_failed_points_excluded:
+            extras.append(f"{s.n_failed_points_excluded} QC-failed point(s) left out")
+        if s.n_failed_points_included:
+            extras.append(f"{s.n_failed_points_included} QC-failed point(s) INCLUDED as chosen")
         if s.n_tiles:
             extras.append(f"split into {s.n_tiles} focal tiles")
         if s.only_well:
@@ -2304,7 +2481,9 @@ class AcquisitionMixin(_Base):
             return "ERROR: all cells are excluded — nothing to export."
         blanks = self._build_blank_targets(cal2.transform)
         plan = self._plan_targets(cal2.transform, blanks, design_detail=True)
-        _paths = self._write_plan(plan, out_path, scope=self._export_scope_text())
+        _paths = self._write_plan(plan, out_path, scope=self._export_scope_text(),
+                                  fit_rms_um=float(cal2.rms_residual_um))
+        _tpl.log_point_layout(self, plan.summary)
         # P2-1: the laser now HAS these coordinates. Record the round as interrupted-until-committed,
         # so a crash before Commit does not lose its id + operator date. Written beside the session
         # (never inside it), so Discard can remove it without rewriting the session.
@@ -2402,6 +2581,8 @@ class AcquisitionMixin(_Base):
                             _wells_of_points(self._state, [(c.get("x"), c.get("y")) for c in _band_live])))
         rows = []      # (name, x_px, y_px, source_label)
         _planned_px = {}                       # canonical point name -> planned pixel (see the loop)
+        _staged = []                           # cells this file plans (some may get no A–G point)
+        from raman.targeting.point_layout import indexed_points as _indexed_points
         for cid in cids:
             c = by_id.get(cid)
             # Skip cells excluded AFTER Compute Bands (band_cells is a compute-time
@@ -2426,7 +2607,10 @@ class AcquisitionMixin(_Base):
             # while this writer handed those same cells 10, 6 and 10 points at 2.2 and 1.5 um.
             # exported_point_px below records these positions, so the unscaled placement was also
             # what the session stored as where the laser went.
-            for _k, (_px, _py) in enumerate(self._cached_sample_points(c, npts)):
+            # ...and k is the point's FIXED index as the sampler gives it (2026-10-02): an A–G letter
+            # (A = 0 … G = 6), so a letter QC left out leaves a gap rather than renumbering the rest.
+            _staged.append(int(cid))
+            for _k, _px, _py in _indexed_points(self._cached_sample_points(c, npts)):
                 rows.append((_wtn(_well_of.get(cid), f"{prefix}c{cid}_p{_k}"), _px, _py, cid))
                 # RECORD where in the image this point is going, keyed by the CANONICAL (gate- and
                 # well-untagged) export name -- the key `merge_band_results` joins its sidecar on. The
@@ -2436,9 +2620,17 @@ class AcquisitionMixin(_Base):
                 # measured fact of the export rather than something a later session has to re-derive
                 # from outlines that may since have been re-segmented.
                 _planned_px[f"c{cid}_p{_k}"] = (float(_px), float(_py))
+        _lay = _point_layout_of(self)
+        _skip_txt = _tpl.band_layout_text(self, _lay, _staged, npts, band_idx)
+        # This round's OTHER exported bands placed with another layout: said in orange on every path (the
+        # interactive export has already asked), and recorded in this band's manifest (_band_layout_change,
+        # read by _export_with_confirm). Asked before this band's own record is written.
+        self._band_layout_change = _tpl.round_layout_change(self, band_idx, _lay) if rows else None
+        if self._band_layout_change:
+            self._log(f"[bands] band {band_idx}: {self._band_layout_change['text']}", color="orange")
         if not rows:
-            return f"band {band_idx}: no cells."
-        _short_txt = self._band_shortfall_text(rows, npts, _band_live)
+            return f"band {band_idx}: no cells." + _skip_txt
+        _short_txt = self._band_shortfall_text(rows, npts, _band_live, layout=_lay)
         pix = _np_b.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
         stg = _apsim(bp["transform"], pix)
         tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
@@ -2490,12 +2682,12 @@ class AcquisitionMixin(_Base):
         # The signature is not needed to USE these positions -- they are values -- but it is the only
         # thing that can tell a later session whether an outline-derived RECOMPUTE for some other
         # round is still valid, so it is recorded at the one moment it is known to be true.
-        self._state.setdefault("exported_point_px", {}).update(_planned_px)
-        try:
-            from raman.core.sample_pts_cache import seg_signature as _segsig
-            self._state["exported_point_seg"] = _segsig(self._state.get("mosaic_cells") or [])
-        except Exception:
-            _logger.debug("stamping the exported points' segmentation signature failed", exc_info=True)
+        # ...and the LAYOUT that placed them (2026-10-02), through the one recorder every export uses.
+        _tpl.record_exported_points(self, _planned_px, {int(r[3]) for r in rows}, _lay, npts)
+        # The A–G per-point / per-cell record beside THIS band's file; its names reach the band's manifest
+        # (written by _export_with_confirm right after this returns) through _band_sidecars.
+        self._band_sidecars = _tpl.write_point_sidecars(self, _os_b.path.splitext(path)[0], tgts, _staged,
+                                                        npts, _lay, _tpl.current_fit_rms_um(self))
         # The blank count is ALWAYS stated, including "+ 0 blanks": a summary that omits it
         # when there are none reads exactly like a summary from a band that had some. The
         # SPLIT is stated with it, because one band is not the acquisition: "+ 1 blanks" out
@@ -2503,9 +2695,9 @@ class AcquisitionMixin(_Base):
         return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
                 f"pts / {len(cids)} cells + {_nbk} blanks "
                 f"(of {len(self._state.get('blank_px') or [])} placed)"
-                + f" → {_os_b.path.basename(path)}" + _short_txt)
+                + f" → {_os_b.path.basename(path)}" + _short_txt + _skip_txt)
 
-    def _band_shortfall_text(self, rows, npts, band_cells):
+    def _band_shortfall_text(self, rows, npts, band_cells, layout=None):
         """Say — in the log AND in the status line this band's export returns — how many of this
         band's cells will get fewer than ``npts`` points, and name them.
 
@@ -2525,7 +2717,7 @@ class AcquisitionMixin(_Base):
             _tg = [_TPs(name=str(r[0]), x_um=float(r[1]), y_um=float(r[2]), kind="cell",
                         source_label=r[3]) for r in rows]
             _short, _ = _psf(_tg, int(npts), {int(c.get("id")): c for c in band_cells},
-                             self._measurement_um_per_px())
+                             self._measurement_um_per_px(), layout=layout)
         except Exception:
             # Broad and non-fatal on purpose (same reason as _shortfall_reason's): this is the
             # REPORT of a shortfall, not the placement. The file is already correct.
@@ -2705,7 +2897,9 @@ class AcquisitionMixin(_Base):
             for _i, _b in enumerate(bp["plan"].bands):
                 _nm, _nc = _status.get(int(_b.index), (0, len(bp["band_cells"].get(_b.index, []))))
                 _bn = bnpts.get(int(_b.index))     # points/cell this band used (best-effort, index-keyed)
-                _bn_s = f"  · {_bn} pts/cell" if _bn else ""
+                # ...and which rules placed them ("A–G", "spread"), so a round mixing the two shows it.
+                _bl = _tpl.band_layout_label(self, _b.index) if _bn else ""
+                _bn_s = (f"  · {_bn} pts/cell" + (f" ({_bl})" if _bl else "")) if _bn else ""
                 if _nc and _nm >= _nc:
                     _when = ts.get(int(_b.index))
                     _mk = ("✓ complete" + _bn_s + (f"  {_when}" if _when else ""))
@@ -2810,15 +3004,37 @@ class AcquisitionMixin(_Base):
                         _b = _pg_setup.mkBrush(_col[0], _col[1], _col[2], 220)
                         _brush_cache[_col] = _b
                     return _b
-                _xs, _ys, _brs = [], [], []
+                # With the A–G rules each point is coloured by its LETTER, in the spec's palette (A deep
+                # blue at the nucleus … G dark red at the far end; the key is _ag_legend_lbl), so a skipped
+                # letter shows as a missing colour; points QC left out are not drawn (they are not in the
+                # point list either). A failed point INCLUDED by the operator is drawn as an X, as the
+                # spec's QC overlay draws it, and a gate group keeps its colour as the outline (review
+                # 2026-10-02: both were lost under the letter colours).
+                from raman.targeting import point_layout as _pl_pv
+                _lay_pv = _point_layout_of(self)
+                _ag_cols = (_pl_pv.letter_rgb() if _lay_pv.is_ag else None)
+                _failed_in = set()
+                if _ag_cols and _lay_pv.include_failed:
+                    _failed_in = {(cid, _pl_pv._cpp.LETTER_INDEX[_l]) for cid, _ls in
+                                  _lay_pv.failed([int(c.get("id", -1)) for c in _cells], _n).items()
+                                  for _l in _ls}
+                _xs, _ys, _brs, _syms, _pens = [], [], [], [], []
                 for _c in _cells:
-                    _b = _brush_for(_gcol.get(
-                        _cgroup.get(int(_c.get("id", -1))), (0, 220, 255)))
-                    for _x, _y in self._cached_sample_points(_c, _n):
+                    _g = _gcol.get(_cgroup.get(int(_c.get("id", -1))))
+                    _b = _brush_for(_g or (0, 220, 255))
+                    _pen = _pg_setup.mkPen(_g[0], _g[1], _g[2], 255, width=1) if (_ag_cols and _g) else None
+                    for _k, _x, _y in _pl_pv.indexed_points(self._cached_sample_points(_c, _n)):
                         _xs.append(_x / _fac)
                         _ys.append(_y / _fac)
-                        _brs.append(_b)
-                self._sample_pts_item.setData(_xs, _ys, brush=_brs)
+                        _brs.append(_brush_for(_ag_cols[_k]) if _ag_cols and _k in _ag_cols else _b)
+                        _syms.append("x" if (int(_c.get("id", -1)), _k) in _failed_in else "o")
+                        _pens.append(_pen)
+                if not _ag_cols:
+                    self._sample_pts_item.setData(_xs, _ys, brush=_brs)
+                else:
+                    _kw = {"pen": _pens} if any(p is not None for p in _pens) else {}
+                    self._sample_pts_item.setData(_xs, _ys, brush=_brs, symbol=_syms,
+                                                  size=[7 if s == "x" else 4 for s in _syms], **_kw)
             finally:
                 try:
                     self._hide_loading()
@@ -3218,18 +3434,21 @@ class AcquisitionMixin(_Base):
         # remaining_point_list_rows): the old inline `cell_{id}` regex never matched the
         # `c{id}_p{k}` names this app exports, so it dropped nothing and re-exported measured points.
         kept = 0
+        names = []
         try:
             with open(path, "w", newline="") as fout:
                 for _pl in _plists:
                     for row in _plr.remaining_point_list_rows(_pl, measured):
                         fout.write(",".join(row) + "\n")
                         kept += 1
+                        names.append(row[0])
         except Exception as exc:
             self._log(f"ERROR exporting remaining: {exc}", color="red")
             return
         self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}"
                   + (f" (from the round's {len(_plists)} point-list files)"
                      if len(_plists) > 1 else ""))
+        _tpl.check_remaining_recorded(self, names)
 
     def _apply_band_row_highlight(self):
         """Reflect selected_band in the row backgrounds — synchronous, touching

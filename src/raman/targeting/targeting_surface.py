@@ -137,6 +137,7 @@ class _TargetingSurface(Protocol):
     _chk_scalebar: "QCheckBox"
     _chk_nuc_edit: "QCheckBox"
     _chk_preview_pts: "QCheckBox"
+    _chk_include_failed_pts: "QCheckBox"     # "Include Points That Fail QC" (A-G layout; default off)
     _chk_show_bands: "QCheckBox"
     _chk_band_click: "QCheckBox"
     _chk_flatfield: "QCheckBox"
@@ -340,7 +341,11 @@ class _TargetingSurface(Protocol):
     _mosaic_measured_outlines_item: Any
     def _rerender_coverage(self, *args: Any, **kwargs: Any) -> Any: ...
     def _invalidate_sample_pts_cache(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_well_geometry_changed(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; A-G wall
     def _measurement_um_per_px(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _point_layout(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; A-G or spread
+    def _include_failed_points(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
+    def _sample_points_variant(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
     def _point_on_cell(self, *args: Any, **kwargs: Any) -> Any: ...
     def _ensure_blank_labels(self, *args: Any, **kwargs: Any) -> Any: ...
     def _recompute_spatial_gates(self, *args: Any, **kwargs: Any) -> Any: ...

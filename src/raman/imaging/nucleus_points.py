@@ -29,6 +29,52 @@ import numpy as np
 from raman.imaging import cell_sampling
 from raman.imaging import nucleus_seg
 
+#: Key a LIVE cell carries once an export placed its points with a layout whose positions this module
+#: must NEVER replay (``raman.targeting.point_layout`` writes it at export and restores it with the
+#: session). The replay below re-runs the OLD spread sampler (``cell_sampling`` design 2); the A–G rules
+#: (2026-10-02) place points somewhere else entirely, from the cell's own nucleus, so for such a cell a
+#: replay would not be "approximately right" — it would be a different sampling design passed off as the
+#: measured one. Those cells use the per-point XY the export RECORDED, or nothing.
+CELL_LAYOUT_KEY = "point_layout"
+#: Layout names (the part of the layout id before "/") whose positions are never replayed.
+NO_REPLAY_LAYOUTS = ("geodesic_A_to_G",)
+
+
+def replay_refused(cell) -> bool:
+    """Must this cell's acquired points never be placed by replaying the spread sampler? True when the
+    cell carries :data:`CELL_LAYOUT_KEY` naming a layout in :data:`NO_REPLAY_LAYOUTS`."""
+    lid = cell.get(CELL_LAYOUT_KEY) if isinstance(cell, dict) else None
+    return isinstance(lid, str) and lid.split("/", 1)[0] in NO_REPLAY_LAYOUTS
+
+
+def layout_of_record(record, cid):
+    """The layout id a session's ``exported_point_layout`` record (``{"designs": {key: design},
+    "by_cell": {str(cid): key}}``, written by ``raman.targeting.point_layout.record_export``) says cell
+    ``cid``'s points were exported with, or None if it never was. Here, beside the stamp, so a reader
+    outside the Targeting window (the calibration probe) can stamp a bundle's cells without importing it."""
+    rec = record if isinstance(record, dict) else {}
+    key = (rec.get("by_cell") or {}).get(str(int(cid)))
+    d = (rec.get("designs") or {}).get(key) if key else None
+    return d.get("design") if isinstance(d, dict) else None
+
+
+def stamp_layouts(cells, record) -> int:
+    """Put :data:`CELL_LAYOUT_KEY` on every cell the record says a no-replay layout (:data:`NO_REPLAY_LAYOUTS`,
+    the A–G rules) placed, and take it off every other — what makes :func:`replay_refused` refuse exactly
+    those cells. Returns how many carry it. The Targeting window's restore and every reader of a saved
+    session go through this one rule (``point_layout.stamp_cells`` is it)."""
+    n = 0
+    for c in cells or ():
+        if not isinstance(c, dict) or c.get("id") is None:
+            continue
+        lid = layout_of_record(record, c["id"])
+        if isinstance(lid, str) and lid.split("/", 1)[0] in NO_REPLAY_LAYOUTS:
+            c[CELL_LAYOUT_KEY] = lid
+            n += 1
+        else:
+            c.pop(CELL_LAYOUT_KEY, None)
+    return n
+
 
 @dataclass
 class PointReconstruction:
@@ -37,6 +83,9 @@ class PointReconstruction:
     #: {cell_id: (n_used, source)} where source is one of
     #: "recorded" | "band_npts" | "default" | "observed".
     npts_by_cell: dict = field(default_factory=dict)
+    #: cells whose points an A–G export placed (:func:`replay_refused`) and whose recorded XY does not
+    #: cover every spectrum in hand: the uncovered points get NO position (never a spread replay).
+    refused_layout_ids: list = field(default_factory=list)
     #: cells whose resolved N does not even COVER the sub-indices in hand — the
     #: reproduced placement cannot supply a position for every spectrum, so the
     #: resolved N is provably not the one used at acquisition. Deliberately NOT "the
@@ -82,7 +131,12 @@ def _replay_points(cell, n, um_per_px):
       outside their own mask, and a replay reproducing a badly-placed point is still reproducing
       where the laser actually went. A session exported AFTER the change carries its own recorded
       per-point XY, which both callers of this prefer over any replay.
+
+    A cell whose points the A–G rules placed (:func:`replay_refused`) gets ``[]``: there is no replay of
+    those positions, only the record.
     """
+    if replay_refused(cell):
+        return []
     if int(n) <= 1:
         return [(float(cell["x"]), float(cell["y"]))]
     return cell_sampling.points_for_outline(
@@ -159,7 +213,9 @@ def reconstruct_point_positions_detailed(cells_by_id, point_spectra, *,
         matters on a frame finer than ~0.65 µm/px, where the laser-spot term overtakes the 2 px
         edge-margin rule and the replay's interior stops matching the export's.
 
-    Cells absent from cells_by_id are skipped.
+    Cells absent from cells_by_id are skipped. A cell whose points the A–G rules placed
+    (:func:`replay_refused`) is NEVER replayed: its recorded points keep their positions, the rest get
+    none, and the cell is listed in ``refused_layout_ids``.
     """
     rec = PointReconstruction()
     recorded = sample_points or {}
@@ -174,6 +230,14 @@ def reconstruct_point_positions_detailed(cells_by_id, point_spectra, *,
                 x, y = have[int(s)]
                 rec.positions[(int(cid), s)] = (float(x), float(y))
             rec.npts_by_cell[int(cid)] = (len(want), "recorded")
+            continue
+        if replay_refused(cell):
+            got = [s for s in want if s in have]
+            for s in got:
+                rec.positions[(int(cid), s)] = (float(have[s][0]), float(have[s][1]))
+            if got:
+                rec.npts_by_cell[int(cid)] = (len(got), "recorded")
+            rec.refused_layout_ids.append(int(cid))
             continue
         n_obs = want[-1] + 1
         pts, n, src, reproduces = _resolve_points(

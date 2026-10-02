@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-494 entries across 5 months, newest first — the same order as the notebook itself.
+495 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 14 entries
+### 2026-10 — 15 entries
 
+- 2026-10-02 — [A–G points reach the microscope: the planner, preview and WITec export place nucleus-to-edge points, and every export records where its points were](#2026-10-02--ag-points-reach-the-microscope-the-planner-preview-and-witec-export-place-nucleus-to-edge-points-and-every-export-records-where-its-points-were)
 - 2026-10-02 — [Explore's dot plot after a Cell Count histogram: an empty plot, and a gate line that was not saved](#2026-10-02--explores-dot-plot-after-a-cell-count-histogram-an-empty-plot-and-a-gate-line-that-was-not-saved)
 - 2026-10-02 — [A–G rules: B halfway between C and E, and B is never dropped (Herb's amendments to R7 and R8)](#2026-10-02--ag-rules-b-halfway-between-c-and-e-and-b-is-never-dropped-herbs-amendments-to-r7-and-r8)
 - 2026-10-02 — [Each cell keeps its own nucleus, and the A–G nucleus-to-edge point rules exist as a tested module](#2026-10-02--each-cell-keeps-its-own-nucleus-and-the-ag-nucleus-to-edge-point-rules-exist-as-a-tested-module)
@@ -531,6 +532,115 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — A–G points reach the microscope: the planner, preview and WITec export place nucleus-to-edge points, and every export records where its points were
+
+**Motivation.** Herb asked that the A–G rules replace the old placement rules inside the existing planner,
+not alongside it. Concretely, that meant three things:
+- the same Points per Cell control, preview, WITec files and manifest;
+- QC-failed points left out unless he overrides;
+- what was measured always recoverable.
+
+**What was built** (`raman.targeting.point_layout`, `raman.targeting.targeting_point_layout`, plus the
+planner, export, session and replay modules).
+
+- **Layout choice.**
+  - *When A–G is used.* Every export, the preview and the time estimate take their placement from one place.
+    It uses the A–G layout (`geodesic_A_to_G/<rules version>`) whenever the session has a nucleus layer in
+    the bright field's frame.
+  - *Fallback.* Without one (no nuclear stain, an empty mask, another frame, or a restored stitched mosaic),
+    it falls back to the old spread layout. The export log says so in orange, and the manifest records why.
+- **Per cell.**
+  - *Inputs.* The placement uses the cell's own nucleus (`nucleus_link.own_nucleus_masks`, judged against
+    every cell, excluded ones included), the cell raster on the integer pixel grid, and a border.
+  - *Border.* The image edge, plus everything beyond the segmenter's inner well band r·(1 − `WALL_BAND_FRAC`)
+    of the cell's well circle.
+  - *Reuse.* Each placement is keyed on a hash of its exact inputs, so an unchanged cell is reused and an
+    edited one is placed again. Moving the well circle re-places the cells it affects; this was a review
+    finding. A whole A1 well takes about 9 s the first time.
+- **Fixed letters.** Point names stay `c<id>_p<k>`, with k = A→0 … G→6 fixed, so a QC-failed or absent letter
+  leaves a gap and nothing is renumbered.
+  - *Points per Cell* is 1–7 under A–G and takes the first n letters (R9); the visit order within a cell is
+    A→G.
+  - *Preview.* It colours points by letter, with a colour key.
+- **QC.**
+  - *Failed points.* They are left out of the point list unless "Include Points That Fail QC" is ticked. That
+    choice is saved, logged in orange and recorded in the manifest.
+  - *Skipped cells.* Cells skipped by R0 get no points and are counted by reason in the log, the export
+    summary, the manifest and the per-cell table. Per-well sample sizes and gate caps are no longer spent on
+    them (review finding).
+- **Recording on every export path.**
+  - *Positions.* Whole-population exports now record each written point's planned pixel position, which only
+    focal-band exports did before.
+  - *Layout record.* A new saved record, `exported_point_layout`, keeps per cell the layout, rules version,
+    parameters, QC choice, nucleus-layer and segmentation signatures, and Points per Cell.
+  - *Replay.* No replay path ever re-places an A–G cell with the old rules: point positions, point
+    provenance, the nucleus/cytoplasm labelling, the acquired-points overlay and the calibration probe all use
+    recorded positions, or report them as unknown. Old spread sessions replay exactly as before.
+  - *Display fix.* The acquired-points overlay now uses the recorded positions, which it had ignored.
+- **Beside each point list.**
+  - `{base}.points.csv`: one row per written point with Herb's R10 fields, the name, well, pixel position
+    and stage X/Y as written.
+  - `{base}.cells.csv`: every staged cell, with its skip reason.
+  - A QC overlay PNG per export (spec styling, failed points as X).
+  - *Report-only µm.* The CSVs carry µm columns (arc and edge distance, r_n, h_max, S, nearest written
+    neighbour, and notes when a neighbour is closer than the 1.3 µm laser spot or the landmark-fit RMS). They
+    use the scale in force and never move a point.
+
+**Methodological decisions that change the data.**
+- New exports place nucleus-to-edge transects, not area-spread points. The per-cell "cell spectrum" (the
+  mean of a cell's points) therefore becomes a transect mean weighted toward the nucleus. It is not
+  comparable with spread-layout sessions, and the layout is recorded so the two can be told apart.
+- With A–G, the manifest's optical spacing floor is null. The rules space points by r_n and the laser spot
+  is reported, never enforced. On the whole A1 well, 151 of 2,387 written points have a neighbour closer
+  than 1.3 µm, mostly A–D–C in small nuclei.
+- A session already exported with the spread layout and continued under A–G is warned about (review
+  finding). Its skipped cells stay in that round's band plan, so band indices stay stable.
+
+**Real data (Well A1, nucleus-seeded v2, rules v2, scaffold transform since A1 has no landmarks).**
+- 375 cells: 343 placed, 32 skipped as touching the well wall. 2,387 points written at 7 per cell; 14
+  QC-failed points left out.
+- QC overlays of four fields (dense, sparse, wall, long processes) were rendered through the export's own
+  path. They equal the written positions to 0 px, and the WITec file to under 1e-4 µm.
+- `C:/Code/Raman Analysis Archive/2026-10-02 A-G point placement/app path/`.
+
+**Observations for Herb (from the QC review).** These are rule behaviour, not changed:
+1. *Oversized "nuclei" in saturated, stain-bright cells* (5 cells over 4× the median nucleus). The rules
+   trust the nucleus layer, so r_n inflates and B–G are squeezed. Segmentation already flags these cells.
+2. *Where two cells touch end to end*, both paths run to the shared partition, so G lands on the least
+   certain part of the segmentation.
+3. *G is the geodesically farthest point*, so a long process assigned to the wrong cell takes that cell's
+   E–G.
+4. *The wall rule skips any cell that reaches the inner band*, including a large cell whose nucleus is far
+   inside, because one thin process reaches it.
+
+**Review.** A builder wired it in; two reviewers (data integrity and spec/operator lenses) reported 13
+findings; skeptics confirmed all 13; a fixer applied them. The high-severity one: a moved well circle was
+never picked up, and a reopened session served stale placements. The others:
+- a QC choice mislabelled on save;
+- the reopen overlay built before A–G cells were marked;
+- the calibration probe re-deriving A–G positions with the old rules;
+- no warning on a layout change mid-round;
+- skipped cells consuming per-well quotas;
+- re-export deleting unloaded positions (now said in orange);
+- no inspectable record of failed points;
+- the preview legend;
+- a stale tooltip;
+- the wall test for non-circular wells.
+
+**Verification.**
+- New tests: `test_point_layout.py` and `test_point_layout_review.py`, 45 tests including 2 on the real A1
+  files.
+- Batches of touched modules: 598 + 82 static guards + 889 export, session and window tests, all passing.
+  The key guards were mutation-checked.
+- `gui_flows --flow nucleus_seeded` on the real A1 files: 31/31. The new steps check that the preview shows
+  A–G points.
+
+**Not yet done.**
+- The QC overlay adds about 23 s to a whole-well export (PNG encoding, synchronous).
+- Cellpose cells segmented per rectangle are not treated as cut at the box edge.
+- The opt-in GUI golden needs re-blessing (new checkbox and colour key).
+- The calibration records were not regenerated.
 
 ## 2026-10-02 — Explore's dot plot after a Cell Count histogram: an empty plot, and a gate line that was not saved
 

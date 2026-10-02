@@ -26,6 +26,7 @@ from raman.targeting.targeting_common import (  # noqa: F401 — re-exported for
     _exclusion_log_now,
     _sample_points_for_cell,
     default_opacity,
+    POINTS_PER_CELL_TOOLTIP_SPREAD,
 )
 from raman.targeting.targeting_segmentation import SegmentationMixin
 from raman.targeting.targeting_acquisition import AcquisitionMixin
@@ -479,6 +480,28 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _acq_form.addRow(_max_per_well_hint)      # spans both columns, directly under the row
         _acq_form.addRow("Points/cell:", pts_per_cell_spin)
         _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
+        # A point that fails the A–G QC (a cytoplasm point outside the cell, D outside the nucleus, the
+        # cytoplasm too short for the spacing, …) is left out of the point list unless the operator says
+        # otherwise here (Herb's spec: "excluded from the output for acquisition unless I override").
+        # Recorded in the manifest and the session, and said in orange whenever it is on.
+        chk_include_failed = QCheckBox("Include Points That Fail QC")
+        self._chk_include_failed_pts = chk_include_failed
+        chk_include_failed.setChecked(False)
+        chk_include_failed.setToolTip(
+            "Off (the default): a point that fails the A–G rules' quality checks is left out of the point "
+            "list, and its name is skipped (e.g. no c12_p6) — never renumbered. On: those points are "
+            "written too. The choice is recorded with the point list and said in the export log.")
+        chk_include_failed.toggled.connect(lambda *_a: self._on_include_failed_toggled())
+        _acq_form.addRow(chk_include_failed)
+        # The preview's colour key for the A–G letters (and the X of an included failed point), shown only
+        # while the A–G rules are the layout (targeting_point_layout.sync_legend, from the Points per Cell
+        # limit sync). Review 2026-10-02: the dots were coloured by letter with no key anywhere.
+        from raman.targeting.targeting_point_layout import legend_html as _ag_legend_html
+        _ag_legend = QLabel(_ag_legend_html())
+        _ag_legend.setWordWrap(True)
+        _ag_legend.setVisible(False)
+        self._ag_legend_lbl = _ag_legend
+        _acq_form.addRow(_ag_legend)
         grp_acq_l.addLayout(_acq_form)
         # Config VALUES that persist to the session manifest but have no _state key (read from the widget
         # at save time), so the AppState dirty hook can't see them: connect each to _mark_dirty so
@@ -492,6 +515,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                                ("_pxsz_spin", "valueChanged"),
                                ("_blank_spin", "valueChanged"),
                                ("_pts_per_cell_spin", "valueChanged"),
+                               ("_chk_include_failed_pts", "toggled"),
                                ("_max_per_well_spin", "valueChanged"),
                                ("_focal_tile_spin", "valueChanged"),
                                ("_band_tol_spin", "valueChanged"),
@@ -1149,11 +1173,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             pts_per_cell_spin.setValue(int(cfg["targeting"]["points_per_cell"]))
         except Exception:
             pts_per_cell_spin.setValue(5)
-        pts_per_cell_spin.setToolTip(
-            "How many Raman points to place INSIDE each cell. 1 = cell centre "
-            "only. >1 spreads points across the cell (centre + radial spokes for "
-            "compact cells, along the spine for spindly ones) so you can measure "
-            "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
+        # The tooltip and the upper limit follow the point layout in force (1–7 with the A–G rules, which
+        # a nucleus layer switches on; 1–50 with the older spread layout): _sync_points_per_cell_limit.
+        pts_per_cell_spin.setToolTip(POINTS_PER_CELL_TOOLTIP_SPREAD)
         # NOTE: this spinner is added to the right-panel "Acquisition & time
         # estimate" form (under Accumulations), not here — see that section.
 
@@ -1689,9 +1711,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._chk_preview_pts = chk_preview_pts   # Phase-B: read by the _update_sample_preview method
         chk_preview_pts.setToolTip(
             "Show the Raman sample points that WILL be exported: for the banded / "
-            "gated cells (coloured by FL gate) once bands are computed, else every "
-            "included cell (cyan). Recomputes when you change Points/cell or bands. "
-            "Off = hidden.")
+            "gated cells once bands are computed, else every included cell. "
+            "Recomputes when you change Points/cell or bands. Off = hidden.\n\n"
+            "With a nucleus layer (the A–G rules) each point is coloured by its LETTER — "
+            "A at the nucleus through G at the far end, as the key under the box shows — "
+            "outlined in its FL gate's colour once bands are computed; a point that fails "
+            "the QC is drawn only when “Include Points That Fail QC” is ticked, as an X. "
+            "Without one (the older spread layout) points are coloured by FL gate, else cyan.")
 
         chk_preview_pts.toggled.connect(self._update_sample_preview)
 

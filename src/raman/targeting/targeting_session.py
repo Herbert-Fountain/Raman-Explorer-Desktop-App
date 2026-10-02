@@ -10,6 +10,7 @@ from raman.targeting.targeting_common import (
     _logger,
     _SESSION_SCHEMA_VERSION,
     _exclusions_log_path,
+    SPREAD_MAX_POINTS_PER_CELL,
 )
 
 
@@ -322,10 +323,10 @@ class SessionMixin(_Base):
             self._log(f"⚠ {_flw}", color="orange")
 
         from raman.core import sample_pts_cache as _spc_s
-        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig + scale variant
+        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig + layout variant
             self._state.get("sample_pts_cache") or {},
             int(self._pts_per_cell_spin.value()), self._state.get("mosaic_cells"),
-            variant=self._measurement_um_per_px())
+            variant=self._sample_points_variant())
         from raman.core import app_state as _app_state
         # The display orientation + bg-subtract flags round-trip through the typed
         # DisplayState (one place for the view_rot % 360 + bool normalization).
@@ -404,6 +405,13 @@ class SessionMixin(_Base):
             "exported_point_px": {str(k): [float(v[0]), float(v[1])] for k, v in
                                   (self._state.get("exported_point_px") or {}).items()},
             "exported_point_seg": self._state.get("exported_point_seg"),
+            # ...and HOW each exported cell's points were placed (2026-10-02): the layout per cell (the A–G
+            # rules, or the older spread layout) with its parameters, the QC choice and the nucleus layer's
+            # signature. Reopening stamps the A–G cells from it, so no replay ever re-places them with the
+            # old sampler (raman.targeting.point_layout). JSON-native.
+            "exported_point_layout": dict(self._state.get("exported_point_layout") or {}),
+            # "Include Points That Fail QC" (default off), so a reopened session plans what it planned.
+            "points_include_failed": bool(self._include_failed_points()),
             "band_timestamps": {
                 str(k): v for k, v in
                 (self._state.get("band_timestamps") or {}).items()},
@@ -1014,14 +1022,22 @@ class SessionMixin(_Base):
         # never wrong points). mosaic_cells was set + the cache cleared in step 10.
         try:
             from raman.core import sample_pts_cache as _spc_r
+            # "Include Points That Fail QC" first: it is part of the A–G cache variant below.
+            # UNCONDITIONAL (absent = off) so the previously-open session's tick never carries over.
+            _chk_if = getattr(self, "_chk_include_failed_pts", None)
+            if _chk_if is not None:
+                _chk_if.blockSignals(True)
+                _chk_if.setChecked(bool(_disp.get("points_include_failed", False)))
+                _chk_if.blockSignals(False)
             # ...and the SCALE it was computed at, alongside the segmentation signature: the
             # sampler converts its optical floor and its spot-sized edge margin with the µm/px in
             # force, so a session reopened at a different pixel size must recompute rather than
             # reuse. A committed well reopened has its registration withdrawn, which is exactly
-            # when this differs.
-            self._state["sample_pts_cache"] = _spc_r.deserialize(
+            # when this differs. With a nucleus layer the variant names the A–G layout, the nucleus
+            # layer's signature, the parameters and the QC choice instead (_sample_points_variant).
+            self._state.update(sample_pts_cache=_spc_r.deserialize(
                 _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"),
-                variant=self._measurement_um_per_px())
+                variant=self._sample_points_variant()))
         except Exception as _spce:
             _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
@@ -1075,6 +1091,13 @@ class SessionMixin(_Base):
                 str(k): (float(v[0]), float(v[1])) for k, v in
                 (_disp.get("exported_point_px") or {}).items()}
             self._state["exported_point_seg"] = _disp.get("exported_point_seg") or None
+            # The layout record, and its projection onto the live cells: every cell an A–G export placed
+            # carries the stamp that makes the position replays refuse it (point_layout.stamp_cells). An
+            # older session has no record — its cells stay unstamped and replay exactly as before.
+            from raman.targeting import point_layout as _pl_r
+            self._state.update(exported_point_layout=dict(_disp.get("exported_point_layout") or {}))
+            _pl_r.stamp_cells(self._state.get("mosaic_cells") or [],
+                              self._state.get("exported_point_layout"))
             self._state["band_timestamps"] = {
                 int(k): v for k, v in
                 (_disp.get("band_timestamps") or {}).items()}
@@ -1101,6 +1124,16 @@ class SessionMixin(_Base):
             self._refresh_band_overlay()
         except Exception as _fbe:
             _logger.warning(f"[session] focal-band restore skipped: {_fbe}")
+        # The measured-point overlay drawn near the top of this restore (to wipe the previous session's
+        # dots) was reconstructed BEFORE this session's band plan, band_npts and A–G stamps existed, and
+        # was cached: the replay then read none of them, and the first unrelated cache clear (an exclusion,
+        # a nucleus edit) made ~44 % of Well A5's measured dots jump, a median 12 px (review 2026-10-02).
+        # Rebuilt now that they are in. The early refresh stays: it is what removes the previous dots.
+        self._state.update(acquired_points_disp=None)
+        try:
+            self._refresh_nucleus_points()
+        except Exception:
+            _logger.debug("rebuilding the measured-point overlay after the band restore failed", exc_info=True)
 
         # Re-render the GREEN coverage fill for measured cells. measured_ids is
         # restored above, but the coverage overlay is only drawn live by
@@ -1620,6 +1653,13 @@ class SessionMixin(_Base):
         if manifest.get("blanks") is not None:
             self._blank_spin.setValue(int(manifest["blanks"]))
         if manifest.get("points_per_cell") is not None:
+            # Points per Cell's limit follows the point layout (1–7 with the A–G rules, 1–50 with the older
+            # spread layout), and this runs BEFORE this session's nucleus layer is in: restore the saved
+            # value under the wider limit, so a spread session opened after an A–G one keeps its 10 rather
+            # than the previous session's limit clamping it to 7; the layout sync brings it down — and says
+            # so — if this session turns out to have a nucleus layer.
+            if callable(getattr(self._pts_per_cell_spin, "setMaximum", None)):
+                self._pts_per_cell_spin.setMaximum(SPREAD_MAX_POINTS_PER_CELL)
             self._pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
         # UNCONDITIONAL, for the reason spelled out at the Output CSV restore below: one window serves
         # the whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN

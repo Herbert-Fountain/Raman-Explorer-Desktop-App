@@ -1788,6 +1788,11 @@ class SlideRegionsMixin(_Base):
         # The circles just changed, so the scale they imply has too — before the summary states it. This
         # runs on a slide with no circles as well, and derives nothing there.
         self._apply_well_geometry_scale()
+        if regions != prev_regions or wells != prev_shapes:
+            # ...and the wall a cell's A–G points are judged against moved with them (review 2026-10-02):
+            # re-place now, so the preview and the export preview never show the old wall's points. Only on
+            # a real change — a restore that rebuilds identical outlines keeps its just-restored cache.
+            self._on_well_geometry_changed()
         self._refresh_slide_regions_summary()
 
     def _report_membership_change(self, prev_regions, prev_shapes):

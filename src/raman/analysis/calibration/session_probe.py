@@ -133,6 +133,29 @@ def _has_nucleus_column(text):
     return "nucleus" in (csv.DictReader(io.StringIO(text)).fieldnames or ())
 
 
+def probe_point_positions(cells, point_spectra, sample_points, display, um_per_px):
+    """``nucleus_points.PointReconstruction`` of a bundle's measured points, the way the app resolves them
+    (review 2026-10-02 — this used to replay EVERY point with the old spread sampler from the surviving
+    count, ignoring the positions the export recorded):
+
+    * the cells an A–G export placed are stamped from the manifest's ``display.exported_point_layout``
+      (``mosaic_cells.csv`` has no column for it), so they are REFUSED rather than replayed — the replay
+      is a different sampling design, and on Well A1 it moved every A–G point (median 67 px) and
+      relabelled 41 % of them;
+    * the per-point XY the export recorded (``band.sample_points``) is used verbatim wherever it covers a
+      cell's spectra — the only source with no assumption;
+    * an unrecorded spread cell is replayed at the bundle's scale (``um_per_px``), as the app's own
+      position resolver does. ``band_npts`` cannot be used here: tying a cell to its band needs the band
+      plan, which is not saved (it is recomputed from the landmarks), so N stays the surviving count.
+
+    ``cells`` is mutated (the stamp); ``point_spectra`` is ``{cid: {sub: spectrum}}``."""
+    from raman.imaging import nucleus_points as _ncp
+    _ncp.stamp_layouts(cells, (display or {}).get("exported_point_layout"))
+    by_id = {int(c["id"]): c for c in cells if not c.get("excluded")}
+    return _ncp.reconstruct_point_positions_detailed(by_id, point_spectra, sample_points=sample_points or None,
+                                                     um_per_px=um_per_px)
+
+
 def load_real_well(session_zip, config):
     """Rebuild the operator's well from a saved session, READ-ONLY, through the app's own path.
 
@@ -185,11 +208,13 @@ def load_real_well(session_zip, config):
         background = _bg.mean_blank_spectrum(band.point_spectra)
     rawco = _cp.raw_coprimary_matrix(band, ids, wn, background)
 
-    by_id = {int(c["id"]): c for c in cells if not c.get("excluded")}
     points = built.get("point_spectra") or {}
+    # Where each point was measured: recorded XY first, never a replay of an A–G cell (probe_point_positions).
+    positions = probe_point_positions(cells, points, getattr(band, "sample_points", None), display,
+                                      _probe_upp)
     # Each cell's points against its OWN nucleus, judged against EVERY cell (an excluded neighbour still
     # owns the nucleus it holds most of) — nucleus_link.
-    labelled = _ncp.label_points(_ncp.reconstruct_point_positions(by_id, points), nucleus, cells=cells)
+    labelled = _ncp.label_points(positions.positions, nucleus, cells=cells)
     deltas, paired_ids, counts = _ncp.paired_cell_deltas(points, labelled)
 
     fl_by_channel = {ch: v for ch, v in (built.get("fl") or {}).items()} if built.get("fl") else {}
@@ -207,6 +232,11 @@ def load_real_well(session_zip, config):
                                        "spike_policy")}
     audit["n_band_result_cells"] = int(np.asarray(band.cell_ids).size)
     audit["subtract_background"] = state["subtract_background"]
+    # Where the paired positions came from, and the A–G cells whose points have no recorded position (refused,
+    # not replayed: their points are unlabelled and drop out of the pairing).
+    audit["point_position_sources"] = positions.source_counts()
+    audit["n_cells_layout_refused"] = len(positions.refused_layout_ids)
+    audit["n_point_count_mismatch"] = int(positions.n_count_mismatch)
     return RealWell(source=os.path.basename(session_zip), sha256=sha256_of(session_zip),
                     ids=ids, wn=wn,
                     preprocessed=np.asarray(built.get("spectra"), dtype=float),

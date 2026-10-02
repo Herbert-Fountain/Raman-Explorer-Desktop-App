@@ -39,6 +39,10 @@ SAVABLE_KEYS = frozenset({
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its
                                                  # segmentation identity (see targeting_session)
+    "exported_point_layout",   # HOW each exported cell's points were placed: the A-G rules or the older
+                               # spread layout, with parameters + nucleus-layer signature (2026-10-02,
+                               # targeting.point_layout). Savable so it round-trips, marks the session
+                               # dirty and is cleared with the well it belongs to (well_scoped_keys).
     "group_stats_result", "field_reconstruction_result", "ask_results", "ml_runs", "subtract_background",
     "fit_um_per_px",   # the landmark fit's SCALE (never its registration) — the one number that made
                        # every area in Herb's well A5 4.04x too small by not being saved at all

@@ -3854,11 +3854,132 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
     step("  ...and they are current (measured at the automatic offset, on the pixel-for-pixel file)",
          not fl_slots.readouts_out_of_date(tw._state.get("fl") or {}, "0"),
          f"prov={(tw._state.get('fl') or {}).get('readout_flatfield', {}).get('0')}")
+    _flow_ag_preview(tw, root)
     if shot:
         gui_probe.settle(300)
         ctx.central.grab().save(str(shot))         # Targeting Setup itself, not the window in front
         step("a screenshot of the window was written", os.path.isfile(str(shot)), str(shot))
+    _flow_ag_wall_drag(tw, root)
     return True
+
+
+def _flow_ag_preview(tw, root):
+    """The cyan point preview on the real well shows the A–G points (2026-10-02): with the nucleus layer in
+    place the A–G rules are the layout, Points/cell is 1–7, every included cell's points are drawn at the
+    positions the layout placed — coloured by LETTER in the spec's palette — and "Include Points That Fail
+    QC" adds exactly the failed points. Read off the RENDERED scatter item, not the state."""
+    import collections
+    import time
+    import numpy as np
+    from raman.app import gui_probe
+    from raman.targeting import point_layout as _pl
+    spin = tw._pts_per_cell_spin
+    step("with the nucleus layer the A–G rules place the points, and Points/cell is 1–7",
+         tw._point_layout().is_ag and spin.maximum() == _pl.AG_MAX_POINTS and "A–G" in spin.toolTip(),
+         f"layout={tw._point_layout().id}; max={spin.maximum()}")
+    spin.setValue(_pl.AG_MAX_POINTS)
+    t0 = time.time()
+    click_text(root, "Preview points per cell")
+    gui_probe.settle(300)
+    lay = tw._point_layout()
+    cells = [c for c in (tw._state.get("mosaic_cells") or []) if not c.get("excluded")]
+    rgb = _pl.letter_rgb()
+
+    def _rendered():
+        item = tw._sample_pts_item
+        xs, ys = item.getData()
+        brushes = item.data["brush"] if len(item.data) else []
+        cols = [tuple(b.color().getRgb()[:3]) for b in brushes]
+        return list(zip(np.asarray(xs, float).tolist(), np.asarray(ys, float).tolist(), cols))
+
+    def _expected(include):
+        lay_i = _pl.AGLayout(lay.store, nucleus_sig=lay.nucleus_sig, include_failed=include)
+        return [(x, y, rgb[k]) for c in cells
+                for k, x, y in _pl.indexed_points(lay_i.points(c, _pl.AG_MAX_POINTS))]
+
+    def _same(a, b):
+        """Point for point: the same position (to 1e-6 px) and the same colour, in the same order."""
+        return len(a) == len(b) and all(abs(p[0] - q[0]) < 1e-6 and abs(p[1] - q[1]) < 1e-6 and p[2] == q[2]
+                                        for p, q in zip(a, b))
+
+    got, want = _rendered(), _expected(False)
+    placed = sum(1 for c in cells if not lay.store[int(c["id"])].skip_reason)
+    step("the preview draws every included cell's A–G points, where the layout placed them, coloured by letter",
+         len(want) > 1000 and _same(got, want),
+         f"{time.time() - t0:.1f}s; drawn {len(got)} vs placed {len(want)}; cells placed {placed} of {len(cells)}; "
+         f"first {got[:2]}")
+    by_col = collections.Counter(col for _x, _y, col in got)
+    step("  ...one colour per letter, A … G, as the spec's palette", set(by_col) == set(rgb.values()),
+         f"{ {_pl.letter_of(k): by_col.get(v, 0) for k, v in rgb.items()} }")
+    n_failed = sum(len(v) for v in lay.failed([int(c["id"]) for c in cells], _pl.AG_MAX_POINTS).values())
+    click_text(root, "Include Points That Fail QC")
+    gui_probe.settle(300)
+    got2 = _rendered()
+    step("  ...and ticking “Include Points That Fail QC” adds exactly the failed points",
+         _same(got2, _expected(True)) and len(got2) == len(got) + n_failed and n_failed > 0,
+         f"drawn {len(got2)} = {len(got)} + {n_failed} failed; log={log_text(tw)[-200:]!r}")
+    # Review 2026-10-02: an included failed point looked exactly like a passing one. Drawn as an X now — and
+    # ONLY those: the X's are exactly the layout's failed letters, at their positions.
+    syms = list(tw._sample_pts_item.data["symbol"])
+    lay_in = _pl.AGLayout(lay.store, nucleus_sig=lay.nucleus_sig, include_failed=True)
+    failed_at = sorted((round(lay.store[cid].xy(letter)[0], 6), round(lay.store[cid].xy(letter)[1], 6))
+                       for cid, letters in lay_in.failed([int(c["id"]) for c in cells], _pl.AG_MAX_POINTS).items()
+                       for letter in letters)
+    x_at = sorted((round(p[0], 6), round(p[1], 6)) for p, s in zip(got2, syms) if s == "x")
+    step("  ...each drawn as an X, and only they", x_at == failed_at and len(x_at) == n_failed,
+         f"{syms.count('x')} X of {len(syms)}; key shown={not tw._ag_legend_lbl.isHidden()}")
+    step("  ...and the A–G colour key is shown beside the box",
+         not tw._ag_legend_lbl.isHidden() and all(col in tw._ag_legend_lbl.text()
+                                                  for col in _pl._cpp.LETTER_COLORS.values()), "")
+    click_text(root, "Include Points That Fail QC")
+    gui_probe.settle(300)
+    step("  ...and unticking it takes them out again",
+         _same(_rendered(), want) and "x" not in list(tw._sample_pts_item.data["symbol"]), "")
+
+
+def _flow_ag_wall_drag(tw, root, dx=60):
+    """Review 2026-10-02 (finding 1): the well circle dragged AFTER segmenting — what the one-well log tells
+    the operator to do when the automatic circle is off the wall. The A–G rules judge each cell against the
+    wall, so the layout must re-place at once: the cells the moved band now cuts get no point and the cells
+    it frees get theirs — exactly a fresh placement on the circle now on screen — and the RENDERED preview
+    follows. Driven like a user: untick “Lock Well Outlines”, move the circle's outline."""
+    import numpy as np
+    from raman.app import gui_probe
+    from raman.targeting import point_layout as _pl
+    cells = tw._state.get("mosaic_cells") or []
+    nm = tw._state.get("nucleus_mask")
+    lay0 = tw._point_layout()
+    tw._chk_lock_wells.setChecked(False)
+    gui_probe.settle(200)
+    roi = tw._slide_region_rows[0][0]
+    cx0 = next(iter((tw._state.get("slide_region_wells") or {}).values()))["cx"]
+    p = roi.pos()
+    roi.setPos((float(p[0]) + dx, float(p[1])), finish=True)     # sigRegionChangeFinished -> the real sync
+    gui_probe.settle(800)
+    cx1 = next(iter((tw._state.get("slide_region_wells") or {}).values()))["cx"]
+    lay1 = tw._point_layout()
+    inc = [int(c["id"]) for c in cells if c.get("id") is not None and not c.get("excluded")]
+    wells = _pl.well_circles_for_cells(cells, tw._state.get("slide_regions"), tw._state.get("slide_region_wells"),
+                                       tw._state.get("seg_params"))
+    fresh = _pl.place_ag(cells, nm, inc, all_cells=cells, wells=wells)
+    differ = sorted(i for i in inc if (fresh[i].skip_reason is None) != (lay1.cell(i).skip_reason is None))
+    moved = sorted(i for i in inc if (lay0.cell(i).skip_reason is None) != (fresh[i].skip_reason is None))
+    step(f"dragging the well circle {dx} px re-places the A–G points against the moved wall at once",
+         abs(cx1 - cx0 - dx) < 1.0 and lay1.store is not lay0.store and moved and not differ,
+         f"cx {cx0:.1f} -> {cx1:.1f}; {len(moved)} cell(s) changed side of the wall {moved[:8]}; "
+         f"differ from a fresh placement: {differ[:8]}")
+    by = {int(c["id"]): c for c in cells}
+    served = sum(len(tw._cached_sample_points(by[i], _pl.AG_MAX_POINTS)) for i in inc if fresh[i].skip_reason)
+    xs, ys = tw._sample_pts_item.getData()
+    want = [(x, y) for i in inc for _k, x, y in lay1.points(by[i], _pl.AG_MAX_POINTS)]
+    step("  ...no point is served for a cell the moved wall cuts, and the preview shows the new placement",
+         served == 0 and len(xs) == len(want)
+         and np.allclose(np.c_[np.asarray(xs, float), np.asarray(ys, float)], np.asarray(want, float)),
+         f"served {served}; drawn {len(xs)} vs placed {len(want)}")
+    roi.setPos((float(p[0]), float(p[1])), finish=True)            # put it back where it was
+    gui_probe.settle(800)
+    tw._chk_lock_wells.setChecked(True)
+    gui_probe.settle(200)
 
 
 A5_SESSION = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(

@@ -557,7 +557,9 @@ def test_restore_display_redraws_the_point_overlay_after_clearing_the_caches(_ap
     # session's dots on the canvas until something redraws from the (now empty) caches.
     ns = _ns(acquired_points_disp=_PTS_A, nucleus_point_disp=_LBL_PTS_A)
     SessionMixin._restore_display(ns, {}, {}, [], "wellB.zip")
-    ns._refresh_nucleus_points.assert_called_once()
+    # Twice since 2026-10-02: once to wipe the previous dots, and again once this session's band plan,
+    # band_npts and A–G stamps are in (test_point_layout_review: the overlay built before them was wrong).
+    assert ns._refresh_nucleus_points.call_count == 2
 
 
 # --- background_spectrum (co-primary RAW arm) ---------------------------------------------------
