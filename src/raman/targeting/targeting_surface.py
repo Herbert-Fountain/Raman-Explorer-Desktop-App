@@ -122,6 +122,7 @@ class _TargetingSurface(Protocol):
     _btn_flip_v: "QPushButton"               # checkable
     _btn_rotate_fl: "QPushButton"
     _btn_reset_fl_align: "QPushButton"
+    _btn_auto_fl_align: "QPushButton"
     _btn_compute_readouts: "QPushButton"
     _btn_remove_bf: "QPushButton"
     _btn_laser_spot: "QPushButton"           # checkable
@@ -402,6 +403,9 @@ class _TargetingSurface(Protocol):
     def _fl_offset(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _nudge_fl(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _reset_fl_alignment(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _auto_align_fl(self, *args: Any, **kwargs: Any) -> Any: ...        # DisplayMixin
+    def _apply_auto_alignment(self, *args: Any, **kwargs: Any) -> Any: ... # DisplayMixin
+    def _measure_fl_offset(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin (static)
     def _sync_fl_offset_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
     def _sync_fl_advanced_options(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
     def _opacity_pct(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin

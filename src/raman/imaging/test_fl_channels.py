@@ -1077,3 +1077,44 @@ def test_compute_readouts_dual_still_fits_per_image_when_no_field_is_given():
     cs = [{"id": c["id"], "x": c["x"], "y": c["y"], "outline": None} for c in cells["A"]]
     _raw_out, _active, prov = fl.compute_readouts_dual(cs, parent, flatfield_on=True)
     assert prov["applied"] is True and prov.get("scope") == "image"
+
+
+# ---- near-same-size files are a different CANVAS, not a different resolution (2026-10-01) -------------
+
+def test_a_near_same_size_fl_is_placed_pixel_for_pixel_not_stretched():
+    """The Well A1 40x pair: FL 11600x11535 vs BF 11544x11490 (scaled down 100x here, same proportions
+    of difference). Its content is shifted, not scaled, so the file must keep its own pixels: crop the
+    extra rows/columns, zero-pad missing ones, top-left anchored."""
+    from raman.imaging.fl_channels import canvas_fits_bf, fl_size_fit, resample_fl_to_bf
+    bf_hw = (1150, 1149)
+    fl = np.arange(1160 * 1153, dtype=np.uint32).reshape(1160, 1153).astype(np.uint16)
+    assert canvas_fits_bf(bf_hw, fl.shape) and fl_size_fit(bf_hw, fl.shape) == "canvas"
+    out = resample_fl_to_bf(fl, bf_hw)
+    assert out.shape == bf_hw and out.dtype == fl.dtype
+    np.testing.assert_array_equal(out, fl[:1150, :1149])          # identical pixels, no interpolation
+    small = fl[:1140, :1130]                                      # smaller on both axes -> zero pad
+    out2 = resample_fl_to_bf(small, bf_hw)
+    np.testing.assert_array_equal(out2[:1140, :1130], small)
+    assert not out2[1140:].any() and not out2[:, 1130:].any()
+
+
+def test_a_canvas_fit_keeps_the_channel_layout_and_ignores_aspect_ratio():
+    """A canvas difference on ONE axis only changes the aspect ratio by more than same_field_scale's
+    tolerance — it is still the same pixels, and must still fit."""
+    from raman.imaging.fl_channels import fl_size_fit, resample_fl_to_bf
+    bf_hw = (500, 400)
+    rgb = np.random.default_rng(0).integers(0, 60000, (508, 400, 3)).astype(np.uint16)   # 1.6% taller
+    assert fl_size_fit(bf_hw, rgb.shape) == "canvas"
+    out = resample_fl_to_bf(rgb, bf_hw)
+    assert out.shape == (500, 400, 3)
+    np.testing.assert_array_equal(out, rgb[:500])
+
+
+def test_a_third_resolution_export_is_still_resampled_and_a_far_size_is_refused():
+    from raman.imaging.fl_channels import fl_size_fit, resample_fl_to_bf
+    bf_hw = (900, 1200)
+    third = np.ones((300, 400), np.uint16)
+    assert fl_size_fit(bf_hw, third.shape) == "resampled"
+    assert resample_fl_to_bf(third, bf_hw).shape == bf_hw
+    assert fl_size_fit(bf_hw, (900, 1300)) is None and resample_fl_to_bf(np.ones((900, 1300)), bf_hw) is None
+    assert fl_size_fit(bf_hw, (900, 1200)) == "exact"

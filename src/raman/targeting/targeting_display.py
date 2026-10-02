@@ -1027,6 +1027,7 @@ class DisplayMixin(_Base):
         ch = _fls.ensure_channel(fl, cid)
         if not restoring:
             ch.update({k: v for k, v in _keep.items() if v is not None})
+            self._apply_auto_alignment(ch, res, slot)    # before the draw: the overlay reads the offset
         plane = res["plane"]
         ch["plane"] = plane
         ch["path"] = res.get("path")
@@ -1034,6 +1035,10 @@ class DisplayMixin(_Base):
         ch["collapse"] = res.get("collapse") or "plane"
         ch["rot"] = int(res.get("rot", ch.get("rot") or 0)) % 4
         ch["capture_field"] = res.get("capture_field")
+        # How the file was brought to the bright field's size ("exact" / "canvas" / "resampled"). Runtime
+        # only — re-derived from the shapes on every read — and copied into the readout provenance at
+        # compute time, so readouts measured on an older geometry report out of date (fl_slots).
+        ch["size_fit"] = res.get("size_fit")
         # The experiment's kept copy this colour was read from, when a session restore says so
         # (_restore_fl_channel); None for any file the operator adds, which then embeds as before.
         ch["shared"] = res.get("shared")
@@ -1059,6 +1064,12 @@ class DisplayMixin(_Base):
         except Exception as _pe:                  # display-only: a restore must not call this color missing
             self._log(f"Could not refresh the export preview: {_pe}", color="orange")
         if not restoring:
+            if res.get("size_fit") == "canvas" and res.get("source_hw"):
+                _sh = res["source_hw"]
+                self._log(f"{slot.label} fluorescence is {_sh[0]}×{_sh[1]} px and the bright field "
+                          f"{plane.shape[0]}×{plane.shape[1]}: the same pixel size on a slightly different "
+                          f"canvas, so it was placed pixel-for-pixel (cropped or padded at the bottom/right), "
+                          f"not stretched.", color="gray")
             _rs = res.get("resampled_from")
             if _rs is not None:
                 self._log(f"{slot.label} fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this "
@@ -1172,7 +1183,7 @@ class DisplayMixin(_Base):
             if _s is not None:
                 _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
                 _s.setEnabled(cid is not None)
-        for _bn in ("_btn_rotate_fl", "_btn_reset_fl_align"):
+        for _bn in ("_btn_rotate_fl", "_btn_reset_fl_align", "_btn_auto_fl_align"):
             _b = getattr(self, _bn, None)
             if _b is not None:
                 _b.setEnabled(cid is not None)
@@ -1307,9 +1318,12 @@ class DisplayMixin(_Base):
         # rotated FL fails same_field_scale and is left to be rejected below. Same SHAPE is not proof of
         # same FIELD (see same_field_scale), so this is reported and the caller warns the operator.
         _resampled_from = None
+        _source_hw = _flc._fl_spatial_dims(raw.shape)
+        _size_fit = _flc.fl_size_fit(parent_hw or bf_hw, raw.shape)
         _matched = _flc.resample_fl_to_bf(raw, parent_hw or bf_hw)
         if _matched is not None:
-            _resampled_from = _flc._fl_spatial_dims(raw.shape)
+            if _size_fit == "resampled":
+                _resampled_from = _source_hw
             raw = _matched
         stack = _flc.as_channel_stack(raw, parent_hw or bf_hw)
         # Single-stain workflow: a tiff with multiple color planes (e.g. an
@@ -1333,7 +1347,8 @@ class DisplayMixin(_Base):
         stack = _flc.rotate_stack(stack, rot)
         _flc.validate_fl_dims(stack, bf_hw)
         return {"path": path, "stack": stack, "n_in": n_in, "plane_peaks": plane_peaks,
-                "capture_field": capture_field, "resampled_from": _resampled_from}
+                "capture_field": capture_field, "resampled_from": _resampled_from,
+                "size_fit": _size_fit, "source_hw": _source_hw}
 
     def _read_fl_channel(self, path, bf_hw, rot, slot_key, roi=None, parent_hw=None):
         """Qt-free, worker-safe read of ONE color's tiff (no Qt, no state mutation). In order:
@@ -1364,9 +1379,14 @@ class DisplayMixin(_Base):
         plane = sel.plane if sel.plane is arr else _np.array(sel.plane, order="C", copy=True)
         del arr
         _resampled_from = None
+        _source_hw = (int(plane.shape[0]), int(plane.shape[1]))
+        # "canvas" = the bright field's pixel size on a slightly different canvas (cropped/padded, never
+        # stretched); "resampled" = a different-resolution copy (interpolated). See fl_channels.fl_size_fit.
+        _size_fit = _flc.fl_size_fit(parent_hw or bf_hw, plane.shape)
         _matched = _flc.resample_fl_to_bf(plane, parent_hw or bf_hw)
         if _matched is not None:
-            _resampled_from = (int(plane.shape[0]), int(plane.shape[1]))
+            if _size_fit == "resampled":
+                _resampled_from = _source_hw
             plane = _matched
         capture_field = None
         if roi is not None:
@@ -1382,7 +1402,8 @@ class DisplayMixin(_Base):
         _flc.validate_fl_dims(rotated, bf_hw)
         return {"path": path, "plane": rotated[0], "collapse": "plane",
                 "plane_sums": tuple(sel.plane_sums), "warning": sel.warning,
-                "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4}
+                "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4,
+                "size_fit": _size_fit, "source_hw": _source_hw}
 
     def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """The LEGACY read — per-pixel max over the file's planes (collapse "max") via the unchanged
@@ -1396,7 +1417,8 @@ class DisplayMixin(_Base):
         return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
                 "plane_peaks": res["plane_peaks"],
                 "warning": None, "capture_field": res["capture_field"],
-                "resampled_from": res["resampled_from"], "rot": int(rot) % 4}
+                "resampled_from": res["resampled_from"], "rot": int(rot) % 4,
+                "size_fit": res.get("size_fit"), "source_hw": res.get("source_hw")}
 
     def _load_fl_channel_async(self, path, cid):
         """Interactive load of one color: read, select its plane, resample and rotate on a worker thread
@@ -1457,8 +1479,94 @@ class DisplayMixin(_Base):
                 self._rebuild_fl_rows()               # re-enable every Add/Replace
 
         from raman.core import qt_worker as _qw
+
+        def _read_and_measure():
+            res = self._read_fl_channel(str(path), bf_hw, rot, slot.key)
+            res["auto_align"] = self._measure_fl_offset(bf_img, res["plane"])
+            return res
         self._state["_fl_load_sig"] = _qw.run_in_thread(     # off-thread decode, applied on the main thread
-            lambda: self._read_fl_channel(str(path), bf_hw, rot, slot.key), _on_done, name="fl-load")
+            _read_and_measure, _on_done, name="fl-load")
+
+    @staticmethod
+    def _measure_fl_offset(bf_img, plane):
+        """Qt-free: fl_autoalign.estimate_fl_offset of ``plane`` against the bright field, or a not-ok
+        result carrying the error — a failed measurement must never fail the load itself."""
+        from raman.imaging.fl_autoalign import estimate_fl_offset
+        try:
+            return estimate_fl_offset(bf_img, plane)
+        except Exception as exc:
+            return {"ok": False, "offset": None, "reason": f"{type(exc).__name__}: {exc}"}
+
+    def _apply_auto_alignment(self, ch, res, slot):
+        """Set a just-loaded color's offset from the automatic measurement in ``res["auto_align"]`` and
+        say what happened. A confident measurement REPLACES the row's offset (a kept manual offset belonged
+        to the previous file; the log names it). A failed one leaves the offset as it was and says why,
+        pointing at the manual controls. No measurement (``auto_align`` absent) -> nothing."""
+        aa = res.get("auto_align")
+        if not isinstance(aa, dict):
+            return
+        prev = [int(v) for v in (ch.get("offset") or [0, 0])]
+        if aa.get("ok") and aa.get("offset") is not None:
+            new = [int(aa["offset"][0]), int(aa["offset"][1])]
+            ch["offset"] = new
+            _was = f" (replacing the previous offset {tuple(prev)})" if prev not in ([0, 0], new) else ""
+            _pm = f" ± {aa['precision_px']}" if aa.get("precision_px") is not None else ""
+            self._log(f"{slot.label} fluorescence aligned automatically: shifted by {tuple(new)}{_pm} px "
+                      f"(x, y){_was} — {aa.get('inliers')} of {aa.get('tiles')} image regions agree. "
+                      f"Check the overlay; adjust under Show Advanced Options if needed.")
+        else:
+            self._log(f"{slot.label} fluorescence could not be aligned automatically: {aa.get('reason')}. "
+                      f"Its offset stays at {tuple(prev)} px — check the overlay and align it by hand "
+                      f"under Show Advanced Options.", color="orange")
+
+    def _auto_align_fl(self):
+        """Auto-Align button: measure the ALIGNING color's offset again (fl_autoalign) on a worker
+        thread, and on success apply it through the ordinary nudge path (spin boxes -> _nudge_fl), so it is
+        saved, redrawn and marks the readouts out of date exactly as a manual nudge does."""
+        from raman.imaging import fl_slots as _fls
+        from raman.core import qt_worker as _qw
+        cid = self._aligning_cid()
+        ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
+        bf_img = self._state.get("bf_img")
+        if ch is None or ch.get("plane") is None or bf_img is None:
+            self._log("Load a bright field and the fluorescence color to align first.", color="orange")
+            return
+        if self._state.get("_fl_loading") or self._state.get("_fl_rotating") or self._state.get("_fl_aligning"):
+            self._log("Still loading, rotating or aligning a fluorescence image — please wait.", color="orange")
+            return
+        slot = _fls.SLOT_BY_CID[cid]
+        plane = ch["plane"]
+        self._state.flags._fl_aligning = True
+        self._show_loading(f"Aligning {slot.label} fluorescence …")
+
+        def _on_done(aa):
+            self._state.flags._fl_aligning = False
+            self._hide_loading()
+            if (self._state.get("bf_img") is not bf_img or self._aligning_cid() != cid
+                    or (_fls.channel(self._state.get("fl") or {}, cid) or {}).get("plane") is not plane):
+                self._log(f"Dropped the {slot.label} alignment: the image or the aligning color changed "
+                          f"while it was measured.", color="gray")
+                return
+            if isinstance(aa, Exception):
+                aa = {"ok": False, "reason": f"{type(aa).__name__}: {aa}"}
+            if not aa.get("ok"):
+                self._log(f"{slot.label} could not be aligned automatically: {aa.get('reason')}. "
+                          f"The offset was left unchanged.", color="orange")
+                return
+            dx, dy = int(aa["offset"][0]), int(aa["offset"][1])
+            for _s, _v in ((self._spn_fl_dx, dx), (self._spn_fl_dy, dy)):
+                _s.blockSignals(True); _s.setValue(_v); _s.blockSignals(False)
+            self._nudge_fl()
+            _pm = f" ± {aa['precision_px']}" if aa.get("precision_px") is not None else ""
+            self._log(f"{slot.label} fluorescence aligned automatically: shifted by ({dx}, {dy}){_pm} px "
+                      f"(x, y) — {aa.get('inliers')} of {aa.get('tiles')} image regions agree.")
+            if ch.get("size_fit") == "resampled":
+                self._log(f"{slot.label} was interpolated from a different-resolution file, so a single "
+                          f"shift may not fit the whole image equally well — check the overlay at the "
+                          f"edges.", color="gray")
+
+        self._state.flags._fl_align_sig = _qw.run_in_thread(
+            lambda: self._measure_fl_offset(bf_img, plane), _on_done, name="fl-align")
 
     def _mk_slider(self, layer, field, lo, hi, scale):
         from qtpy.QtWidgets import QSlider as _QSl

@@ -2639,6 +2639,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_reset_fl_align = QPushButton("Reset Fluorescence Alignment")
         btn_reset_fl_align.setEnabled(False)
         self._btn_reset_fl_align = btn_reset_fl_align
+        btn_auto_fl_align = QPushButton("Auto-Align Fluorescence")
+        btn_auto_fl_align.setEnabled(False)
+        btn_auto_fl_align.setToolTip("Measure the aligning color's shift against the bright field automatically "
+                                     "(by matching cells in a grid of image regions) and apply it. Done "
+                                     "automatically when a color is added; use this for a color loaded "
+                                     "earlier. Recompute per-cell readouts after aligning.")
+        self._btn_auto_fl_align = btn_auto_fl_align
+        _fl_align_form.addRow(btn_auto_fl_align)
         _fl_align_form.addRow(btn_reset_fl_align)
         # The alignment block and the flat-field block live in ONE advanced box, hidden behind "Show
         # Advanced Options" — but never while it holds a non-default value (_sync_fl_advanced_options).
@@ -2705,6 +2713,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         spn_fl_dx.valueChanged.connect(lambda _v: self._nudge_fl())
         spn_fl_dy.valueChanged.connect(lambda _v: self._nudge_fl())
         btn_reset_fl_align.clicked.connect(self._reset_fl_alignment)
+        btn_auto_fl_align.clicked.connect(self._auto_align_fl)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once cells and at least one
         # color are loaded — otherwise it's a no-op (SegmentationMixin._on_flatfield_toggled).

@@ -1847,8 +1847,12 @@ class SegmentationMixin(_Base):
                     self._log(f"{name}: flat-field skipped — too little background.", color="orange")
                 # The alignment the values were sampled at: a later rotate/nudge of this color makes
                 # them "out of date" (fl_slots.readouts_out_of_date) instead of silently current.
+                # size_fit: how the file was brought to the bright field's size, so readouts measured on
+                # a stretched near-same-size file (before 2026-10-01) report out of date once it is read
+                # pixel-for-pixel ("canvas") instead.
                 prov = dict(prov, rot=int(ch.get("rot") or 0),
-                            offset=list(ch.get("offset") or [0, 0]))
+                            offset=list(ch.get("offset") or [0, 0]),
+                            size_fit=ch.get("size_fit"))
                 for c in cells:
                     # Keyed by the color's FIXED slot cid, merged per cid: recomputing Green never
                     # touches Blue's or Red's stored values. `fl` = the active (corrected when applied)

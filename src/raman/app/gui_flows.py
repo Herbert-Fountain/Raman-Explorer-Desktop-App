@@ -1842,7 +1842,21 @@ def _flc_add_colors(ctx):
     ok, detail = budget_verdict(rss_mb(), ctx.rss.get("steady"))
     step("RSS with all three colors loaded is within budget", ok, detail)
     _flc_mem(ctx, "after three colors")
-    return step("all three colors are loaded, each in its own row", loaded == ["0", "1", "2"], f"{loaded}")
+    if not step("all three colors are loaded, each in its own row", loaded == ["0", "1", "2"], f"{loaded}"):
+        return False
+    # Each color was aligned automatically as it was added (2026-10-01): its stored offset is what an
+    # independent re-measurement of the same plane against the same bright field gives (or (0, 0) when
+    # that measurement is not confident). These are the baseline the alignment phase nudges from.
+    from raman.imaging.fl_autoalign import estimate_fl_offset
+    fl = tw._state.get("fl") or {}
+    ctx.auto = {}
+    want = {}
+    for s in fl_slots.SLOTS:
+        ctx.auto[s.cid] = [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
+        m = estimate_fl_offset(tw._state.get("bf_img"), fl_slots.plane(fl, s.cid))
+        want[s.cid] = m["offset"] if m["ok"] else [0, 0]
+    return step("each added color was aligned automatically to its own measured offset",
+                ctx.auto == want, f"stored={ctx.auto} measured={want}")
 
 
 def _flc_press_compute(ctx):
@@ -1940,9 +1954,16 @@ def _flc_compute_readouts(ctx):
     grp = group(ctx.central, _FL_GROUP)
     ff = [c for c in grp.findChildren(QCheckBox) if c.text() == "Apply Flatfield Correction"]
     box = named(grp, QWidget, "fl_advanced_box")
-    step("the alignment and flat-field options start hidden behind an unticked Show Advanced Options",
-         len(ff) == 1 and not ff[0].isVisibleTo(grp) and not box.isVisibleTo(grp)
-         and not named(grp, QCheckBox, "chk_fl_advanced").isChecked(), f"found={len(ff)}")
+    if any(v != [0, 0] for v in ctx.auto.values()):
+        # An automatic offset is IN USE, and an option in use is never hidden (it changes the readouts).
+        _adv = named(grp, QCheckBox, "chk_fl_advanced")
+        step("an automatic alignment is in use, so the advanced options are shown, ticked and locked",
+             len(ff) == 1 and box.isVisibleTo(grp) and _adv.isChecked() and not _adv.isEnabled(),
+             f"found={len(ff)} auto={ctx.auto}")
+    else:
+        step("the alignment and flat-field options start hidden behind an unticked Show Advanced Options",
+             len(ff) == 1 and not ff[0].isVisibleTo(grp) and not box.isVisibleTo(grp)
+             and not named(grp, QCheckBox, "chk_fl_advanced").isChecked(), f"found={len(ff)}")
     chk = _flc_show_advanced(ctx)
     step("  ...ticking Show Advanced Options shows them",
          chk.isChecked() and box.isVisibleTo(grp) and ff[0].isVisibleTo(grp), "")
@@ -2039,7 +2060,8 @@ def _flc_align_green(ctx):
         for ov in overviews:
             del ov.setImage
     after = {s.cid: tuple(rect_if_drawn(it) for it in tw._fl_item_pair(s.cid)) for s in fl_slots.SLOTS}
-    moved = tuple(None if r is None else (r[0] + dx, r[1] + dy, r[2], r[3]) for r in before["1"])
+    bx, by = ctx.auto["1"]                    # Green's automatic offset is where the nudge starts from
+    moved = tuple(None if r is None else (r[0] + dx - bx, r[1] + dy - by, r[2], r[3]) for r in before["1"])
     step("setting Green's offset moves ONLY Green's drawing, by exactly that offset",
          after["1"] == moved and after["0"] == before["0"] and after["2"] == before["2"],
          f"green {before['1']} -> {after['1']}; blue {before['0']} -> {after['0']}; "
@@ -2053,7 +2075,8 @@ def _flc_align_green(ctx):
     fl = tw._state.get("fl") or {}
     offsets = {s.cid: [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
                for s in fl_slots.SLOTS}
-    step("the offset is stored on Green alone", offsets == {"0": [0, 0], "1": [dx, dy], "2": [0, 0]},
+    step("the offset is stored on Green alone",
+         offsets == {"0": ctx.auto["0"], "1": [dx, dy], "2": ctx.auto["2"]},
          f"{offsets}")
     adv = named(grp, QCheckBox, "chk_fl_advanced")
     step("  ...and, being in use, keeps Show Advanced Options ticked and locked, saying why",
@@ -2068,7 +2091,7 @@ def _flc_align_green(ctx):
     offsets_after = {s.cid: [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
                      for s in fl_slots.SLOTS}
     step("choosing Blue as the aligning channel shows Blue's offset and nudges nothing",
-         (spin_dx.value(), spin_dy.value()) == (0, 0) and offsets_after == offsets,
+         [spin_dx.value(), spin_dy.value()] == ctx.auto["0"] and offsets_after == offsets,
          f"spins={(spin_dx.value(), spin_dy.value())} offsets={offsets_after}")
     select_combo(align, "Green")
     gui_probe.settle(150)
@@ -2301,7 +2324,8 @@ def _flc_save(ctx):
              and entries.get(c, {}).get("stored_as") in members for c in files),
          f"{[(c, entries.get(c, {}).get('filename'), entries.get(c, {}).get('stored_as')) for c in files]}")
     step("  ...and carries that color's offset, name, collapse rule and shape, plus the targeting gate",
-         entries.get("1", {}).get("offset") == list(ctx.offset) and entries.get("2", {}).get("offset") == [0, 0]
+         entries.get("1", {}).get("offset") == list(ctx.offset)
+         and entries.get("2", {}).get("offset") == ctx.auto["2"]
          and entries.get("1", {}).get("name") == "HarnessGreen" and entries.get("2", {}).get("name") == "HarnessRed"
          and all(entries.get(c, {}).get("collapse") == "plane"
                  and entries.get(c, {}).get("shape") == [ctx.h, ctx.w] for c in files)

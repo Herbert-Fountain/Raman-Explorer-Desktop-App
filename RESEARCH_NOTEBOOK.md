@@ -19,7 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-480 entries across 4 months, newest first — the same order as the notebook itself.
+481 entries across 5 months, newest first — the same order as the notebook itself.
+
+### 2026-10 — 1 entry
+
+- 2026-10-01 — [Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically](#2026-10-01--fluorescence-that-sat-40-pixels-off-its-cells-stop-stretching-near-same-size-exports-and-measure-the-shift-automatically)
 
 ### 2026-09 — 123 entries
 
@@ -514,6 +518,106 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-01 — Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically
+
+**Motivation.** On the Well A1 40× pair (`Well A1 Bright Field 40x.tif`, `Well A1 Hoechst 40x.tif`) the
+Hoechst overlay sat visibly off its cells — by roughly a nucleus near the top-left of the well, and
+hardly at all near the bottom-right. Herb asked whether the software could correct this automatically
+whenever two or more channels are provided. Every per-cell fluorescence readout is sampled under the
+cell's bright-field outline, so a misregistration of this size moves each readout onto background or a
+neighbouring cell; it is a data problem, not a cosmetic one.
+
+**What was wrong.** The two exports are different sizes: bright field 11544 × 11490, Hoechst 11600 × 11535
+(an RGB file with the stain in the blue plane only). The loader treated any same-aspect size difference
+as a *resolution* difference (`same_field_scale`, written for Keyence ⅓-resolution exports) and
+stretched the fluorescence by ~0.5% to fit. It is not a resolution difference. Matching the bright
+field against the stain in a grid of tiles on the *unstretched* file gave a near-constant shift of about
+(−41, −40) px everywhere, and a fitted scale term of −5 ± 4 px per 10 000 px — zero within error,
+against the −48 px per 10 000 px the stretch assumed. The extra pixels are stitch margin, not scale. The
+stretch therefore replaced a uniform 40-px shift with one that varies across the frame (≈40 px at the
+top-left corner, cancelling near the bottom-right), which is exactly what the screenshot showed.
+
+**What was implemented.**
+
+1. *Near-same-size files are placed pixel-for-pixel, never stretched* (`fl_channels.canvas_fits_bf`,
+   `fl_size_fit`, `_canvas_to_bf`). When each fluorescence dimension is within 2% of the bright field's
+   (`CANVAS_TOL`), the file is put on the bright field's canvas at its own pixel size, top-left anchored:
+   extra rows/columns at the bottom/right are cropped, missing ones are zero. A true resolution
+   difference (the ⅓ Keyence export) is still resampled as before; anything else is still refused. The
+   rule lives in `resample_fl_to_bf`, so every reader — interactive load, session restore, well swap,
+   bundle repair — applies the same geometry. Experiment well setup accepts such pairs.
+2. *Automatic alignment* (`raman/imaging/fl_autoalign.py`, `estimate_fl_offset`). Because bright field
+   and fluorescence look different, they are not correlated directly; each is turned into a "where are
+   the cells" map — the bright field's smoothed gradient magnitude (outlines and cytoplasmic texture),
+   the stain's smoothed intensity. A 7 × 7 grid of 1024-px tiles is matched by normalised
+   cross-correlation within ±256 px; the per-tile correlation *surfaces* are summed and the peak of the
+   sum is the shift. Confidence is reported, not assumed: a tile is "reliable" when its own best match
+   reaches NCC 0.3, and the result is accepted only when at least 60% of reliable tiles (and at least 4)
+   peak within 15 px of the consensus, and the consensus is not on the edge of the search window. The
+   60% bar was set on the real pair: its correct geometry gives 78% agreement, the stretched geometry
+   51%. The precision reported is the standard error of the inlier tiles' own peaks (tile-to-tile scatter
+   only; a bias common to every tile would not appear in it). Translation only, whole pixels — the same
+   integer per-colour offset the manual alignment controls already store, so the shift reaches the
+   overlay and readout sampling through the existing, tested path (`shift_plane_to_bf`, 2026-08-06
+   convention).
+3. *When it runs.* Every colour added or replaced in Targeting Setup is measured on the load worker and,
+   when confident, its offset is set before it is drawn; the log states the shift, its precision and how
+   many regions agreed, and names any previous manual offset it replaced. When not confident the offset
+   is left as it was and the log says why, in orange. An **Auto-Align Fluorescence** button (under Show
+   Advanced Options) re-measures the aligning colour on demand — for colours loaded before this change —
+   and applies the result through the ordinary nudge path. Each colour is aligned to the bright field
+   independently; one colour's shift is not borrowed for another, because separately exported channels
+   need not share a stitch.
+
+**Methodological decisions affecting the data.**
+
+- *Geometry change for near-same-size files.* Fluorescence values for such files are now sampled from
+  the file's native pixels plus a measured shift, instead of from a 0.5%-stretched, cubic-interpolated
+  image. The readout provenance now records the fit (`size_fit`), and `fl_slots.readouts_out_of_date`
+  reports any readouts not measured on the pixel-for-pixel geometry as **out of date** once such a file is
+  reopened. Those readouts were measured on the distorted geometry and should be recomputed; nothing is
+  silently rewritten.
+- *Edge band.* Shifting by (dx, dy) leaves a |dx|- and |dy|-pixel band at one edge with no fluorescence
+  (zero), as any manual offset always has. At 40× in a round well that band is outside the well.
+- *Small shifts are applied too.* On the LaminB1 set of 2026-09-14 (all files the same size) the method
+  measures (2, −2) px with the gradient map and the same with an independent local-texture map, for all
+  three colours alike, with nearly every reliable tile agreeing (e.g. 32 of 33). A shared shift of a few
+  pixels is typical of filter-cube registration on a widefield scope, so it is treated as real and
+  applied; the overlay remains the operator's check, and the manual controls remain.
+
+**Verification.**
+
+- *Real data, Well A1 40×:* through the app's own reader the Hoechst file is read as a "canvas" fit
+  (11600 × 11535 → 11544 × 11490 in 1.1 s) and aligned to (−41, −40) ± 1.3 px with 28 of 36 reliable
+  regions agreeing (4.5 s). On the stretched geometry the app used before, the same method finds no
+  consistent shift (refused at 51% agreement) — the signature of a shift that varies across the frame.
+  Before/after overlays of three regions (top-left, centre, bottom-right) are in
+  `C:/Code/Raman Analysis Archive/2026-10-01 FL auto-align/`: the top-left goes from stain beside the
+  cells to stain on them; the bottom-right was already close and stays so.
+- *Unit tests* (`imaging/test_fl_autoalign.py`): recovery of known shifts including (−41, −39), zero
+  and mixed signs on a synthetic field whose bright field and stain look deliberately different; the
+  measured offset applied with `shift_plane_to_bf` reproduces the registered plane exactly; an unrelated
+  field, a blank image, a shift beyond the window and a too-small image are all refused with a reason.
+  Canvas fitting (`test_fl_channels.py`): pixels identical to the source, zero padding, RGB layout kept,
+  aspect-ratio change tolerated, ⅓ export still resampled. Stale-readout flag (`test_fl_slots.py`).
+  Window (`targeting/test_fl_auto_align_window.py`, real widgets over a real AppState): the overlay is
+  *drawn* at the measured offset, a failed match keeps the offset and says so, Replace names the offset
+  it replaced, the button applies through the nudge and marks the session dirty, and a measurement that
+  finishes after the plane changed is dropped. Each guard was mutation-tested (canvas branch, stale flag,
+  apply-on-load, result sign, confidence bar) and went red.
+- *Real app:* `gui_flows --flow fl_channels` on the LaminB1 set passes 114/114, including a new step that
+  each added colour's stored offset equals an independent re-measurement; its steps that assumed every
+  colour starts at (0, 0) now start from the automatic offsets.
+- *Full suite:* 6490 passed, 43 skipped, 1 failed (28.5 min). The failure was the stringly-subscript
+  ratchet (453 > 449): the Auto-Align busy flag and worker handle had been written as `_state[...]` keys,
+  landing in the untyped `_extra` store. They are now declared on `RuntimeFlags` (never persisted) and
+  written through `_state.flags`; the ratchet, `core`, well-swap and both fluorescence-window test files
+  re-run green (408 passed) and the `fl_channels` flow again passes 114/114. The full suite was not re-run
+  after that three-line change.
+- *Imaging objective:* this session's dropdown read 20×; the images are 40× (Herb, 2026-10-01). The
+  objective sets the pixel size, so it must be corrected in the session; alignment is in pixels and is
+  unaffected.
 
 ## 2026-09-29 — Missing large cells is a ceiling inside Cellpose; the debris rule gains a guard, not a new floor
 

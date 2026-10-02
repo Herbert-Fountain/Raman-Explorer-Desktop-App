@@ -1222,6 +1222,9 @@ _UNGROUPED_CLASSIFICATION = {
     "fl-load":         "Targeting-Setup FL decode → savable _state['fl']; dirty-marking + user-sequential "
                        "with a swap; residual late-apply is the deferred epoch-stamp hazard",
     "fl-rotate":       "Targeting-Setup FL rotation → savable _state['fl']; same class as fl-load",
+    "fl-align":        "Targeting-Setup Auto-Align measurement → offset applied via _nudge_fl (savable "
+                       "_state['fl']); on_done drops the result unless bf_img, the aligning colour and its "
+                       "plane are the SAME objects it measured, so a swap mid-measure applies nothing",
     "bf-load":         "Targeting-Setup BF decode → savable _state['bf_img']; same class as fl-load",
     "nucleus-seg":     "Targeting-Setup nucleus segmentation → savable _state['nucleus_mask']; same class",
     "perp-sweep":      "in-memory perplexity sweep rendered into a dialog; on_done writes no savable _state",

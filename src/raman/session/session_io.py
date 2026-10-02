@@ -385,8 +385,8 @@ def _colour_is_the_well(path, well_hw, parent_hw):
         return False
     if _flc.fl_fits_bf(well_hw, shape):
         return True
-    return (_flc.same_field_scale(parent_hw, shape) is None
-            and _flc.same_field_scale(well_hw, shape) is not None)
+    return (_flc.fl_size_fit(parent_hw, shape) is None
+            and _flc.fl_size_fit(well_hw, shape) is not None)
 
 
 def _decode_fl_channels(plan, paths, bf_hw, read_fl_arrays, read_fl_channel, crop=None):

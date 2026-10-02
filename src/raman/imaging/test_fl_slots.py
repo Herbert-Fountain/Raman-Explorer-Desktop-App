@@ -892,3 +892,19 @@ def test_migrate_v3_never_mutates_its_inputs():
     before = copy.deepcopy((block, disp, cells, gates))
     fl_slots.migrate_v3_fluorescence(block, disp, cells, gates)
     assert (block, disp, cells, gates) == before
+
+
+def test_readouts_measured_before_the_canvas_fit_report_out_of_date():
+    """A near-same-size file used to be stretched; read pixel-for-pixel now ("canvas"), readouts whose
+    provenance does not say "canvas" were measured on the old, distorted geometry."""
+    fl = {"channels": {"0": dict(fl_slots.new_channel("0"), size_fit="canvas")},
+          "readout_flatfield": {"0": {"applied": False, "rot": 0, "offset": [0, 0]}}}
+    assert fl_slots.readouts_out_of_date(fl, "0")
+    fl["readout_flatfield"]["0"]["size_fit"] = "canvas"
+    assert not fl_slots.readouts_out_of_date(fl, "0")
+    legacy = {"channels": {"0": dict(fl_slots.new_channel("0"), size_fit="canvas")},
+              "readout_flatfield": {"0": {"applied": False}}}
+    assert fl_slots.readouts_out_of_date(legacy, "0"), "even legacy provenance cannot vouch for a stretch"
+    exact = {"channels": {"0": dict(fl_slots.new_channel("0"), size_fit="exact")},
+             "readout_flatfield": {"0": {"applied": False, "rot": 0, "offset": [0, 0]}}}
+    assert not fl_slots.readouts_out_of_date(exact, "0")
