@@ -7,6 +7,15 @@ scale is still a cell. The eight scenarios follow the prototype figure: ideal el
 off-axis nucleus, curved cell, large nucleus in a short cell, thin process, branched cell, crescent
 (horseshoe) nucleus. The required scale-invariance test, the edge cases, n_points 1..7, determinism and the
 no-physical-units check are below.
+
+Version 3 (Herb, 2026-10-02: "keep G in the cell body") adds the body rule; the eight scenarios are body
+throughout and place exactly as version 2 did. Its own cells: a process wider than ``g_edge_frac * h_max``
+but narrower than the body (version 2 put G at its tip), the same with the nucleus at the body's edge, a wide
+lobe beyond a neck (not attached to the nucleus, so not body), and a cell whose widest part lies away from
+its nucleus (no body: the version-2 fallback and its note) — each also at 0.5x / 1x / 2x. After review
+(2026-10-02) R3 relaxes depth INSIDE the body before it leaves the body, and "G body rule relaxed" means G
+lies outside the body: a process too thin to be deep no longer draws G to its tip while a wider one keeps
+G home, a nucleus that covers its body is the only way out, and ``body_frac = 0`` raises version 2's notes.
 """
 import csv
 import math
@@ -96,10 +105,29 @@ EXPECTED_NOTES = {"curved": ["curved path"], "branched": ["curved path"],
 
 # Cells that take the FLAG paths — every one renders analytically at scale ``k`` like the scenarios.
 def _relaxed_g_cell(k=1.0):
-    """A nucleus filling a round body plus a process thinner than g_edge_frac * h_max but wider than
-    edge_margin_frac * h_max: the only usable cytoplasm is the process."""
+    """A nucleus filling most of a round body (radius 37 of 40: the rim, 3 base px, is narrower than
+    edge_margin_frac * h_max = 4, so not usable) plus a process thinner than g_edge_frac * h_max but wider
+    than edge_margin_frac * h_max: nothing in the cell is deep enough. The process' mouth, inside the body's
+    disk, is the body's only usable cytoplasm."""
     Y, X = _grid(200, 300, k)
     return _disk(Y, X, 100, 100, 40) | _capsule(Y, X, (100, 130), (100, 260), 7), _disk(Y, X, 100, 100, 37)
+
+
+def _nucleus_fills_body_cell(k=1.0):
+    """The relaxed-G cell with the nucleus covering ALL of its round body and running 20 base px into the
+    process' root: the body has no usable pixel at all, nothing is deep — the one way G leaves the body."""
+    Y, X = _grid(200, 300, k)
+    cell = _disk(Y, X, 100, 100, 40) | _capsule(Y, X, (100, 130), (100, 260), 7)
+    return cell, (_disk(Y, X, 100, 100, 40) | _capsule(Y, X, (100, 130), (100, 150), 7)) & cell
+
+
+def _process_cell(hw, k=1.0):
+    """A nucleus of radius 33 in a round body of 40 (a rim 7 base px wide: usable, not deep) and a long
+    process of half-width ``hw``: at 5 and 7 nothing in the cell is g_edge_frac * h_max (9.8) deep; at 12
+    and 15 the process is. Version 2 put G at the process tip for every ``hw``."""
+    Y, X = _grid(200, 300, k)
+    cell = _disk(Y, X, 100, 100, 40) | _capsule(Y, X, (100, 130), (100, 280), hw)
+    return cell, _disk(Y, X, 100, 100, 33) & cell
 
 
 def _short_cytoplasm_cell(k=1.0):
@@ -124,8 +152,48 @@ def _thin_rim_cell(k=1.0):
     return _disk(Y, X, 60, 60, 27), _disk(Y, X, 60, 60, 25)
 
 
+def _wide_process_cell(k=1.0, nucleus_at_edge=False):
+    """A body (ellipse, half-width 45 = h_max) and a long process of half-width 15 = 0.33 h_max: wider than
+    g_edge_frac * h_max (11.25), so version 2 put G at its tip, but narrower than the body (0.5 h_max = 22.5).
+    ``nucleus_at_edge`` moves a small nucleus against the body's top edge, outside the body's core but within
+    one disk radius of it — still attached."""
+    Y, X = _grid(200, 360, k)
+    cell = _ellipse(Y, X, 100, 100, 45, 70) | _capsule(Y, X, (100, 160), (100, 330), 15)
+    return cell, (_disk(Y, X, 64, 92, 8) if nucleus_at_edge else _disk(Y, X, 100, 90, 20))
+
+
+def _lobe_beyond_neck_cell(k=1.0):
+    """The nucleus' round body (radius 40), a neck of half-width 12 (deep enough for G, narrower than the
+    body) and a wide lobe (radius 34) beyond it: the lobe's own disks are not attached to the nucleus."""
+    Y, X = _grid(200, 300, k)
+    cell = _disk(Y, X, 100, 90, 40) | _capsule(Y, X, (100, 120), (100, 215), 12) | _disk(Y, X, 100, 240, 34)
+    return cell, _disk(Y, X, 100, 80, 15)
+
+
+def _detached_body_cell(k=1.0):
+    """The nucleus in a band of half-width 16 (0.4 h_max), the cell's widest part (a disk of radius 40) at
+    the band's far end: no disk of radius 0.5 h_max near the nucleus — no body — so R3 falls back to
+    version 2 and notes it."""
+    Y, X = _grid(200, 340, k)
+    cell = _capsule(Y, X, (100, 40), (100, 230), 16) | _disk(Y, X, 100, 270, 40)
+    return cell, _disk(Y, X, 100, 80, 12)
+
+
 def _pix(rec):
     return int(math.floor(rec["row"] + 0.5)), int(math.floor(rec["col"] + 0.5))
+
+
+def _edt(cell):
+    return ndi.distance_transform_edt(np.pad(cell, 1))[1:-1, 1:-1]
+
+
+def _local_half_width(cell, rc):
+    """Radius of the widest disk inside ``cell`` that covers pixel ``rc`` — the body rule's own meaning,
+    computed without the module: a G in the body has this at least body_frac * h_max."""
+    edt = _edt(cell)
+    rr, cc = np.nonzero(cell)
+    e = edt[rr, cc]
+    return float(e[e >= np.hypot(rr - rc[0], cc - rc[1])].max())
 
 
 def _boundary_distance(nuc, rc):
@@ -284,12 +352,132 @@ def test_flat_ridge_nucleus_keeps_a_in_place_across_scales():
 
 
 def test_g_edge_distance_relaxed_when_no_pixel_is_deep_enough():
-    """A nucleus filling a round body, with a process thinner than g_edge_frac * h_max but wider than
-    edge_margin_frac * h_max: the only usable cytoplasm is the process, so G is taken there and noted."""
-    p, _path, f = cpp.place_points(*_relaxed_g_cell())
-    assert f["skip_reason"] is None and f["failures"] == []
-    assert "G edge distance relaxed" in f["notes"]
-    assert p["G"]["col"] > 240 and 0.1 <= p["G"]["edge_hmax"] < 0.25
+    """Nothing in the cell is g_edge_frac * h_max deep, so R3 relaxes depth and says so — INSIDE the body
+    first (review, 2026-10-02): G is the body's usable pixel farthest from the nucleus, at the process'
+    mouth, not its tip, where version 2 (and version 3 before the review) took it. The body holds that
+    little cytoplasm, so the cell falls back to fraction mode and fails R8 — no G is acquired out along the
+    process, and the short cell is never silent."""
+    cell, nuc = _relaxed_g_cell()
+    p, _path, f = cpp.place_points(cell, nuc)
+    assert f["skip_reason"] is None
+    assert f["notes"] == ["G edge distance relaxed", "ambiguous branch", "fallback from nuclear to fraction B mode"]
+    assert f["failures"] == ["insufficient cytoplasm length"]
+    assert p["G"]["col"] < 145 and 0.1 <= p["G"]["edge_hmax"] < 0.25            # the mouth (body to ~col 140)
+    edt = _edt(cell)
+    assert cpp._body(cell, nuc, edt, edt.max(), cpp.PathParams().body_frac)[_pix(p["G"])]
+    p2, _path2, f2 = cpp.place_points(cell, nuc, cpp.PathParams(body_frac=0.0))
+    assert p2["G"]["col"] > 240 and f2["notes"] == ["G edge distance relaxed"] and f2["failures"] == []
+
+
+def test_g_leaves_the_body_only_when_the_body_has_no_usable_pixel():
+    """The nucleus covers its whole body and the process' root: no candidate in the body at any depth, so
+    R3's last resort is version 2's (every usable pixel) — G at the process tip, with BOTH notes, "G body
+    rule relaxed" first because G lies outside the body. body_frac = 0 puts G in the same place with
+    version 2's single note: the body rule did not move it there, so it is not blamed."""
+    cell, nuc = _nucleus_fills_body_cell()
+    edt = _edt(cell)
+    h_max = edt.max()
+    body = cpp._body(cell, nuc, edt, h_max, cpp.PathParams().body_frac)
+    assert not (body & cell & ~nuc & (edt >= cpp.PathParams().edge_margin_frac * h_max)).any()
+    p, path, f = cpp.place_points(cell, nuc)
+    assert f["notes"] == ["G body rule relaxed", "G edge distance relaxed"] and f["failures"] == []
+    assert p["G"]["col"] > 240 and not body[_pix(p["G"])]
+    assert p["G"]["cell_notes"] == f["notes"]
+    p2, path2, f2 = cpp.place_points(cell, nuc, cpp.PathParams(body_frac=0.0))
+    assert f2["notes"] == ["G edge distance relaxed"]
+    assert {k: (v["row"], v["col"]) for k, v in p.items()} == {k: (v["row"], v["col"]) for k, v in p2.items()}
+    assert np.array_equal(path, path2)
+    again = cpp.place_points(cell, nuc)                                          # deterministic
+    assert again[0] == p and again[2] == f and np.array_equal(again[1], path)
+
+
+@pytest.mark.parametrize("hw", [5, 7, 12, 15])
+def test_process_width_never_decides_whether_g_leaves_the_body(hw):
+    """Review, 2026-10-02: before the fix, at this fixed nucleus a process too thin to be deep (hw 5, 7)
+    drew G out to its tip — the body rule was dropped together with the depth rule — while a wider, deep
+    one (hw 12, 15) kept G in the body: the thinner, more process-like arm was the one G ran out along.
+    Now G is in the body at every width (checked with the module's body and, independently, the widest
+    disk covering G), and version 2 puts it at the tip at every width."""
+    cell, nuc = _process_cell(hw)
+    edt = _edt(cell)
+    h_max = edt.max()
+    assert (edt[100, 200] < 0.25 * h_max) == (hw < 10)                          # shallow vs deep process
+    P = cpp.PathParams()
+    p, path, f = cpp.place_points(cell, nuc)
+    assert p["G"]["col"] < 150                                                   # body: to ~col 140
+    assert cpp._body(cell, nuc, edt, h_max, P.body_frac)[_pix(p["G"])]
+    assert _local_half_width(cell, _pix(p["G"])) >= P.body_frac * h_max - 1.0
+    assert "G body rule relaxed" not in f["notes"]
+    assert ("G edge distance relaxed" in f["notes"]) == (hw < 10)
+    assert f["failures"] == ["insufficient cytoplasm length"]                    # so little cytoplasm in the body
+    p2, _path2, f2 = cpp.place_points(cell, nuc, cpp.PathParams(body_frac=0.0))
+    assert p2["G"]["col"] > 270                                                  # version 2: the tip
+    again = cpp.place_points(cell, nuc)
+    assert again[0] == p and again[2] == f and np.array_equal(again[1], path)
+
+
+# ------------------------------------------------------------------------------------------ the body rule (v3)
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_a_cell_that_is_body_throughout_places_as_version_2(name):
+    """Every scenario cell is at least half as wide as its widest part wherever G could go, so the body rule
+    changes nothing: points, path and flags equal body_frac = 0 (the whole cell is body, version 2)."""
+    cell, nuc = scenario(name)
+    v3 = cpp.place_points(cell, nuc)
+    v2 = cpp.place_points(cell, nuc, cpp.PathParams(body_frac=0.0))
+    assert v3[0] == v2[0] and v3[2] == v2[2] and np.array_equal(v3[1], v2[1])
+
+
+@pytest.mark.parametrize("nucleus_at_edge", [False, True])
+def test_a_process_wider_than_the_g_edge_but_thinner_than_the_body_holds_no_g(nucleus_at_edge):
+    """Herb, 2026-10-02: "keep G in the cell body". The process is deep enough for version 2's G
+    (half-width >= g_edge_frac * h_max), which put G at its tip; version 3 keeps G where a disk of
+    0.5 h_max reaches — at the process' root at the most, never out along it."""
+    cell, nuc = _wide_process_cell(1.0, nucleus_at_edge)
+    edt = _edt(cell)
+    h_max = edt.max()
+    assert 0.25 * h_max < edt[100, 250] < 0.5 * h_max                # the process, half-way along
+    P = cpp.PathParams()
+    p, path, f = cpp.place_points(cell, nuc)
+    p2, _path2, f2 = cpp.place_points(cell, nuc, cpp.PathParams(body_frac=0.0))
+    assert p2["G"]["col"] > 300                                      # version 2: the tip of the process
+    assert p["G"]["col"] < 175                                       # version 3: the body (ends at col 170)
+    assert _local_half_width(cell, _pix(p["G"])) >= P.body_frac * h_max - 1.0
+    assert cpp._body(cell, nuc, edt, h_max, P.body_frac)[_pix(p["G"])]
+    assert p["G"]["edge_hmax"] >= P.g_edge_frac
+    assert f["failures"] == [] and f["skip_reason"] is None
+    assert f["notes"] == (["curved path"] if nucleus_at_edge else [])  # no "ambiguous branch" from the process
+    _assert_valid(cell, nuc, p, f)
+    again = cpp.place_points(cell, nuc)                              # deterministic
+    assert again[0] == p and again[2] == f and np.array_equal(again[1], path)
+
+
+def test_a_wide_lobe_beyond_a_neck_is_not_the_body():
+    """The body is the disks ATTACHED to the nucleus: a lobe as wide as the body but beyond a narrow neck
+    is not body, so G stays in the nucleus' own part (version 2 went through the neck to the lobe)."""
+    cell, nuc = _lobe_beyond_neck_cell()
+    p, path, f = cpp.place_points(cell, nuc)
+    p2, _path2, _f2 = cpp.place_points(cell, nuc, cpp.PathParams(body_frac=0.0))
+    assert p2["G"]["col"] > 250                                      # version 2: the far side of the lobe
+    assert p["G"]["col"] < 140                                       # version 3: the nucleus' body (to col 130)
+    assert f["notes"] == [] and f["failures"] == []
+    again = cpp.place_points(cell, nuc)
+    assert again[0] == p and again[2] == f and np.array_equal(again[1], path)
+
+
+def test_no_body_falls_back_to_version_2_with_a_note():
+    """No disk of 0.5 h_max fits near the nucleus (it sits in a band 0.4 h_max wide; the cell's widest part
+    is far off): no body candidate, so R3 takes version 2's candidates — the same G — and says so."""
+    cell, nuc = _detached_body_cell()
+    p, path, f = cpp.place_points(cell, nuc)
+    p2, path2, f2 = cpp.place_points(cell, nuc, cpp.PathParams(body_frac=0.0))
+    assert f["notes"] == ["G body rule relaxed"] and f2["notes"] == []
+    assert f["failures"] == [] and f["skip_reason"] is None
+    assert {k: (v["row"], v["col"]) for k, v in p.items()} == {k: (v["row"], v["col"]) for k, v in p2.items()}
+    assert np.array_equal(path, path2) and f["end"] == f2["end"]
+    assert p["G"]["edge_hmax"] >= cpp.PathParams().g_edge_frac      # version 2's DEEP candidates, not all usable
+    assert p["G"]["cell_notes"] == ["G body rule relaxed"]
+    again = cpp.place_points(cell, nuc)
+    assert again[0] == p and again[2] == f
 
 
 def test_qc_failures_fire_on_bad_positions():
@@ -349,10 +537,18 @@ def test_scale_invariance(name):
 
 
 #: Cells whose rules take the flag paths (R2 binding, relaxed G, fraction fallback + R8, ambiguous branch,
-#: no usable cytoplasm) that the eight clean scenarios never reach — the required scale test cannot see a
-#: pixel-unit leak in those paths without them. Expected outcome at 1x: (skip_reason, notes, failures).
+#: no usable cytoplasm) and the body rule's paths (G pulled out of a process, a lobe beyond a neck, no body,
+#: depth relaxed inside the body, a nucleus covering its body) that the eight clean scenarios never reach — the required scale test cannot see a pixel-unit leak in
+#: those paths without them. Expected outcome at 1x: (skip_reason, notes, failures).
 FLAG_PATH_CELLS = {
-    "relaxed_g": (_relaxed_g_cell, None, ["G edge distance relaxed"], []),
+    "relaxed_g": (_relaxed_g_cell, None,
+                  ["G edge distance relaxed", "ambiguous branch", "fallback from nuclear to fraction B mode"],
+                  ["insufficient cytoplasm length"]),
+    "nucleus_fills_body": (_nucleus_fills_body_cell, None, ["G body rule relaxed", "G edge distance relaxed"], []),
+    "wide_process": (_wide_process_cell, None, [], []),
+    "wide_process_nucleus_at_edge": (lambda k=1.0: _wide_process_cell(k, True), None, ["curved path"], []),
+    "lobe_beyond_neck": (_lobe_beyond_neck_cell, None, [], []),
+    "no_body": (_detached_body_cell, None, ["G body rule relaxed"], []),
     "short_cytoplasm": (_short_cytoplasm_cell, None,
                         ["ambiguous branch", "fallback from nuclear to fraction B mode"],
                         ["insufficient cytoplasm length"]),
@@ -367,7 +563,8 @@ def test_scale_invariance_of_the_flag_paths(name):
     notes, failures, failed letters and runner-up presence; normalised positions within 0.01; points
     rescaled to the base scale within 3 px of the coarser scale. Mutation-checked 2026-10-02 on a copy:
     an absolute R2 threshold (``edt >= K`` px) fails this test for every K from 1 to 8 px — the thin rim
-    catches the small K, the relaxed-G process the large."""
+    catches the small K, the relaxed-G process the large (re-checked after the R3 review fix, 2026-10-02:
+    thin rim K 1–4, relaxed-G and nucleus-fills-body cells K 4–8)."""
     make, skip, notes, failures = FLAG_PATH_CELLS[name]
     res = {k: cpp.place_points(*make(k)) for k in (0.5, 1.0, 2.0)}
     base_pts, _bp, base_flags = res[1.0]
@@ -390,6 +587,43 @@ def test_scale_invariance_of_the_flag_paths(name):
             r = (a["row"] + 0.5) / k - 0.5
             c = (a["col"] + 0.5) / k - 0.5
             assert math.hypot(r - b["row"], c - b["col"]) <= 3.0 / coarse, (letter, k)
+
+
+#: The notes VERSION 2 (HEAD 1bfc352's module, run on these cells on 2026-10-02) raised on each flag-path
+#: cell. With body_frac = 0 version 3 reproduced its points, path and flags on all of them at 0.5x / 1x / 2x;
+#: before the review it added "G body rule relaxed" to the relaxed-G cell, where the body changed nothing.
+V2_NOTES = {
+    "relaxed_g": ["G edge distance relaxed"],
+    "nucleus_fills_body": ["G edge distance relaxed"],
+    "wide_process": [],
+    "wide_process_nucleus_at_edge": [],
+    "lobe_beyond_neck": [],
+    "no_body": [],
+    "short_cytoplasm": ["ambiguous branch", "fallback from nuclear to fraction B mode"],
+    "two_branches": ["ambiguous branch", "curved path"],
+    "thin_rim": [],
+}
+
+
+@pytest.mark.parametrize("name", list(FLAG_PATH_CELLS))
+def test_body_frac_zero_raises_version_2s_notes(name):
+    """body_frac = 0 makes the whole cell body, so it must be version 2 — notes included (they reach the
+    cell table and the manifest), not only positions: "G body rule relaxed" is never raised."""
+    assert set(V2_NOTES) == set(FLAG_PATH_CELLS)
+    _p, _path, f = cpp.place_points(*FLAG_PATH_CELLS[name][0](), cpp.PathParams(body_frac=0.0))
+    assert f["notes"] == V2_NOTES[name]
+
+
+@pytest.mark.parametrize("name", list(SCENARIOS) + [n for n, v in FLAG_PATH_CELLS.items() if v[1] is None])
+def test_the_body_note_means_g_lies_outside_the_body(name):
+    """ "G body rule relaxed" is raised exactly when G lies outside the body — never when only depth was
+    relaxed and G stayed in the body."""
+    cell, nuc = scenario(name) if name in SCENARIOS else FLAG_PATH_CELLS[name][0]()
+    _p, _path, f = cpp.place_points(cell, nuc)
+    edt = _edt(cell)
+    body = cpp._body(cell, nuc, edt, edt.max(), cpp.PathParams().body_frac)
+    end = (int(f["end"][0]), int(f["end"][1]))
+    assert ("G body rule relaxed" in f["notes"]) == (not body[end])
 
 
 # ------------------------------------------------------------------------------------------ edge cases
@@ -597,6 +831,10 @@ def test_params_are_validated():
             cpp.PathParams(n_points=n)
     with pytest.raises(ValueError):
         cpp.PathParams(centerline_eps=0.0)
+    for bad in (-0.1, 1.1):
+        with pytest.raises(ValueError):
+            cpp.PathParams(body_frac=bad)
+    assert cpp.PathParams().body_frac == 0.5 and cpp.VERSION == 3
     with pytest.raises(ValueError):
         cpp.place_points(np.zeros((5, 5), bool), np.zeros((5, 6), bool))
     assert cpp.place_points(np.zeros((5, 5), bool), np.zeros((5, 5), bool))[2]["skip_reason"] == "empty cell mask"

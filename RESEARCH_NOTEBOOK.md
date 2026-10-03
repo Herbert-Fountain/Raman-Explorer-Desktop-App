@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-497 entries across 5 months, newest first — the same order as the notebook itself.
+498 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 17 entries
+### 2026-10 — 18 entries
 
+- 2026-10-02 — [A–G rules, version 3: G stays in the cell body](#2026-10-02--ag-rules-version-3-g-stays-in-the-cell-body)
 - 2026-10-02 — [Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary](#2026-10-02--working-inside-an-experiment-reviewed-a-file-is-not-an-image-a-cancelled-question-files-nothing-and-a-wells-name-holds-at-every-boundary)
 - 2026-10-02 — [Work inside an experiment: the app offers one, always asks which well the image is, and names the one well's circle after the well it is filed under](#2026-10-02--work-inside-an-experiment-the-app-offers-one-always-asks-which-well-the-image-is-and-names-the-one-wells-circle-after-the-well-it-is-filed-under)
 - 2026-10-02 — [A–G points reach the microscope: the planner, preview and WITec export place nucleus-to-edge points, and every export records where its points were](#2026-10-02--ag-points-reach-the-microscope-the-planner-preview-and-witec-export-place-nucleus-to-edge-points-and-every-export-records-where-its-points-were)
@@ -534,6 +535,71 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — A–G rules, version 3: G stays in the cell body
+
+**Motivation (Herb).** In the version-2 QC overlays of Well A1, G often ran out to the tip of a long, thin
+process. The far end was the geodesically farthest point that was still at least `g_edge_frac × h_max` deep,
+and a fibroblast's processes are often that wide. On a process a Raman spot partly samples glass, and the
+assignment of a process to its cell is the least certain part of the segmentation. Herb: "keep G in the cell
+body".
+
+**The rule** (`raman.imaging.cell_path_points`, `VERSION` 3, new parameter `body_frac`, default 0.5).
+- *The body.* It is the part of the cell that a disk of radius r = `body_frac × h_max` can reach while staying
+  inside the cell, attached to the nucleus. The core is every cell pixel at least r from the edge; only core
+  pieces within r + 1.5 px of the nucleus are kept (the 1.5 px is a rasterisation tolerance); the body is
+  every cell pixel within r of a kept core pixel. In words: the part of the cell at least half as wide as its
+  widest point. A wide lobe beyond a narrow neck is not body.
+- *G (R3).* G candidates are now the deep, usable pixels inside the body, and G is the farthest of them along
+  the cell. When the body has none, R3 falls back in order:
+  1. deep pixels anywhere in the cell;
+  2. usable pixels in the body, with "G edge distance relaxed";
+  3. any usable pixel.
+
+  "G body rule relaxed" is raised exactly when G lies outside the body.
+- *Unchanged.* The R4 path still runs through the whole cell, and B–F are as in version 2 (B halfway
+  between C and E). Setting `body_frac = 0` reproduces version 2 exactly, notes included.
+
+**How 0.5 was chosen, on all 375 real A1 cells** (through the app's own placement, 343 placed):
+- Version 2 put G where the cell is less than half as wide as its widest part in 230 of 343 cells.
+- Ten cells were viewed at body_frac 0.3, 0.4, 0.5, 0.6 and 0.7, with the body outlined:
+  - at 0.3, G stays partway up two long processes;
+  - at 0.4 it sits in their necks;
+  - 0.5 is the smallest value that keeps G in the body of all four long-process cells of Herb's overlay
+    (#83: path 29.2 → 6.9 r_n; #106: 23.8 → 5.8; #116: 21.2 → 7.5).
+- 0.5 is also the largest value that leaves plain spindle cells alone: median path length 1.00× version 2
+  for the 18 solid elongated cells, falling to 0.94× at 0.6 and 0.66× at 0.7.
+- Round cells are unchanged, and no A1 cell needs the fallback.
+
+**Data consequences (Herb chose this behaviour when shown it).**
+- *G changes side in 35% of cells.* G is now the far end of the BODY. In 120 of 343 A1 cells (35%) it lies on
+  the other side of the nucleus from version 2's G, usually toward the wider pole and away from a tapering
+  tail; the A→G transect points the other way. Herb chose this ("farthest point of body") over keeping
+  version 2's direction and stopping G at the root of the process. In 29 of those 120 cells the two ends are
+  within 10% of each other ("ambiguous branch").
+- *Shorter paths.* The median path length falls to 0.81× version 2, so B–F move toward the nucleus with it.
+  "Curved path" drops from 79 cells to 47, and "ambiguous branch" goes from 60 to 67.
+- *One more spacing failure.* R8 failures go from 5 to 6. The new one is cell 136, a cell its "nucleus"
+  nearly fills (saturated stain): its path goes from 1.5 to 1.1 r_n, so F and G are dropped and B is kept.
+
+**Verification.**
+- `test_cell_path_points.py` has 111 tests. New ones cover:
+  - a process wider than the G depth floor but thinner than the body, at several widths: version 2 puts G at
+    the tip, version 3 keeps it in the body;
+  - an independent widest-disk check of G;
+  - a wide lobe beyond a neck;
+  - the fallbacks and their notes;
+  - `body_frac = 0` reproducing version 2's notes on every flag cell;
+  - the new cells in the required 0.5×/1×/2× scale-invariance test.
+- Ten of ten one-statement mutations of the rule turned tests red.
+- One adversarial review found 3 issues, all confirmed and fixed:
+  - the fallback order skipped the body when no pixel was deep enough;
+  - the body note was raised when nothing changed;
+  - the Points per Cell tooltip still described version 2.
+- The four QC fields were rendered again through the app's export path. In every placed cell G is in the
+  body, both by the module's rule and by an independent widest-disk check, and the overlays equal the
+  written positions. They are in `C:/Code/Raman Analysis Archive/2026-10-02 A-G point placement/app path v3
+  (G in body)/`, with the sweep montages in `…/G in body/`.
 
 ## 2026-10-02 — Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary
 

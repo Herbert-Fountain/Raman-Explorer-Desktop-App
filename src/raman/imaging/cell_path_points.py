@@ -9,9 +9,18 @@ mask (the nucleus is clipped to the cell here):
 * **A** the nuclear centroid (R1) — or, when the centroid falls outside the nucleus (a crescent), the deepest
   nuclear pixel, with the note "A moved to deepest nuclear point".
 * **G** the path end (R3): of the usable cytoplasm (R2: in the cell, not nucleus, at least
-  ``edge_margin_frac * h_max`` from the edge), the pixel at least ``g_edge_frac * h_max`` from the edge that is
-  geodesically farthest from the nucleus, through the cell. Two far ends on different branches raise
-  "ambiguous branch" and the runner-up end is recorded.
+  ``edge_margin_frac * h_max`` from the edge) in the cell BODY, the pixel at least ``g_edge_frac * h_max`` from
+  the edge that is geodesically farthest from the nucleus, through the cell. Two far ends on different
+  branches raise "ambiguous branch" and the runner-up end is recorded.
+* The **body** (version 3; Herb, 2026-10-02, after QC overlays where G ran out to the tip of long thin
+  processes: "keep G in the cell body"): what a disk of radius ``body_frac * h_max`` reaches while it stays
+  inside the cell, attached to the nucleus (:func:`_body`) — with the default 0.5, the part of the cell at
+  least half as wide as its widest part. A process narrower than that holds no G; a cell of even width, or a
+  spindle until it tapers below half its widest, is body throughout. When nothing in the whole cell is
+  ``g_edge_frac * h_max`` deep, depth is relaxed INSIDE the body first ("G edge distance relaxed"); only a
+  body with no candidate at all (no such disk near the nucleus, or the nucleus covers it) falls back to
+  version 2's candidates, with the note "G body rule relaxed" — raised exactly when G lies outside the
+  body. The path (R4) still runs through the whole cell to G.
 * The **path** (R4): the least-cost route from the nucleus to G under a dimensionless centre-line cost
   ``1 + centerline_weight / (edge_distance / h_max + centerline_eps)``, so it follows the middle of a bent or
   branched cell instead of cutting its corners.
@@ -37,8 +46,9 @@ never reads the image's physical pixel size and takes no argument for it; a test
 names a physical scale would arrive under. Pixel counts appear only as RASTERISATION tolerances, never as a
 size: the crop padding floor (:data:`CROP_PAD_FLOOR_PX`), the 1-px boundary tolerance for C
 (:data:`BOUNDARY_TOL_PX`), the staircase tolerance of the path (:data:`SIMPLIFY_TOL_PX`), the step of the
-line-of-sight test (:data:`SIGHT_STEP_PX`) and the depth tolerance of R1's deepest pixel
-(:data:`DEEPEST_TOL_PX`). Converting pixels to stage coordinates stays in the app's
+line-of-sight test (:data:`SIGHT_STEP_PX`), the depth tolerance of R1's deepest pixel
+(:data:`DEEPEST_TOL_PX`) and the touch tolerance of the body rule (:data:`BODY_TOUCH_TOL_PX`). Converting
+pixels to stage coordinates stays in the app's
 existing exporter — the rows carry what it needs (cell id, letter, fixed point index, global row/col).
 
 **Two rasterisation decisions that change numbers**, both made so a straight cell measures straight at any
@@ -67,6 +77,18 @@ PHYSICAL circle skipped 5; outside the segmenter's inner band (``r * (1 - WALL_B
 Cells cut by the wall end at the band, not at the circle, so the band is the border a caller should pass.
 Two small round cells there fell back to fraction mode and failed R8, as the defaults predict.
 
+**body_frac chosen on real cells** (version 3, 2026-10-02; all 375 cells of Well A1 40x through the app's
+adapter ``point_layout.place_ag``, 343 placed; ``C:/Code/Raman Analysis Archive/2026-10-02 A-G point
+placement/G in body/``). Version 2 put G where the cell is less than half as wide as its widest part in 230
+of 343 cells (median S 10.0 r_n). Swept 0.3 / 0.4 / 0.5 / 0.6 / 0.7, G moved (more than 0.5 r_n) in 31 / 54
+/ 67 / 77 / 85 % of cells; median S 9.0 / 7.9 / 7.1 / 6.5 / 5.4 r_n; R8 failures 5 / 5 / 6 / 7 / 8 (version
+2: 5; the extra one at 0.5 a cell whose nucleus nearly fills it, S 1.5 -> 1.1 r_n); "G body rule relaxed"
+on none at any value. By eye, 0.5 is the smallest value that takes G out of the processes of the four
+long-process cells in the overlay Herb reviewed (at 0.4 two still end in the neck of the process), and the
+largest that leaves spindles alone: the 18 solid elongated cells (solidity >= 0.80, axis ratio >= 4) keep a
+median S of 1.00 x version 2's at 0.5 (7 moved, the worst 0.55 — a thin arm), 0.94 at 0.6 and 0.66 at 0.7;
+round cells barely move at any value.
+
 **Coordinates** are ``(row, col)`` pixels in the frame of the arrays passed in (``x = col``, ``y = row``),
 never the internal crop. A (a centroid), B, D, E, F lie between pixel centres (arc-length interpolation); a point's
 membership tests (inside the cell, the nucleus, the usable cytoplasm, its edge distance) use the pixel it
@@ -75,9 +97,10 @@ rounds to (half up).
 **QC.** Failures exclude a point from acquisition unless Herb overrides: a cytoplasm point outside the cell
 or inside the nucleus; D outside the nucleus; C more than 1 px from the nuclear boundary; B, E, F, G not
 strictly increasing in arc length; and the R8 drop. Notes are informational: A moved to the deepest nuclear
-point, G edge distance relaxed, ambiguous branch, curved path (straightness below ``curved_threshold``),
-fallback from nuclear to fraction B mode. ``flags["failures"]`` lists the failures of the RETURNED points
-(``n_points``), so asking for A and B alone does not report a dropped G; notes describe the cell.
+point, G body rule relaxed, G edge distance relaxed, ambiguous branch, curved path (straightness below
+``curved_threshold``), fallback from nuclear to fraction B mode. ``flags["failures"]`` lists the failures of
+the RETURNED points (``n_points``), so asking for A and B alone does not report a dropped G; notes describe
+the cell.
 
 **Priority (R9).** All seven positions are computed first; ``n_points`` returns the first n of
 :data:`LETTERS` (A, B, C, D, E, F, G), so a letter always means the same position. :data:`LETTER_INDEX` is the
@@ -103,8 +126,9 @@ from typing import Any, Iterable, Optional, Sequence
 import numpy as np
 
 #: Spec version of this ruleset; bumped whenever a change would move a point. 2 (2026-10-02): B halfway
-#: between C and E (Herb), and B never dropped by R8.
-VERSION = 2
+#: between C and E (Herb), and B never dropped by R8. 3 (2026-10-02): G kept in the cell BODY (Herb:
+#: "keep G in the cell body") — :func:`_body`, ``PathParams.body_frac``.
+VERSION = 3
 
 #: Priority order (R9): the first ``n_points`` of these are returned.
 LETTERS: tuple[str, ...] = ("A", "B", "C", "D", "E", "F", "G")
@@ -134,6 +158,10 @@ SIGHT_STEP_PX = 0.1
 #: R1: nuclear pixels within this much (px) of the deepest one count as equally deep — the rasterisation
 #: noise of a distance transform on an evenly thick ridge.
 DEEPEST_TOL_PX = 0.5
+#: Body rule: a piece of the body's core counts as attached to the nucleus when it comes within its disk
+#: radius plus this many px of a nuclear pixel — its disk then overlaps the nucleus or touches it in the
+#: 8-neighbourhood (one diagonal step, sqrt 2, rounded up). A rasterisation tolerance, not a size.
+BODY_TOUCH_TOL_PX = 1.5
 
 #: Failure reason of the R8 drop, exactly as the spec words it.
 R8_FAILURE = "insufficient cytoplasm length"
@@ -142,6 +170,10 @@ R8_FAILURE = "insufficient cytoplasm length"
 R8_DROP_ORDER: tuple[str, ...] = ("G", "F", "E")
 NOTE_A_MOVED = "A moved to deepest nuclear point"
 NOTE_G_RELAXED = "G edge distance relaxed"
+#: G lies outside the cell body: R3 found no candidate in it (no disk of the body's size near the nucleus,
+#: or the nucleus covers the body's usable pixels) and took the path end by the version-2 rule, anywhere in
+#: the cell. Raised exactly when G is outside :func:`_body`, never merely because depth was relaxed.
+NOTE_BODY_RELAXED = "G body rule relaxed"
 NOTE_AMBIGUOUS = "ambiguous branch"
 NOTE_CURVED = "curved path"
 NOTE_FRACTION = "fallback from nuclear to fraction B mode"
@@ -166,6 +198,9 @@ class PathParams:
     ``centerline_weight`` / ``centerline_eps`` — the centre-line cost of R4.
     ``branch_ambiguity`` — candidates within this fraction of the farthest one are checked for a second
     branch (R3). ``curved_threshold`` — straightness below it raises the "curved path" note.
+    ``body_frac`` — the cell BODY, where R3 looks for G, is what a disk of radius ``body_frac * h_max`` can
+    reach while staying inside the cell, attached to the nucleus (:func:`_body`; Herb, 2026-10-02: "keep G
+    in the cell body"). 0 makes the whole cell the body (version 2); 1 leaves only the widest disk.
     ``n_points`` — how many points to return, in priority order (R9), 1–7."""
     edge_margin_frac: float = 0.10
     g_edge_frac: float = 0.25
@@ -176,6 +211,7 @@ class PathParams:
     centerline_eps: float = 0.05
     branch_ambiguity: float = 0.9
     curved_threshold: float = 0.95
+    body_frac: float = 0.5
     n_points: int = 7
 
     def __post_init__(self):
@@ -189,6 +225,8 @@ class PathParams:
                 raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}")
         if not float(self.centerline_eps) > 0.0:
             raise ValueError(f"centerline_eps must be > 0, got {self.centerline_eps}")
+        if not 0.0 <= float(self.body_frac) <= 1.0:
+            raise ValueError(f"body_frac must be in [0, 1], got {self.body_frac}")
 
 
 @dataclass
@@ -428,19 +466,78 @@ def _point_a(n: np.ndarray, notes: list) -> np.ndarray:
     return deepest[k].astype(float)
 
 
+def _body(c: np.ndarray, n: np.ndarray, edt: np.ndarray, h_max: float, body_frac: float) -> np.ndarray:
+    """The cell BODY: every pixel a disk of radius ``r = body_frac * h_max`` can cover while it stays
+    inside the cell, keeping only the disks attached to the nucleus.
+
+    Herb, 2026-10-02, after QC overlays of Well A1 where G ran out to the tip of long thin processes:
+    "keep G in the cell body". Version 2's only guard was R3's ``g_edge_frac`` (0.25 h_max): a process
+    whose half-width is at least a quarter of the cell's largest half-width held G at its tip. The body
+    is the part of the cell at least ``2 r`` across — the morphological opening of the cell by a disk of
+    radius ``r``:
+
+    * the CORE is where such a disk fits, ``edt >= r`` (the disk's centres);
+    * a core piece (8-connected) is kept when its disks reach the nucleus — some centre within
+      ``r +`` :data:`BODY_TOUCH_TOL_PX` of a nuclear pixel — so a wide lobe beyond a thin neck, or a
+      neighbouring blob joined only through a process, is NOT body;
+    * the body is every cell pixel within ``r`` of a kept centre (the union of their disks).
+
+    A process narrower than ``2 r`` holds no centre, so the body stops where it begins (plus at most one
+    disk radius); a cell of even width (a band, a spindle's middle) is body along its whole length, and
+    a smoothly tapering spindle is body until its half-width falls below ``r``. Scale-free: ``r`` is a
+    ratio of ``h_max``; the only pixel count is the touch tolerance. ``body_frac = 0`` makes the body the
+    whole of the nucleus' part of the cell, so every point lands where version 2 put it, with version 2's
+    notes."""
+    from scipy import ndimage as ndi
+    r = float(body_frac) * float(h_max)
+    core = c & (edt >= r)
+    if not core.any():
+        return core
+    lab, _k = ndi.label(core, structure=_FULL8)
+    to_nuc = ndi.distance_transform_edt(~n)
+    attached = np.unique(lab[core & (to_nuc <= r + BODY_TOUCH_TOL_PX)])
+    keep = np.isin(lab, attached[attached > 0])
+    if not keep.any():
+        return keep
+    return c & (ndi.distance_transform_edt(~keep) <= r)
+
+
 def _path_end(c, n, edt, h_max, usable, P, notes):
-    """R3: ``(end, runner_up_or_None)`` or ``(None, None)`` when no usable pixel is reachable."""
+    """R3: ``(end, runner_up_or_None)`` or ``(None, None)`` when no usable pixel is reachable.
+
+    Candidates (version 3), the first set that is not empty:
+
+    1. usable pixels of the cell BODY (:func:`_body`) at least ``g_edge_frac * h_max`` from the edge;
+    2. those deep pixels anywhere in the cell (version 2's) — only the body rule emptied set 1: no disk of
+       the body's size near the nucleus, or the nucleus covers every deep pixel of the body;
+    3. when NOTHING in the cell is that deep, every usable pixel of the body, "G edge distance relaxed" —
+       depth is relaxed before the body is left (review, 2026-10-02: leaving the body first sent G out to
+       the tip of a process too thin to be deep, while a slightly wider, deep process kept G in the body —
+       the thinner arm, the one Herb asked about, was the one G ran out along);
+    4. every usable pixel, "G edge distance relaxed".
+
+    "G body rule relaxed" is noted when, and only when, the G chosen lies outside the body — so a G outside
+    the body is never silent, a relaxed depth alone never blames the body, and ``body_frac = 0`` (the whole
+    cell is body) gives version 2's notes as well as its points. The farthest candidate and the ambiguity
+    check run over whichever set is used."""
     starts = np.argwhere(n)
     cost1 = np.where(c, 1.0, -1.0)
     _m, geo = _mcp(cost1, starts)
     reach = usable & np.isfinite(geo)
     if not reach.any():
         return None, None
-    cand = reach & (edt >= P.g_edge_frac * h_max)
+    deep = reach & (edt >= P.g_edge_frac * h_max)
+    depth_relaxed = not deep.any()
+    pool = reach if depth_relaxed else deep
+    body = _body(c, n, edt, h_max, P.body_frac)
+    cand = pool & body
     if not cand.any():
-        cand = reach
-        notes.append(NOTE_G_RELAXED)
+        cand = pool
     end = _pick(cand, geo, edt)
+    if not body[end]:
+        notes.append(NOTE_BODY_RELAXED)
+    if depth_relaxed:
+        notes.append(NOTE_G_RELAXED)
     dmax = float(geo[end])
     near = cand & (geo >= P.branch_ambiguity * dmax)
     runner = None

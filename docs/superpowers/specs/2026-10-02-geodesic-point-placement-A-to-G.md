@@ -28,6 +28,45 @@ nucleus/short cell, thin process, branched cell, crescent nucleus) and `robust_r
 8. **Keep B in short cells** (amends R8): the drop order stays G, then F, then E; B is never dropped. When
    C–B itself is shorter than `min_spacing_rn * r_n` (every fraction-mode fallback with the defaults), B is
    kept and acquired, and the cell still carries "insufficient cytoplasm length" whenever B is returned.
+9. **"Keep G in the cell body"** (amends R3; ruleset version 3; after QC overlays of Well A1 where G ran out
+   to the tip of long thin processes). R3's `g_edge_frac` guard (edge distance >= 0.25 h_max) only kept G
+   out of processes whose half-width is under 0.25 h_max; wider ones held G at their tip. The **body** is what a disk
+   of radius `body_frac * h_max` can reach while staying inside the cell, attached to the nucleus: the
+   CORE is where such a disk fits (`edt >= body_frac * h_max`); a core piece is kept when its disks reach
+   the nucleus (within the disk radius plus a 1.5 px rasterisation tolerance of a nuclear pixel), so a wide
+   lobe beyond a narrow neck is not body; the body is every cell pixel within the disk radius of a kept
+   core pixel (a morphological opening by the disk, restricted to the nucleus' part). R3's candidates are
+   usable pixels **in the body** with edge distance >= `g_edge_frac * h_max`; the farthest one and the
+   ambiguity check run over them. The fallbacks, in order: (a) when the body holds no such deep pixel but
+   the cell does (no disk of that size near the nucleus, or the nucleus covers the body's deep part),
+   version 2's deep candidates anywhere in the cell; (b) when NOTHING in the cell is that deep, depth is
+   relaxed **inside the body first** — the body's usable pixels, "G edge distance relaxed" — and (c) only
+   a body with no usable pixel at all sends G to any usable pixel. **"G body rule relaxed"** is noted
+   exactly when the chosen G lies outside the body. (Review, 2026-10-02: the first build dropped the body
+   rule together with the depth rule, so a process too thin to be deep drew G to its tip while a slightly
+   wider, deep one kept G in the body — the thinner, more process-like arm was the one G ran out along;
+   and it raised "G body rule relaxed" whenever depth was relaxed, even at `body_frac = 0`. Neither
+   fallback fires on any Well A1 cell, so the fix moved no real point.) Still open for Herb: in case (a) a
+   deep pixel outside the body is preferred to a shallow usable pixel inside it. The R4 path still runs
+   through the whole cell; B..F as in decision 7. Scale-free (a ratio of `h_max`); `body_frac = 0`
+   reproduces version 2, notes included. **Default `body_frac = 0.5`** — "the part of the cell at
+   least half as wide as its widest part" — chosen on all 375 cells of Well A1 40x (343 placed) through the
+   app's own adapter: version 2 put G where the cell is less than half its widest in 230 of 343 cells.
+   Sweeping 0.3 / 0.4 / 0.5 / 0.6 / 0.7, G moved in 31 / 54 / 67 / 77 / 85 % of cells, median S fell from
+   10.0 r_n (version 2) to 9.0 / 7.9 / 7.1 / 6.5 / 5.4, R8 failures went 5 -> 5 / 5 / 6 / 7 / 8 (the one
+   extra at 0.5 is a cell its nucleus nearly fills, S 1.5 -> 1.1 r_n) and no cell needed the fallback.
+   By eye, 0.5 is the smallest value that takes G out of the processes of the four long-process cells of
+   the reviewed overlay (at 0.4 two still end in the neck of their process), and the largest that leaves
+   spindles alone: the 18 solid elongated cells (solidity >= 0.80, axis ratio >= 4) keep a median S of
+   1.00 x version 2's at 0.5 (7 moved; worst 0.55, a cell with a thin arm), against 0.94 at 0.6 and 0.66
+   at 0.7; round cells barely move at any value. Evidence: `C:/Code/Raman Analysis Archive/2026-10-02 A-G
+   point placement/G in body/` (sweep table, per-cell CSV, montages, the reviewed field before and after).
+   Herb's four QC fields re-rendered through the app's export with version 3 (same windows, same cells):
+   `.../app path v3 (G in body)/`. G is in the body in all 343 placed cells; no "G body rule relaxed".
+   Still open for Herb: G is "the body's far end", so in 120 of 343 cells (10 of 19 in the long-process
+   field) it moved to the other side of the nucleus from version 2's G and the A→G path now points the
+   other way. The other reading of his words, cutting version 2's path where it leaves the body, would
+   keep the direction but put G at the root of the process.
 
 ---
 

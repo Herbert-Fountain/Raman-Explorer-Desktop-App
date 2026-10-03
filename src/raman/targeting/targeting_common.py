@@ -192,12 +192,13 @@ POINTS_PER_CELL_TOOLTIP_SPREAD = (
 #: The A–G ruleset version (``cell_path_points.VERSION``) the A–G tooltip below describes. A test pins the
 #: two equal, so a ruleset change that moves a letter cannot leave this text describing the old rules
 #: (review 2026-10-02: version 2 moved B to halfway between C and E while this still said "just outside
-#: the nucleus").
-POINTS_PER_CELL_TOOLTIP_AG_VERSION = 2
+#: the nucleus"; version 3 kept G in the cell body).
+POINTS_PER_CELL_TOOLTIP_AG_VERSION = 3
 POINTS_PER_CELL_TOOLTIP_AG = (
     "How many of the A–G points to place in each cell (1–7), in the rules' priority order: A (nuclear "
     "centre), B (in the cytoplasm, halfway along the path from C to E), C (nuclear edge), D (between A and "
-    "C), then E, F, G out along the cell to its far end (G). The points follow a path from the cell's OWN "
+    "C), then E, F, G out along the cell to the far end of its body (G) — G stays in the cell body, never "
+    "out along a thin process. The points follow a path from the cell's OWN "
     "nucleus through the middle of the cell, so they work for tilted, curved and branched cells at any "
     "magnification.\n\n"
     "Each point keeps its letter's number in the name — A = c<id>_p0 … G = c<id>_p6 — so a point that "
