@@ -220,11 +220,20 @@ def test_make_experiment_controller_switch_enters_experiment_mode():
     assert calls["styled"] == ["Experiment"]
 
 
-def test_make_experiment_controller_open_routes_to_targeting_on_success(monkeypatch):
-    _qapp()
-    from raman.session import experiment as _exp
+def _controller_in_an_experiment(tmp_path):
+    """A controller with an experiment FOLDER open — the only state in which a well opens (2026-10-02:
+    with none open, a well click is offered an experiment instead; see test_work_in_an_experiment)."""
     deps, calls = _experiment_controller_deps()
     ctrl = ne._make_experiment_controller(**deps)
+    ctrl.new_experiment(str(tmp_path / "Plate.rexp"))
+    calls["routed"].clear()
+    return ctrl, calls
+
+
+def test_make_experiment_controller_open_routes_to_targeting_on_success(monkeypatch, tmp_path):
+    _qapp()
+    from raman.session import experiment as _exp
+    ctrl, calls = _controller_in_an_experiment(tmp_path)
     monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: {"well_id": wid})
     ctrl.on_open_well("A1")
     # Both windows are ensured built BEFORE the swap; a successful swap routes to Targeting Setup.
@@ -232,14 +241,30 @@ def test_make_experiment_controller_open_routes_to_targeting_on_success(monkeypa
     assert calls["routed"] == ["Targeting Setup"]
 
 
-def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatch):
+def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatch, tmp_path):
+    _qapp()
+    from raman.session import experiment as _exp
+    ctrl, calls = _controller_in_an_experiment(tmp_path)
+    swapped = []
+    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: swapped.append(wid))   # -> None: abort
+    ctrl.on_open_well("A1")
+    assert swapped == ["A1"], "the swap was never reached, so this proves nothing about its abort"
+    assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
+
+
+def test_with_no_experiment_open_a_well_is_offered_one_and_never_swapped_in(monkeypatch):
+    """Herb, 2026-10-02: with no experiment open a well click is OFFERED an experiment. Declined (which is
+    what a headless run answers), nothing is swapped in, nothing is routed, and the plate is handed the
+    sentence that says so — the click used to swap the derived plate's well in, or do nothing silently."""
     _qapp()
     from raman.session import experiment as _exp
     deps, calls = _experiment_controller_deps()
     ctrl = ne._make_experiment_controller(**deps)
-    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: None)   # guarded abort
-    ctrl.on_open_well("A1")
-    assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
+    swapped = []
+    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: swapped.append(wid) or {"well_id": wid})
+    said = ctrl.on_open_well("B2")
+    assert swapped == [] and calls["routed"] == [], (swapped, calls["routed"])
+    assert isinstance(said, str) and "B2 was not opened" in said and "nothing is filed" in said, said
 
 
 def test_commit_slide_regions_is_registered_into_the_targeting_shared_bus():

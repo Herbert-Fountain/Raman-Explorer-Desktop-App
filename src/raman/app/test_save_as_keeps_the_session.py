@@ -80,6 +80,13 @@ def rig(_app, tmp_path, monkeypatch):
     for name in ("choose_item", "confirm", "question", "text_input", "get_save_file",
                  "get_open_file", "get_directory"):
         monkeypatch.setattr(dialogs, name, _fails(asked, name))
+    # Since 2026-10-02 creating an experiment around an image ASKS which well it is, with nothing preset
+    # (Herb), and a question nobody answers files NOTHING — it is recorded as asked-and-unanswered and the
+    # floppy refuses, rather than filing the image as a slide by default (review 2026-10-02). His report was
+    # about Well B5, so B5 is the answer here; every other question is still refused and recorded.
+    from raman.app import image_layout_dialog as _ild
+    from raman.session import image_layout as _il
+    monkeypatch.setattr(_ild, "ask_layout", lambda owner, **kw: (_il.ONE_WELL, "B5"))
     warned = []
     monkeypatch.setattr(dialogs, "warn", lambda *a, **k: warned.append(str(a[1]) if len(a) > 1 else a))
 
@@ -153,7 +160,8 @@ def test_save_as_with_nothing_open_writes_the_session_into_the_new_experiment(ri
     assert _bundles(rig.dest), (
         "File ▸ Save As created the experiment and wrote the session NOWHERE — the segmentation and "
         f"the blanks exist only in memory. On disk: {sorted(os.listdir(rig.dest))}")
-    assert rig.asked == [], f"the creation route must not ask anything: {rig.asked}"
+    assert rig.asked == [], f"the creation route must ask nothing but which well this is: {rig.asked}"
+    assert _bundles(rig.dest) == [os.path.join("wells", "B5.zip")], _bundles(rig.dest)
 
 
 def test_the_saved_session_really_holds_the_segmentation_and_the_blanks(rig):

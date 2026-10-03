@@ -386,7 +386,8 @@ def test_flow_slide_regions_accepts_the_shared_keyword_set():
 def test_every_registered_flow_accepts_the_options_main_passes():
     assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels",
                                     "cell_spectra_figure", "new_experiment",
-                                    "one_image_is_one_well", "nucleus_seeded", "extrapolated_export"}
+                                    "one_image_is_one_well", "nucleus_seeded", "extrapolated_export",
+                                    "well_tracking", "loose_sessions", "save_as_filed_well"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
                                    segment=False, wells=None, session=None, shot=None, rss={})

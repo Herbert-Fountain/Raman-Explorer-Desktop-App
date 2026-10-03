@@ -93,7 +93,7 @@ class WellSwapDriver:
     QUIESCED_GROUPS = ("band-build", "find_wells", "debris_filter") + CANCEL_GROUPS
 
     def __init__(self, targeting_window, explore_window, *, confirm=None, choose=None, owner=None,
-                 get_captures=None):
+                 get_captures=None, get_experiment=None):
         self._tw = targeting_window
         self._ew = explore_window
         if confirm is None:
@@ -108,6 +108,9 @@ class WellSwapDriver:
         # Optional: the experiment's shared multi-well captures, needed only to resolve a `crop`
         # source. Injected so the driver stays constructible (and testable) without an Experiment.
         self._get_captures = get_captures
+        # Optional: the open experiment, so a well whose bundle is on disk but not yet on its handle
+        # (it landed after the index last looked) is opened FROM that bundle (:meth:`materialize`).
+        self._get_experiment = get_experiment
 
     # ---- guards / state reads --------------------------------------------------------------------
     def is_dirty(self) -> bool:
@@ -271,11 +274,33 @@ class WellSwapDriver:
         them. Only a well with no bundle at all is built fresh from its image source.
 
         Splits into the M4 seam :meth:`_materialize_destination` so a future warm-swap can swap in a
-        cache reload without touching the orchestration."""
+        cache reload without touching the orchestration.
+
+        **A bundle on disk counts even when the handle does not know it yet** (review 2026-10-02). The
+        index adopts a well's bundle when the plate is shown (``experiment_store.sync_wells``), and File ▸
+        Save As showed the plate BEFORE the image it filed under B3 had been written: B3's handle had no
+        bundle, so a double-click opened B3 as a never-saved well — reset, image, cells and blanks off the
+        screen, while ``wells/B3.zip`` held them all. By this point the swap has waited for any save in
+        flight, so the folder is the truth: it is re-read before the handle is trusted to be empty."""
+        if not handle.bundle_path:
+            self._adopt_bundle_on_disk()
         if handle.bundle_path:
             self._materialize_destination(handle.bundle_path)
         else:
             self._materialize_fresh_well(handle)
+
+    def _adopt_bundle_on_disk(self) -> None:
+        """Re-read the experiment folder (``sync_wells``, the one adopter of a bundle) so a handle whose
+        bundle has landed since the index last looked points at it. No experiment, no folder: nothing."""
+        get = self._get_experiment
+        exp = get() if callable(get) else None
+        if exp is None or getattr(exp, "folder", None) is None:
+            return
+        try:
+            from raman.session import experiment_store as _store
+            _store.sync_wells(exp)
+        except Exception:
+            _logger.exception("could not re-read the experiment folder before opening a well")
 
     def _materialize_destination(self, path: str) -> None:
         """SEAM (M4): turn a bundle path into a live, fully-built destination art.
@@ -357,6 +382,11 @@ class WellSwapDriver:
         "_refresh_band_overlay",     # focal-band bands drawn on the image
         "_rebuild_landmark_table",   # the Landmarks table rows (L1..L27) — re-read from state["landmarks"]
         "_refresh_round_ui",         # the Acquisition Rounds list — re-read from state["acquisition_sessions"]
+        # The well circles and their Well-panel rows. NOT a re-read of state like the others: the rows ARE
+        # the source the state is synced from, so they are taken down explicitly. Missing until 2026-10-02,
+        # and every EMPTY well opened after a well with a circle showed that well's circle and its "A1" row
+        # — still connected, so a nudge wrote {"A1": …} into the empty well and marked it dirty.
+        "_clear_well_outlines",
     )
 
     def _clear_well_overlays(self) -> None:

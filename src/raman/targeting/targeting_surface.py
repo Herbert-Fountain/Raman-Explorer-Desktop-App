@@ -304,6 +304,12 @@ class _TargetingSurface(Protocol):
     def _sync_seg_model_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _point_list_out_path(self, *args: Any, **kwargs: Any) -> Any: ...      # AcquisitionMixin; SensorPlacement too
     def _sync_slide_wells_mode(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; Display calls it
+    def _experiment_on_the_bus(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin; SlideRegions too
+    def _ask_which_well_this_image_is(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
+    def _name_the_one_well(self, *args: Any, **kwargs: Any) -> Any: ...        # SlideRegionsMixin; on filing
+    def _follow_the_filed_well(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; filed/opened
+    def _renaming_exported_circle_question(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
+    def _reset_seg_scope_quietly(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin; BF load
     def _accuracy_region(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; Registration + SensorPlacement
     def _on_seg_fl_channel_chosen(self, *args: Any, **kwargs: Any) -> Any: ...     # SegmentationMixin
     def _set_gate_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin

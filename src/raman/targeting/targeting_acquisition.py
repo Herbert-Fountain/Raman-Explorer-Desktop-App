@@ -2057,6 +2057,12 @@ class AcquisitionMixin(_Base):
         _nameless = _unnamed(self)
         if _nameless is not None:
             return _nameless
+        # A one-well image's points are tagged with its circle's name, and that must be the well the image
+        # is FILED under, or nothing measured from them reads back into it (Herb, 2026-10-02).
+        from raman.targeting.targeting_slide_regions import misnamed_one_well_reason as _misnamed
+        _wrong_well = _misnamed(self)
+        if _wrong_well is not None:
+            return _wrong_well
         # A well chosen under "Wells to export" that holds no cell: named, rather than reported as the
         # generic "all cells are excluded", which on a slide of eighteen wells says nothing useful.
         _split_b, _only_b = export_scope_choice(self)
@@ -3137,7 +3143,18 @@ class AcquisitionMixin(_Base):
         _parts = _plr.partition_result_by_well(names_spec)
         if _active and (set(_parts) - {None}):
             names_spec = _parts.get(_active, {})
-            if not names_spec:
+            # Tagged with a name this image's circle had BEFORE it was renamed to the active well after an
+            # export (review 2026-10-02): said by name, so the drop is not read as a wrong file. Never
+            # loaded under the new name — in an experiment that also has a real well of the old name the
+            # cell ids overlap, and that well's results would land here.
+            from raman.targeting.targeting_slide_regions import former_names_of as _former
+            _was = [w for w in _former(self._state, _active) if w in _parts]
+            if not names_spec and _was:
+                self._log(f"[bands] this file's points are tagged {', '.join(w + '__' for w in _was)}: they "
+                          f"were exported when this well's circle was named {_was[-1]}, before the image "
+                          f"was filed as {_active}. Nothing was loaded into {_active} — export the bands "
+                          f"not yet measured again from {_active}.", color="orange")
+            elif not names_spec:
                 self._log(f"[bands] this file carries no points tagged for the active well "
                           f"{_active}; nothing was loaded into it.", color="orange")
             _left_out = _blanks_left_out_message(_active, _parts)

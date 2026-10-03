@@ -1090,6 +1090,139 @@ def _wait_for_copy(task, outcome, ui, src, dest, parent):
         dlg.close()
 
 
+def _repair_view_records(folder):
+    """Rebuild any comparison record left holding NaN by the per-channel fluorescence bug.
+
+    Records regenerate on save, so the alternative is asking the operator to open and save all 24
+    wells to fix a writer's mistake. Checking is 0.7 ms a record — 17 ms for a full plate — so it
+    runs on every open and does nothing at all once a plate is healthy. Never fatal: a repair that
+    fails must not stop an experiment from opening.
+    """
+    try:
+        from raman.session.view_repair import repair_experiment_views
+        result = repair_experiment_views(str(folder))
+    except Exception:
+        _logger.debug("view-record repair failed", exc_info=True)
+        return
+    if result.get("repaired"):
+        _logger.info("repaired the comparison records for %s",
+                     ", ".join(result["repaired"]))
+    if result.get("unrepairable"):
+        # Two causes, and the repair logs which per well: the bundle is missing (a record can
+        # outlive it), or the bundle cannot redraw a thumbnail the record already has — in which
+        # case the record is left EXACTLY as it was rather than rewritten without its picture.
+        _logger.warning("could not repair the comparison record for %s — those wells are left as "
+                        "they were; see the per-well reason above",
+                        ", ".join(result["unrepairable"]))
+
+
+def _default_slide_split(targeting_window, bf_path, wells):
+    """Open the shared region dialog on ``bf_path`` and return ``{well_id: (x,y,w,h)}`` in parent
+    pixels on accept, else ``None``. The Qt half of :func:`capture_split.plan_slide_regions`;
+    injectable so that function stays testable without a dialog."""
+    from qtpy.QtCore import Qt as _Qt
+    from qtpy.QtWidgets import QApplication as _QApp
+    from raman.app import dialogs
+    from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
+    # The busy cursor belongs ONLY around the preview read. setOverrideCursor is
+    # application-wide, so holding it across dlg.exec() below would leave an hourglass over the
+    # whole drawing session — on a drag-to-draw UI, suppressing every resize-handle cursor.
+    _QApp.setOverrideCursor(_Qt.CursorShape.WaitCursor)
+    try:
+        image, scale, parent_shape = load_capture_preview(bf_path)
+    finally:
+        _QApp.restoreOverrideCursor()
+    # dialogs.main_parent, NOT targeting_window._root: `_root` is the project-root Path the
+    # window was constructed with, and QDialog(Path) raises TypeError. That made this dialog
+    # impossible to open in the real app — the operator's click simply did nothing, because the
+    # only exception the caller caught was ValueError. main_parent resolves the napari main
+    # window, so the dialog is also centred on the app instead of floating unparented.
+    dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells,
+                              parent=dialogs.main_parent(targeting_window),
+                              title="Draw one box per coverslip",
+                              parent_shape=parent_shape)
+    dlg.resize(1000, 760)
+    return dlg.assignments() if dlg.exec() else None
+
+
+def _default_experiment_location(targeting_window):
+    """Where session bundles are saved — experiments belong beside them, which is where the operator
+    already looks for their data. Empty if the targeting window cannot say yet."""
+    getter = getattr(targeting_window, "_sessions_dir", None)
+    if not callable(getter):
+        return ""
+    try:
+        return str(getter() or "")
+    except Exception:
+        _logger.debug("could not resolve the sessions directory", exc_info=True)
+        return ""
+
+
+def _segmentation_in_flight(targeting_window):
+    """True while a segmentation worker is in flight on the targeting window."""
+    check = getattr(targeting_window, "_segmentation_in_flight", None)
+    try:
+        return bool(check()) if callable(check) else False
+    except Exception:
+        return False
+
+
+def _write_view_record(exp, st):
+    """The body of the controller's ``_write_active_view``: write ``exp``'s ACTIVE well's cross-well
+    comparison record from the live state ``st``. Module scope only to keep the controller under the CI
+    function-length ceiling. Failures are logged, never raised."""
+    from raman.session import experiment_store as _store
+    well_id = getattr(exp, "active_well_id", None)
+    if not well_id or st is None:
+        return
+    handle = exp.wells.get(well_id)
+    src = (getattr(handle, "source", None) or {})
+    roi = src.get("roi") or (0, 0)
+    try:
+        from raman.session import well_view as _well_view
+        path = _well_view.write_view_record(
+            st, _store.view_path_for(exp, well_id), well_id=well_id,
+            capture_id=src.get("capture"), origin=(int(roi[0]), int(roi[1])))
+        if path and handle is not None:
+            handle.view_path = path
+    except Exception:
+        _logger.exception("could not write the view record for well %s", well_id)
+
+
+def _commit_slide_regions(targeting_window, exp, bf_path, fl_path=None, split=None):
+    """The body of the experiment controller's ``commit_slide_regions`` (see there)."""
+    from raman.app import dialogs
+    from raman.session import capture_split as _cs
+    # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
+    # Path the window was built with, and Path HAS a .root attribute (a str), which
+    # main_parent used to hand straight to QMessageBox -> TypeError into a Qt slot.
+    parent = targeting_window
+    if exp is None or getattr(exp, "folder", None) is None:
+        dialogs.warn(parent, "Create or open an experiment first (File then New or Open "
+                             "Experiment). The coverslip regions are saved into its wells.")
+        return None
+    try:
+        return _cs.plan_slide_regions(
+            exp, bf=bf_path, fl=fl_path,
+            split=split or (lambda bf, wells: _default_slide_split(targeting_window, bf, wells)))
+    except ValueError as exc:                # overlapping regions, or an already-acquired well
+        dialogs.warn(parent, f"Those regions could not be assigned: {exc}")
+        return None
+
+
+def _say_well_not_opened(targeting_window, well_id, exc):
+    """A well whose image is kept once in the experiment folder could not be opened: that file is missing
+    or not the one recorded. Refused BEFORE anything was loaded (session_io verifies first), so the
+    outgoing well is still the one on screen and still the active one: say so, and why. Module scope only
+    to keep the controller under the CI function-length ceiling."""
+    _logger.warning("well %s not opened: %s", well_id, exc)
+    _log_tw = getattr(targeting_window, "_log", None)
+    if callable(_log_tw):
+        _log_tw(f"Well {well_id} was not opened. {exc}", color="red")
+    from raman.app import dialogs
+    dialogs.warn(targeting_window, f"Well {well_id} was not opened.\n\n{exc}")
+
+
 def _make_experiment_controller(*, cluster_palette, show_central_override, set_active_mode_style,
                                 open_targeting_setup_window, open_explore_window, router,
                                 targeting_window, explore_window):
@@ -1114,10 +1247,10 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     from types import SimpleNamespace
     from raman.app.experiment_panel import build_experiment_widget
     from raman.app import new_experiment as _new_exp
+    from raman.app import work_in_an_experiment as _wie
     from raman.app.well_swap import WellSwapDriver
     from raman.session import capture_scale as _cap_scale
     from raman.session import experiment as _exp_mod
-
     from raman.session import experiment_store as _store
 
     # "exp"/"path": the legacy bootstrap (the open session read as a 1-well experiment), keyed by
@@ -1137,7 +1270,9 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         from raman.session import session_io as _sio
         path = getattr(_sio, "_current_session_path", None)
         if _holder["exp"] is None or _holder["path"] != path:
-            exp = (_exp_mod.import_legacy_session(path, well_id="A1") if path
+            # The rung from what the bundle HOLDS: an image-only session is 'imaged', not 'acquired'.
+            exp = (_exp_mod.import_legacy_session(path, well_id="A1",
+                                                  has_spectra=_store.bundle_has_spectra(path)) if path
                    else _exp_mod.new_experiment(name="Experiment"))
             st = _state()
             if st is not None:                     # re-hydrate entered metadata from the loaded session
@@ -1157,37 +1292,24 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return
         st["experiment_name"] = exp_name
         st["active_well_id"] = well_id
-        refresh = getattr(targeting_window, "_update_window_title", None)
-        if callable(refresh):
-            try:
-                refresh()
-            except Exception:
-                _logger.debug("refreshing the window title failed", exc_info=True)
+        _refresh_title()
 
-    def _adopt(exp):
-        """Make a folder-backed experiment the active container and land on the plate."""
+    def _adopt(exp, land=True):
+        """Make a folder-backed experiment the active container and (``land``) land on the plate."""
         _holder["exp"] = exp
         _holder["folder"] = exp.folder
         _holder["path"] = None
         # A newly adopted experiment has no open well yet, so the title names the experiment alone.
         _publish_title_context(exp.name, None)
         _publish_save_state(True, f"Saved to {exp.name}.")
-        router.switch("Experiment")
+        if land:
+            router.switch("Experiment")
         return exp
 
     def default_location():
-        """Where session bundles are saved — experiments belong beside them, which is where the
-        operator already looks for their data. Empty if the targeting window cannot say yet."""
-        getter = getattr(targeting_window, "_sessions_dir", None)
-        if not callable(getter):
-            return ""
-        try:
-            return str(getter() or "")
-        except Exception:
-            _logger.debug("could not resolve the sessions directory", exc_info=True)
-            return ""
+        return _default_experiment_location(targeting_window)
 
-    def new_experiment_folder(folder, name=""):
+    def new_experiment_folder(folder, name="", land=True):
         """Lay out a NEW experiment folder, carry across whatever is already held, then make it active.
 
         Reached from File ▸ Save As while nothing is open — the app's only creation route.
@@ -1209,6 +1331,12 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         somewhere else on disk. Copying it would silently duplicate ~1.6 GB; dropping it would blank a
         well the operator can currently see. The index keeps out-of-folder paths absolute, so the
         reference resolves, and the next save through the well prompt brings it inside the folder.
+        EXCEPT when that session is the one ON SCREEN (2026-10-02): it is then filed under the well the
+        operator names (:func:`raman.app.new_experiment.file_the_image_on_screen`), and carrying the
+        bootstrap's "A1" too would put one session at two wells — and claim A1 by fiat. "On screen" means
+        that file AND its image (:func:`raman.app.work_in_an_experiment.holds_the_session_on_screen`): a
+        session reopened and then overlaid with another well's tiff is no longer on screen, so it IS carried,
+        and the status box says so by file rather than leaving a well of the plate unexplained.
         """
         bootstrap = _get_experiment()
         held = _exp_mod.experiment_meta_dict(bootstrap)
@@ -1217,7 +1345,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         _exp_mod.apply_experiment_meta(exp, held)
         exp.name = str(name or exp.name)
         for wid, handle in carried:
-            if not (handle.bundle_path or handle.source):
+            if not (handle.bundle_path or handle.source) or _wie.holds_the_session_on_screen(handle, _state()):
                 continue          # metadata-only wells already came across with the snapshot
             kept = exp.ensure_well(wid)
             kept.bundle_path = kept.bundle_path or handle.bundle_path
@@ -1225,8 +1353,32 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             kept.has_spectra = handle.has_spectra
             kept.bundle_stamp = handle.bundle_stamp
             kept.status = _exp_mod.well_status(kept)
+            if kept.bundle_path:
+                _wie.say(targeting_window, _wie.carried_line(exp.name, wid, kept.bundle_path), color=None)
         _store.write_index(exp)
-        return _adopt(exp)
+        return _adopt(exp, land=land)
+
+    def _create_keeping_the_session(folder, name="", land=True):
+        """CREATE an experiment at ``folder`` and keep the session on screen in it: the experiment, then
+        the well the image on screen IS — asked, never preset (Herb, 2026-10-02) — then the floppy, and only
+        THEN (``land``) the plate, so it is drawn from the filed state. Drawn first (review 2026-10-02) it
+        showed the well just filed as empty. What became of the session is kept for the well-click route."""
+        new_experiment_folder(folder, name=name, land=False)
+        _new_exp.file_the_image_on_screen(targeting_window, _holder["exp"])
+        status = _publish_save_state(*_new_exp.keep_the_session(targeting_window, folder))
+        _holder["kept"] = status.get("session")
+        if land:
+            router.switch("Experiment")
+        return status
+
+    def offer_an_experiment(well_id=None, for_save=False):
+        """With NO experiment open, offer one (:mod:`raman.app.work_in_an_experiment`): ``CREATED`` /
+        ``STANDALONE`` / ``DECLINED``. Accepted, the experiment is made without leaving the tab the
+        operator is on — the caller decides where to go next."""
+        return _wie.offer(targeting_window, create=lambda f, n: _create_keeping_the_session(f, n, land=False),
+                          start_dir=default_location(), suggested=_experiment_folder_name("Experiment"),
+                          suffix=EXPERIMENT_SUFFIX, well_id=well_id, image=_wie.image_name(_state()),
+                          for_save=for_save, slide=_wie.is_slide(_state()))
 
     def save_experiment_as(folder, name=""):
         """File ▸ Save As — write the experiment to ``folder``. Returns ``{"saved", "note"}``.
@@ -1262,8 +1414,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         import os as _os
         dest = _os.path.abspath(str(folder))
         if _holder["folder"] is None:
-            new_experiment_folder(dest, name=name)
-            return _publish_save_state(*_new_exp.keep_the_session(targeting_window, dest))
+            return _create_keeping_the_session(dest, name=name)
         src = _os.path.abspath(str(_holder["folder"]))
         status = save_experiment()                 # flush the index BEFORE anything is copied
         if status.get("saved") is False:
@@ -1291,31 +1442,6 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         """File ▸ Open Experiment — read the index, adopt any bundle saved into it since, then activate."""
         _repair_view_records(folder)
         return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
-
-    def _repair_view_records(folder):
-        """Rebuild any comparison record left holding NaN by the per-channel fluorescence bug.
-
-        Records regenerate on save, so the alternative is asking the operator to open and save all 24
-        wells to fix a writer's mistake. Checking is 0.7 ms a record — 17 ms for a full plate — so it
-        runs on every open and does nothing at all once a plate is healthy. Never fatal: a repair that
-        fails must not stop an experiment from opening.
-        """
-        try:
-            from raman.session.view_repair import repair_experiment_views
-            result = repair_experiment_views(str(folder))
-        except Exception:
-            _logger.debug("view-record repair failed", exc_info=True)
-            return
-        if result.get("repaired"):
-            _logger.info("repaired the comparison records for %s",
-                         ", ".join(result["repaired"]))
-        if result.get("unrepairable"):
-            # Two causes, and the repair logs which per well: the bundle is missing (a record can
-            # outlive it), or the bundle cannot redraw a thumbnail the record already has — in which
-            # case the record is left EXACTLY as it was rather than rewritten without its picture.
-            _logger.warning("could not repair the comparison record for %s — those wells are left as "
-                            "they were; see the per-well reason above",
-                            ", ".join(result["unrepairable"]))
 
     def _on_meta_dirty():
         """An Experiment-tab edit -> persist it, and REPORT what happened.
@@ -1377,7 +1503,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
     def _swap_driver():
         if _driver["obj"] is None:                 # the two windows must be BUILT before it is exercised
-            _driver["obj"] = WellSwapDriver(targeting_window, explore_window,
+            _driver["obj"] = WellSwapDriver(targeting_window, explore_window, get_experiment=_get_experiment,
                                             get_captures=lambda: _get_experiment().captures)
         return _driver["obj"]
 
@@ -1389,24 +1515,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         in memory, so a later comparison reads these small records rather than re-materializing wells.
         Failures are logged, never raised: losing a thumbnail must not block a well swap.
         """
-        if _holder["folder"] is None:
-            return
-        exp, st = _holder["exp"], _state()
-        well_id = exp.active_well_id
-        if not well_id or st is None:
-            return
-        handle = exp.wells.get(well_id)
-        src = (getattr(handle, "source", None) or {})
-        roi = src.get("roi") or (0, 0)
-        try:
-            from raman.session import well_view as _well_view
-            path = _well_view.write_view_record(
-                st, _store.view_path_for(exp, well_id), well_id=well_id,
-                capture_id=src.get("capture"), origin=(int(roi[0]), int(roi[1])))
-            if path and handle is not None:
-                handle.view_path = path
-        except Exception:
-            _logger.exception("could not write the view record for well %s", well_id)
+        if _holder["folder"] is not None:
+            _write_view_record(_holder["exp"], _state())
 
     def _aim_session_at_the_well(exp, well_id):
         """Point the session save at this well's canonical slot inside the experiment folder, so the
@@ -1432,22 +1542,21 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                 _os.path.abspath(_store.bundle_path_for(exp, well_id))):
             st["session_path"] = None
         _publish_title_context(exp.name, None)
+        _wie.tell(targeting_window, "_lock_the_one_well_row")      # nothing is filed: the Well row is free
         return well_id
 
     def _segmentation_running():
-        """True while a segmentation worker is in flight on the targeting window."""
-        check = getattr(targeting_window, "_segmentation_in_flight", None)
-        try:
-            return bool(check()) if callable(check) else False
-        except Exception:
-            return False
+        return _segmentation_in_flight(targeting_window)
 
     def _open_well(well_id):
         """Make ``well_id`` the active well. True once it is; False if a swap guard aborted.
 
         Does NOT change mode — the caller decides. Keeping the two apart is what lets the pre-switch
-        hook activate a well without re-entering the router.
+        hook activate a well without re-entering the router. The open well, on screen and aimed at its
+        own bundle, is already open (:func:`raman.app.work_in_an_experiment.is_already_open`).
         """
+        if _wie.is_already_open(_holder["exp"] if _holder["folder"] else None, well_id, _state()):
+            return True
         if _segmentation_running():
             # Leaving a well mid-segmentation means the result is computed for one well and discarded
             # on arrival (the stamp in _apply_segmentation_result). Refusing here is the predictable
@@ -1467,27 +1576,76 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         try:
             swapped = _exp_mod.swap_active(exp, well_id, _swap_driver())
         except SharedCaptureError as exc:
-            # The well's image is kept once in the experiment folder and that file is missing or not
-            # the one recorded. Refused BEFORE anything was loaded (session_io verifies first), so the
-            # outgoing well is still the one on screen and still the active one: say so, and why.
-            _logger.warning("well %s not opened: %s", well_id, exc)
-            _log_tw = getattr(targeting_window, "_log", None)
-            if callable(_log_tw):
-                _log_tw(f"Well {well_id} was not opened. {exc}", color="red")
-            from raman.app import dialogs
-            dialogs.warn(targeting_window, f"Well {well_id} was not opened.\n\n{exc}")
+            _say_well_not_opened(targeting_window, well_id, exc)   # refused before anything was loaded
             return False
         if swapped is None:
             return False                           # guarded abort — active well unchanged
         _aim_session_at_the_well(exp, well_id)
         if _holder["folder"] is not None:
             _publish_title_context(exp.name, well_id)
+            # A one-well image's circle IS the well it is filed under, on every route into the well — a
+            # bundle saved before 2026-10-02 named it A1 by position — and the Well row is held to it.
+            _wie.tell(targeting_window, "_follow_the_filed_well", well_id)
         _holder["selected"] = well_id
         return True
 
     def _on_open_well(well_id):
-        if _open_well(well_id):
+        """The plate's Open (double-click). Returns the sentence to show on the plate when nothing opened."""
+        opened = (_open_well(well_id) if _holder["folder"] is not None
+                  else _well_without_an_experiment(well_id, opening=True))
+        if opened is True:
             router.switch("Targeting Setup")
+        return opened if isinstance(opened, str) else None
+
+    def _well_without_an_experiment(well_id, opening):
+        """A plate well clicked with NO experiment open (Herb, 2026-10-02). True when the switch may go
+        on (the well, or the session on screen, is what will show), False when a swap guard aborted it,
+        and the sentence said when nothing was opened. The plate's own read-out of the loose session on
+        screen is that session, so it is shown as before; any other well is offered an experiment, and
+        a decline is said in plain words and clears the selection so the next tab press does not re-ask."""
+        if not well_id or _wie.is_the_session_on_screen(_get_experiment(), well_id, _state()):
+            return _open_well(well_id) if (opening and well_id) else True
+        if offer_an_experiment(well_id) != _wie.CREATED:
+            _holder["selected"] = None
+            return _wie.say_declined(targeting_window, well_id, _state())
+        if _holder.get("kept") == "refused" and (_state() or {}).get("bf_img") is not None:
+            # Created, but the image on screen was NOT filed (its well question cancelled, or refused):
+            # opening the clicked well would take it off the screen unsaved, so it is not opened, and said.
+            _holder["selected"] = None
+            return _wie.say(targeting_window, _wie.not_filed_line(_holder["exp"].name, well_id,
+                                                                  _wie.image_name(_state())))
+        return True if _holder["exp"].active_well_id == well_id else _open_well(well_id)
+
+    def _on_well_filed(well_id):
+        """The image on screen was just filed under ``well_id`` (``image_layout.aim_at_well``, from the
+        Targeting window over the shared bus): it is the open well now — on the plate (a handle, so the
+        bundle its save writes is adopted when it lands), selected, named in the title, and the well
+        results are read back into."""
+        if _holder["folder"] is not None and well_id:
+            _holder["exp"].ensure_well(well_id)
+            _holder["selected"] = well_id
+            _publish_title_context(_holder["exp"].name, well_id)
+
+    def _on_session_saved(path):
+        """``session_saved`` on the bus: a well bundle that just LANDED is adopted now
+        (:func:`raman.app.work_in_an_experiment.adopt_a_landed_bundle`), and a plate on screen redrawn."""
+        changed = _wie.adopt_a_landed_bundle(_holder["exp"] if _holder["folder"] else None, path)
+        if changed and getattr(router, "current", None) == "Experiment":
+            _show_and_dispose(show_central_override, _built, build_widget())
+
+    def _on_session_opened(path):
+        """``session_opened`` on the bus: a session FILE opened by hand inside an experiment that is not the
+        open well's own bundle lets that well go (review 2026-10-02: the title went on naming B3, read-back
+        kept only B3's points, and the next return to the plate wrote B3's comparison record from the
+        loose session). Said in one plain line; returns it, or None when there was nothing to say."""
+        exp = _holder["exp"] if _holder["folder"] is not None else None
+        own = _wie.well_of_bundle(exp, path)
+        if exp is None or (own and own == exp.active_well_id):
+            if own:
+                _aim_session_at_the_well(exp, own)     # the open well's own bundle, reopened: still that well
+            return None
+        _holder["selected"] = None
+        return _wie.say(targeting_window, _wie.loose_session_line(exp.name, path, release_well(), own))
 
     def _on_select_well(well_id):
         """Remember which well the operator picked on the plate. The plate widget is rebuilt on every
@@ -1505,9 +1663,16 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         Returns False (vetoing the switch) only when the swap itself was aborted by its own guards —
         an unsaved-changes decline or a save that would not settle. Landing on a tab showing a
         different well than the one selected is exactly what this exists to prevent.
+
+        With NO experiment open this used to return at once, so the tab showed the image on screen
+        under whatever well was clicked, silently (Herb, 2026-10-02: "every well opens A1's data").
+        Now the click is offered an experiment; declined, the switch goes on with a plain line saying
+        the image on screen is not that well (:func:`_well_without_an_experiment`).
         """
-        if mode_name not in _WELL_BOUND_MODES or _holder["folder"] is None:
+        if mode_name not in _WELL_BOUND_MODES:
             return True
+        if _holder["folder"] is None:              # offered an experiment, never shown silently (2026-10-02)
+            return _well_without_an_experiment(_holder["selected"], opening=False) is not False
         exp, selected = _holder["exp"], _holder["selected"]
         if not selected or selected == exp.active_well_id:
             return True
@@ -1546,59 +1711,16 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         _show_and_dispose(show_central_override, _built, build_widget())
         set_active_mode_style("Experiment")
 
-    def _default_slide_split(bf_path, wells):
-        """Open the shared region dialog on ``bf_path`` and return ``{well_id: (x,y,w,h)}`` in parent
-        pixels on accept, else ``None``. The Qt half of :func:`capture_split.plan_slide_regions`;
-        injectable so that function stays testable without a dialog."""
-        from qtpy.QtCore import Qt as _Qt
-        from qtpy.QtWidgets import QApplication as _QApp
-        from raman.app import dialogs
-        from raman.app.capture_split_dialog import _CaptureSplitDialog, load_capture_preview
-        # The busy cursor belongs ONLY around the preview read. setOverrideCursor is
-        # application-wide, so holding it across dlg.exec() below would leave an hourglass over the
-        # whole drawing session — on a drag-to-draw UI, suppressing every resize-handle cursor.
-        _QApp.setOverrideCursor(_Qt.CursorShape.WaitCursor)
-        try:
-            image, scale, parent_shape = load_capture_preview(bf_path)
-        finally:
-            _QApp.restoreOverrideCursor()
-        # dialogs.main_parent, NOT targeting_window._root: `_root` is the project-root Path the
-        # window was constructed with, and QDialog(Path) raises TypeError. That made this dialog
-        # impossible to open in the real app — the operator's click simply did nothing, because the
-        # only exception the caller caught was ValueError. main_parent resolves the napari main
-        # window, so the dialog is also centred on the app instead of floating unparented.
-        dlg = _CaptureSplitDialog(image=image, scale=scale, wells=wells,
-                                  parent=dialogs.main_parent(targeting_window),
-                                  title="Draw one box per coverslip",
-                                  parent_shape=parent_shape)
-        dlg.resize(1000, 760)
-        return dlg.assignments() if dlg.exec() else None
-
     def commit_slide_regions(bf_path, fl_path=None, *, split=None):
         """Draw one region per coverslip on the loaded slide and commit them to the experiment as a
         shared capture; return ``{well_id: (x,y,w,h)}`` in parent pixels, or ``None``.
 
         The Targeting window calls this through ``_targeting_shared`` — it never holds the Experiment
         itself. A real experiment FOLDER is required, since the crop sources have to be persisted into
-        the wells (the legacy one-well bootstrap cannot). ``split`` is injectable for tests.
+        the wells (the legacy one-well bootstrap cannot). ``split`` is injectable for tests. The body is
+        :func:`_commit_slide_regions`, at module scope to keep this controller under the CI ceiling.
         """
-        from raman.app import dialogs
-        from raman.session import capture_split as _cs
-        exp = _get_experiment()
-        # The OWNER, not a widget: dialogs.main_parent resolves it. `_root` is the project-root
-        # Path the window was built with, and Path HAS a .root attribute (a str), which
-        # main_parent used to hand straight to QMessageBox -> TypeError into a Qt slot.
-        parent = targeting_window
-        if exp is None or getattr(exp, "folder", None) is None:
-            dialogs.warn(parent, "Create or open an experiment first (File then New or Open "
-                                 "Experiment). The coverslip regions are saved into its wells.")
-            return None
-        try:
-            return _cs.plan_slide_regions(exp, bf=bf_path, fl=fl_path,
-                                          split=split or _default_slide_split)
-        except ValueError as exc:                # overlapping regions, or an already-acquired well
-            dialogs.warn(parent, f"Those regions could not be assigned: {exc}")
-            return None
+        return _commit_slide_regions(targeting_window, _get_experiment(), bf_path, fl_path, split)
 
     def _slide_note(msg, *, busy=None):
         """Show (``busy``) or take down the busy dialog, and put ``msg`` in the status box in orange.
@@ -1878,6 +2000,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         targeting_window._targeting_shared["commit_slide_regions"] = commit_slide_regions
         targeting_window._targeting_shared["save_slide_wells"] = save_slide_wells
         targeting_window._targeting_shared["get_experiment"] = _get_experiment
+        targeting_window._targeting_shared["well_filed"] = _on_well_filed
+        targeting_window._targeting_shared.update(session_saved=_on_session_saved, session_opened=_on_session_opened)
     except (AttributeError, TypeError):           # a test double without the shared bus
         _logger.debug("slide-regions callbacks not registered (no targeting_shared)", exc_info=True)
 
@@ -1891,7 +2015,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            targeting_window=targeting_window,
                            commit_slide_regions=commit_slide_regions,
                            save_slide_wells=save_slide_wells, release_well=release_well,
-                           follow_selection=follow_selection, open_slide=_on_open_slide)
+                           follow_selection=follow_selection, open_slide=_on_open_slide,
+                           offer_an_experiment=offer_an_experiment)
 
 
 def _build_file_menu(file_menu):
@@ -2037,7 +2162,6 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
     Kept at module scope so wiring it into ``main()`` costs one line — ``main()`` is at the CI
     function-length ceiling.
     """
-    import os as _os
     from raman.app import dialogs
 
     def _start_dir():
@@ -2063,16 +2187,14 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             return f"Experiment{EXPERIMENT_SUFFIX}"
 
     def _save_as():
-        path = dialogs.get_save_file(
-            owner, "Save experiment as", start_dir=_start_dir(), name=_suggested_name(),
-            filt=f"Experiment folder (*{EXPERIMENT_SUFFIX})")
-        if not path:
+        # The one folder question, shared with the offer to create an experiment (2026-10-02). The folder
+        # stem IS the name — always a str, and always what the operator typed.
+        from raman.app.work_in_an_experiment import ask_experiment_folder
+        picked = ask_experiment_folder(owner, start_dir=_start_dir(), suggested=_suggested_name(),
+                                       suffix=EXPERIMENT_SUFFIX)
+        if not picked:
             return
-        folder = str(path)
-        if not folder.lower().endswith(EXPERIMENT_SUFFIX):
-            folder += EXPERIMENT_SUFFIX
-        # The folder stem IS the name — always a str, and always what the operator typed.
-        name = _os.path.basename(folder)[:-len(EXPERIMENT_SUFFIX)]
+        folder, name = picked
         try:
             status = controller.save_experiment_as(folder, name=name) or {}
         except FileExistsError:
@@ -2225,9 +2347,11 @@ def _land_on_startup_mode(mode_router, build_targeting_setup):
     Never fatal: a startup that cannot reach the plate falls back to Targeting Setup rather than
     leaving napari's bare canvas as the first thing the operator sees. **Two ways the plate can fail
     to open, and both take the fallback**: the switch raises, or a pre-switch hook VETOES it — which
-    raises nothing at all (see :func:`_switched_to`). No hook vetoes at startup today, since
-    ``follow_selection`` returns True while no experiment folder is open, but the contract this helper
-    advertises is that it always lands somewhere, and "the router returned" does not establish that.
+    raises nothing at all (see :func:`_switched_to`). No hook vetoes at startup today — at launch no
+    experiment folder is open and nothing is selected but, at most, the derived plate's own read-out of
+    the session on screen, which ``follow_selection`` lets through without an offer — but the contract
+    this helper advertises is that it always lands somewhere, and "the router returned" does not
+    establish that.
     """
     try:
         build_targeting_setup()          # build only; publishes the shared state the plate reads

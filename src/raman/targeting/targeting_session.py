@@ -114,7 +114,17 @@ class SessionMixin(_Base):
         over an experiment folder holding nothing but its index while 25 cells and 3 blanks sat in
         memory (measured 2026-09-28). ``_update_window_title`` only touches the viewer when the text
         actually changes, so the unconditional call costs a few dict reads.
+
+        **Not while dirty-marking is SUSPENDED** (``AppState.suspend_dirty``). The state's own hook has
+        always honoured the suspension; this did not, so a widget's signal fired while a well was being
+        PREPARED marked it dirty — measured 2026-10-02: opening an untouched well whose images were
+        attached set the pixel-size spin box, its ``valueChanged`` reached here, and the well opened reading
+        "Unsaved changes", so the next well click asked to save work nobody had done. Only the well swap's
+        materialisation and the well reset suspend it, and the operator cannot edit during either.
         """
+        _depth = getattr(self._state, "_dirty_depth", 0)
+        if isinstance(_depth, int) and _depth > 0:
+            return
         _note = getattr(self._state, "note_savable_edit", None)
         if callable(_note):                  # a plain-dict state stand-in has no counter
             _note()
@@ -270,6 +280,18 @@ class SessionMixin(_Base):
             # After a slide save or Open Slide the session's file is the experiment's slide file, and it
             # survives a new bright field. Only the floppy writes there (named from the image, images by
             # reference, never over work not on screen), so this save asks for a place of its own.
+            _existing = None
+        from raman.app.work_in_an_experiment import holds_its_own_image as _its_own_image
+        if (into is None and _existing and self._experiment_on_the_bus() is None
+                and not _its_own_image(self._state)):
+            # NOT ANOTHER IMAGE'S FILE (review 2026-10-02). The session's file name survives a new bright
+            # field, so with no experiment open the next well's tiff loaded over a loose "Well A1
+            # loose.zip" was written over it on the next Save — no question, A1's saved session gone, and
+            # the only line "Saved session → Well A1 loose.zip". The file holds another image, so this
+            # save asks for a name of its own, defaulting to THIS image's. Inside an experiment the save is
+            # aimed at the open well's bundle on purpose, and the floppy decides that case.
+            self._log(f"{_os.path.basename(str(_existing))} holds another image, so this image is saved "
+                      f"as a new file — choose its name.", color="orange")
             _existing = None
         if into is not None:
             path = None                     # named on the worker, from the image's content (prepare)
@@ -709,6 +731,14 @@ class SessionMixin(_Base):
             if into is not None:
                 into.done(res)                  # the title waits for everything the floppy saved
                 return
+            # Tell the experiment a file LANDED (``session_saved``): a well bundle is adopted onto its
+            # handle now, not at the next visit to the plate (raman.app.work_in_an_experiment).
+            _landed = (self._targeting_shared or {}).get("session_saved")
+            if callable(_landed):
+                try:
+                    _landed(path)
+                except Exception:
+                    _logger.exception("the experiment could not adopt the session just saved")
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
             if not self._mark_clean_if_unedited(_gathered_revision):
@@ -2316,6 +2346,10 @@ class SessionMixin(_Base):
         self._apply_bf_loaded(bundle["bf"])
         # The image this session's file holds — how the floppy tells it from one loaded over it later.
         self._state["_session_bf_path"] = self._state.get("bf_path")
+        # ...and the FILE it was opened from, with that image, kept apart from the save target: a session
+        # opened from X and saved again as Y is still X's image (work_in_an_experiment.holds_the_session_on_
+        # screen — the plate with no experiment open reads X as its A1).
+        self._state.update(_opened_session=(str(path) if path else None, self._state.get("bf_path")))
         _bf_stored = manifest["bright_field"]["stored_as"]
         _orig = manifest["bright_field"].get("filename", _bf_stored)
         self._state["bf_orig_name"] = _orig
@@ -2426,6 +2460,14 @@ class SessionMixin(_Base):
                 self._state["_suppress_busy"] = True
                 self._set_load_progress(48, "Restoring session")
                 self._apply_session(res)
+                # A session FILE opened by hand is not the open well's unless it is that well's own
+                # bundle: the experiment decides, and lets the well go if not (``session_opened``).
+                _opened = (self._targeting_shared or {}).get("session_opened")
+                if callable(_opened):
+                    try:
+                        _opened(path)
+                    except Exception:
+                        _logger.exception("the experiment could not be told a session file was opened")
                 # Eager-build EVERY mode now so the first click into Explore/Results/Help is instant
                 # (the operator asked to wait longer up front rather than pay a per-tab delay). This is
                 # the INTERACTIVE path only; the headless _load_session_path skips warm, so scripts and

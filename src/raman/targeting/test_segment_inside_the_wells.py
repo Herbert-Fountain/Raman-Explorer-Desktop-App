@@ -104,6 +104,8 @@ def test_find_wells_leaves_a_circle_unset_when_its_positions_well_is_acquired(_a
     from raman.targeting.test_slide_wells_panel import _find_wells
 
     class _Exp:
+        folder = "/experiments/Plate A.rexp"       # an experiment folder: only it has acquired wells
+
         @staticmethod
         def well_status_of(wid):
             return "acquired" if wid == "A2" else "empty"

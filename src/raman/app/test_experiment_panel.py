@@ -1555,20 +1555,27 @@ def test_any_well_of_an_open_experiment_can_be_opened(_app):
     assert opened == ["A5"]
 
 
-def test_open_is_not_offered_without_an_experiment(_app):
-    """The other side of the test above, and it asserted NOTHING until 2026-07-29: it selected a well
-    and stopped, so it passed whatever the panel did with it, opening included.
+def test_without_an_experiment_the_click_goes_to_the_controller_and_its_answer_is_shown(_app):
+    """The other side of the test above. ``_maybe_open`` is the route the plate's double-click takes.
 
-    ``_maybe_open`` is the route the plate's double-click takes. Outside an experiment folder there is
-    nowhere to put a well that holds nothing, so an empty well must not open.
+    Until 2026-10-02 the panel itself refused here — outside an experiment folder there is nowhere to put
+    a well that holds nothing — and the refusal was a debug line: a dead double-click. Herb's decision is
+    that the click OFFERS an experiment, which is the controller's to put (``work_in_an_experiment``), so the
+    panel hands it the click and shows on the page whatever the controller says when nothing opened.
     """
     exp = _imaged_exp(folder=None)
     panel = _panel_with_folder(exp)
     opened = []
-    panel._on_open_well = opened.append
-    panel._plate.select("A5")                       # empty, and nowhere to put anything
+
+    def _controller(well_id):
+        opened.append(well_id)
+        return f"Well {well_id} was not opened, and nothing is filed: no experiment is open."
+    panel._on_open_well = _controller
+    panel._plate.select("A5")
     panel._maybe_open("A5")
-    assert opened == [], "an empty well was opened with no experiment to put it in"
+    assert opened == ["A5"], "the click never reached the controller that offers the experiment"
+    assert "A5 was not opened" in panel._breadcrumb.text(), panel._breadcrumb.text()
+    assert panel._breadcrumb.isVisibleTo(panel.root)
 
 
 def _panel_with_folder(exp):

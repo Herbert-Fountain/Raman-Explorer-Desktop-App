@@ -3385,23 +3385,24 @@ class _ExperimentPanel:
         ANY well of an open experiment opens, empty ones included — that is how a well gets its
         images. This used to be two rules: the Open button allowed an empty well while double-click
         refused it, and removing the button would have quietly dropped the looser rule with it.
-        Outside an experiment there is nowhere to put anything, so a well must already hold something.
+
+        Outside an experiment there is nowhere to put anything, and this used to return with a debug
+        line — a dead double-click (Herb, 2026-10-02). The click now goes to the controller, which
+        OFFERS to create an experiment (``raman.app.work_in_an_experiment``); what it says when nothing
+        opened is shown here, on the page the operator is looking at.
         """
-        exp = self._get_experiment()
-        h = exp.wells.get(well_id)
-        holds_something = h is not None and (h.bundle_path or h.source)
-        if not (getattr(exp, "folder", None) or holds_something):
-            _logger.debug("open ignored for well %s: it holds nothing and there is no experiment",
-                          well_id)
-            return
         try:
-            self._on_open_well(well_id)
+            said = self._on_open_well(well_id)
         except Exception as exc:
             # Materializing a well touches the filesystem: an image whose file has moved, an
             # unreadable bundle. Unhandled, that traceback escapes the Qt button handler and the
             # operator sees a dead click and nothing else. Report it where they are looking.
             _logger.exception("could not open well %s", well_id)
             self._breadcrumb.setText(f"Could not open {well_id} — {exc}")
+            return
+        if isinstance(said, str) and said:
+            self._breadcrumb.setText(said)
+            self._breadcrumb.setVisible(True)
 
     # --- inspection surface (tests / diagnostics) ---------------------------
     def legend_entries(self):

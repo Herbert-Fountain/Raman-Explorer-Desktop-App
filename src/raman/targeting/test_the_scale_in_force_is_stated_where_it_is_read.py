@@ -232,6 +232,7 @@ def test_the_restore_states_the_residual_of_a_recovered_fit(bare, tmp_path):
     _place_a_fit(tw, _FIT)
     out = tmp_path / "session.zip"
     tw._state["session_path"] = str(out)
+    tw._state["_session_bf_path"] = tw._state["bf_path"]  # a real save/open records the image with the file
     tw._save_session()
     before = log_text(tw)
     tw._load_session_path(str(out))

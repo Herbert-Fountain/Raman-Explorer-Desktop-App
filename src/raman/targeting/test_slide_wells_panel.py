@@ -693,7 +693,12 @@ def test_a_grid_bigger_than_the_plate_is_refused_at_find_wells(_app, monkeypatch
 # ---- the two ways a well used to disappear without a word ----------------------------------------
 
 class _Exp:
-    """An experiment where A2 is already acquired — the state that dropped A2 from the combo."""
+    """An experiment where A2 is already acquired — the state that dropped A2 from the combo.
+
+    It has a FOLDER: only an experiment folder has acquired wells to protect. With none open the bus hands
+    back the derived plate of the loaded session, and it no longer blocks any well name (2026-10-02)."""
+    folder = "/experiments/Plate A.rexp"
+
     def __init__(self, acquired=("A2",)):
         self._acq = set(acquired)
 

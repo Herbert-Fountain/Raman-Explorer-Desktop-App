@@ -429,13 +429,20 @@ def new_experiment(name: str = "", experiment_id: str | None = None) -> "Experim
 
 
 def import_legacy_session(bundle_path: str, well_id: str = "A1",
-                          experiment_id: str | None = None, name: str = "") -> "Experiment":
+                          experiment_id: str | None = None, name: str = "",
+                          has_spectra: "bool | None" = None) -> "Experiment":
     """Wrap an existing single-session bundle (.zip) as a 1-well experiment. M1 records the bundle
     reference + identity ONLY — it does not open the bundle (materialization is M2, via the existing
-    load path). A legacy session already IS a complete well, so status is 'acquired'."""
+    load path).
+
+    ``has_spectra`` is what the caller found in the bundle (``experiment_store.bundle_has_spectra``). Left
+    None, the well reads 'acquired', the historical reading of "a bundle is present"; but a session that
+    holds images and no Raman then painted green "Raman Acquired" (measured 2026-10-02 on Herb's reopened
+    A1 session), so the app passes what the manifest says and an image-only session reads 'imaged'."""
     e = new_experiment(name=name or "Imported experiment", experiment_id=experiment_id)
     handle = WellHandle(well_id=well_id, bundle_path=bundle_path)
-    handle.status = well_status(handle)               # 'acquired' — a bundle is present
+    handle.has_spectra = has_spectra
+    handle.status = well_status(handle)               # 'imaged' with no Raman, else 'acquired'
     e.add_well(handle)
     e.set_active(well_id)
     return e

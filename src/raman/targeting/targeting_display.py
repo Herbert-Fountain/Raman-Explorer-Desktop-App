@@ -1788,13 +1788,7 @@ class DisplayMixin(_Base):
         self._clear_region_boxes()
         # ...and "Apply to" names none of them any more: a new image starts at All wells, quietly (the next
         # re-list of the wells would otherwise report the old slide's well as one that went away).
-        _scope = getattr(self, "_seg_scope_combo", None)
-        if _scope is not None:
-            _scope.blockSignals(True)
-            try:
-                _scope.setCurrentIndex(0)
-            finally:
-                _scope.blockSignals(False)
+        self._reset_seg_scope_quietly()
         self._bf_detail.clear()
         self._lod_detail_region["box"] = None   # stale crop must not be reused
         # A new/different BF is a different field of view, so EVERY color is stale: its plane, overlay
@@ -2010,7 +2004,7 @@ class DisplayMixin(_Base):
         (``targeting_shared["get_experiment"]``, beside ``commit_slide_regions`` / ``save_slide_wells``),
         so this window keeps knowing nothing about the Experiment page. None with no experiment open,
         and None in a test double that has no bus."""
-        get = (self._targeting_shared or {}).get("get_experiment")
+        get = (getattr(self, "_targeting_shared", None) or {}).get("get_experiment")
         try:
             exp = get() if callable(get) else None
         except Exception:
@@ -2052,11 +2046,10 @@ class DisplayMixin(_Base):
             # aimed at its bundle, the dialog withheld the picker because "a well is open" and Save
             # then refused because "no well is open", leaving the operator no way to name the well from
             # either surface. Two places deciding one thing from different facts is the exact shape of
-            # bug this build exists to remove, so they ask the same question. The plate's selected well
-            # is still offered, pre-picked, as the answer most likely to be right.
+            # bug this build exists to remove, so they ask the same question. Nothing is pre-picked in
+            # it (Herb, 2026-10-02: always ask, no preset) — not even the plate's selected well.
             answer, well_id = _ild.ask_layout(self, exp=exp,
                                               active_well=_il.aimed_at_a_well(self._state, exp),
-                                              selected_well=getattr(exp, "active_well_id", None),
                                               preset=remembered)
         except Exception as exc:
             # A dialog that could not be built or shown must leave the app REFUSING to file, never
@@ -2133,6 +2126,14 @@ class DisplayMixin(_Base):
                       f"not filed under a well. Choose the well in Load Bright Field Image ▸ This "
                       f"Image Is, or open another well from the Experiment page.", color="orange")
             return _il.stop_aiming_at_the_well(self._state, exp)
+        # Filing under a well renames the image's circle, and a circle whose points were already exported
+        # is renamed only when the operator confirms it by name (review 2026-10-02).
+        renaming = self._renaming_exported_circle_question(target)
+        if renaming and not _dlg.confirm(self, renaming, destructive=True):
+            self._log(f"  This image was not filed under {target}: its circle keeps its name, so the point "
+                      f"lists already exported from it still load back into it. File it under the well its "
+                      f"circle is named in Load Bright Field Image ▸ This Image Is.", color="orange")
+            return _il.stop_aiming_at_the_well(self._state, exp)
         _il.aim_at_well(self._state, exp, target)
         return _il.aimed_at_a_well(self._state, exp)
 
@@ -2159,10 +2160,83 @@ class DisplayMixin(_Base):
             # The confirmation that protects the well's existing session was reachable from only one of
             # them, and the unreachable one is the route an operator actually takes.
             aimed = self._file_under_the_well(exp, well_id, aimed)
-        if answer is not None:
+            if aimed:
+                self._well_was_filed(aimed)
+        # A well NAMED and not filed was refused or not confirmed, and said so in orange just above; "Filing
+        # this image as one already-cropped well" under that would be untrue (review 2026-10-02).
+        refused = answer == _il.ONE_WELL and exp is not None and bool(well_id) and not aimed
+        if answer in _il.ANSWERS and exp is None:
+            # NOTHING can be filed with no experiment open, and "Filing this image as…" said otherwise
+            # (Herb, 2026-10-02): the answer is recorded and the line says what will file it.
+            self._log(_il.no_experiment_line(answer, well_id), color="orange")
+        elif answer is not None and not refused:
             self._log(_il.applied_line(answer, aimed if answer == _il.ONE_WELL else None),
                       color=None if answer in _il.ANSWERS else "orange")
         self._sync_image_layout_row()
+
+    def _well_was_filed(self, well_id):
+        """The image on screen is now filed under ``well_id`` (``image_layout.aim_at_well``): tell the plate,
+        and name the image's one well after it.
+
+        ``aim_at_well`` sets the experiment's active well and aims the save, and nothing else did the rest:
+        the controller's plate selection still named whatever well was clicked last, the title had no well
+        in it and ``state["active_well_id"]`` (which the read-back of returned spectra keys on) stayed
+        None — measured 2026-10-02, a well filed through the dialog read "… — Unsaved changes" with no well
+        named. The controller publishes all three through ``well_filed`` on the shared bus, the route it
+        already uses for ``get_experiment``.
+
+        And the circle: Herb's decision is that a one-well image's well IS the well it is filed under, so
+        a circle Find Well named before the filing (by an earlier answer, or by the positional A1 an older
+        build gave it) takes the filed well's name now — its exported points are tagged with it, and a
+        result read back into the well keeps only the points tagged for it."""
+        tell = (self._targeting_shared or {}).get("well_filed")
+        if callable(tell):
+            try:
+                tell(well_id)
+            except Exception:
+                _logger.exception("the controller could not be told the image was filed under %s", well_id)
+        self._follow_the_filed_well(well_id)
+
+    def _ask_which_well_this_image_is(self):
+        """Ask which well a one-well image is, for its circle's name. ``(answer, well_id)``.
+
+        Put by Find Well and by Segment Cells' automatic placement when the one circle of an image that is
+        not a slide has no well to be named after — no experiment open, or no well of it aimed at. It was
+        named by its POSITION (``grid_well_ids``: one circle is row A, column 1, so always A1), and that name
+        is the tag on every exported point, so an image filed under B3 exported ``A1__…`` and its results
+        loaded nothing into B3. The question is the image-layout one, with the well picker shown whether or
+        not an experiment is open and NOTHING pre-picked (Herb, 2026-10-02: always ask, no preset).
+
+        The answer lands where every answer lands (:meth:`_apply_image_layout_answer`): in an experiment
+        "one already-cropped well of B3" FILES it under B3, with that path's refusal and confirmation, and
+        the circle takes the well it is filed under; with none open it is recorded and names the circle.
+        A SLIDE answer is returned so the caller names the circles as a slide's. A well ANSWERED whose filing
+        was refused (it holds Raman) or not confirmed comes back as ``FILING_REFUSED``, so the circle's
+        reason says that and not "it was not answered" (review 2026-10-02)."""
+        from raman.app import image_layout_dialog as _ild
+        from raman.session import image_layout as _il
+        from raman.session.experiment import plate_well_ids
+        exp = self._experiment_on_the_bus()
+        current = _il.answer_in(self._state)
+        try:
+            answer, well_id = _ild.ask_layout(self, exp=exp, preset=current if current in _il.ANSWERS else None,
+                                              wells=plate_well_ids(), prompt=_ild.WHICH_WELL_PROMPT,
+                                              hint=None if exp is not None else _ild.NO_EXPERIMENT_HINT)
+        except Exception as exc:
+            _logger.exception("the which-well question could not be put")
+            self._log(f"  The question about which well this image is could not be shown ({exc}).",
+                      color="red")
+            return _il.UNANSWERED, None
+        if answer not in _il.ANSWERS or (answer == _il.ONE_WELL and not well_id):
+            return _il.UNANSWERED, None
+        self._apply_image_layout_answer(answer, well_id, remember=True)
+        if answer == _il.ONE_WELL and exp is not None:
+            filed = _il.aimed_at_a_well(self._state, exp)
+            if not filed:
+                from raman.targeting.targeting_slide_regions import FILING_REFUSED
+                return FILING_REFUSED, None
+            return answer, filed
+        return answer, well_id
 
     def _sync_image_layout_row(self):
         """Show the answer in force in the permanent "This Image Is" control, without firing its own
@@ -2206,9 +2280,7 @@ class DisplayMixin(_Base):
         well_id = None
         if needs_the_well:
             from raman.app import image_layout_dialog as _ild
-            _, well_id = _ild.ask_layout(self, exp=exp, active_well=None,
-                                         selected_well=getattr(exp, "active_well_id", None),
-                                         preset=_il.ONE_WELL)
+            _, well_id = _ild.ask_layout(self, exp=exp, active_well=None, preset=_il.ONE_WELL)
         self._apply_image_layout_answer(answer, well_id, remember=True)
         self._mark_dirty()
 

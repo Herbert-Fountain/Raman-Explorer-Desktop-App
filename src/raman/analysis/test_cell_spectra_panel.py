@@ -1816,3 +1816,22 @@ def test_a_cell_with_one_measured_point_says_there_is_nothing_to_overlap(_app):
     line = panel._spacing_note.text()
     assert "NOT EQUAL" in line and "No two traces overlap" in line, line
     assert csp._WARN in panel._spacing_note.styleSheet()
+
+
+def test_building_the_panel_is_not_an_edit_but_changing_it_is(_app):
+    """Measured 2026-10-02: every reopened well read "Unsaved changes" the moment Results was built, because
+    the panel writes its sanitized settings back (``cell_spectra_figure`` is a savable key) — and the next
+    well click asked to save work nobody had done. The build's writes still land in the session; they no
+    longer claim to be the operator's edit. The control: a real change to a control still IS one."""
+    from raman.core.app_state import AppState
+    explore, bridge = _sources()
+    live = AppState()
+    edits = []
+    live._dirty_cb = edits.append
+    ctx = SimpleNamespace(cell_listeners=[], app_state=live)
+    panel = csp.build_cell_spectra_figure_widget(ctx, _explore_source=explore, _targeting_bridge=bridge,
+                                                 cfg={})
+    assert edits == [], f"building the panel was counted as an edit: {edits}"
+    assert csf.settings_in(live), "the build no longer writes its settings into the session at all"
+    panel._w["trace_spacing"].setValue(1.35)
+    assert csp.SETTINGS_KEY in edits, "control: an operator's change is no longer counted as an edit"

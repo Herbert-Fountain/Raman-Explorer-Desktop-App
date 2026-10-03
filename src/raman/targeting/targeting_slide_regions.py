@@ -264,6 +264,105 @@ def carry_well_ids(found, previous):
     return carried, lost
 
 
+def renamed_only(prev_regions, prev_shapes, regions, shapes):
+    """``(old, new)`` when the ONLY change is the name of a lone well — the same crop box and the same circle
+    record under another well id — else None.
+
+    That is what filing a one-well image does to its circle (2026-10-02): A1 named before the filing, B3
+    after it. Pure, and over the stored records rather than the outlines, so it is exactly the comparison
+    the membership report is otherwise about to make."""
+    if len(prev_regions or {}) != 1 or len(regions or {}) != 1:
+        return None
+    (old, box0), = prev_regions.items()
+    (new, box1), = regions.items()
+    if old == new or tuple(box0) != tuple(box1):
+        return None
+    if not _same_outline((prev_shapes or {}).get(old), (shapes or {}).get(new)):
+        return None
+    return old, new
+
+
+def _same_outline(a, b) -> bool:
+    """The same circle (or both none) by its GEOMETRY — kind, centre and radius. Not the whole record: a
+    circle restored from a bundle and the same circle re-derived from its outline differ in provenance keys
+    (the detector's fit verdict, its overview stride), and a rename on opening such a bundle was reported as
+    "that edit moved 3 cells between wells" (review 2026-10-02)."""
+    if a is None or b is None:
+        return a is None and b is None
+    if a.get("kind") != b.get("kind"):
+        return False
+    try:
+        return all(abs(float(a.get(k)) - float(b.get(k))) <= 1e-6 for k in ("cx", "cy", "r"))
+    except (TypeError, ValueError):
+        return a == b
+
+
+#: What the Targeting window's ``_ask_which_well_this_image_is`` returns as the ANSWER when one was given and
+#: the filing it asked for was refused (the well holds Raman) or not confirmed (replacing that well's own
+#: session, or renaming a circle whose points were already exported): answered, and not filed — which is
+#: not the same thing as "not answered" (review 2026-10-02).
+FILING_REFUSED = "filing refused"
+
+
+def points_already_exported(state) -> str:
+    """What has already been exported from the image on screen, in words — "60 points on record, 2 band(s)
+    exported" — or "" when nothing has. Read off the session's own records (``exported_point_px``,
+    ``bands_exported``, ``band_npts``, ``measured_ids``, ``band_results``, ``point_list_path``), each of which
+    only an export or a read-back writes."""
+    state = state or {}
+    parts = []
+    n_px = len(state.get("exported_point_px") or {})
+    if n_px:
+        parts.append(f"{n_px} point{'' if n_px == 1 else 's'} on record")
+    n_bands = len(state.get("bands_exported") or ()) or len(state.get("band_npts") or {})
+    if n_bands:
+        parts.append(f"{n_bands} band(s) exported")
+    n_meas = len(state.get("measured_ids") or ())
+    if n_meas:
+        parts.append(f"{n_meas} cell(s) measured")
+    if not parts and (state.get("band_results") or state.get("point_list_path")):
+        parts.append("a point list written")
+    return ", ".join(parts)
+
+
+def former_names_of(state, well_id) -> list:
+    """The names this image's circle had before it was renamed to ``well_id`` AFTER points were exported
+    from it, oldest first — read off the session's band audit, where :meth:`SlideRegionsMixin._record_well_
+    rename` keeps them so a read-back can say why a file tagged with one of them loads nothing."""
+    out = []
+    for rec in (state or {}).get("band_audit") or []:
+        ren = rec.get("well_renamed") if isinstance(rec, dict) else None
+        if isinstance(ren, dict) and ren.get("to") == well_id and ren.get("from") not in out:
+            out.append(ren.get("from"))
+    return out
+
+
+def misnamed_one_well_reason(win):
+    """Why the export is refused because a ONE-WELL image's circle is named another well than the one the
+    image is filed under, else None.
+
+    HERB'S DECISION, 2026-10-02: the well of a one-well image is the well it is filed under, and its name is
+    the tag on every exported point — the only thing that routes a returned spectrum back to its sample. The
+    name is set at placement and at filing; this is the boundary that catches every other route (the Well
+    row, a bundle saved before the rule), because points tagged C5__ from an image filed under B3 load
+    nothing into B3. Refused, naming both wells, rather than renamed here without a word."""
+    from raman.session import image_layout as _il
+    state = getattr(win, "_state", None) or {}
+    regions = state.get("slide_regions") or {}
+    if len(regions) != 1 or _il.is_slide(state):
+        return None
+    on_bus = getattr(win, "_experiment_on_the_bus", None)
+    exp = on_bus() if callable(on_bus) else None
+    filed = _il.aimed_at_a_well(state, exp) if exp is not None else None
+    (named,) = regions
+    if not filed or named == filed:
+        return None
+    return (f"This image is filed under well {filed}, but its circle is named {named}, so every point would "
+            f"be tagged {named}__ and none of its results would load into {filed}. Name the circle {filed} in "
+            f"the Well panel (Find Well names it after the well it is filed under), or file the image as "
+            f"{named} in Load Bright Field Image ▸ This Image Is; then export.")
+
+
 def grid_well_ids(found, carried, offered):
     """Each found circle's well: the one the operator chose, else the one at its GRID POSITION.
 
@@ -848,6 +947,9 @@ class SlideRegionsMixin(_Base):
             lbl = form.labelForField(w) if form is not None else None
             if lbl is not None:
                 lbl.setVisible(slide)
+        _lock = getattr(self, "_lock_the_one_well_row", None)
+        if callable(_lock):
+            _lock()
 
     def _well_outlines_locked(self):
         chk = getattr(self, "_chk_lock_wells", None)
@@ -1358,12 +1460,23 @@ class SlideRegionsMixin(_Base):
         shown, s_rows, s_cols = shown_grid(found, bool(st.get("view_flip_h")),
                                            bool(st.get("view_flip_v")), st.get("view_rot"))
         unfit = grid_refusal(s_rows, s_cols) is not None
-        named, unnamed = ((dict(carried), []) if unfit
-                          else grid_well_ids(shown, carried, self._slide_region_wells()))
+        # ONE WELL PER IMAGE (Herb, 2026-10-02): the one circle is named after the well the image is FILED
+        # under, never after its grid position — which for a single circle is always A1, whatever well the
+        # image is. That name is the tag on every exported point. See :meth:`_one_well_name`.
+        one = self._one_well_name(found, carried)
+        if one is not None:
+            named, unnamed, automatic, named_how = one
+        else:
+            named, unnamed = ((dict(carried), []) if unfit
+                              else grid_well_ids(shown, carried, self._slide_region_wells()))
+            automatic = {i: w for i, w in named.items() if i not in carried}
+            named_how = "" if unfit else (
+                " Each circle is given the well at its position, row A at the top and column 1 at the left, "
+                "and its well is written on it; change any below.")
         self._clear_region_boxes()
         for i, well in enumerate(found):
             self._add_region_box(circle=well, well_id=named.get(i))
-            self._slide_region_rows[-1][2]._position_well = None if i in carried else named.get(i)
+            self._slide_region_rows[-1][2]._position_well = automatic.get(i)
         self._sync_slide_regions_from_boxes()
         want = int(self._slide_wells_expected.value())
         note = "" if not want or want == len(found) else \
@@ -1373,9 +1486,6 @@ class SlideRegionsMixin(_Base):
                                 (st.get("view_flip_v"), "flipped top to bottom"),
                                 (turned, f"turned {turned}°")) if on]
         how = f" ({', '.join(view)})" if view else ""
-        named_how = "" if unfit else (
-            " Each circle is given the well at its position, row A at the top and column 1 at the left, and "
-            "its well is written on it; change any below.")
         self._log(f"Found {len(found)} well(s) — {s_rows} row(s) by {s_cols} column(s) as the image is "
                   f"shown{how}.{named_how} Drag a circle to move it, drag its edge to resize.{note}")
         if unfit:
@@ -1406,6 +1516,186 @@ class SlideRegionsMixin(_Base):
             # bridge from the log to this box. A trim makes ``len(found)`` EQUAL what the operator typed,
             # so the mismatch note above is skipped in exactly the case where a well was thrown away.
             self._log(str(said), color="orange")
+
+    def _one_well_name(self, found, carried):
+        """Name the circle of a ONE-WELL image: ``(named, unnamed, automatic, said)``, or None for a slide.
+
+        HERB'S DECISION, 2026-10-02: the well name of a one-well image is the well it is FILED under, never
+        the grid position. Before this the one circle went through :func:`grid_well_ids` like a slide's,
+        and a single circle is row A, column 1 — so it was A1 on every image, whichever well it was. That
+        name is the ``'{well}__'`` tag on every exported point and the only thing that routes a returned
+        spectrum back to its sample, so an image filed under B3 exported ``A1__…`` and its results loaded
+        nothing into B3 (measured on his real A1 well filed as B3: 1711 of 1711 names ``A1__``).
+
+        One circle on an image that is not said to be a slide IS one well. Its name, in order:
+
+        * the well the image is FILED under (the experiment's aimed well) — automatic, so a later Find Well
+          re-derives it from the filing;
+        * else the well the operator already chose on that circle (``carried``) — their answer stands;
+        * else ASKED, with nothing preset (:meth:`_ask_which_well_this_image_is`). In an experiment the
+          answer files the image under that well; with none open it only names the circle. A SLIDE answer
+          hands the circle back to the slide rule (None). Declined, the circle is left unnamed and said.
+
+        An answer the operator gave is not ``automatic``: it is carried by geometry like a choice made in
+        the row, so pressing Find Well again does not ask it again."""
+        from raman.session import image_layout as _il
+        if len(found) != 1 or _il.is_slide(self._state):
+            return None
+        exp = self._experiment_on_the_bus()
+        filed = _il.aimed_at_a_well(self._state, exp) if exp is not None else None
+        if filed:
+            return ({0: filed}, [], {0: filed},
+                    f" One well, so its circle is named {filed}, the well this image is filed under — not "
+                    f"by where it sits on the image.")
+        if 0 in carried:
+            return {0: carried[0]}, [], {}, f" One well; its circle keeps the well you chose, {carried[0]}."
+        answer, well = self._ask_which_well_this_image_is()
+        if answer == _il.SLIDE:
+            return None
+        if well:
+            where = ("the well this image is filed under" if exp is not None
+                     else "the well you said this image is — no experiment is open, so it is not filed yet")
+            return {0: well}, [], {}, f" One well, so its circle is named {well}, {where}."
+        if answer == FILING_REFUSED:
+            # ANSWERED, and the filing was refused or not confirmed (said in orange just above): "it was not
+            # answered" would be untrue (review 2026-10-02).
+            return ({}, [(0, "the well you chose was not filed (see above), so its circle is left without a "
+                             "well — choose another well in Load Bright Field Image ▸ This Image Is")], {}, "")
+        return ({}, [(0, "this image is one well and no well is open to name it after, so its well is asked "
+                         "rather than taken from where the circle sits — and it was not answered")], {}, "")
+
+    def _name_the_one_well(self, well_id):
+        """Name a one-well image's circle after ``well_id``, the well the image was just FILED under.
+        Returns True when the name changed.
+
+        The circle may have been named before the filing — by the operator's answer with no experiment
+        open, or by the positional A1 an older build gave every one-well image — and the filing is what
+        decides it (Herb, 2026-10-02). Done through the row's own combo, so the sync that follows is the one
+        writer of ``slide_regions`` and the export, the save and the Well panel all follow; it reports the
+        change as a rename of the well, not as cells moving (:func:`renamed_only`). A slide's circles, and
+        an image with no circle or several, are left alone."""
+        from raman.session import image_layout as _il
+        rows = list(getattr(self, "_slide_region_rows", []) or [])
+        if not well_id or len(rows) != 1 or _il.is_slide(self._state):
+            return False
+        _roi, combo, row = rows[0]
+        row._position_well = well_id          # named by the filing: a later Find Well re-derives it
+        old = combo.currentData()
+        if old == well_id:
+            return False
+        self._rekey_one_wells_settings(old, well_id)
+        if combo.findData(well_id) < 0:
+            combo.addItem(str(well_id), str(well_id))
+        combo.setCurrentIndex(combo.findData(well_id))    # -> _sync_slide_regions_from_boxes
+        return True
+
+    def _rekey_one_wells_settings(self, old, new):
+        """Carry the Cellpose settings recorded for the circle under ``old`` (``seg_params["per_well"]``,
+        written when "Apply to" re-segmented that one well) to its new name. Left under the old name they no
+        longer name a well in the image, so the A–G wall model fell back to the slide-wide record and the
+        same cells' border changed from the circle to the inner wall on a pure rename (review 2026-10-02)."""
+        if not old or not new or old == new:
+            return
+        seg = dict((self._state or {}).get("seg_params") or {})
+        per_well = dict(seg.get("per_well") or {})
+        if old not in per_well or new in per_well:
+            return
+        per_well[new] = per_well.pop(old)
+        seg["per_well"] = per_well
+        self._state.update(seg_params=seg)
+
+    def _follow_the_filed_well(self, well_id):
+        """A well of the experiment was just opened or filed and its image is on screen: its one circle takes
+        that well's name (:meth:`_name_the_one_well` — a bundle saved before 2026-10-02 named it A1 by
+        position, and is renamed and the rename said) and the Well row is held to it
+        (:meth:`_lock_the_one_well_row`)."""
+        renamed = self._name_the_one_well(well_id)
+        self._lock_the_one_well_row()
+        return renamed
+
+    def _lock_the_one_well_row(self):
+        """Hold the Well panel's one row to the well the image is FILED under, or free it when it is filed
+        under none.
+
+        HERB'S DECISION, 2026-10-02: a one-well image's well IS the well it is filed under. The row's combo
+        stayed live after filing (review 2026-10-02): set to C5 inside B3 it renamed the circle — silently,
+        before any cells existed — and every point exported from B3 was tagged C5__ while the image stayed
+        filed under B3, so nothing measured from it would read back into B3. Re-filing is the filing
+        question's job (Load Bright Field Image ▸ This Image Is), and the tooltip says so. With no experiment
+        open, or nothing aimed, the answer names the circle, so the row stays free."""
+        from raman.session import image_layout as _il
+        rows = list(getattr(self, "_slide_region_rows", []) or [])
+        on_bus = getattr(self, "_experiment_on_the_bus", None)     # a panel stand-in may not have the bus
+        exp = on_bus() if callable(on_bus) else None
+        filed = (_il.aimed_at_a_well(self._state, exp)
+                 if exp is not None and not _il.is_slide(self._state) else None)
+        for _roi, combo, _row in rows:
+            held = bool(filed and len(rows) == 1 and combo.currentData() == filed)
+            combo.setEnabled(not held)
+            combo.setToolTip(f"This image is filed under {filed}, so its well is {filed}. To file it as "
+                             f"another well, use Load Bright Field Image ▸ This Image Is." if held else "")
+
+    def _reset_seg_scope_quietly(self):
+        """Put "Apply to" back on All wells WITHOUT the "that well went away" line — the images and wells it
+        named are gone together (a new bright field, an emptied well), which is not a well going away."""
+        scope = getattr(self, "_seg_scope_combo", None)
+        if scope is None:
+            return
+        scope.blockSignals(True)
+        try:
+            scope.setCurrentIndex(0)
+        finally:
+            scope.blockSignals(False)
+
+    def _record_well_rename(self, old, new):
+        """Keep, in the session, that the circle was renamed ``old`` → ``new`` AFTER points were exported from
+        it: one record in the band audit (saved and restored with the session, and cleared with the well),
+        so a result file tagged ``old__`` read back into ``new`` is explained by name rather than with the
+        generic "no points tagged for the active well" (:func:`former_names_of`)."""
+        import datetime as _dt
+        audit = list((self._state or {}).get("band_audit") or [])
+        audit.append({"when": _dt.datetime.now().isoformat(timespec="seconds"),
+                      "reason": "the well's circle was renamed after points were exported from it",
+                      "well_renamed": {"from": str(old), "to": str(new)},
+                      "exported": sorted(int(i) for i in ((self._state or {}).get("bands_exported") or ())),
+                      "exported_points": len((self._state or {}).get("exported_point_px") or {})})
+        self._state.update(band_audit=audit)
+
+    def _renaming_exported_circle_question(self, well_id):
+        """The confirmation filing this image under ``well_id`` needs when that RENAMES a circle whose points
+        were already exported, or None.
+
+        Review 2026-10-02, measured on the real windows: with no experiment open Segment Cells asked the well
+        (answered A1), the points were exported as A1__ and a band was measured; the floppy then created an
+        experiment and asked the well again, with no preset — and B3 renamed the circle without a word. The
+        bands already on the microscope kept A1__, and every one of them loaded "no points tagged for the
+        active well B3". Both questions are Herb's decision; this makes the second one say, by name, what a
+        different answer does to work already exported."""
+        from raman.session import image_layout as _il
+        rows = list(getattr(self, "_slide_region_rows", []) or [])
+        if not well_id or len(rows) != 1 or _il.is_slide(self._state):
+            return None
+        old = rows[0][1].currentData()
+        exported = points_already_exported(self._state)
+        if not old or old == well_id or not exported:
+            return None
+        return (f"This image's circle is named {old}, and points have already been exported from it tagged "
+                f"{old}__ ({exported}). Filing it under {well_id} names the circle {well_id}: the point lists "
+                f"already exported keep {old}__, and results measured from them will NOT load into "
+                f"{well_id} — the bands not yet measured have to be exported again from {well_id}. File it "
+                f"under {well_id} anyway?")
+
+    def _clear_well_outlines(self):
+        """Take every well circle and its Well-panel row off the screen and re-state the panel — the reset of
+        a well opened EMPTY (``well_swap.WellSwapDriver.OVERLAY_REFRESHERS``).
+
+        Measured 2026-10-02: the state of an empty well was reset, and nothing took the previous well's
+        circle off the canvas or its row out of the Well panel, so every empty well opened after A1 showed
+        "A1" — and the stale circle was still connected, so nudging it wrote ``{"A1": …}`` into the empty
+        well's ``slide_regions`` and marked it dirty. Only a bright-field load used to clear them."""
+        self._clear_region_boxes()
+        self._reset_seg_scope_quietly()
+        self._refresh_slide_regions_summary()
 
     # --- the boxes, drawn on the main image ------------------------------------------------------
 
@@ -1609,7 +1899,11 @@ class SlideRegionsMixin(_Base):
         except Exception:
             _logger.debug("experiment unavailable while listing wells", exc_info=True)
         ids = list(plate_well_ids())
-        if exp is not None:
+        # Only an experiment FOLDER has acquired wells to protect. With none open the bus hands back the
+        # derived bootstrap — the loaded session read as "A1" by fiat — and filtering on it refused the next
+        # image's circle the name A1 because "A1 is already acquired in this experiment", with no experiment
+        # open at all (measured 2026-10-02 on Herb's reopened standalone A1 session).
+        if exp is not None and getattr(exp, "folder", None):
             try:
                 ids = [w for w in ids if exp.well_status_of(w) != "acquired"]
             except Exception:
@@ -1816,11 +2110,36 @@ class SlideRegionsMixin(_Base):
         is at least as consequential as drawing a gate.
         """
         from raman.session.capture_split import membership_delta
+        regions = (self._state or {}).get("slide_regions") or {}
+        shapes = (self._state or {}).get("slide_region_wells") or {}
         delta = membership_delta(
-            (self._state or {}).get("mosaic_cells") or [], (prev_regions, prev_shapes),
-            ((self._state or {}).get("slide_regions") or {},
-             (self._state or {}).get("slide_region_wells") or {}))
+            (self._state or {}).get("mosaic_cells") or [], (prev_regions, prev_shapes), (regions, shapes))
         if not delta["changed"]:
+            return
+        renamed = renamed_only(prev_regions, prev_shapes, regions, shapes)
+        if renamed:
+            # The SAME well under another name — what filing a one-well image does to its circle
+            # (:meth:`_name_the_one_well`). "That edit moved N cells between wells" would describe a
+            # geometry edit that never happened; what changed is which sample every cell is filed under,
+            # which is just as consequential, so it is said in those words and audited the same way.
+            old, new = renamed
+            n = len(delta["moved"])
+            # Only what is TRUE NOW: the cells carry the new name, and so does every point exported from
+            # here on. A point list already on the microscope keeps the tag it was written with — "every
+            # point exported from them now carry B3" said otherwise (review 2026-10-02, measured: 60 of 60
+            # names on disk still A1__, and their results loaded nothing into B3).
+            self._log(f"The well's circle is now named {new} (it was {old}): its {n} cell"
+                      f"{'' if n == 1 else 's'} now carry {new}, and every point exported from now on is "
+                      f"tagged {new}__.")
+            exported = points_already_exported(self._state)
+            note = ""
+            if exported:
+                note = f"; exported under {old}__ before the rename"
+                self._log(f"The point lists already exported from this image carry {old}__ ({exported}). "
+                          f"Results measured from them will NOT load into {new}: export the bands not yet "
+                          f"measured again from {new}.", color="orange")
+                self._record_well_rename(old, new)
+            self._append_region_log(f"well_renamed ({old} -> {new}; {n} cell(s){note})", None)
             return
         n = len(delta["moved"])
         left = sum(1 for _cid, _old, new in delta["moved"] if new is None)
@@ -2189,6 +2508,9 @@ class SlideRegionsMixin(_Base):
                 "Split this slide's segmentation across the coverslips and save each as a well, so "
                 "the Experiment window can compare them.")
         self._sync_seg_by_region_enabled()
+        _lock = getattr(self, "_lock_the_one_well_row", None)     # the Well row follows the filing
+        if callable(_lock):
+            _lock()
         # "Apply to" and "Wells to export" both list the named wells, so both follow every change to
         # them. getattr: the panel's test stand-ins bind this method without either half of the window.
         for _sync_name in ("_sync_seg_scope_combo", "_sync_export_scope_combo"):

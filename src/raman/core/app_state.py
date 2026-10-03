@@ -919,7 +919,20 @@ def reset_well_state(state) -> None:
         _reset_keys(state, fresh)
 
 
+#: Facts about the previous well's FILE rather than its data, cleared with it. ``_session_bf_path`` is the
+#: image that well's bundle holds (written by the session open and save): left behind, an emptied well
+#: whose own bundle is on disk read the reload of an image as "the image this well's file holds", so the
+#: confirmation that protects that bundle (``image_layout.replacing_image_question``) was skipped and the
+#: next Save replaced the well's saved cells and blanks unasked (review 2026-10-02).
+_WELL_FILE_FACTS = ("_session_bf_path", "_opened_session")
+
+
 def _reset_keys(state, fresh: "AppState") -> None:
+    for key in _WELL_FILE_FACTS:
+        try:
+            del state[key]
+        except KeyError:
+            pass
     for key in well_scoped_keys():
         if key in AppState._ROUTED:
             state[key] = fresh[key]           # routed keys are always present → the field default

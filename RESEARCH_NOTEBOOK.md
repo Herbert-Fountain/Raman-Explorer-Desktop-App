@@ -19,10 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-495 entries across 5 months, newest first — the same order as the notebook itself.
+497 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 15 entries
+### 2026-10 — 17 entries
 
+- 2026-10-02 — [Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary](#2026-10-02--working-inside-an-experiment-reviewed-a-file-is-not-an-image-a-cancelled-question-files-nothing-and-a-wells-name-holds-at-every-boundary)
+- 2026-10-02 — [Work inside an experiment: the app offers one, always asks which well the image is, and names the one well's circle after the well it is filed under](#2026-10-02--work-inside-an-experiment-the-app-offers-one-always-asks-which-well-the-image-is-and-names-the-one-wells-circle-after-the-well-it-is-filed-under)
 - 2026-10-02 — [A–G points reach the microscope: the planner, preview and WITec export place nucleus-to-edge points, and every export records where its points were](#2026-10-02--ag-points-reach-the-microscope-the-planner-preview-and-witec-export-place-nucleus-to-edge-points-and-every-export-records-where-its-points-were)
 - 2026-10-02 — [Explore's dot plot after a Cell Count histogram: an empty plot, and a gate line that was not saved](#2026-10-02--explores-dot-plot-after-a-cell-count-histogram-an-empty-plot-and-a-gate-line-that-was-not-saved)
 - 2026-10-02 — [A–G rules: B halfway between C and E, and B is never dropped (Herb's amendments to R7 and R8)](#2026-10-02--ag-rules-b-halfway-between-c-and-e-and-b-is-never-dropped-herbs-amendments-to-r7-and-r8)
@@ -532,6 +534,401 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-02 — Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary
+
+### Motivation
+
+The entry below ("Work inside an experiment…") was put through an adversarial review: two lenses, the
+operator's and data integrity, each with a skeptic who reproduced every claim on the real app before it was
+accepted. Nine findings were confirmed. Most share one root. "The session on screen" was identified by the
+session's FILE NAME (`session_path`), and that name survives a new bright field. Reopen `Well A1 loose.zip`
+and load the next well's tiff over it, and the app still believed A1 was on screen. The other findings
+concern the order in which filing, saving and the plate happen, and how far "the well IS the well it is
+filed under" was enforced.
+
+### What the review found, and what was done
+
+**1. A new image over a loose session was written over that session's file.** The setup: no experiment is
+open, A1 has been saved standalone, and the next well's tiff is loaded. Pressing Save then gave no offer and
+no file dialog. The new image, its circle and its cells were written over `Well A1 loose.zip`, and A1's saved
+session was gone. The only line was "✓ Saved session → Well A1 loose.zip". Two changes:
+- The floppy's offer now decides "first save" from the image, not the file name. It is put whenever no file
+  exists yet or the file holds another image (`work_in_an_experiment.save_offer_applies`, using
+  `holds_its_own_image`: `bf_path` against `_session_bf_path`, the same test `floppy_save._is_the_open_well`
+  already used).
+- The session writer itself, with no experiment open, will not re-save to a file that holds another image.
+  It asks for a name, defaulting to the new image's, and says why in orange. This is the single choke point
+  for every caller of the session save. Inside an experiment the save is aimed at the open well's bundle on
+  purpose, and the floppy decides that case.
+
+**2. The plate's no-experiment "A1" was matched to the screen by file name only.** With another image loaded
+over the reopened session, clicking A1 showed that image under A1, with no offer and no word. Creating an
+experiment from that state dropped the A1 session. `holds_the_session_on_screen` now requires the image as
+well as the file. In that state a click on A1 is offered an experiment, and declined it says the image on
+screen is not A1. The reverse case is covered too: reopen X and save it again as Y, and the image on screen is
+still X's. The session's open now records which file it came from with which image (`_opened_session`), so X
+is not carried in as A1 on top of being filed under the well asked. Creation carries the loose A1 in by reference again, and says so by file: "…keeps the
+standalone session the Experiment page showed as A1, “Well A1 loose.zip”, as its well A1 — referenced where
+it is on disk, not copied. It is not the image on screen."
+
+Answering A1 for the image on screen while A1 is that carried reference is now protected too.
+`image_layout.measured_well_refusal` and `replacing_image_question` read the well's bundle wherever it is
+(`well_bundle_on_disk`: its own `wells/<id>.zip`, else the file its handle refers to). Filing over it is
+therefore refused if it holds Raman, and otherwise confirmed by file name. When the well's own bundle lands,
+the handle is re-pointed at it, because `sync_wells` never replaces a handle's bundle.
+
+**3. Cancelling "which well" inside the offer filed the image as a slide.** Measured on Herb's real A1:
+click C5, Create an Experiment…, choose the folder, Cancel. Nothing was recorded, so the floppy read the
+image as never asked and filed it the legacy way, as `slides/cap_*.zip`. C5 then opened and took the image
+off the screen, under a line telling him to "find its wells (Find Wells)".
+
+The cancelled (or un-puttable) question is now recorded as `image_layout.UNANSWERED`, the value that module
+defines for exactly this. The floppy refuses ("it will not guess"), and nothing is written as a slide or
+under a well, as on the bright-field-load route. The clicked well is not opened while the unfiled image is on
+screen, and one line says why and what to do. An answer already recorded is left as it was.
+
+The reviewer also suggested carrying the loose session as A1 whenever it was not filed. That was not done:
+calling it A1 is the by-fiat name Herb's decision removed. It is carried only in finding 2's case, where it
+is genuinely not the session on screen.
+
+**4 and 8. Renaming the circle after points were exported.** With no experiment open, Segment Cells asks the
+well (say A1), and the points are exported as `A1__…`. Filing later asks the well again, with no preset. A
+different answer renamed the circle without a word. The status box then claimed "every point exported from
+them now carry B3", which was false for the files already on the microscope, and every one of those bands
+loaded "no points tagged for the active well B3". Changes:
+- **Confirm by name.** When filing would rename a circle whose points were exported (any of
+  `exported_point_px`, `bands_exported`, `band_npts`, `measured_ids`, `band_results`, `point_list_path`),
+  the filing asks first, naming both tags. Declined, nothing is filed and the circle keeps the name its
+  exported points carry.
+- **The status box says only what is true.** "Its N cells now carry B3, and every point exported from now
+  on is tagged B3__". When anything was exported, an orange line follows: "The point lists already exported
+  from this image carry A1__ … Results measured from them will NOT load into B3".
+- **The rename is kept.** It is recorded in the session's band audit (`{"well_renamed": {"from", "to"}}`,
+  saved and restored with the session), and the audit-log line notes "exported under A1__ before the
+  rename".
+- **Read-back explains by name.** A file tagged with a former name now gets "…they were exported when this
+  well's circle was named A1, before the image was filed as B3. Nothing was loaded into B3 — export the bands
+  not yet measured again".
+
+**5. A loose session opened by hand inside an experiment kept the open well's identity.** Opening a loose
+zip with Ctrl+Shift+O while B3 was open left the title on B3 and kept read-back keyed on B3. On the next
+return to the plate, B3's comparison record (`views/B3.npz`) was overwritten from the loose session. The
+interactive open now tells the controller (`session_opened`). If the file is not the open well's own bundle,
+the well is let go, the selection is cleared, and one line says so. If the file is another well's bundle,
+the line says it is that well's session opened as a file, not as the well.
+
+The swap's own `_load_session_path` is untouched, because it is how every well's bundle is opened.
+
+**6. Two untrue messages.**
+- With a slide on screen, the well-click offer no longer promises a which-well question that is never put.
+  A slide is kept as a slide, and declined, the line does not call it "not well X".
+- When a well answered at Find Well is refused (it holds Raman) or not confirmed, the circle's reason is
+  "the well you chose was not filed (see above)" instead of "it was not answered". "Filing this image as one
+  already-cropped well" is no longer logged under the refusal.
+
+**7. A well just filed by File ▸ Save As opened EMPTY from the plate.** The sequence:
+- Save As landed on the plate BEFORE filing the image, so B3 was drawn empty.
+- Nothing adopted `wells/B3.zip` when its asynchronous write landed.
+- A double-click ran a full B3→B3 swap, found no bundle on the handle, and reset the well, taking the image,
+  the cells and the blanks off the screen under "Saved".
+- Reloading the same tiff then skipped the replace-this-well question, because `_session_bf_path` had
+  survived the reset, and the next Save overwrote the filed segmentation.
+
+Four changes, each covering the others:
+- **Land after filing.** Save As now files and saves first, and only then shows the plate.
+- **Adopt on landing.** A session save that lands at a well bundle of the open experiment is adopted at once
+  (`session_saved` → `work_in_an_experiment.adopt_a_landed_bundle` → `sync_wells`), and a plate on screen
+  is redrawn.
+- **Swap path.** Opening the well that is already open, on screen and aimed at its bundle, is a no-op
+  (`is_already_open`). A swap whose destination handle lacks a bundle re-reads the folder after the save
+  wait (`WellSwapDriver._adopt_bundle_on_disk`).
+- **Reset.** The empty-well reset clears `_session_bf_path` (`app_state._WELL_FILE_FACTS`).
+
+**9. The filed well's name was enforced only at placement and at filing.** The Well row's combo stayed live
+after filing. Setting it to C5 inside B3 renamed the circle, silently if no cells existed yet, and every
+point was exported `C5__` from an image filed under B3. Bundles saved before the rule reopened with their
+positional A1. Changes:
+- While the image is filed under a well, the row is held to that well, with a tooltip pointing at This Image
+  Is.
+- Opening a well renames its one circle to the well (`_follow_the_filed_well`), so a pre-rule bundle reopens
+  named after its well, with the rename said.
+- The export refuses a one-well circle named another well than its filing, naming both wells
+  (`misnamed_one_well_reason`).
+
+### Methodological decisions (affect the exported and recorded data)
+
+- **The point-name tag.** It is still the circle's name, and that name is now held to the filed well at every
+  boundary (placement, filing, opening, the export). An export whose tag would differ from the filed well is
+  refused rather than written.
+- **No aliasing at read-back.** A result tagged with a former name of the circle is NOT loaded into the
+  renamed well. In an experiment that also has a real well of the old name the cell ids overlap, and that
+  well's results would land in the wrong sample. The operator is told to re-export the bands not yet
+  measured. Spectra already measured under the old tag stay in their files, unloaded.
+- **`point_layout.border_signature` ignores the name of a lone well.** It still includes the geometry and
+  the segmentation record. A pure rename of a one-well image (same box, same circle, and `seg_params
+  ["per_well"]` re-keyed along with the name) is therefore not a placement change, and re-exporting does not
+  drop the recorded positions of points an earlier file holds.
+  - Slides keep names in the signature, because there the name says which region is which.
+  - A–G export records made earlier today for one-well images carry the named signature. Their next
+    re-export is treated as from changed inputs and re-places those cells: identical pixels, with older
+    letters not re-exported dropped from the record.
+- **A rename after export is recorded in the session** (band audit) as well as in the exclusions audit log.
+- **What filing writes is unchanged.** It is still one bundle per well through the ordinary session writer,
+  with the three scale slots untouched.
+- **Bundles are adopted earlier.** They are now adopted when they land rather than at the next visit to the
+  plate, so the index's cached `(has_spectra, stamp)` pair is refreshed at that moment. A floppy test that
+  simulated a stale fact was adjusted to restore the stale stamp with the stale fact, because the two are
+  always written together. The guard it protects (`write_index` never pairs an old fact with a new stamp) is
+  mutation-proved.
+
+### Verification
+
+- **New real-app flows on Herb's real Well A1 bright field (11544 × 11490).** Stand-in cells and blanks are
+  used, because these flows are about filing, not segmentation.
+  - `--flow loose_sessions`: 23/23. It covers findings 1, 2, 3 and 5. "The next well" is the same tiff
+    mirrored, written as `Well C4 Bright Field 40x.tif`.
+  - `--flow save_as_filed_well`: 12/12. It covers findings 4/8, 7 and 9.
+- **Control.** The same two flows were run on a copy of the source with every review fix reverted at once
+  (built by `make_control.py`; that script, the mutation runner and every flow log of this entry are kept in `Raman Analysis Archive/2026-10-02 Well tracking review/`).
+  - `loose_sessions` scored 11/23. At [3] the overlaid image was shown as A1 with no offer. At [4] there was
+    no offer and no name was asked, and `Well A1 loose.zip` was overwritten. At [5] the cancelled question
+    filed `slides/cap_d22a886305190b58.zip`, C5 opened and the image left the screen, and the loose A1 was
+    not carried. [6] and [7] fail as a consequence.
+  - `save_as_filed_well` scored 7/12. At [2] there was no confirmation and the line made the false claim. At
+    [3] B3 was painted empty. At [4] the double-click left no bright field, 0 of 20 cells and 0 of 6 blanks,
+    under "Well B3 — Saved". At [5] there was no Well row.
+- **Unit tests on the real windows and the real controller.**
+  - `test_work_in_an_experiment.py` gained 13 tests and `test_one_well_is_named_after_its_filed_well.py`
+    gained 8.
+  - Two older tests were updated to the corrected contract. In `test_save_as_keeps_the_session.py` the
+    which-well question is now answered (B5), because an unanswered question no longer files a slide. The
+    stale-index simulation in `test_floppy_saves_the_experiment.py` is described above.
+- **Mutation check.** 28 one-statement reverts (`mutate_fix.py`, same folder), each run against the tests
+  that claim to cover it: 28/28 went RED, and every file was restored byte-for-byte.
+- **Static guards pass**, including the function-length ceiling. The experiment controller is 794 lines
+  against 803; to make room, `commit_slide_regions`, `_write_active_view` and the "well not opened" report
+  moved to module scope.
+- **Existing flows re-run on the final code, on Herb's real files:**
+  - `well_tracking`: 38/38. Its rename line now reads "its 375 cells now carry B3, and every point exported
+    from now on is tagged B3__".
+  - `new_experiment`: 18/18.
+  - `slide_regions`: 17/17.
+  - `nucleus_seeded`: 32/32.
+  - `one_image_is_one_well`: 113/114. The one failure is the pre-existing slide cut-before-Raman expectation,
+    which fails identically on HEAD.
+  - The A–G tooltip-version test (`test_point_layout_review`) fails because of the concurrent A–G version-3
+    edit to `cell_path_points.py`, not because of this change.
+
+**The full suite, and what it found (orchestrator, 2026-10-02/03).** The agents ran only the tests of the
+modules they touched. The full suite then ran past its 60-minute limit twice, with no failure printed.
+- *The hang.* `_save_session` now (correctly) asks for a new name when the session's file holds another
+  image. About 16 test files stand in "this session's own file" by setting `session_path` by hand, without
+  the `_session_bf_path` that a real open or save always records with it. Each of those reached a real
+  `QFileDialog` with nobody to answer, and a hang reads as progress.
+- *Guard against the next one.* `src/conftest.py` now makes every real file dialog in a test raise
+  `UnexpectedFileDialog`, naming the dialog and the fix. A test that means to answer one monkeypatches it,
+  which overrides the guard for that test.
+- *Test fixes.* The tests that stood in a session file now set both fields, the way a real save does.
+- *A real robustness gap it exposed.* `_experiment_on_the_bus` promised "None in a test double that has no
+  bus" but read `self._targeting_shared` directly. The new well-naming code reaches it from window-level
+  tests, which raised `AttributeError`. It now reads the attribute with `getattr`.
+- *A test control that predated a design decision.* `test_a_cut_well_CALIBRATED_ON_ITS_OWN…` expected
+  sibling well A1 to report the slide's wells scale after well B2 was calibrated. Since 2026-09-23 (Herb: a
+  crop does not change µm/px), a sibling cut from the same capture reports the capture's measured scale,
+  under its own `capture_landmark_fit` tag and never as a fit of its own. That is what
+  `test_a_captures_measured_scale_reaches_every_well.py` specifies.
+  - *Why the old control passed.* The capture's scale is derived from the experiment index on each well
+    open, and before this change the index was stale until a later save or reopen. The floppy now refreshes
+    the index when the well lands, so the sibling reports the measured scale at once.
+  - *Checked.* A clean checkout of HEAD showed A1 at 0.8 from the well geometry; this tree shows 1.37 from
+    the capture fit. A1's own saved file holds no fit, and its `fit_um_per_px` is None.
+  - *The test now.* Its control asserts the capture scale and its tag. Its real guard, that B2's own fit
+    never becomes A1's, is unchanged and passes.
+
+## 2026-10-02 — Work inside an experiment: the app offers one, always asks which well the image is, and names the one well's circle after the well it is filed under
+
+### Motivation
+
+Herb, from the bench: the plate did not change after he saved a well in Targeting Setup, and every plate
+well he clicked opened A1's data. Two investigations (each with an independent skeptic) reproduced both on
+his real Well A1 40x pair and traced them to one condition and three further defects.
+
+**He was working with no experiment open.** In that state the Experiment page is a derived read-out of
+whatever single session was last opened from a file — keyed on that file, calling it "A1" by fiat — so
+nothing he saved could reach it, and a plate click selected a well while Targeting Setup went on showing
+the one image in memory. Silently: the 2026-07-26 entry ("The tabs follow the selected well") had already
+named exactly this as the bug — "the wrong well's data simply appears". Meanwhile the app told him it was
+"Filing this image as one already-cropped well", the Well panel named the circle A1, and the title read
+Saved. Nothing had been filed anywhere.
+
+**The circle's name was its grid position.** Find Well and Segment Cells' automatic placement put a
+one-well image's single circle through the slide rule (`grid_well_ids`), and one circle is row A, column 1
+— so it was A1 on every image, whichever well the image was. That name is the `'{well}__'` tag on every
+exported point and the only thing that routes a returned spectrum back to its sample. Measured on the real
+A1 well filed under B3 (the control run below): 1711 of 1711 exported names were `A1__…`, and a result read
+back into B3 keeps only points tagged B3 — so it would have loaded nothing. Herb confirmed no wrong-well
+export exists, so nothing needs repairing.
+
+**Three smaller defects, all reproduced:** an empty well opened inside an experiment kept the previous
+well's circle and Well-panel row (still connected, so a nudge wrote `{"A1": …}` into the empty well); an
+untouched well opened reading "Unsaved changes" (two routes, below); and File ▸ Save As said "the session on
+screen is being written into it" one line under the floppy's refusal to file it.
+
+### Herb's decisions (2026-10-02)
+
+1. Work INSIDE an experiment. With none open, the first time a plate well is clicked (selected then a
+   well-bound tab, or double-clicked) or a one-well image is saved, OFFER to create one through the existing
+   creation route (File ▸ Save As with nothing open), and if an image is on screen ASK which well it is —
+   always asked, nothing preset: no default selection, no positional A1, no file-name parsing. File it
+   there, then continue to the clicked well. Declined: say plainly that nothing is filed and that the image
+   on screen is not the clicked well; a loose standalone save stays possible.
+2. The well name of a one-well image is the well it is FILED under, never its grid position; with no well
+   open or aimed, ask (no preset). The image-layout dialog's well picker starts with nothing selected.
+3. No wrong-well exports exist: nothing to repair.
+
+### What was implemented
+
+**The offer** (`raman.app.work_in_an_experiment`, new). With no experiment open:
+
+- *A plate click* — select then Targeting Setup/Explore/Results (`follow_selection`), or a double-click
+  (`experiment_panel._maybe_open`, which now hands the click to the controller instead of returning with a
+  debug line) — puts "No experiment is open, so well B2 has nowhere to keep its images, cells and points…
+  Create an experiment now?" with **Create an Experiment…** / **Not Now**. Not Now is the default, so a
+  reflexive Enter creates nothing. Declined, the status box (and, for a double-click, the plate page) says
+  "Well B2 was not opened, and nothing is filed: no experiment is open. The image on screen, “Well A1 Bright
+  Field 40x.tif”, is not well B2, and it is not filed under any well." The selection is let go, so the next
+  tab press does not ask again. The plate's own read-out of the loose session on screen is that session, so
+  clicking it is not offered anything.
+- *The first floppy save* of an image that is not said to be a slide and has never been saved anywhere puts
+  the offer with **Create an Experiment…** / **Save Without an Experiment** / **Cancel** (default Cancel).
+  "Save Without an Experiment" is the standalone save, unchanged, followed by a line saying it is not in an
+  experiment and is filed under no well; after that the floppy re-saves the loose file without asking.
+- Accepted, it asks where (File ▸ Save As's own folder question, now shared), creates the experiment without
+  leaving the tab, asks which well the image on screen is, files it there, presses the floppy, and — for a
+  click — then opens the clicked well.
+
+**Asking which well** (`new_experiment.file_the_image_on_screen`). Creating an experiment around an image —
+the offer *and* File ▸ Save As — puts the image-layout question with the well picker shown and nothing
+pre-picked, and lands the answer where every answer lands (`_apply_image_layout_answer`): recorded,
+remembered as the experiment's, and "one already-cropped well of B3" aims the save at `wells/B3.zip` with
+the existing refusal (a measured well is never overwritten) and confirmation (a well's own saved session is
+replaced only when confirmed by name). Asked before the floppy is pressed, never by it. A slide is not
+asked (kept whole as a slide); a declined question records nothing, so an image nobody ever answered for
+files exactly as it did before, and one said to be a well with no well named is refused out loud.
+
+**The dialog's well picker starts with nothing chosen** (`image_layout_dialog`): it opens on "Choose a
+well", OK is out of reach under One Already-Cropped Well until a well is picked, and the dialog is no longer
+handed the plate's selected well to pre-pick (in the offer, that is the well clicked — exactly the well the
+image is not).
+
+**The one well's circle is named after its filed well** (`targeting_slide_regions._one_well_name`). One
+circle on an image not said to be a slide is one well; its name is, in order, the well the image is filed
+under (the experiment's aimed well), else the well the operator already chose on that circle, else ASKED
+(`_ask_which_well_this_image_is`: the image-layout question with the plate's wells, a prompt saying the
+circle and every exported point are named after the answer, and — with no experiment — a hint that nothing
+is filed yet). Declined, the circle is left unnamed and the status box says why; Segment Cells then says the
+circle is on the image but has no well, instead of "the well could not be placed". A slide keeps the
+positional rule untouched.
+
+**Filing renames the circle** (`targeting_display._well_was_filed` → `_name_the_one_well`). When an image is
+filed under a well, the circle takes that well's name through its own Well-panel row, so the one writer of
+`slide_regions` runs and the Well panel, the export and the save all follow. The status box calls it what it
+is — "The well's circle is now named B3 (it was A1): its 375 cells and every point exported from them now
+carry B3." — rather than "That edit moved 375 cells between wells" (`renamed_only`), and it is audited in the
+exclusions log like a membership change. The same hook tells the controller over the shared bus
+(`well_filed`), so the plate selection, the title ("… — Well B3 — Saved") and `state["active_well_id"]`
+(which the read-back of returned spectra keys on) name the filed well. Before, a well filed through the
+dialog left all three on the previous well, and the title read "Unsaved changes" over a saved bundle.
+
+**Honesty fixes.**
+- With no experiment open, choosing an answer logs "This image is one already-cropped well, but no
+  experiment is open, so it is not filed under any well. Pressing Save offers to create an experiment…"
+  instead of "Filing this image as one already-cropped well" (`image_layout.no_experiment_line`).
+- `new_experiment._a_write_started` treats the floppy's three refusal cases as no write, so Save As no
+  longer says "being written into it" under a refusal.
+- The derived no-experiment plate reads a reopened session's rung from its manifest
+  (`import_legacy_session(has_spectra=…)`): an image-only session is 'imaged' (blue), not 'acquired'
+  (green "Raman Acquired"). It no longer blocks well names: `_slide_region_wells` filters acquired wells only
+  for an experiment folder (it refused the next image the name A1 "already acquired in this experiment" with
+  no experiment open), and creating an experiment around the loose session on screen no longer also carries
+  it in as "A1" by reference (one session at two wells).
+
+**Untouched wells open clean, empty wells show nothing.**
+- `WellSwapDriver.OVERLAY_REFRESHERS` gained `_clear_well_outlines` (circles, rows, "Apply to" quietly back
+  on All wells, the panel re-stated), so an empty well opens with no circle and no Well row.
+- `_mark_dirty` honours `AppState.suspend_dirty`, which the state's own hook always did: materialising a well
+  set the pixel-size box and its `valueChanged` marked the untouched well dirty.
+- Building the Cell Spectra Figure panel writes its sanitized settings back under `suspend_dirty` — still in
+  the state and in the next save, no longer an "edit" that made every reopened well read Unsaved changes.
+
+### Methodological decisions
+
+- **The exported point tag is a data-routing field, so this is a data-integrity change.** A one-well
+  image's points are now tagged with the well its bundle is filed under; before, with the positional A1.
+  Nothing about how any quantity is computed changes; which sample a returned spectrum is filed under does.
+  The rename is reported and audited exactly because it re-files every cell of the image under a different
+  sample.
+- **The filed well wins over a name chosen earlier on the circle**, because the decision is that the well
+  name IS the filed well; a name the operator gave with no well filed stands until the image is filed, and a
+  second Find Well does not re-ask it.
+- **Nothing is filed by guess, in any of the new routes.** The offer and the questions have no default that
+  files or creates anything; a headless run (the `ASK_DISABLED` flags, set in `src/conftest.py` for the
+  offer as for the question) answers the way the app behaved before the offer existed.
+- **Nothing on disk is reinterpreted.** Bundles saved with a positional A1 are not re-keyed on open
+  (decision 3: nothing to repair); an image with no recorded answer classifies as before.
+- **One change was tried and withdrawn.** Running the empty-well reset's overlay refresh inside the dirty
+  suspension could not be shown to matter (the control already opened empty wells clean, and the mutation
+  of it stayed green), so it was reverted rather than claimed.
+
+### How it was verified
+
+**The control first.** A new real-app flow, `python -m raman.app.gui_flows --flow well_tracking`, drives
+Herb's own sequence on his real `Well A1 Bright Field 40x.tif` + `Well A1 Hoechst 40x.tif` (11544 × 11490):
+no experiment → add both → This Image Is ▸ One Already-Cropped Well → Segment Cells; click B2 and decline;
+the floppy → offer → create → which well → **B3** (deliberately not A1, so nothing positional can pass for
+right); the plate; back to B3, scaffold landmark fit (the A–G QC's 0.1887 µm/px, 1.7°, mirrored) and export;
+C3; B3 again. Run on the code before the change it recorded **22/39**: "Filing this image…" with no
+experiment; no question at Segment Cells; no offer on a click, a double-click or the floppy (the floppy
+wrote a loose `….rexp.zip`); after filing through the designed route the circle still A1 and **all 1711
+exported names `A1__…`**; the title without B3 and reading "Unsaved changes" over a saved bundle; the empty
+C3 still showing the `A1` Well row.
+
+**After: 38/38.** The question at Segment Cells and at filing both opened with nothing chosen and OK out of
+reach until a well was picked; the declined click left Targeting Setup on the A1 file with the plain line,
+created nothing and opened no well; `wells/B3.zip` was the only bundle; the circle became B3 with the rename
+line; the plate read B3 'imaged' in the imaged colour and every other well 'empty'; **1711 of 1711 exported
+names began `B3__`**; C3 opened empty (no image, cells, circle or row) reading "Well C3 — Saved"; B3 came
+back with its 11544 × 11490 image, its 375 cells and its B3 circle, clean.
+
+Unit tests, on the real `TargetingWindow` built offscreen with the real controller and floppy:
+`test_work_in_an_experiment.py` (13: the floppy offer accepted/declined/standalone, a slide not offered,
+the plate click and double-click declined, accepted from a click then the clicked well opened, the plate's
+own session not offered, Save As asking and filing, Save As reporting a refusal, the loose session not also
+carried as A1, the derived plate's rung), `test_one_well_is_named_after_its_filed_well.py` (9, including the
+control that the positional name WOULD have been A1), `test_untouched_wells_open_clean.py` (3),
+`test_image_layout_dialog.py` (6), one panel test in `test_cell_spectra_panel.py` and one controller test in
+`test_napari_explorer_helpers.py` (with no experiment open a well is offered one and never swapped in). **Mutation-checked one
+statement at a time: 21 of 21 retained guards went RED** (the 22nd mutation is the withdrawn change above).
+One test was found vacuous by its mutation — the untouched-well test passed with the fix removed, because
+its pixel-size box was already at the new well's value — and was corrected to start from another well's
+pixel size, as Herb's did; it now goes red without the fix.
+
+Updated tests, each to the new contract with the reason written in: the picker tests (nothing pre-picked),
+the panel's no-experiment double-click (handed to the controller, its sentence shown), the controller's
+open-route tests (open inside an experiment; a new test pins the no-experiment route), and two fakes that
+model an experiment with an acquired well (given a folder). The other flows were re-run on the change: `new_experiment` 18/18 (its Save As now asks which well,
+answered C4, and files `wells/C4.zip`), `nucleus_seeded` 32/32 on the real A1 pair (Segment Cells asks the
+circle's well with nothing preset), `slide_regions` 17/17. `one_image_is_one_well` is 113/114 and
+`slide_wells` 2/3; the same flows on the unchanged code (HEAD exported to a scratch folder) scored 110/115
+and 2/3, and the two remaining failures — a slide expected to be cut into wells before any Raman (the
+2026-09-22 rule cuts only after Raman) and a "Find Wells" button the flow cannot find (cause not
+investigated here) — fail identically there and are left for their owners. Three of the HEAD failures were the harness: its message
+driver answered the swap's three-way box (2026-09-28) with Cancel, so the leg's well never opened — and on
+HEAD the unchosen picker then filed day one's image as **`A1.zip`**, the very default removed here. The
+driver now answers that box the way the legs always meant (`three_way="discard"`). Static guards green;
+the longest function is unchanged at 803 lines (`_make_experiment_controller` went from 802 to 791 by moving
+four self-contained helpers to module scope), and the stringly-subscript count is unchanged.
 
 ## 2026-10-02 — A–G points reach the microscope: the planner, preview and WITec export place nucleus-to-edge points, and every export records where its points were
 

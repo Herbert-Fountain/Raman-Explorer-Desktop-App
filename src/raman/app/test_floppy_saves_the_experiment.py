@@ -342,8 +342,13 @@ def test_a_stale_index_cannot_make_a_measured_well_look_unmeasured(rig):
     from raman.session import experiment_store as _store
     _raman_on_the_slide(rig)
     rig.floppy()
+    cut = rig.exp.well(_K._OPENED).bundle_stamp       # the stamp the cut's "no spectra" was determined at
     _measure_well(rig, _K._OPENED)
-    rig.exp.well(_K._OPENED).has_spectra = False      # the fact from the cut, never refreshed
+    # The fact from the cut, never refreshed — fact AND stamp, as a handle that predates the save holds them.
+    # (Since 2026-10-02 a well save that LANDS refreshes both at once — work_in_an_experiment.adopt_a_landed_
+    # bundle — so the stale pair is put back by hand; the index must still never pair the old fact with the
+    # new file.)
+    rig.exp.well(_K._OPENED).has_spectra, rig.exp.well(_K._OPENED).bundle_stamp = False, cut
     _store.write_index(rig.exp)
     reopened = _store.load_experiment(rig.folder)
     _store.sync_wells(reopened)

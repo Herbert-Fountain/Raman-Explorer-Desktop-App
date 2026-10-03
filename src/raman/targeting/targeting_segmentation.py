@@ -1747,6 +1747,13 @@ class SegmentationMixin(_Base):
                         _shapes = self._state.get("slide_region_wells") or None
                     if _regions:
                         _by_region = True
+                    elif getattr(self, "_slide_region_rows", None):
+                        # The circle IS on the image; what is missing is its well, which is asked rather
+                        # than taken from its position (2026-10-02) — and was not answered.
+                        self._log("The well's circle is on the image, but no well is chosen for it, so "
+                                  "nothing was segmented: its well names every point exported from it. "
+                                  "Choose its well in the Well panel, then press Segment Cells.", color="red")
+                        return
                     else:
                         self._log("Nucleus-seeded segmentation works inside the well, and the well could "
                                   "not be placed automatically on this image. Draw one circle on the well "

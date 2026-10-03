@@ -268,6 +268,14 @@ def border_signature(slide_regions=None, slide_region_wells=None, seg_params=Non
     borders = {w: (None if b is None else {k: (round(v, 3) if isinstance(v, float) else v)
                                           for k, v in sorted(b.items())})
                for w, b in well_borders(slide_regions, slide_region_wells, seg_params).items()}
+    if len(regions) == 1:
+        # ONE well's NAME is not its geometry. Filing a one-well image renames its circle (A1 → B3, Herb's
+        # 2026-10-02 decision) with the same box, the same circle and — re-keyed with it — the same
+        # segmentation record, so the wall is unchanged; keyed by name, that rename read as "other wells"
+        # and a re-export dropped the recorded positions of every point the earlier file holds (review
+        # 2026-10-02). Several wells keep their names: there the name says WHICH region is which.
+        regions = {"the one well": next(iter(regions.values()))}
+        borders = {"the one well": next(iter(borders.values()))} if len(borders) == 1 else borders
     blob = json.dumps({"regions": regions, "borders": borders}, sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()
 
