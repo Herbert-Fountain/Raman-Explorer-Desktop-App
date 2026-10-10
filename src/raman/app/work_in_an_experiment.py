@@ -20,6 +20,20 @@ HERB'S DECISIONS, 2026-10-02:
 2. Declined, say plainly that nothing is filed and that the image on screen is not the clicked well. A
    loose standalone session save stays possible.
 
+HERB'S DECISION, 2026-10-10 — which REVISES point 2. "When I open the app and click File and then Open
+Experiment I can not find Well A1 40x 10_2_26. Is this because this is not considered an experiment? If
+not, why not? Even if a user saves a single well, the save should be as an experiment that just contains a
+single well." It was not: on 2026-10-02, the day before the offer above existed, the floppy had written
+``Well A1 Bright Field 40x 10_2_26.zip`` — a standalone bundle of 1.03 GB — and the File menu's open entry
+asked for a FOLDER with an ``experiment.json`` in it, so no file could ever appear there.
+
+So the operator's standalone save is gone. The offer a save puts has two buttons, Create and Cancel, it is
+put on EVERY save with no experiment open rather than only the first of an image, and a slide is offered one
+too (kept in it as a slide). Cancel writes nothing. ``Ctrl+Shift+S`` goes through the same offer, so the
+rule has no exceptions: with no experiment open, a save creates one. What a script gets is unchanged —
+see ``ASK_DISABLED`` below — and the bundles already on disk open through File ▸ Open Experiment or
+Session (:mod:`raman.app.open_target`), which says what they are (:func:`standalone_session_line`).
+
 This module holds the offer and its words; the controller in ``napari_explorer`` owns the experiment and
 calls in here, the floppy (:mod:`raman.app.floppy_save`) reaches it through the controller, and the plate's
 double-click reaches it through ``on_open_well``. Asking which well the image is lives with the creation
@@ -45,8 +59,9 @@ from raman.core.app_logging import get_logger as _get_logger
 _logger = _get_logger("raman.app")
 
 #: The offer's three outcomes. CREATED: an experiment now exists (and the image on screen, if any, was
-#: offered a well in it). STANDALONE: save the image as a loose session, as before the offer existed (a
-#: save's answer only). DECLINED: nothing created and, for a save, nothing saved.
+#: offered a well in it). DECLINED: nothing created and, for a save, nothing saved. STANDALONE: save the
+#: image as a loose session — no longer an answer the OPERATOR can give (Herb, 2026-10-10), kept as the one
+#: a script gets (``ASK_DISABLED``, or a process with no Qt), so headless flows go on writing bundles.
 CREATED, STANDALONE, DECLINED = "created", "standalone", "declined"
 #: What the operator chose in the box, before the folder is asked for.
 _CREATE = "create"
@@ -57,7 +72,6 @@ ASK_DISABLED = False
 #: The button words, spelled out and capitalised (house style).
 CREATE_LABEL = "Create an Experiment…"
 NOT_NOW_LABEL = "Not Now"
-STANDALONE_LABEL = "Save Without an Experiment"
 
 
 def image_name(state):
@@ -118,21 +132,21 @@ def is_the_session_on_screen(exp, well_id, state) -> bool:
 
 
 def save_offer_applies(state) -> bool:
-    """Should the floppy, with no experiment open, offer one before saving?
+    """Should a save, with no experiment open, offer one first? Whenever there is an image to keep.
 
-    An image is on screen, it is not said to be a slide (a slide has no single well to ask for), and this
-    is the FIRST save OF THIS IMAGE: nothing has been saved yet, or the file the session has is another
-    image's (:func:`holds_its_own_image`). A session already kept as a loose file — opened from one, or
-    saved as one after declining — is re-saved there as it always was, rather than asked about on every
-    press of a control pressed without reading.
+    HERB, 2026-10-10: "Even if a user saves a single well, the save should be as an experiment that just
+    contains a single well." So this is no longer a question of WHICH save gets the offer. Both conditions
+    it used to carry are gone:
 
-    Decided from the image, not from the file name (review 2026-10-02): with the file name alone, the next
-    well's tiff loaded over a loose ``Well A1 loose.zip`` was never offered anything, and the standalone
-    save behind it wrote the new image over A1's file without a word."""
-    from raman.session import image_layout as _il
-    state = state or {}
-    return (state.get("bf_img") is not None and not _il.is_slide(state)
-            and (not state.get("session_path") or not holds_its_own_image(state)))
+    * *not the first save of this image* — the offer was silenced once the session had a file of its own
+      (:func:`holds_its_own_image`), which only a loose save could make true. Keeping that would have let
+      a loose bundle, once made, go on being re-saved silently for ever.
+    * *not a slide* — a slide has no single well to ask for, so it was not offered at all and saved loose.
+      It is offered now and kept IN the experiment as a slide (``new_experiment.file_the_image_on_screen``
+      asks nothing for one), which :func:`offer_text` says in the box.
+
+    What remains is the one fact that decides whether there is anything to offer: an image is on screen."""
+    return (state or {}).get("bf_img") is not None
 
 
 def offer_text(well_id=None, image=None, for_save=False, slide=False) -> str:
@@ -142,9 +156,12 @@ def offer_text(well_id=None, image=None, for_save=False, slide=False) -> str:
     to ask for — it is kept in the new experiment as a slide (``new_experiment.file_the_image_on_screen``
     asks nothing for it) — so the offer must not promise a which-well question that never comes."""
     if for_save:
-        return ("No experiment is open, so this image would be saved as a standalone session: it would not "
-                "appear on the Experiment page and would not be filed under any well. Create an experiment "
-                "and file it there? You will be asked which well it is.")
+        head = ("No experiment is open, and a save goes into an experiment: a folder that keeps this image, "
+                "its cells and its points under one well, and that the Experiment page is painted from.")
+        if slide:
+            return (f"{head} Create one now? The image on screen is kept in it as a slide holding several "
+                    f"coverslips.")
+        return f"{head} Create one now? You will be asked which well this image is."
     head = (f"No experiment is open, so well {well_id} has nowhere to keep its images, cells and points, "
             f"and it cannot be opened.")
     if image and slide:
@@ -193,22 +210,25 @@ def carried_line(exp_name, well_id, bundle) -> str:
             f"copied. It is not the image on screen.")
 
 
-#: After a declined offer from the floppy: nothing was saved, and how to save.
-SAVE_DECLINED = ("Nothing was saved: no experiment is open. Press Save again to create one, or to save this "
-                 "image as a standalone session.")
-#: After a standalone save: what that save is, and is not.
-STANDALONE_SAVED = ("Saving this image as a standalone session — it is not in an experiment, so it will not "
-                    "appear on the Experiment page and is not filed under any well. File ▸ Save As creates an "
-                    "experiment and files it.")
+#: After a declined offer from a save: nothing was saved, and how to save. There is no second route to name
+#: any more (Herb, 2026-10-10) — a save goes into an experiment, so the way on is to create one.
+SAVE_DECLINED = (f"Nothing was saved: a save goes into an experiment, and none is open. Press Save again and "
+                 f"choose “{CREATE_LABEL.rstrip('…')}” to keep this image.")
 
 
 def ask(owner, *, well_id=None, image=None, for_save=False, slide=False) -> str:
-    """Put the offer. ``_CREATE``, ``STANDALONE`` (a save's second button) or ``DECLINED``.
+    """Put the offer. ``_CREATE`` or ``DECLINED`` — and ``STANDALONE`` only where nobody is asked.
 
-    Qt's standard buttons carry the roles — Yes is "Create an Experiment…", No is "Not Now" (or, for a
-    save, "Save Without an Experiment"), Cancel is a save's way out — so which button Escape lands on comes
-    from Qt. The DEFAULT is the answer that changes nothing (Not Now; for a save, Cancel), so a reflexive
-    Enter neither creates a folder nor writes a file."""
+    Qt's standard buttons carry the roles — Yes is "Create an Experiment…", No is "Not Now" on a well click,
+    Cancel is a save's way out — so which button Escape lands on comes from Qt. The DEFAULT is the answer
+    that changes nothing (Not Now; for a save, Cancel), so a reflexive Enter neither creates a folder nor
+    writes a file.
+
+    A save has TWO buttons from 2026-10-10, not three: the middle one, "Save Without an Experiment", wrote
+    the loose bundle Herb could not find again, and it is gone. ``ASK_DISABLED`` and a process with no Qt
+    still answer ``STANDALONE`` for a save, because what they are answering is "nobody can be asked" — a
+    script, a flow or a test keeps writing its bundle rather than hanging on a modal or silently writing
+    nothing."""
     if ASK_DISABLED:
         return STANDALONE if for_save else DECLINED
     from qtpy.QtWidgets import QApplication, QMessageBox
@@ -217,17 +237,14 @@ def ask(owner, *, well_id=None, image=None, for_save=False, slide=False) -> str:
     from raman.app import dialogs
     yes, no, cancel = (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No,
                        QMessageBox.StandardButton.Cancel)
-    buttons = (yes | no | cancel) if for_save else (yes | no)
+    buttons = (yes | cancel) if for_save else (yes | no)
     box = dialogs._build_message_box(owner, "Question", offer_text(well_id, image, for_save, slide), buttons,
                                      cancel if for_save else no)
     box.button(yes).setText(CREATE_LABEL)
-    box.button(no).setText(STANDALONE_LABEL if for_save else NOT_NOW_LABEL)
+    if not for_save:
+        box.button(no).setText(NOT_NOW_LABEL)
     chosen = box.exec_()
-    if chosen == yes:
-        return _CREATE
-    if chosen == no and for_save:
-        return STANDALONE
-    return DECLINED
+    return _CREATE if chosen == yes else DECLINED
 
 
 def ask_experiment_folder(owner, *, start_dir="", suggested="", suffix=".rexp"):
@@ -380,6 +397,19 @@ def loose_session_line(exp_name, path, released=None, own_well=None) -> str:
         line += (f" Well {released} is no longer open; its own saved session is unchanged. Open {released} "
                  f"from the Experiment page to work on it again.")
     return line
+
+
+def standalone_session_line(path) -> str:
+    """What opening a session FILE with NO experiment open means — said because the file itself cannot say it.
+
+    File ▸ Open Experiment or Session reads these (2026-10-10): the loose bundles written before a save
+    became an experiment, Herb's 1.03 GB ``Well A1 Bright Field 40x 10_2_26.zip`` among them. Nothing is
+    wrong with the file; it is simply in no experiment, so the Experiment page has nothing to show for it
+    and no well holds its cells. One press of Save now creates an experiment and files it under the well the
+    operator names, which is the whole migration."""
+    return (f"“{os.path.basename(str(path))}” is a standalone session: it is in no experiment, so it does "
+            f"not appear on the Experiment page and is not filed under any well. Press Save to create an "
+            f"experiment and file it under a well.")
 
 
 def say_declined(window, well_id, state):

@@ -84,7 +84,7 @@ def rig(_app, tmp_path, monkeypatch):
     def _session_save(save_as=False):
         r.session_saves.append(save_as)
         tw._save_session(save_as=save_as)
-    r.floppy, _save_as = ne._make_session_toolbar_ops(
+    r.floppy, r.toolbar_save_as = ne._make_session_toolbar_ops(
         lambda: None, {"save": _session_save}, targeting_shared=tw._targeting_shared, controller=r.ctrl)
     tw._targeting_shared[_new_exp.SAVE_SESSION] = r.floppy
     r.tw, r.st = tw, tw._state
@@ -128,8 +128,8 @@ def test_the_first_save_offers_an_experiment_and_files_the_image_under_the_well_
     _settle(rig)
     assert len(rig.boxes) == 1, rig.boxes
     box = rig.boxes[0]
-    assert "No experiment is open" in box["text"] and "standalone" in box["text"], box
-    assert box["buttons"] == [_wie.CREATE_LABEL, _wie.STANDALONE_LABEL, "Cancel"], box["buttons"]
+    assert "No experiment is open" in box["text"] and "which well" in box["text"], box
+    assert box["buttons"] == [_wie.CREATE_LABEL, "Cancel"], box["buttons"]
     assert os.path.normcase(str(rig.ctrl.experiment_folder())) == os.path.normcase(rig.dest)
     assert len(rig.asked) == 1, rig.asked
     asked = rig.asked[0]
@@ -151,27 +151,59 @@ def test_declining_the_save_offer_saves_nothing_and_says_so(rig):
     assert _wie.SAVE_DECLINED in _said(rig), _said(rig)
 
 
-def test_save_without_an_experiment_is_the_standalone_save_and_says_what_it_is_not(rig, tmp_path):
+def test_the_offer_has_no_way_to_save_outside_an_experiment_and_is_put_on_every_press(rig, tmp_path):
+    """HERB, 2026-10-10: "Even if a user saves a single well, the save should be as an experiment that just
+    contains a single well." So the offer's middle button — "Save Without an Experiment", which wrote the
+    1.03 GB loose bundle he could then not find — is gone: Create, or Cancel and nothing is written. And the
+    offer is put on EVERY press, not only the first of an image, because the condition that silenced it was
+    "this image already has a file of its own", which only a loose save could make true."""
     _il.record_answer(rig.st, _il.ONE_WELL)
-    rig.box_answers.append(_NO)
-    rig.save_paths.append(str(tmp_path / "loose A1.zip"))
+    rig.box_answers.append(_CANCEL)
     rig.floppy()
-    _settle(rig)
-    assert rig.session_saves == [False] and rig.ctrl.experiment_folder() is None
-    assert os.path.isfile(str(tmp_path / "loose A1.zip"))
-    assert _wie.STANDALONE_SAVED in _said(rig), _said(rig)
-    # ...and having chosen it, the next press re-saves there without asking again.
+    assert rig.boxes[0]["buttons"] == [_wie.CREATE_LABEL, "Cancel"], rig.boxes[0]["buttons"]
+    assert rig.session_saves == [] and rig.save_asks == [], f"{rig.session_saves} {rig.save_asks}"
+    assert not list(tmp_path.glob("*.zip")), f"a session was written anyway: {list(tmp_path.glob('*.zip'))}"
+    rig.box_answers.append(_CANCEL)
     rig.floppy()
-    _settle(rig)
-    assert len(rig.boxes) == 1, f"the offer was put again on the next press: {rig.boxes}"
+    assert len(rig.boxes) == 2, f"the second press was not offered an experiment: {rig.boxes}"
 
 
-def test_a_slide_is_not_offered_a_well(rig, tmp_path):
+def test_a_slide_is_offered_an_experiment_too_and_kept_in_it_as_a_slide(rig, tmp_path):
+    """A slide used to be the one image a save could still write loose: it has no single well, so it was not
+    offered. It is offered now — its own wording, promising no well question — and accepting keeps it in the
+    experiment as a slide, which is where ``new_experiment.file_the_image_on_screen`` already put it."""
+    from raman.session import experiment_store as _store
     _il.record_answer(rig.st, _il.SLIDE)
-    rig.save_paths.append(str(tmp_path / "slide.zip"))
+    rig.box_answers.append(_YES)
+    rig.save_paths.append(rig.dest)
     rig.floppy()
     _settle(rig)
-    assert rig.boxes == [] and rig.session_saves == [False]
+    assert len(rig.boxes) == 1, rig.boxes
+    assert "slide" in rig.boxes[0]["text"] and "which well" not in rig.boxes[0]["text"], rig.boxes[0]
+    assert rig.asked == [], f"a slide was asked which well it is: {rig.asked}"
+    assert os.path.normcase(str(rig.ctrl.experiment_folder())) == os.path.normcase(rig.dest)
+    assert _bundles(rig.dest) and all(b.startswith(f"{_store.SLIDES_DIR}/") for b in _bundles(rig.dest)), \
+        _bundles(rig.dest)
+
+
+def test_a_slide_offer_declined_writes_nothing(rig, tmp_path):
+    _il.record_answer(rig.st, _il.SLIDE)
+    rig.box_answers.append(_CANCEL)
+    rig.floppy()
+    assert len(rig.boxes) == 1 and rig.ctrl.experiment_folder() is None
+    assert rig.session_saves == [] and not list(tmp_path.glob("*.zip")), rig.session_saves
+
+
+def test_the_session_save_as_shortcut_is_offered_an_experiment_too(rig, tmp_path):
+    """Ctrl+Shift+S writes a session under a typed name — the last operator route to a loose bundle once the
+    floppy's standalone button went. It goes through the same offer, so there is ONE rule: with no
+    experiment open, a save creates one."""
+    _il.record_answer(rig.st, _il.ONE_WELL)
+    rig.box_answers.append(_CANCEL)
+    rig.toolbar_save_as()
+    assert len(rig.boxes) == 1 and rig.boxes[0]["buttons"] == [_wie.CREATE_LABEL, "Cancel"], rig.boxes
+    assert rig.session_saves == [] and not list(tmp_path.glob("*.zip")), rig.session_saves
+    assert _wie.SAVE_DECLINED in _said(rig), _said(rig)
 
 
 # --- a plate click ---------------------------------------------------------------------------------
@@ -314,34 +346,53 @@ def _second_image(rig, tmp_path, name="Well C4 Bright Field 40x.tif"):
 
 
 def _saved_standalone(rig, tmp_path, name="Well A1 loose.zip"):
-    """Herb's first save with no experiment: the offer, "Save Without an Experiment", a name."""
+    """A loose bundle from BEFORE a save became an experiment (2026-10-10) — Herb's own
+    ``Well A1 Bright Field 40x 10_2_26.zip`` is one. Written through the session save itself, which is what
+    a script still reaches (``ASK_DISABLED``) and what the operator's routes no longer do: both the floppy
+    and Ctrl+Shift+S now offer an experiment instead. These files still have to OPEN, and still must never
+    be written over by another image, which is what the tests below are about."""
     _il.record_answer(rig.st, _il.ONE_WELL)
     loose = str(tmp_path / name)
-    rig.box_answers.append(_NO)
     rig.save_paths.append(loose)
-    rig.floppy()
+    rig.tw._save_session(save_as=True)
     _settle(rig)
-    assert os.path.isfile(loose), "control: the standalone save wrote the loose file"
+    assert os.path.isfile(loose), "control: the session save wrote the loose file"
     return loose
 
 
 def test_a_new_image_over_a_loose_session_is_offered_and_never_written_over_that_file(rig, tmp_path):
-    """Save A1 standalone, load the next well's tiff, press Save: it was neither offered an experiment nor
-    asked a name, and the new image was written over ``Well A1 loose.zip`` (A1's saved session gone). Now the
-    offer is put — this is the first save OF THIS IMAGE — and its standalone save asks for a name of its own,
-    defaulting to the new image's, so A1's file is byte-for-byte what it was."""
+    """Load the next well's tiff over a loose session and press Save: the new image was once written over
+    ``Well A1 loose.zip`` (A1's saved session gone). The press is now offered an experiment, and cancelled
+    nothing at all is written — A1's file byte-for-byte what it was, and no new file for the new image."""
     loose = _saved_standalone(rig, tmp_path)
     before = _sha(loose)
     _second_image(rig, tmp_path)
-    rig.box_answers.append(_NO)                                  # Save Without an Experiment, again
-    rig.save_paths.append(str(tmp_path / "Well C4 loose.zip"))
+    boxes, asks = len(rig.boxes), len(rig.save_asks)
+    rig.box_answers.append(_CANCEL)
     rig.floppy()
-    _settle(rig)
-    assert len(rig.boxes) == 2, f"the new image's first save was not offered an experiment: {rig.boxes}"
-    assert len(rig.save_asks) == 2, f"the new image was saved without being asked a name: {rig.save_asks}"
-    assert os.path.basename(rig.save_asks[-1][1]) == "Well C4 Bright Field 40x.zip", rig.save_asks[-1]
+    _settle(rig, clean=False)
+    assert len(rig.boxes) == boxes + 1, f"the save was not offered an experiment: {rig.boxes}"
+    assert len(rig.save_asks) == asks, f"the new image was asked for a file name: {rig.save_asks}"
     assert _sha(loose) == before, "A1's loose session was overwritten by another image"
-    assert os.path.isfile(str(tmp_path / "Well C4 loose.zip"))
+    assert sorted(p.name for p in tmp_path.glob("*.zip")) == ["Well A1 loose.zip"], \
+        sorted(p.name for p in tmp_path.glob("*.zip"))
+
+
+def test_re_saving_a_loose_session_is_offered_an_experiment_rather_than_written_again(rig, tmp_path):
+    """The condition that used to silence the offer — this image already has a file of its own — meant a
+    loose bundle, once written, was re-saved for ever without a word, which is how Herb came to have a
+    1.03 GB session that no page of the app could show him. Pressing Save on one now puts the offer;
+    cancelled, the file is byte-for-byte what it was."""
+    loose = _saved_standalone(rig, tmp_path)
+    before = _sha(loose)
+    rig.st["mosaic_cells"] = _cells()                   # an edit, so the press has something to write
+    rig.tw._mark_dirty()
+    boxes = len(rig.boxes)
+    rig.box_answers.append(_CANCEL)
+    rig.floppy()
+    _settle(rig, clean=False)
+    assert len(rig.boxes) == boxes + 1, f"re-saving a loose session asked nothing: {rig.boxes}"
+    assert _sha(loose) == before, "the loose session was written again after the offer was cancelled"
 
 
 def test_the_standalone_save_itself_never_writes_another_images_file(rig, tmp_path):
@@ -361,6 +412,27 @@ def test_the_standalone_save_itself_never_writes_another_images_file(rig, tmp_pa
     rig.tw._save_session(save_as=False)
     _settle(rig)
     assert len(rig.save_asks) == asks, "re-saving the same image asked for a name again"
+
+
+def test_opening_a_loose_session_with_no_experiment_open_says_what_it_is(rig, tmp_path, monkeypatch):
+    """File ▸ Open Experiment or Session reads these bundles now (2026-10-10), so the app says what one is
+    — in no experiment, on no page, under no well — and names the one press that files it. The file itself
+    cannot say it, and nothing else on screen does either: the title shows its name, which reads like a
+    save that worked.
+
+    Driven through the controller's own route, with the file picker booby-trapped: the route must open the
+    path it was GIVEN (File ▸ Open Experiment or Session has already asked) rather than ask again."""
+    from raman.app import dialogs
+    loose = _saved_standalone(rig, tmp_path)
+    monkeypatch.setattr(dialogs, "get_open_file",
+                        lambda *a, **k: pytest.fail("the open route asked for a file name again"))
+    before = len(rig.logs)
+    rig.ctrl.open_session(loose)
+    from raman.core.qt_wait import wait_for
+    assert wait_for(lambda: not rig.st.get("_restoring"), timeout_s=120), "the session never opened"
+    said = " ".join(m for m, _c in rig.logs[before:])
+    assert os.path.basename(loose) in said and "standalone session" in said, said
+    assert "Press Save to create an experiment" in said, said
 
 
 def _reopened_loose(rig, tmp_path, monkeypatch):

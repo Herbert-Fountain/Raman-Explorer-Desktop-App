@@ -2670,17 +2670,29 @@ def canvas_click(tw, x, y):
     gui_probe.settle(120)
 
 
-def file_save_as_action(objs):
-    """The real File ▸ Save As ``QAction`` off the real menubar, or ``None``."""
+def file_menu_action(objs, text):
+    """The real File-menu ``QAction`` whose label is ``text``, off the real menubar, or ``None``."""
     from qtpy.QtGui import QAction
     win = objs["viewer"].window._qt_window
     found = []
     for top in win.menuBar().actions():
         menu = top.menu()
         if menu is not None:
-            found += [a for a in menu.actions() if a.text() == "Save As"]
-    found += [a for a in win.findChildren(QAction) if a.text() == "Save As"]
+            found += [a for a in menu.actions() if a.text() == text]
+    found += [a for a in win.findChildren(QAction) if a.text() == text]
     return next(iter(found), None)
+
+
+def file_save_as_action(objs):
+    """The real File ▸ Save As ``QAction``, or ``None``."""
+    return file_menu_action(objs, "Save As")
+
+
+def file_open_action(objs):
+    """The real File ▸ Open Experiment or Session ``QAction``, or ``None``. Named off
+    ``FILE_MENU_ENTRIES`` so a renamed entry moves the flow with it rather than quietly finding nothing."""
+    from raman.app.napari_explorer import FILE_MENU_ENTRIES
+    return file_menu_action(objs, FILE_MENU_ENTRIES[1])
 
 
 def the_plate(objs):
@@ -3585,7 +3597,7 @@ def _leg_answer_then_cancel(objs, workdir, well="B5"):
 
 
 def _leg_next_day(objs, workdir, well="B5", other="C3"):
-    """DAY TWO: File ▸ Open Experiment, Targeting Setup, add a tiff — with "one already-cropped well"
+    """DAY TWO: reopen the experiment, Targeting Setup, add a tiff — with "one already-cropped well"
     remembered and NO well open.
 
     Measured 2026-09-28: the remembered answer was applied with no question and no well, the status box
@@ -4511,10 +4523,12 @@ def flow_well_tracking(objs, workdir, bf=None, fl=None, **_unused):
 # unit test cannot carry on its own, both starting with NO experiment open (the state Herb works in), so both
 # are separate flows: there is no operator gesture that closes an experiment again.
 #
-# ``loose_sessions``: a standalone save, a new image loaded over it (saved where?), the loose session the plate
-# shows as A1 with another image on screen, a which-well question cancelled inside the offer, and a loose
-# session opened by hand inside the experiment. ``save_as_filed_well``: File ▸ Save As after an export, the
-# rename that filing makes, and the plate Save As lands on — double-clicked before anything re-reads it.
+# ``loose_sessions``: a save with no experiment open, a bundle from before 2026-10-10 read back through the
+# File menu, a new image loaded over it (saved where?), the loose session the plate shows as A1 with another
+# image on screen, a which-well question cancelled inside the offer, and a loose session opened by hand inside
+# the experiment. Reworked 2026-10-10, when Herb's decision removed the standalone save it used to begin with.
+# ``save_as_filed_well``: File ▸ Save As after an export, the rename that filing makes, and the plate Save As
+# lands on — double-clicked before anything re-reads it.
 
 
 def _wl_sha(path):
@@ -4554,14 +4568,29 @@ def _wl_place_circle(tw, well):
 
 
 def _wl_open_session_by_hand(objs, tw, path):
-    """Ctrl+Shift+O, the app's one route into a loose session file, answered with ``path``. Returns what the
+    """Ctrl+Shift+O, the shortcut route into a loose session file, answered with ``path``. Returns what the
     status box gained and the boxes that were shown."""
+    menubar = objs["viewer"].window._qt_window.menuBar()
+    return _wl_opened_with(objs, tw, path, lambda: menubar._open_session_shortcut.activated.emit())
+
+
+def _wl_open_through_the_file_menu(objs, tw, path):
+    """File ▸ Open Experiment or Session, answered with ``path`` — the route Herb went looking for on
+    2026-10-10 and did not find, because the entry asked for a FOLDER and his save was a file."""
+    act = file_open_action(objs)
+    if act is None:
+        return "", ["the File menu has no open entry"], None
+    return _wl_opened_with(objs, tw, path, act.trigger)
+
+
+def _wl_opened_with(objs, tw, path, press):
+    """``press`` a route that opens ``path``, wait for the load to land, and report what the status box
+    gained plus the boxes shown."""
     from raman.app import gui_probe
     from raman.core.qt_wait import wait_for
-    menubar = objs["viewer"].window._qt_window.menuBar()
     before = log_text(tw)
     with FileDialogAnswer(open_paths=[str(path)]) as dlg, DialogRecorder() as rec, MessageBoxDriver() as boxes:
-        menubar._open_session_shortcut.activated.emit()
+        press()
         gui_probe.settle(300)
         wait_for(lambda: not tw._state.get("_restoring"), timeout_s=900)
         gui_probe.settle(600)
@@ -4588,18 +4617,26 @@ def flow_loose_sessions(objs, workdir, **_unused):
 
         python -m raman.app.gui_flows --flow loose_sessions [--workdir <folder>]
 
-    1. Save A1 standalone ("Save Without an Experiment") → ``Well A1 loose.zip``.
-    2. Reopen it by hand (Ctrl+Shift+O): the plate's A1 IS that session — clicking it asks nothing.
-    3. Load the next well's tiff over it: clicking A1 is OFFERED an experiment; declined, the line names the
+    1. Press Save with no experiment open: the offer has Create and Cancel and NOTHING else (Herb,
+       2026-10-10); declined, no session is written anywhere and the line says what to do instead.
+       (Before: "Save Without an Experiment" wrote the loose bundle he could then not find.)
+    2. A bundle from BEFORE that build — written through the session save, as his real
+       ``Well A1 Bright Field 40x 10_2_26.zip`` was — opens through File ▸ Open Experiment or Session, and
+       the status box says what it is: in no experiment, on no page, under no well. (Before: that entry
+       asked for a FOLDER, so no file could appear in it at all, and Ctrl+Shift+O was the only route.)
+    3. The plate's A1 IS that session — clicking it asks nothing.
+    4. Load the next well's tiff over it: clicking A1 is OFFERED an experiment; declined, the line names the
        image on screen and says it is not A1. (Before: shown as A1 with no word.)
-    4. Save: the new image's first save is offered; "Save Without an Experiment" asks for a name defaulting
-       to the NEW image's, and ``Well A1 loose.zip`` is byte-for-byte untouched. (Before: written over it.)
-    5. Click C5, create an experiment, CANCEL "which well": nothing is written (no slide, no well), the image
+    5. Save: offered again, because a session that already has a file is no longer re-saved in silence;
+       declined, ``Well A1 loose.zip`` is byte-for-byte untouched and no new file appears. (Before: the new
+       image was written over A1's file.)
+    6. Click C5, create an experiment, CANCEL "which well": nothing is written (no slide, no well), the image
        stays on screen, C5 is not opened and that is said; the loose A1 the plate showed is carried by
        reference and said by file. (Before: filed as a slide, C5 opened, image gone.)
-    6. File the image under C4 (This Image Is) and save: ``wells/C4.zip``.
-    7. Open ``Well A1 loose.zip`` by hand inside the experiment: C4 is let go, said in one line, and C4's
-       comparison record is not rewritten from it. (Before: title still C4; C4's record overwritten.)"""
+    7. File the image under C4 (This Image Is) and save: ``wells/C4.zip``.
+    8. Open ``Well A1 loose.zip`` by hand inside the experiment: C4 is let go, said in one line, and C4's
+       comparison record is not rewritten from it. (Before: title still C4; C4's record overwritten.)
+    9. The experiment itself reopens through that same File entry, picked by its ``experiment.json``."""
     import time
     from types import SimpleNamespace
     from raman.app import gui_probe
@@ -4626,30 +4663,48 @@ def flow_loose_sessions(objs, workdir, **_unused):
          asked == 1 and sorted(tw._state.get("slide_regions") or {}) == ["A1"]
          and len(tw._state.get("blank_px") or []) == 6, f"asked={asked} regions={tw._state.get('slide_regions')}")
 
-    # --- 1. the standalone save ---------------------------------------------------------------------------
-    with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b1, FileDialogAnswer(save_paths=[loose_a1]):
+    # --- 1. the save with no experiment: Create, or decline and nothing is written ------------------------
+    # answer_yes=False answers the offer with a button it no longer has, which ``ask`` reads as DECLINED —
+    # the same thing Cancel and Escape do, which is the point: every way out of this box writes nothing.
+    before = log_text(tw)
+    with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b1, FileDialogAnswer() as f1:
         press_the_floppy(objs)
+        gui_probe.settle(500)
+    said = text_added(before, log_text(tw))
+    step("[1] pressing Save with no experiment open offers to create one",
+         any("a save goes into an experiment" in t for t in b1.texts), f"boxes={b1.texts}")
+    step("[1]   ...and declining writes no session at all, saying what to do instead",
+         not list(work.glob("*.zip")) and not f1.calls and "Nothing was saved" in said,
+         f"zips={[q.name for q in work.glob('*.zip')]} pickers={f1.calls} said={said.strip()[-300:]!r}")
+
+    # --- 2. a bundle from before that build, opened through the File menu ---------------------------------
+    # The fixture is the session save itself — the route a script still takes, and the one that wrote every
+    # loose bundle now on disk. What is under test is READING one back through the entry Herb looked in.
+    with DialogRecorder(), MessageBoxDriver(), FileDialogAnswer(save_paths=[loose_a1]):
+        tw._save_session(save_as=True)
         gui_probe.settle(400)
         wait_saved(tw, timeout_s=900)
         gui_probe.settle(300)
-    step("[1] the first save is offered an experiment; Save Without an Experiment writes the loose file",
-         any("standalone session" in t for t in b1.texts) and os.path.isfile(loose_a1), f"boxes={b1.texts}")
+    step("[2] a loose bundle from before this build exists to be read back", os.path.isfile(loose_a1),
+         f"{loose_a1}")
     sha_a1 = _wl_sha(loose_a1) if os.path.isfile(loose_a1) else None
-
-    # --- 2. reopened by hand: the plate's A1 is that session ----------------------------------------------
-    said, shown, _dlg = _wl_open_session_by_hand(objs, tw, loose_a1)
+    said, shown, _dlg = _wl_open_through_the_file_menu(objs, tw, loose_a1)
+    step("[2]   ...File ▸ Open Experiment or Session opens it, and says what it is",
+         os.path.normcase(str(tw._state.get("session_path") or "")) == os.path.normcase(loose_a1)
+         and "standalone session" in said and "Press Save to create an experiment" in said,
+         f"session={tw._state.get('session_path')!r} said={said.strip()[-400:]!r} boxes={shown}")
     a1 = (getattr(ctrl.get_experiment(), "wells", {}) or {}).get("A1")
-    step("[2] reopened by hand, the plate reads it as A1",
+    step("[3] the plate reads that file as its A1",
          os.path.normcase(str(getattr(a1, "bundle_path", ""))) == os.path.normcase(loose_a1),
          f"A1={getattr(a1, 'bundle_path', None)!r} shown={shown}")
     panel = shown_plate(objs)
     plate_click(panel, "A1")
     with DialogRecorder() as r2, MessageBoxDriver(answer_yes=False) as b2:
         landed = menu_switch(objs, "Targeting Setup")
-    step("[2]   ...and clicking A1 — the session on screen — asks nothing (control)",
+    step("[3]   ...and clicking A1 — the session on screen — asks nothing (control)",
          landed == "Targeting Setup" and not b2.texts and not r2.texts, f"boxes={b2.texts}")
 
-    # --- 3. the next well's tiff over it: A1 is not what is on screen -------------------------------------
+    # --- 4. the next well's tiff over it: A1 is not what is on screen -------------------------------------
     _wl_load(ctx, other)
     panel = shown_plate(objs)
     plate_click(panel, "A1")
@@ -4657,28 +4712,25 @@ def flow_loose_sessions(objs, workdir, **_unused):
     with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b3:
         menu_switch(objs, "Targeting Setup")
     said = text_added(before, log_text(tw))
-    step("[3] with another image loaded over it, clicking A1 OFFERS an experiment instead of showing it as A1",
+    step("[4] with another image loaded over it, clicking A1 OFFERS an experiment instead of showing it as A1",
          any("No experiment is open" in t and "well A1" in t for t in b3.texts), f"boxes={b3.texts}")
-    step("[3]   ...declined, the line names the image on screen and says it is not A1",
+    step("[4]   ...declined, the line names the image on screen and says it is not A1",
          os.path.basename(other) in said and "is not well A1" in said, f"said={said.strip()[-400:]!r}")
 
-    # --- 4. its first save: offered, and never written over A1's file -------------------------------------
+    # --- 5. its save: offered again, and nothing written over A1's file -----------------------------------
     with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b4, \
             FileDialogAnswer(save_paths=[loose_c4]) as f4:
         press_the_floppy(objs)
-        gui_probe.settle(400)
-        wait_saved(tw, timeout_s=900)
-        gui_probe.settle(300)
-    starts = [os.path.basename(s) for s in getattr(f4, "starts", [])]
-    step("[4] the new image's first Save is offered an experiment",
-         any("standalone session" in t for t in b4.texts), f"boxes={b4.texts}")
-    step("[4]   ...Save Without an Experiment asks for a NAME, defaulting to the new image's",
-         starts == ["Well C4 Bright Field 40x.zip"], f"save dialogs={starts} unexpected={f4.unexpected}")
-    step("[4]   ...and A1's loose session is byte-for-byte what it was",
-         sha_a1 is not None and _wl_sha(loose_a1) == sha_a1 and os.path.isfile(loose_c4),
-         f"A1 unchanged={sha_a1 is not None and _wl_sha(loose_a1) == sha_a1} C4 written={os.path.isfile(loose_c4)}")
+        gui_probe.settle(500)
+    step("[5] a Save over a session that already has a file is offered an experiment, not written in silence",
+         any("a save goes into an experiment" in t for t in b4.texts), f"boxes={b4.texts}")
+    step("[5]   ...and declined it asks for no file name and writes none",
+         not f4.calls and not os.path.exists(loose_c4), f"pickers={f4.calls} C4={os.path.exists(loose_c4)}")
+    step("[5]   ...and A1's loose session is byte-for-byte what it was",
+         sha_a1 is not None and _wl_sha(loose_a1) == sha_a1,
+         f"A1 unchanged={sha_a1 is not None and _wl_sha(loose_a1) == sha_a1}")
 
-    # --- 5. a well click → create → CANCEL which well ------------------------------------------------------
+    # --- 6. a well click → create → CANCEL which well ------------------------------------------------------
     panel = shown_plate(objs)
     plate_click(panel, "C5")
     before = log_text(tw)
@@ -4692,23 +4744,23 @@ def flow_loose_sessions(objs, workdir, **_unused):
     said = text_added(before, log_text(tw))
     exp = ctrl.get_experiment()
     ef = str(getattr(exp, "folder", "") or "")
-    step("[5] clicking C5 → Create an Experiment… creates it, and asks which well the image is",
+    step("[6] clicking C5 → Create an Experiment… creates it, and asks which well the image is",
          ef and os.path.normcase(ef) == os.path.normcase(str(folder)) and len(d5.instances) == 1,
          f"folder={ef!r} asked={len(d5.instances)} boxes={[t[:60] for t in b5.texts]}")
-    step("[5]   ...cancelled, NOTHING is written: no slide, no well",
+    step("[6]   ...cancelled, NOTHING is written: no slide, no well",
          ef and not files_in(ef, _store.SLIDES_DIR) and not files_in(ef, _store.WELLS_DIR),
          f"slides={files_in(ef, _store.SLIDES_DIR) if ef else None} wells={files_in(ef, _store.WELLS_DIR) if ef else None}")
-    step("[5]   ...the image stays on screen and C5 is NOT opened, and that is said",
+    step("[6]   ...the image stays on screen and C5 is NOT opened, and that is said",
          os.path.basename(str(tw._state.get("bf_path"))) == os.path.basename(other)
          and getattr(exp, "active_well_id", None) is None and "C5 was not opened" in said,
          f"bf={os.path.basename(str(tw._state.get('bf_path')))} active={getattr(exp, 'active_well_id', None)!r} "
          f"said={said.strip()[-500:]!r} warnings={r5.texts}")
     a1 = (getattr(exp, "wells", {}) or {}).get("A1")
-    step("[5]   ...and the loose A1 the plate showed is carried by reference, and said by file",
+    step("[6]   ...and the loose A1 the plate showed is carried by reference, and said by file",
          os.path.normcase(str(getattr(a1, "bundle_path", ""))) == os.path.normcase(loose_a1)
          and os.path.basename(loose_a1) in said, f"A1={getattr(a1, 'bundle_path', None)!r}")
 
-    # --- 6. filed under C4 --------------------------------------------------------------------------------
+    # --- 7. filed under C4 --------------------------------------------------------------------------------
     with DialogRecorder(), MessageBoxDriver(answer_yes=True), \
             ModalDriver(_ild.dialog_class(), answer_the_question(_il.ONE_WELL, "C4")):
         press_image_layout(tw, _il.ONE_WELL)
@@ -4718,7 +4770,7 @@ def flow_loose_sessions(objs, workdir, **_unused):
         gui_probe.settle(400)
         wait_saved(tw, timeout_s=900)
         gui_probe.settle(300)
-    step("[6] filed under C4 through This Image Is and saved into wells/C4.zip",
+    step("[7] filed under C4 through This Image Is and saved into wells/C4.zip",
          files_in(ef, _store.WELLS_DIR) == ["C4.zip"] and exp.active_well_id == "C4",
          f"wells={files_in(ef, _store.WELLS_DIR)} active={exp.active_well_id!r}")
     shown_plate(objs)                                   # leaving C4 writes its comparison record
@@ -4726,16 +4778,29 @@ def flow_loose_sessions(objs, workdir, **_unused):
     sha_view = _wl_sha(view) if os.path.isfile(view) else None
     menu_switch(objs, "Targeting Setup")
 
-    # --- 7. a loose session opened by hand inside the experiment ------------------------------------------
+    # --- 8. a loose session opened by hand inside the experiment ------------------------------------------
     said, shown, _dlg = _wl_open_session_by_hand(objs, tw, loose_a1)
-    step("[7] opening a session file by hand inside the experiment lets C4 go: no well open, the title names none",
+    step("[8] opening a session file by hand inside the experiment lets C4 go: no well open, the title names none",
          exp.active_well_id is None and "Well C4" not in _wt_title(tw), f"active={exp.active_well_id!r} "
                                                                           f"title={_wt_title(tw)!r}")
-    step("[7]   ...said in plain words", "C4 is no longer open" in said and "not treated as well A1" in said,
+    step("[8]   ...said in plain words", "C4 is no longer open" in said and "not treated as well A1" in said,
          f"said={said.strip()[-400:]!r} boxes={shown}")
     shown_plate(objs)
-    step("[7]   ...and C4's comparison record is not rewritten from the loose session",
+    step("[8]   ...and C4's comparison record is not rewritten from the loose session",
          sha_view is not None and os.path.isfile(view) and _wl_sha(view) == sha_view, f"view={view}")
+
+    # --- 9. the same entry, on an experiment -------------------------------------------------------------
+    index = os.path.join(ef, _store.INDEX_NAME)
+    with DialogRecorder() as r9, MessageBoxDriver(answer_yes=True), FileDialogAnswer(open_paths=[index]):
+        act = file_open_action(objs)
+        if act is not None:
+            act.trigger()
+        gui_probe.settle(600)
+    exp = ctrl.get_experiment()
+    step("[9] the one File entry also opens the EXPERIMENT, picked by its experiment.json",
+         act is not None and os.path.normcase(str(getattr(exp, "folder", "") or "")) == os.path.normcase(ef)
+         and files_in(ef, _store.WELLS_DIR) == ["C4.zip"],
+         f"folder={getattr(exp, 'folder', None)!r} wells={files_in(ef, _store.WELLS_DIR)} {r9.texts}")
     return True
 
 

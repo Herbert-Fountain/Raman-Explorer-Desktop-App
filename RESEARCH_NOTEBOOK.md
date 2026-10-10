@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-498 entries across 5 months, newest first — the same order as the notebook itself.
+499 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 18 entries
+### 2026-10 — 19 entries
 
+- 2026-10-10 — [A save is an experiment, and one File entry opens either kind of save](#2026-10-10--a-save-is-an-experiment-and-one-file-entry-opens-either-kind-of-save)
 - 2026-10-02 — [A–G rules, version 3: G stays in the cell body](#2026-10-02--ag-rules-version-3-g-stays-in-the-cell-body)
 - 2026-10-02 — [Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary](#2026-10-02--working-inside-an-experiment-reviewed-a-file-is-not-an-image-a-cancelled-question-files-nothing-and-a-wells-name-holds-at-every-boundary)
 - 2026-10-02 — [Work inside an experiment: the app offers one, always asks which well the image is, and names the one well's circle after the well it is filed under](#2026-10-02--work-inside-an-experiment-the-app-offers-one-always-asks-which-well-the-image-is-and-names-the-one-wells-circle-after-the-well-it-is-filed-under)
@@ -535,6 +536,114 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-10 — A save is an experiment, and one File entry opens either kind of save
+
+**Motivation (Herb, 2026-10-10).** "When I open the app and click File and then Open Experiment I can not
+find *Well A1 40x 10_2_26*. Is this because this is not considered an experiment? If not, why not? Even if a
+user saves a single well, the save should be as an experiment that just contains a single well."
+
+It was not an experiment. What he had was
+`data/targeting/sessions/Well A1 Bright Field 40x 10_2_26.zip` — one standalone session bundle of 1.03 GB,
+written at 17:51 on 2026-10-02. An experiment is a FOLDER (`Name.rexp/` holding `experiment.json`,
+`wells/<id>.zip`, `views/`, `captures/`), and File ▸ Open Experiment asked for an existing DIRECTORY, so no
+file could appear in that picker whatever it was called. Two separate failures had met:
+
+1. **Nothing offered him an experiment.** The create-an-experiment offer (notebook entry *Working inside an
+   experiment*, commit `ed64d93`) landed at 15:45 on 2026-10-03 — the day AFTER that save. On 2026-10-02 the
+   floppy simply wrote a loose bundle without a word.
+2. **Nothing could read it back.** The only route into a loose bundle was `Ctrl+Shift+O`; its toolbar icon
+   was removed on 2026-07-28 at Herb's own request, so the app could write a session it had no visible route
+   to reopen. A 1.03 GB lab record was reachable only by a shortcut nothing mentions.
+
+The same shape is visible elsewhere in his sessions folder: `Doxo 40x Well B5 9_28_26 attempt 2.rexp.zip` is
+a loose bundle with the experiment suffix typed into its *name*, and `Doxo 40x Well B5 9_28_26.rexp` /
+`Doxo aquisition 40x well A5 9_25_26.rexp` hold their 201 MB and 1.6 GB images under `slides/` with no well
+at all — a different symptom of the same question ("where does one well's image go?") and NOT fixed here.
+
+**What was implemented.**
+
+*A save goes into an experiment.* The offer a save puts (`raman.app.work_in_an_experiment`) loses its middle
+button. "Save Without an Experiment" — the button that wrote the bundle he could not find — is gone, leaving
+Create an Experiment… and Cancel, with Cancel the default so a reflexive Enter writes nothing.
+`save_offer_applies` drops both conditions it used to carry:
+
+- *not the first save of this image.* The offer used to be silenced once the session had a file of its own,
+  a state only a loose save could create — so a loose bundle, once written, was re-saved in silence for
+  ever. That is how a 1.03 GB session came to exist with nothing in the app able to show it.
+- *not a slide.* A slide has no single well to ask about, so it was never offered one and saved loose. It is
+  offered now and kept IN the experiment as a slide, which is what `new_experiment.file_the_image_on_screen`
+  already does for one; the offer's own wording promises no which-well question in that case.
+
+What remains is the only fact that decides whether there is anything to offer: an image is on screen.
+`Ctrl+Shift+S` (session Save As, the quietest remaining route — it has no icon either) goes through the same
+offer, so the rule has no exceptions: **with no experiment open, a save creates one.** Nothing changes for a
+script: `ASK_DISABLED`, and a process with no Qt application, still answer "standalone", because what they
+are answering is "nobody can be asked" — flows, `scripts/verify_multiwell.py` and the test suite go on
+writing bundles exactly as before.
+
+*One File entry opens either kind of save.* "Open Experiment" is now **"Open Experiment or Session"**, and
+its picker is an ordinary open-FILE dialog filtered to `experiment.json *.zip`, starting in the sessions
+folder where both kinds of save already live. A new pure module, `raman.app.open_target`, decides from the
+path alone which was picked — the index (or a folder holding one) is an experiment, a `.zip` is a session —
+and refuses anything else with a sentence naming it, because an exception inside a Qt slot is silence. A
+session opens through the Targeting window's own interactive load (off the UI thread, behind the progress
+bar), which is what `Ctrl+Shift+O` has always used; `_load_session` simply takes the path when the caller
+has already asked. When a session lands with no experiment open, the status box now says what it is: "…is a
+standalone session: it is in no experiment, so it does not appear on the Experiment page and is not filed
+under any well. Press Save to create an experiment and file it under a well." That one press is the whole
+migration for the bundles already on disk — no conversion script, nothing moved behind his back.
+
+**Methodological decisions.**
+
+- **One Qt dialog cannot offer a folder and a file at once, measured rather than assumed.** The obvious
+  design — a single picker listing `*.rexp` folders beside `*.zip` files — was probed on this build
+  (PySide6, Qt 6.11, offscreen). `FileMode.Directory` with `ShowDirsOnly(False)` does list both, and
+  `selectedFiles()` does return whichever is selected, but Qt **disables the Choose button whenever a file
+  is selected** (`selected 'Doxo.rexp' -> enabled=True`, `selected 'Well A1 40x.zip' -> enabled=False`), and
+  four attempts at rewiring the button box left the dialog stuck open. Shipping that would have meant
+  re-enabling Qt's own button and fighting its selection handler on every click, in the app that holds the
+  lab's data records. The open-file dialog stays native and costs one extra double-click for an experiment
+  (into `X.rexp`, then its `experiment.json`), which is the honest trade.
+- **No data is reinterpreted, moved or converted.** Every bundle and every experiment folder on disk is read
+  exactly as before. The change is which routes WRITE a loose bundle (none, for an operator) and which route
+  can READ one (the File menu, visibly). An existing loose session is still re-savable through the session
+  save itself; what the operator now gets instead is the offer.
+- **A declined save writes nothing at all** — not the session, not a renamed copy, not a file-name question.
+  The alternative (keep re-saving the loose file, and say in orange what it is) was rejected: it would have
+  left the silent route that produced the problem in place, merely with a caption.
+- **`dialogs.get_directory` was deleted.** After this change it had no caller, and leaving a directory
+  picker in the dialogs façade is an invitation to the exact mistake this entry is about.
+
+**Verification.**
+
+- `raman.app.open_target`: 8 new tests over the whole decision space (an experiment folder, its index, a
+  bundle, a bundle named `… attempt 2.rexp.zip`, a folder with no index, a tiff, a missing path, nothing
+  chosen). Mutation: removing the `experiment.json` guard turns the folder test red.
+- The offer, driven through a real `TargetingWindow`, the real experiment controller, the real floppy and
+  the real session writer (`test_work_in_an_experiment.py`, 30 tests): the box has exactly Create and
+  Cancel; declining writes no `.zip` anywhere; the offer is put on EVERY press; a slide is offered one and
+  accepted is kept under `slides/`; `Ctrl+Shift+S` is offered one too; re-saving a loose session is offered
+  instead of overwritten, and its bytes are unchanged after a decline. Four mutations, each red: restoring
+  the first-save-only condition, restoring the slide exclusion, restoring the third button, and unrouting
+  `Ctrl+Shift+S`.
+- The File entry (`test_napari_explorer_helpers.py`, 5 new tests + the existing menu guards): an index opens
+  the experiment, a bundle opens as a session, the picker offers both patterns in the sessions folder, a
+  tiff is refused by name, and a controller without a session route says so rather than raising. Two
+  mutations red: ignoring the session branch, and silencing the standalone line. The static scanner that
+  catches app strings naming a dead File route needed widening for a lower-case connector ("or Session"),
+  and immediately earned its keep — it found all six prose mentions of the old entry name.
+- `--flow loose_sessions` on Herb's real Well A1 bright field (277 MB), reworked to the new rules and run
+  end to end: the save offers and declines without writing; a bundle written the way every bundle on disk
+  was opens through File ▸ Open Experiment or Session and says what it is; the plate reads it as A1;
+  another image over it is offered, declined, and A1's file is byte-for-byte unchanged; the C5 → Create →
+  cancel-which-well path is as before; C4 is filed; and the experiment itself reopens through the same File
+  entry by its index.
+- Guards: `test_codebase_metrics` (the controller crossed the function-length ceiling at 813 lines, so
+  `open_session_file`'s body moved to module scope rather than the ceiling moving), `test_no_dangling_globals`,
+  `test_self_attrs_exist`, `test_targeting_surface`, `test_ui_titlecase`, `test_no_bare_prints`, plus the
+  save, slide, swap-guard, session-restore, view-repair and dock test files.
+
 
 ## 2026-10-02 — A–G rules, version 3: G stays in the cell body
 

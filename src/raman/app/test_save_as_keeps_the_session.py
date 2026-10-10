@@ -78,7 +78,7 @@ def rig(_app, tmp_path, monkeypatch):
     monkeypatch.setattr(session_io, "_current_session_path", None, raising=False)
     asked = []
     for name in ("choose_item", "confirm", "question", "text_input", "get_save_file",
-                 "get_open_file", "get_directory"):
+                 "get_open_file"):
         monkeypatch.setattr(dialogs, name, _fails(asked, name))
     # Since 2026-10-02 creating an experiment around an image ASKS which well it is, with nothing preset
     # (Herb), and a question nobody answers files NOTHING — it is recorded as asked-and-unanswered and the
