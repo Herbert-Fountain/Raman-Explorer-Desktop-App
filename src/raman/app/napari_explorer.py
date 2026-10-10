@@ -1183,6 +1183,26 @@ def _open_session_bundle(targeting_window, path, prepare=None):
     return load(str(path))
 
 
+def _open_a_session_by_hand(targeting_window, router, session_ops):
+    """Ctrl+Shift+O: the shortcut route into a session bundle — the SAME question first.
+
+    The File entry asks about unsaved work before it replaces what is on screen (2026-10-10), and this
+    shortcut must not be the quiet way round it: it is the older route, and the one an operator reaches
+    with their hands already on the keyboard. The bundle is not named in the question here because the
+    picker has not been shown yet — the window's own ``_load_session`` asks which file — and the order
+    matters: there is no point choosing a file only to be told the work on screen stands in the way.
+
+    At module scope because ``main()`` is AT the CI function-length ceiling, so the closure that calls
+    this is two lines.
+    """
+    from raman.app.well_swap import keep_unsaved_work_before
+    if not keep_unsaved_work_before(targeting_window, ""):
+        return None
+    router.switch("Targeting Setup")           # build + show the panel, then load
+    op = (session_ops or {}).get("load")
+    return op() if callable(op) else None
+
+
 def _segmentation_in_flight(targeting_window):
     """True while a segmentation worker is in flight on the targeting window."""
     check = getattr(targeting_window, "_segmentation_in_flight", None)
@@ -2814,10 +2834,7 @@ def main():
         return _analysis_panel.build(ctx, parent)
 
     def _menu_load_session():
-        _mode_router.switch("Targeting Setup")   # build + show the panel, then load
-        op = _targeting_session_ops.get("load")
-        if op:
-            op()
+        return _open_a_session_by_hand(_targeting_window_obj, _mode_router, _targeting_session_ops)
 
     # The frame styling + the prune-on-show that hides napari's own File actions. Adds no entries of
     # its own — both of the menu's two entries act on the experiment folder and are added by

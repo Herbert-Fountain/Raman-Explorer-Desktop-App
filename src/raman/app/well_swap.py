@@ -44,9 +44,11 @@ UNSAVED = "The current well has unsaved changes."
 SAVE_BEFORE_SWAP_TIMEOUT_S = 30.0
 
 
-def keep_unsaved_work_before(window, opening, *, choose=None, confirm=None) -> bool:
+def keep_unsaved_work_before(window, opening="", *, choose=None, confirm=None) -> bool:
     """The unsaved-work question before something REPLACES what is on screen without swapping wells.
-    True = go ahead.
+    True = go ahead. ``opening``: the file about to be opened, named in the question; empty when it has
+    not been chosen yet (Ctrl+Shift+O asks this BEFORE its picker), and then the question says
+    "another session".
 
     Written for File ▸ Open Experiment or Session (2026-10-10). Opening a session bundle has always
     thrown away unsaved work without a word, and until that entry existed the only way to do it was
@@ -70,7 +72,7 @@ def keep_unsaved_work_before(window, opening, *, choose=None, confirm=None) -> b
     state = getattr(window, "_state", None) or {}
     if not state.get("_dirty"):
         return True
-    what = os.path.basename(str(opening)) or str(opening)
+    what = os.path.basename(str(opening or "")) or "another session"
     save = _new_exp.session_saver(window)
     if save is None:
         if confirm is None:

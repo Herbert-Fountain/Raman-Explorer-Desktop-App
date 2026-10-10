@@ -1092,6 +1092,40 @@ class TestOpenExperimentOrSession:
         assert [k for k, _v in calls] == ["error"], calls
 
 
+class TestOpenASessionByHand:
+    """``Ctrl+Shift+O`` must not be the quiet way round the File entry's unsaved-work question.
+
+    It is the older route into a session bundle and the one an operator reaches with their hands already
+    on the keyboard, so it asks the same thing first — before its own file picker, because there is no
+    point choosing a file only to be told the work on screen stands in the way.
+    """
+
+    @staticmethod
+    def _parts(dirty):
+        loaded, switched = [], []
+        tw = types.SimpleNamespace(_state={"_dirty": dirty}, _targeting_shared={},
+                                   _log=lambda msg, color=None: None)
+        router = types.SimpleNamespace(switch=lambda mode: switched.append(mode))
+        return tw, router, {"load": lambda: loaded.append("load")}, loaded, switched
+
+    def test_unsaved_work_stops_the_shortcut_before_the_picker(self, monkeypatch):
+        from raman.app import dialogs
+        from raman.app import new_experiment as _new_exp
+        asked = []
+        tw, router, ops, loaded, switched = self._parts(True)
+        tw._targeting_shared[_new_exp.SAVE_SESSION] = lambda: None     # a save IS reachable
+        monkeypatch.setattr(dialogs, "save_discard_cancel",
+                            lambda owner, text, **k: (asked.append(text), "cancel")[1])
+        assert ne._open_a_session_by_hand(tw, router, ops) is None
+        assert asked and "unsaved changes" in asked[0].lower(), asked
+        assert loaded == [] and switched == [], f"loaded={loaded} switched={switched}"
+
+    def test_with_nothing_unsaved_it_switches_and_loads_as_it_always_did(self):
+        tw, router, ops, loaded, switched = self._parts(False)
+        ne._open_a_session_by_hand(tw, router, ops)
+        assert switched == ["Targeting Setup"] and loaded == ["load"]
+
+
 class TestNewExperimentLocation:
     """Save As asks ONCE, in the folder where session bundles already live.
 

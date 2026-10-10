@@ -606,7 +606,11 @@ The new `well_swap.keep_unsaved_work_before` sits beside `WellSwapDriver.confirm
 and its timeout, so the two questions about the same fact cannot drift apart unseen; it is deliberately not
 the same code, because a swap also quiesces workers and clears the dirty flag on a discard, and neither
 applies here (the load that follows replaces the state and marks it clean itself, and if the load never
-happens the work is still unsaved, which the flag should go on saying).
+happens the work is still unsaved, which the flag should go on saying). `Ctrl+Shift+O` asks it too, or it
+would have been the quiet way round the question — it is the older route and the one an operator reaches
+with their hands already on the keyboard. There the question comes BEFORE the file picker and so cannot
+name the file ("another session"): there is no point choosing a file only to be told the work on screen
+stands in the way.
 
 **Methodological decisions.**
 

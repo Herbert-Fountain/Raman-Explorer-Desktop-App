@@ -359,3 +359,13 @@ def test_with_no_saver_reachable_the_question_is_the_two_way_one():
     assert _ws.keep_unsaved_work_before(
         tw, "x.zip", confirm=lambda owner, text, **k: (seen.append((text, k)), True)[1]) is True
     assert seen and "unsaved changes" in seen[0][0].lower() and seen[0][1] == {"destructive": True}, seen
+
+
+def test_with_no_file_chosen_yet_the_question_names_another_session():
+    """Ctrl+Shift+O asks BEFORE its picker, so there is no file name to use — and no point choosing a
+    file only to be told the work on screen stands in the way."""
+    asked = []
+    tw = _BusTW({"_dirty": True}, saver=lambda: "unfiled")
+    assert _ws.keep_unsaved_work_before(
+        tw, choose=lambda owner, text, **k: (asked.append(text), "cancel")[1]) is False
+    assert asked and "another session" in asked[0], asked
