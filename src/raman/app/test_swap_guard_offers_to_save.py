@@ -300,3 +300,62 @@ def test_a_second_swap_after_a_discard_asks_nothing(rig, monkeypatch):
     rig.ctrl.on_open_well("B6")
     assert asked == [], f"asked about work that does not exist: {asked}"
     assert rig.ctrl.get_experiment().active_well_id == "B6"
+
+
+# --------------------------------------------------------------------------------------------------
+# The same question before OPENING a session file, which replaces what is on screen without swapping
+# wells (2026-10-10: File ▸ Open Experiment or Session made that route visible for the first time).
+# --------------------------------------------------------------------------------------------------
+def test_opening_a_file_over_unsaved_work_asks_before_replacing_it():
+    asked = []
+    tw = _BusTW({"_dirty": True}, saver=lambda: "unfiled")
+    kept = _ws.keep_unsaved_work_before(tw, "Well A1 loose.zip",
+                                        choose=lambda owner, text, **k: (asked.append((text, k)),
+                                                                         "cancel")[1])
+    assert kept is False, "Cancel must stop the file being opened"
+    assert asked and _ws.UNSAVED in asked[0][0] and "Well A1 loose.zip" in asked[0][0], asked
+    assert "Open" in asked[0][1].get("save_label", "") \
+        and "Open" in asked[0][1].get("discard_label", ""), asked[0][1]
+
+
+def test_opening_with_nothing_unsaved_asks_nothing():
+    tw = _BusTW({"_dirty": False}, saver=lambda: pytest.fail("nothing to save"))
+    assert _ws.keep_unsaved_work_before(
+        tw, "x.zip", choose=lambda *a, **k: pytest.fail("asked about work that does not exist")) is True
+
+
+def test_discard_lets_the_file_open_and_saves_nothing():
+    pressed = []
+    tw = _BusTW({"_dirty": True}, saver=lambda: pressed.append("saved"))
+    assert _ws.keep_unsaved_work_before(tw, "x.zip", choose=lambda *a, **k: "discard") is True
+    assert pressed == []
+
+
+def test_save_it_first_presses_the_save_and_only_then_opens():
+    """And it VERIFIES, like the swap's own guard: a save that leaves the state dirty must not be
+    followed by a load that throws the work away."""
+    pressed = []
+
+    def _saver():
+        pressed.append("saved")
+        tw._state["_dirty"] = False
+    tw = _BusTW({"_dirty": True}, saver=_saver)
+    assert _ws.keep_unsaved_work_before(tw, "x.zip", choose=lambda *a, **k: "save") is True
+    assert pressed == ["saved"]
+
+
+def test_a_save_that_does_not_clean_the_state_stops_the_open_and_says_so():
+    tw = _BusTW({"_dirty": True}, saver=lambda: None)          # pressed, nothing saved
+    assert _ws.keep_unsaved_work_before(tw, "Well A1 loose.zip",
+                                        choose=lambda *a, **k: "save") is False
+    said = " ".join(m for m, _c in tw.lines)
+    assert "was not opened" in said and "Well A1 loose.zip" in said, said
+
+
+def test_with_no_saver_reachable_the_question_is_the_two_way_one():
+    seen = []
+    tw = _FakeTW({"_dirty": True})
+    assert _new_exp.session_saver(tw) is None, "control: nothing to save with"
+    assert _ws.keep_unsaved_work_before(
+        tw, "x.zip", confirm=lambda owner, text, **k: (seen.append((text, k)), True)[1]) is True
+    assert seen and "unsaved changes" in seen[0][0].lower() and seen[0][1] == {"destructive": True}, seen

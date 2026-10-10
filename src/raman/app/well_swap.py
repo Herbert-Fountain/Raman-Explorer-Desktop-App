@@ -29,6 +29,7 @@ reload without touching the orchestration or the guards. No caching is built now
 from __future__ import annotations
 
 import logging
+import os
 
 _logger = logging.getLogger("raman.app.well_swap")
 
@@ -41,6 +42,88 @@ UNSAVED = "The current well has unsaved changes."
 #: the swap. Matches ``experiment.SWAP_SAVE_TIMEOUT_S``, the budget step 2 of the same swap already
 #: allows an in-flight save, because this IS that wait — only started by us.
 SAVE_BEFORE_SWAP_TIMEOUT_S = 30.0
+
+
+def keep_unsaved_work_before(window, opening, *, choose=None, confirm=None) -> bool:
+    """The unsaved-work question before something REPLACES what is on screen without swapping wells.
+    True = go ahead.
+
+    Written for File ▸ Open Experiment or Session (2026-10-10). Opening a session bundle has always
+    thrown away unsaved work without a word, and until that entry existed the only way to do it was
+    ``Ctrl+Shift+O``, a shortcut with no icon that nothing in the app mentions. Putting the route on the
+    File menu — which is the point of that change — would have made a silent, unrecoverable loss easy to
+    reach, so the route asks first, with the same answer set as the well swap: save it, discard it, or
+    cancel, Cancel the default. With no save reachable it is the two-way destructive confirm, word for
+    word as :meth:`WellSwapDriver.confirm`'s is.
+
+    It lives beside that method, and shares its sentence (:data:`UNSAVED`) and its timeout, so the two
+    questions about the same fact cannot drift apart unnoticed. It is NOT the same code: a swap also
+    quiesces workers and clears the dirty flag on a discard, neither of which applies here — the load
+    that follows replaces the whole state and marks it clean itself, and if the load never happens the
+    work is still there and still unsaved, which the flag should go on saying.
+
+    Save it first VERIFIES, for the reason the swap does: the write is asynchronous, so a refused or
+    failed save CANCELS the open rather than carrying on to discard the work the operator just asked to
+    keep. They are told so, and Discard is still there if they meant it.
+    """
+    from raman.app import new_experiment as _new_exp
+    state = getattr(window, "_state", None) or {}
+    if not state.get("_dirty"):
+        return True
+    what = os.path.basename(str(opening)) or str(opening)
+    save = _new_exp.session_saver(window)
+    if save is None:
+        if confirm is None:
+            from raman.app import dialogs
+            confirm = dialogs.confirm
+        return bool(confirm(window, f"{UNSAVED} Switch wells and discard them?", destructive=True))
+    if choose is None:
+        from raman.app import dialogs
+        choose = dialogs.save_discard_cancel
+    answer = choose(window, f"{UNSAVED} Save them before opening “{what}”?",
+                    save_label="Save It First, Then Open", discard_label="Discard It And Open")
+    if answer != "save":
+        return answer == "discard"
+    save()
+    if _wait_for_save(window, SAVE_BEFORE_SWAP_TIMEOUT_S) and not (getattr(window, "_state", None)
+                                                                   or {}).get("_dirty"):
+        return True
+    _say_on(window, f"The save did not finish, so “{what}” was not opened and nothing was discarded — "
+                    f"see above. Open it again to choose Discard if you meant to lose the work.")
+    return False
+
+
+def _wait_for_save(window, timeout_s: float) -> bool:
+    """:meth:`WellSwapDriver.wait_for_save` for a window alone — pump until ``_saving`` clears."""
+    state = getattr(window, "_state", None) or {}
+    if not state.get("_saving"):
+        return True
+    from qtpy.QtCore import QElapsedTimer, QEventLoop
+    from qtpy.QtWidgets import QApplication
+    show = getattr(window, "_show_loading", None)
+    if callable(show):
+        show("Finishing save…")
+    clock = QElapsedTimer()
+    clock.start()
+    budget_ms = max(0, int(timeout_s * 1000))
+    try:
+        while state.get("_saving"):
+            if clock.elapsed() >= budget_ms:
+                _logger.warning("the save did not land in %.1fs — the open is cancelled", timeout_s)
+                return False
+            QApplication.processEvents(QEventLoop.AllEvents, 50)
+        return True
+    finally:
+        hide = getattr(window, "_hide_loading", None)
+        if callable(hide):
+            hide()
+
+
+def _say_on(window, line, colour="orange"):
+    """Put ``line`` in the window's status box when it has one (a stand-in may not)."""
+    log = getattr(window, "_log", None)
+    if callable(log):
+        log(line, color=colour)
 
 
 class WellSwapDriver:

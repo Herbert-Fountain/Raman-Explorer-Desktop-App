@@ -435,6 +435,29 @@ def test_opening_a_loose_session_with_no_experiment_open_says_what_it_is(rig, tm
     assert "Press Save to create an experiment" in said, said
 
 
+def test_opening_a_file_over_unsaved_work_asks_first_and_cancelled_opens_nothing(rig, tmp_path,
+                                                                                 monkeypatch):
+    """The open route is on the File menu now, where it is easy to reach by accident, and a load replaces
+    everything on screen. So unsaved work is asked about first
+    (:func:`raman.app.well_swap.keep_unsaved_work_before`) — cancelled, nothing is read and the work is
+    still there, unsaved."""
+    from raman.app import dialogs
+    loose = _saved_standalone(rig, tmp_path, name="Another well.zip")
+    _second_image(rig, tmp_path)                       # unsaved: another image over the saved session
+    rig.st["mosaic_cells"] = _cells()
+    rig.tw._mark_dirty()
+    asked = []
+    monkeypatch.setattr(dialogs, "save_discard_cancel",
+                        lambda owner, text, **k: (asked.append(text), "cancel")[1])
+    monkeypatch.setattr(dialogs, "get_open_file",
+                        lambda *a, **k: pytest.fail("the open route asked for a file name"))
+    before = os.path.basename(str(rig.st.get("bf_path")))
+    assert rig.ctrl.open_session(loose) is None
+    assert asked and "unsaved changes" in asked[0].lower() and "Another well.zip" in asked[0], asked
+    assert os.path.basename(str(rig.st.get("bf_path"))) == before, "the image on screen was replaced"
+    assert rig.st.get("_dirty") is True, "the work is no longer reported as unsaved"
+
+
 def _reopened_loose(rig, tmp_path, monkeypatch):
     """A loose session reopened with no experiment open: the derived plate reads it as A1."""
     from raman.session import session_io

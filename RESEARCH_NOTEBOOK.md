@@ -594,6 +594,20 @@ standalone session: it is in no experiment, so it does not appear on the Experim
 under any well. Press Save to create an experiment and file it under a well." That one press is the whole
 migration for the bundles already on disk — no conversion script, nothing moved behind his back.
 
+*And it asks before it replaces what is on screen.* Opening a session has always discarded unsaved work
+without a word, which was survivable while the only route was `Ctrl+Shift+O` — a shortcut with no icon that
+nothing in the app mentions. Putting that route on the File menu, which is the whole point of the change,
+would have made a silent, unrecoverable loss easy to reach by accident. So the route now asks first, with
+the same answer set as the well swap and for the same reason (notebook entry *The unsaved-work warning
+offers a way out that keeps the work*): save it first, discard it, or cancel, with **Cancel the default**.
+"Save it first" presses the save and then VERIFIES — the write is asynchronous, so a refused or failed save
+cancels the open rather than carrying on to discard the work the operator just asked to keep, and says so.
+The new `well_swap.keep_unsaved_work_before` sits beside `WellSwapDriver.confirm` and shares its sentence
+and its timeout, so the two questions about the same fact cannot drift apart unseen; it is deliberately not
+the same code, because a swap also quiesces workers and clears the dirty flag on a discard, and neither
+applies here (the load that follows replaces the state and marks it clean itself, and if the load never
+happens the work is still unsaved, which the flag should go on saying).
+
 **Methodological decisions.**
 
 - **One Qt dialog cannot offer a folder and a file at once, measured rather than assumed.** The obvious
@@ -627,6 +641,11 @@ migration for the bundles already on disk — no conversion script, nothing move
   instead of overwritten, and its bytes are unchanged after a decline. Four mutations, each red: restoring
   the first-save-only condition, restoring the slide exclusion, restoring the third button, and unrouting
   `Ctrl+Shift+S`.
+- The unsaved-work question before an open (`test_swap_guard_offers_to_save.py`, 6 new tests beside the
+  swap's own): it is asked only when there is unsaved work, it names the file, Cancel opens nothing,
+  Discard opens and saves nothing, "Save it first" presses the save and a save that leaves the state dirty
+  stops the open and says so, and with no save reachable the question is the two-way destructive confirm.
+  Three mutations red: never asking, dropping the verification, and unwiring the guard from the open route.
 - The File entry (`test_napari_explorer_helpers.py`, 5 new tests + the existing menu guards): an index opens
   the experiment, a bundle opens as a session, the picker offers both patterns in the sessions folder, a
   tiff is refused by name, and a controller without a session route says so rather than raising. Two

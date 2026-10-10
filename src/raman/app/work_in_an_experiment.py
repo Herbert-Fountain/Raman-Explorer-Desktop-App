@@ -31,8 +31,9 @@ So the operator's standalone save is gone. The offer a save puts has two buttons
 put on EVERY save with no experiment open rather than only the first of an image, and a slide is offered one
 too (kept in it as a slide). Cancel writes nothing. ``Ctrl+Shift+S`` goes through the same offer, so the
 rule has no exceptions: with no experiment open, a save creates one. What a script gets is unchanged —
-see ``ASK_DISABLED`` below — and the bundles already on disk open through File ▸ Open Experiment or
-Session (:mod:`raman.app.open_target`), which says what they are (:func:`standalone_session_line`).
+see ``ASK_DISABLED`` below. The bundles already on disk open through
+File ▸ Open Experiment or Session (:mod:`raman.app.open_target`), which says what one is
+(:func:`standalone_session_line`).
 
 This module holds the offer and its words; the controller in ``napari_explorer`` owns the experiment and
 calls in here, the floppy (:mod:`raman.app.floppy_save`) reaches it through the controller, and the plate's

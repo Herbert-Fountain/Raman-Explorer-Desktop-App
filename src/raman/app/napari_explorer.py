@@ -1158,7 +1158,7 @@ def _default_experiment_location(targeting_window):
         return ""
 
 
-def _open_session_bundle(targeting_window, path):
+def _open_session_bundle(targeting_window, path, prepare=None):
     """Open the session BUNDLE at ``path`` through the Targeting window's own interactive load (2026-10-10).
 
     The body of the controller's ``open_session_file``; at module scope to keep that controller under the CI
@@ -1167,7 +1167,16 @@ def _open_session_bundle(targeting_window, path):
     the window — the headless ``_load_session_path`` would. It is the same route Ctrl+Shift+O takes, which
     until now was the ONLY one, and it publishes ``session_opened`` when the bundle lands, so
     ``_on_session_opened`` is what tells the operator what was opened.
+
+    Unsaved work on screen is asked about FIRST (:func:`raman.app.well_swap.keep_unsaved_work_before`), and
+    before ``prepare`` runs: a load replaces everything on screen, and this route is on the File menu now,
+    where it is easy to reach by accident. Cancelled, nothing is loaded and nothing is shown.
     """
+    from raman.app.well_swap import keep_unsaved_work_before
+    if not keep_unsaved_work_before(targeting_window, path):
+        return None
+    if callable(prepare):
+        prepare()
     load = getattr(targeting_window, "_load_session", None)
     if not callable(load):
         raise AttributeError("the Targeting window cannot open a session bundle")
@@ -1461,9 +1470,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
 
     def open_session_file(path):
-        """File ▸ Open Experiment or Session, on a session BUNDLE. Body: :func:`_open_session_bundle`."""
-        open_targeting_setup_window()
-        return _open_session_bundle(targeting_window, path)
+        """File ▸ Open Experiment or Session, on a session BUNDLE — :func:`_open_session_bundle`."""
+        return _open_session_bundle(targeting_window, path, prepare=open_targeting_setup_window)
 
     def _on_meta_dirty():
         """An Experiment-tab edit -> persist it, and REPORT what happened.
