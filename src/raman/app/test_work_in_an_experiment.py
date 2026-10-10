@@ -433,6 +433,13 @@ def test_opening_a_loose_session_with_no_experiment_open_says_what_it_is(rig, tm
     said = " ".join(m for m, _c in rig.logs[before:])
     assert os.path.basename(loose) in said and "standalone session" in said, said
     assert "Press Save to create an experiment" in said, said
+    # It must not deny what the operator can see: with no experiment open the plate IS a read-out of the
+    # one file that is open, and it shows this session as a well (experiment.import_legacy_session).
+    assert "does not appear on the Experiment page" not in said, said
+    assert "shows it as one well because it is the file that is open" in said, said
+    # ...and the operator is LOOKING at the page it loaded into. Building the panel without switching to
+    # it left them on the Experiment plate while the session loaded invisibly — status line included.
+    assert rig.calls["routed"][-1:] == ["Targeting Setup"], rig.calls["routed"]
 
 
 def test_opening_a_file_over_unsaved_work_asks_first_and_cancelled_opens_nothing(rig, tmp_path,
@@ -465,6 +472,30 @@ def _reopened_loose(rig, tmp_path, monkeypatch):
     monkeypatch.setattr(session_io, "_current_session_path", loose, raising=False)
     assert rig.ctrl.get_experiment().wells["A1"].bundle_path == loose, "control: the plate's A1 is that file"
     return loose
+
+
+def test_a_double_click_on_the_plates_own_read_out_opens_nothing_and_keeps_the_work(rig, tmp_path,
+                                                                                    monkeypatch):
+    """With no experiment open the plate's A1 IS the loose session on screen, so there is nothing to open.
+
+    REVIEW 2026-10-10 (confirmed): a double click used to run a full A1-to-A1 swap on the derived,
+    FOLDERLESS experiment. Its dirty guard presses the floppy, and since a save now creates an experiment
+    that press created one mid-swap; the swap then reloaded the OLD loose bundle over the screen (the work
+    gone from the display while the save was aimed at the new well's file, so the next Save would have
+    written the stale screen over it) and ``_aim_session_at_the_well`` raised ValueError on the folderless
+    local copy. Nothing is opened now, nothing is reloaded, and nothing is asked."""
+    from raman.app import dialogs
+    _reopened_loose(rig, tmp_path, monkeypatch)
+    rig.st["mosaic_cells"] = _cells()
+    rig.tw._mark_dirty()
+    cells, boxes = len(rig.st["mosaic_cells"]), len(rig.boxes)
+    monkeypatch.setattr(dialogs, "save_discard_cancel",
+                        lambda *a, **k: pytest.fail("a swap guard asked about work nothing was swapping"))
+    assert rig.ctrl.on_open_well("A1") is None, "the click reported a problem"
+    assert len(rig.boxes) == boxes, f"it asked something: {rig.boxes[boxes:]}"
+    assert len(rig.st.get("mosaic_cells") or []) == cells, "the work was reloaded away"
+    assert rig.st.get("_dirty") is True, "the work is no longer reported as unsaved"
+    assert rig.ctrl.experiment_folder() is None, "a double click created an experiment"
 
 
 def test_a_reopened_loose_session_overlaid_with_another_image_is_offered_on_its_A1(rig, tmp_path, monkeypatch):

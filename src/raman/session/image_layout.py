@@ -284,8 +284,8 @@ def no_experiment_line(answer, well_id=None) -> str:
     well (``raman.app.work_in_an_experiment``)."""
     if answer == SLIDE:
         return ("  This image is a slide holding several coverslips, but no experiment is open, so it is not "
-                "filed anywhere: a save writes a standalone session. File ▸ Save As creates an experiment "
-                "and keeps the slide in it.")
+                "filed anywhere. Pressing Save offers to create an experiment and keeps the slide in it; "
+                "File ▸ Save As does the same.")
     named = f" Its circle is named {well_id}." if well_id else ""
     return (f"  This image is one already-cropped well, but no experiment is open, so it is not filed under "
             f"any well.{named} Pressing Save offers to create an experiment and asks which well it is; File "

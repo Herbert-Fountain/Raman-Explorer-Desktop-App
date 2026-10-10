@@ -1171,6 +1171,11 @@ def _open_session_bundle(targeting_window, path, prepare=None):
     Unsaved work on screen is asked about FIRST (:func:`raman.app.well_swap.keep_unsaved_work_before`), and
     before ``prepare`` runs: a load replaces everything on screen, and this route is on the File menu now,
     where it is easy to reach by accident. Cancelled, nothing is loaded and nothing is shown.
+
+    ``prepare`` SWITCHES to Targeting Setup, as Ctrl+Shift+O always has, rather than only building that
+    panel: the File menu is reachable from the Experiment plate, and building alone left the operator
+    looking at the plate while a 1.1 GB session loaded into a page they could not see — the line saying
+    what the file is included, since it is written in that page's status box.
     """
     from raman.app.well_swap import keep_unsaved_work_before
     if not keep_unsaved_work_before(targeting_window, path):
@@ -1491,7 +1496,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
     def open_session_file(path):
         """File ▸ Open Experiment or Session, on a session BUNDLE — :func:`_open_session_bundle`."""
-        return _open_session_bundle(targeting_window, path, prepare=open_targeting_setup_window)
+        return _open_session_bundle(targeting_window, path, prepare=lambda: router.switch("Targeting Setup"))
 
     def _on_meta_dirty():
         """An Experiment-tab edit -> persist it, and REPORT what happened.
@@ -1568,14 +1573,15 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         if _holder["folder"] is not None:
             _write_view_record(_holder["exp"], _state())
 
-    def _aim_session_at_the_well(exp, well_id):
+    def _aim_session_at_the_well(well_id):
         """Point the session save at this well's canonical slot inside the experiment folder, so the
         ordinary Save re-saves there with no prompt (``_save_session`` re-uses ``session_path`` when
-        set). That is how a well's bundle comes to exist without a bespoke save path."""
+        set). That is how a well's bundle comes to exist without a bespoke save path. It reads the OPEN
+        experiment, never one a caller bound earlier: ``bundle_path_for`` RAISES on a folderless one."""
         st = _state()
         if st is None or _holder["folder"] is None:
             return
-        st["session_path"] = _store.bundle_path_for(exp, well_id)
+        st["session_path"] = _store.bundle_path_for(_holder["exp"], well_id)
 
     def release_well():
         """Stop treating the image on screen as the open well — the floppy found it is not that well's
@@ -1630,7 +1636,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return False
         if swapped is None:
             return False                           # guarded abort — active well unchanged
-        _aim_session_at_the_well(exp, well_id)
+        _aim_session_at_the_well(well_id)
         if _holder["folder"] is not None:
             _publish_title_context(exp.name, well_id)
             # A one-well image's circle IS the well it is filed under, on every route into the well — a
@@ -1642,19 +1648,21 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     def _on_open_well(well_id):
         """The plate's Open (double-click). Returns the sentence to show on the plate when nothing opened."""
         opened = (_open_well(well_id) if _holder["folder"] is not None
-                  else _well_without_an_experiment(well_id, opening=True))
+                  else _well_without_an_experiment(well_id))
         if opened is True:
             router.switch("Targeting Setup")
         return opened if isinstance(opened, str) else None
 
-    def _well_without_an_experiment(well_id, opening):
+    def _well_without_an_experiment(well_id):
         """A plate well clicked with NO experiment open (Herb, 2026-10-02). True when the switch may go
         on (the well, or the session on screen, is what will show), False when a swap guard aborted it,
         and the sentence said when nothing was opened. The plate's own read-out of the loose session on
         screen is that session, so it is shown as before; any other well is offered an experiment, and
         a decline is said in plain words and clears the selection so the next tab press does not re-ask."""
         if not well_id or _wie.is_the_session_on_screen(_get_experiment(), well_id, _state()):
-            return _open_well(well_id) if (opening and well_id) else True
+            # It IS on screen: nothing to open. The double click used to swap A1 to A1 (reloading the
+            # bundle over unsaved work, and able to create an experiment mid-swap — review 2026-10-10).
+            return True
         if offer_an_experiment(well_id) != _wie.CREATED:
             _holder["selected"] = None
             return _wie.say_declined(targeting_window, well_id, _state())
@@ -1689,13 +1697,11 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         kept only B3's points, and the next return to the plate wrote B3's comparison record from the
         loose session). Said in one plain line; returns it, or None when there was nothing to say."""
         exp = _holder["exp"] if _holder["folder"] is not None else None
-        if exp is None:
-            # No experiment open. The file cannot say that it is in none, and the File menu reads these
-            # bundles now (2026-10-10), so it is said here — with the one press that files it.
+        if exp is None:            # in no experiment: said here, with the one press that files it
             return _wie.say(targeting_window, _wie.standalone_session_line(path))
         own = _wie.well_of_bundle(exp, path)
         if own and own == exp.active_well_id:
-            _aim_session_at_the_well(exp, own)         # the open well's own bundle, reopened: still that well
+            _aim_session_at_the_well(own)              # the open well's own bundle, reopened: still that well
             return None
         _holder["selected"] = None
         return _wie.say(targeting_window, _wie.loose_session_line(exp.name, path, release_well(), own))
@@ -1725,7 +1731,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         if mode_name not in _WELL_BOUND_MODES:
             return True
         if _holder["folder"] is None:              # offered an experiment, never shown silently (2026-10-02)
-            return _well_without_an_experiment(_holder["selected"], opening=False) is not False
+            return _well_without_an_experiment(_holder["selected"]) is not False
         exp, selected = _holder["exp"], _holder["selected"]
         if not selected or selected == exp.active_well_id:
             return True

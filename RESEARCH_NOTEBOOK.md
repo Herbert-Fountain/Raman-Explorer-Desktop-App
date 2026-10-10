@@ -633,6 +633,39 @@ stands in the way.
 - **`dialogs.get_directory` was deleted.** After this change it had no caller, and leaving a directory
   picker in the dialogs façade is an invitation to the exact mistake this entry is about.
 
+**Reviewed, and three things it found.** A ten-agent adversarial read of the change (three lenses — the
+save routes, the open routes, callers and contracts — each finding checked by a tracing skeptic) upheld six
+findings, three of them the same defect seen from three sides:
+
+- *The File entry opened a session and never showed it.* `prepare` was `open_targeting_setup_window`, which
+  BUILDS the Targeting panel without making it central (`TargetingWindow.open()`; the reveal lives in the
+  router's own handler). The app launches onto the Experiment plate, so Herb would have picked his bundle,
+  watched the progress dialog run to 100%, and seen nothing change — the very symptom the entry was added
+  to remove — with the "press Save to create an experiment" sentence written into a status box that was not
+  on screen. It now switches to Targeting Setup before the load, as `Ctrl+Shift+O` always has. The test that
+  missed it asserted only that the sentence reached the log; it now also asserts the route switched, which
+  is the "guard the RENDERED state" lesson in a new costume.
+- *A save could create an experiment in the middle of a well swap.* With no experiment open the plate shows
+  the loose session on screen as A1, and a DOUBLE CLICK on it ran a full A1-to-A1 swap on the derived,
+  folderless experiment. Its dirty guard presses the floppy, and since a save now creates an experiment,
+  that press created one mid-swap: the swap then reloaded the OLD loose bundle over the screen (the work
+  gone from the display while the save was aimed at the newly filed well, so the next Save would have
+  written the stale screen over it) and `_aim_session_at_the_well` raised on the stale folderless copy. The
+  fix is at the source: the plate's read-out of the session on screen is not opened by either route — it is
+  already on screen, so there is nothing to open and nothing to reload. `_aim_session_at_the_well` also
+  reads the OPEN experiment now rather than one a caller bound earlier, so its folder check and the path it
+  writes cannot disagree.
+- *Two sentences no longer told the truth.* `standalone_session_line` said the bundle "does not appear on
+  the Experiment page", but with no experiment open that page IS a read-out of the one open file and shows
+  it as a well (`experiment.import_legacy_session`) — the operator's own question ("is this not considered
+  an experiment?") answered with a contradiction. It now says it is not filed under any well, and that the
+  page shows it as one well because it is the file that is open. And `image_layout.no_experiment_line` still
+  told a slide's owner that "a save writes a standalone session", which this change made false.
+
+One finding was refuted (that the slide offer's wording hides a cut of every coverslip — the mechanism
+traces, the premises do not). The reviewers ran no tests, by instruction: a full suite was running at the
+time, and a read-only review cannot be slowed by contention or blamed for it.
+
 **Verification.**
 
 - `raman.app.open_target`: 8 new tests over the whole decision space (an experiment folder, its index, a

@@ -408,9 +408,10 @@ def standalone_session_line(path) -> str:
     wrong with the file; it is simply in no experiment, so the Experiment page has nothing to show for it
     and no well holds its cells. One press of Save now creates an experiment and files it under the well the
     operator names, which is the whole migration."""
-    return (f"“{os.path.basename(str(path))}” is a standalone session: it is in no experiment, so it does "
-            f"not appear on the Experiment page and is not filed under any well. Press Save to create an "
-            f"experiment and file it under a well.")
+    return (f"“{os.path.basename(str(path))}” is a standalone session: it is in no experiment, so it is "
+            f"not filed under any well. The Experiment page shows it as one well because it is the file "
+            f"that is open, not because it is filed there. Press Save to create an experiment and file it "
+            f"under the well it is.")
 
 
 def say_declined(window, well_id, state):
