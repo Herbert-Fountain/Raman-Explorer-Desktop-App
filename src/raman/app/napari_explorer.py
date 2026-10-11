@@ -1158,6 +1158,56 @@ def _default_experiment_location(targeting_window):
         return ""
 
 
+def _open_session_bundle(targeting_window, path, prepare=None):
+    """Open the session BUNDLE at ``path`` through the Targeting window's own interactive load (2026-10-10).
+
+    The body of the controller's ``open_session_file``; at module scope to keep that controller under the CI
+    function-length ceiling. The interactive load is the point: it reads and decodes on a worker thread
+    behind the progress dialog, so Herb's 1.03 GB ``Well A1 Bright Field 40x 10_2_26.zip`` does not freeze
+    the window — the headless ``_load_session_path`` would. It is the same route Ctrl+Shift+O takes, which
+    until now was the ONLY one, and it publishes ``session_opened`` when the bundle lands, so
+    ``_on_session_opened`` is what tells the operator what was opened.
+
+    Unsaved work on screen is asked about FIRST (:func:`raman.app.well_swap.keep_unsaved_work_before`), and
+    before ``prepare`` runs: a load replaces everything on screen, and this route is on the File menu now,
+    where it is easy to reach by accident. Cancelled, nothing is loaded and nothing is shown.
+
+    ``prepare`` SWITCHES to Targeting Setup, as Ctrl+Shift+O always has, rather than only building that
+    panel: the File menu is reachable from the Experiment plate, and building alone left the operator
+    looking at the plate while a 1.1 GB session loaded into a page they could not see — the line saying
+    what the file is included, since it is written in that page's status box.
+    """
+    from raman.app.well_swap import keep_unsaved_work_before
+    if not keep_unsaved_work_before(targeting_window, path):
+        return None
+    if callable(prepare):
+        prepare()
+    load = getattr(targeting_window, "_load_session", None)
+    if not callable(load):
+        raise AttributeError("the Targeting window cannot open a session bundle")
+    return load(str(path))
+
+
+def _open_a_session_by_hand(targeting_window, router, session_ops):
+    """Ctrl+Shift+O: the shortcut route into a session bundle — the SAME question first.
+
+    The File entry asks about unsaved work before it replaces what is on screen (2026-10-10), and this
+    shortcut must not be the quiet way round it: it is the older route, and the one an operator reaches
+    with their hands already on the keyboard. The bundle is not named in the question here because the
+    picker has not been shown yet — the window's own ``_load_session`` asks which file — and the order
+    matters: there is no point choosing a file only to be told the work on screen stands in the way.
+
+    At module scope because ``main()`` is AT the CI function-length ceiling, so the closure that calls
+    this is two lines.
+    """
+    from raman.app.well_swap import keep_unsaved_work_before
+    if not keep_unsaved_work_before(targeting_window, ""):
+        return None
+    router.switch("Targeting Setup")           # build + show the panel, then load
+    op = (session_ops or {}).get("load")
+    return op() if callable(op) else None
+
+
 def _segmentation_in_flight(targeting_window):
     """True while a segmentation worker is in flight on the targeting window."""
     check = getattr(targeting_window, "_segmentation_in_flight", None)
@@ -1439,9 +1489,14 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
 
     def open_experiment_folder(folder):
-        """File ▸ Open Experiment — read the index, adopt any bundle saved into it since, then activate."""
+        """File ▸ Open Experiment or Session, on a folder — read the index, adopt any bundle saved into it
+        since, then activate."""
         _repair_view_records(folder)
         return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
+
+    def open_session_file(path):
+        """File ▸ Open Experiment or Session, on a session BUNDLE — :func:`_open_session_bundle`."""
+        return _open_session_bundle(targeting_window, path, prepare=lambda: router.switch("Targeting Setup"))
 
     def _on_meta_dirty():
         """An Experiment-tab edit -> persist it, and REPORT what happened.
@@ -1518,14 +1573,15 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         if _holder["folder"] is not None:
             _write_view_record(_holder["exp"], _state())
 
-    def _aim_session_at_the_well(exp, well_id):
+    def _aim_session_at_the_well(well_id):
         """Point the session save at this well's canonical slot inside the experiment folder, so the
         ordinary Save re-saves there with no prompt (``_save_session`` re-uses ``session_path`` when
-        set). That is how a well's bundle comes to exist without a bespoke save path."""
+        set). That is how a well's bundle comes to exist without a bespoke save path. It reads the OPEN
+        experiment, never one a caller bound earlier: ``bundle_path_for`` RAISES on a folderless one."""
         st = _state()
         if st is None or _holder["folder"] is None:
             return
-        st["session_path"] = _store.bundle_path_for(exp, well_id)
+        st["session_path"] = _store.bundle_path_for(_holder["exp"], well_id)
 
     def release_well():
         """Stop treating the image on screen as the open well — the floppy found it is not that well's
@@ -1580,7 +1636,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             return False
         if swapped is None:
             return False                           # guarded abort — active well unchanged
-        _aim_session_at_the_well(exp, well_id)
+        _aim_session_at_the_well(well_id)
         if _holder["folder"] is not None:
             _publish_title_context(exp.name, well_id)
             # A one-well image's circle IS the well it is filed under, on every route into the well — a
@@ -1592,19 +1648,21 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
     def _on_open_well(well_id):
         """The plate's Open (double-click). Returns the sentence to show on the plate when nothing opened."""
         opened = (_open_well(well_id) if _holder["folder"] is not None
-                  else _well_without_an_experiment(well_id, opening=True))
+                  else _well_without_an_experiment(well_id))
         if opened is True:
             router.switch("Targeting Setup")
         return opened if isinstance(opened, str) else None
 
-    def _well_without_an_experiment(well_id, opening):
+    def _well_without_an_experiment(well_id):
         """A plate well clicked with NO experiment open (Herb, 2026-10-02). True when the switch may go
         on (the well, or the session on screen, is what will show), False when a swap guard aborted it,
         and the sentence said when nothing was opened. The plate's own read-out of the loose session on
         screen is that session, so it is shown as before; any other well is offered an experiment, and
         a decline is said in plain words and clears the selection so the next tab press does not re-ask."""
         if not well_id or _wie.is_the_session_on_screen(_get_experiment(), well_id, _state()):
-            return _open_well(well_id) if (opening and well_id) else True
+            # It IS on screen: nothing to open. The double click used to swap A1 to A1 (reloading the
+            # bundle over unsaved work, and able to create an experiment mid-swap — review 2026-10-10).
+            return True
         if offer_an_experiment(well_id) != _wie.CREATED:
             _holder["selected"] = None
             return _wie.say_declined(targeting_window, well_id, _state())
@@ -1639,10 +1697,11 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         kept only B3's points, and the next return to the plate wrote B3's comparison record from the
         loose session). Said in one plain line; returns it, or None when there was nothing to say."""
         exp = _holder["exp"] if _holder["folder"] is not None else None
+        if exp is None:            # in no experiment: said here, with the one press that files it
+            return _wie.say(targeting_window, _wie.standalone_session_line(path))
         own = _wie.well_of_bundle(exp, path)
-        if exp is None or (own and own == exp.active_well_id):
-            if own:
-                _aim_session_at_the_well(exp, own)     # the open well's own bundle, reopened: still that well
+        if own and own == exp.active_well_id:
+            _aim_session_at_the_well(own)              # the open well's own bundle, reopened: still that well
             return None
         _holder["selected"] = None
         return _wie.say(targeting_window, _wie.loose_session_line(exp.name, path, release_well(), own))
@@ -1672,7 +1731,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         if mode_name not in _WELL_BOUND_MODES:
             return True
         if _holder["folder"] is None:              # offered an experiment, never shown silently (2026-10-02)
-            return _well_without_an_experiment(_holder["selected"], opening=False) is not False
+            return _well_without_an_experiment(_holder["selected"]) is not False
         exp, selected = _holder["exp"], _holder["selected"]
         if not selected or selected == exp.active_well_id:
             return True
@@ -2007,7 +2066,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
 
     return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
                            get_experiment=_get_experiment, new_experiment=new_experiment_folder,
-                           open_experiment=open_experiment_folder,
+                           open_experiment=open_experiment_folder, open_session=open_session_file,
                            default_location=default_location,
                            save_experiment=save_experiment,
                            save_experiment_as=save_experiment_as,
@@ -2107,6 +2166,27 @@ def _make_session_toolbar_ops(open_targeting_setup_window, session_ops, *, targe
                                 open_targeting_setup_window=open_targeting_setup_window)
 
     def _save_as():
+        """Ctrl+Shift+S — a session under a typed name, THROUGH the same offer as the floppy.
+
+        Herb, 2026-10-10: a save goes into an experiment. Once the floppy's "Save Without an Experiment"
+        button went, this was the last operator route that still wrote a loose bundle — and the quietest
+        one, since it has no icon. So with no experiment open it offers one (created, the image is filed in
+        it and this press is done; cancelled, nothing is written). Inside an experiment it is unchanged:
+        naming a copy of a session is how a lab data record is forked before an edit.
+        """
+        from raman.app import work_in_an_experiment as _wie
+        folder = getattr(controller, "experiment_folder", None)
+        state = (targeting_shared or {}).get("state") or {}
+        if not (callable(folder) and folder()) and _wie.save_offer_applies(state):
+            offer = getattr(controller, "offer_an_experiment", None)
+            if callable(offer):
+                answer = offer(for_save=True)
+                if answer == _wie.DECLINED:
+                    _wie.say(getattr(controller, "targeting_window", None), _wie.SAVE_DECLINED)
+                if answer != _wie.STANDALONE:
+                    # CREATED filed the image through the floppy; DECLINED wrote nothing. Either way this
+                    # press is over — STANDALONE is the headless answer, and falls through to the save.
+                    return
         open_targeting_setup_window()
         op = session_ops.get("save")
         if op:
@@ -2127,13 +2207,15 @@ def _experiment_folder_name(name: str) -> str:
     return f"{cleaned or 'Experiment'}{EXPERIMENT_SUFFIX}"
 
 
-#: The File menu, in order, exactly as the operator decided it on 2026-07-28. Both entries act on the
-#: EXPERIMENT FOLDER; session ``.zip`` save/open live on the toolbar (see ``_install_save_button``).
-FILE_MENU_ENTRIES = ("Save As", "Open Experiment")
+#: The File menu, in order, exactly as the operator decided it on 2026-07-28. Save As acts on the
+#: EXPERIMENT FOLDER; the open entry takes either an experiment folder or a session bundle since
+#: 2026-10-10 — Herb could not find a 1.03 GB session he had saved, because a folder picker cannot show a
+#: file (:mod:`raman.app.open_target`). Session SAVING lives on the toolbar (``_install_save_button``).
+FILE_MENU_ENTRIES = ("Save As", "Open Experiment or Session")
 
 
 def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None):
-    """Add the whole File menu: ▸ Save As, ▸ Open Experiment. Nothing else goes on it.
+    """Add the whole File menu: ▸ Save As, ▸ Open Experiment or Session. Nothing else goes on it.
 
     Called AFTER the experiment controller is built, because both entries need it and it cannot exist
     when ``_build_file_menu`` runs. The actions are appended then registered with the prune set, which
@@ -2215,22 +2297,47 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
                 dialogs.warn(owner, str(status.get("note")
                                         or "The image on screen was not saved into the experiment."))
 
-    def _open_experiment():
-        folder = dialogs.get_directory(owner, "Open experiment folder", start_dir=_start_dir())
-        if not folder:
+    def _open_experiment_or_session():
+        """The open entry: an experiment FOLDER or a session BUNDLE, from one picker (2026-10-10).
+
+        Until then this asked for an existing DIRECTORY, so Herb's ``Well A1 Bright Field 40x
+        10_2_26.zip`` — 1.03 GB, written by the floppy the day before the create-an-experiment offer
+        existed — could not appear in it at all, and the only route into a loose bundle was a shortcut
+        with no icon. One Qt dialog cannot offer a folder and a file at the same time (measured: in
+        ``FileMode.Directory`` Qt disables Choose while a file is selected), so this is an open-FILE
+        dialog filtered to the index and the bundle suffix: an experiment is picked through its
+        ``experiment.json``. :func:`raman.app.open_target.resolve` says which was chosen, and refuses
+        anything else with a sentence — an exception inside a Qt slot would be silence.
+        """
+        from raman.app import open_target as _ot
+        picked = dialogs.get_open_file(
+            owner, "Open experiment or session", start_dir=_start_dir(),
+            filt=f"Experiment or session (experiment.json *{_ot.SESSION_SUFFIX})")
+        if not picked:
             return
         try:
-            controller.open_experiment(folder)
+            kind, path = _ot.resolve(picked)
+        except (FileNotFoundError, ValueError) as exc:
+            dialogs.error(owner, str(exc))
+            return
+        try:
+            if kind == _ot.SESSION:
+                opener = getattr(controller, "open_session", None)
+                if not callable(opener):
+                    raise AttributeError("this build cannot open a session from the File menu")
+                opener(path)
+            else:
+                controller.open_experiment(path)
         except FileNotFoundError:
-            dialogs.error(owner, f"{folder} is not an experiment folder — it has no "
+            dialogs.error(owner, f"{_os.path.basename(path)} is not an experiment folder — it has no "
                                  f"experiment.json.")
         except Exception as exc:
-            _logger.exception("could not open the experiment folder")
-            dialogs.error(owner, f"Could not open the experiment: {exc}")
+            _logger.exception("could not open what the File menu was pointed at")
+            dialogs.error(owner, f"Could not open {_os.path.basename(path)}: {exc}")
 
     # Zipped against FILE_MENU_ENTRIES rather than keyed by label, so renaming an entry cannot leave a
     # handler dict keyed on the old string and raise KeyError at wiring time. Order is the contract.
-    handlers = (_save_as, _open_experiment)
+    handlers = (_save_as, _open_experiment_or_session)
     assert len(handlers) == len(FILE_MENU_ENTRIES), "a File entry has no handler"
     target = file_menu if file_menu is not None else menubar
     if target is not None:
@@ -2238,7 +2345,7 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
                      for text, fn in zip(FILE_MENU_ENTRIES, handlers))
         if file_menu is not None and session_acts is not None:
             session_acts.update(acts)             # so the prune-on-show keeps them visible
-    return _save_as, _open_experiment
+    return _save_as, _open_experiment_or_session
 
 
 def _make_ml_controller(*, show_central_override, set_active_mode_style, explore_source,
@@ -2733,10 +2840,7 @@ def main():
         return _analysis_panel.build(ctx, parent)
 
     def _menu_load_session():
-        _mode_router.switch("Targeting Setup")   # build + show the panel, then load
-        op = _targeting_session_ops.get("load")
-        if op:
-            op()
+        return _open_a_session_by_hand(_targeting_window_obj, _mode_router, _targeting_session_ops)
 
     # The frame styling + the prune-on-show that hides napari's own File actions. Adds no entries of
     # its own — both of the menu's two entries act on the experiment folder and are added by
@@ -3015,8 +3119,8 @@ def main():
         cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
         open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
-    # File ▸ Save As and File ▸ Open Experiment. Wired HERE (not with the rest of the File menu above)
-    # because the actions need the controller, which cannot be built until the two windows exist.
+    # The File menu's two entries (``FILE_MENU_ENTRIES``). Wired HERE, not with the rest of the File menu
+    # above, because the actions need the controller, which cannot be built until the two windows exist.
     _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
     # Switching to a well-bound tab activates the well selected on the plate.
     _mode_router.add_pre_switch(_experiment_controller.follow_selection)

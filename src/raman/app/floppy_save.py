@@ -8,11 +8,12 @@ the floppy is the one control an operator presses without reading, so it must ne
 
 What it saves, decided from what is loaded (:func:`classify`):
 
-``no experiment``  the standalone session save: re-saves to the session's own file, and asks for a name
-                   only the first time (that is naming a file, not filing data). Since 2026-10-02 the
-                   FIRST save of an image that is not a slide is offered an experiment first (Herb: work
-                   inside an experiment) — :mod:`raman.app.work_in_an_experiment`; "Save Without an
-                   Experiment" is this save, and the line after it says what it is not.
+``no experiment``  OFFER one and file the image in it — since 2026-10-10 (Herb: "even if a user saves a
+                   single well, the save should be as an experiment that just contains a single well") the
+                   offer is put on EVERY press, a slide included, and its only other button is Cancel,
+                   which writes nothing (:mod:`raman.app.work_in_an_experiment`). The standalone session
+                   save behind it is now reached only where nobody can be asked — a script, a flow, a test
+                   — and is what the bundles already on disk were written by.
 ``no image``       the experiment's index.
 ``slide``          a slide whose wells are named. Once Raman has been collected on it
                    (:func:`raman.session.experiment_store.slide_has_raman`): exactly what Save Slide
@@ -197,9 +198,9 @@ def _one_well_refusal(state, exp, bf):
 
 
 def _offer_an_experiment(controller, state):
-    """With no experiment open: ``"created"`` / ``"standalone"`` / ``"declined"`` — or None when the offer
-    does not apply (a slide, an image already kept as a loose session, or a controller with no offer —
-    every test double), and the standalone save then runs exactly as it always has."""
+    """With no experiment open: ``"created"`` / ``"declined"`` — ``"standalone"`` only where nobody can be
+    asked, and None when there is nothing to offer (no image) or no offer to put (a controller without one:
+    every test double). Both of those fall through to the session save, as they always did."""
     from raman.app import work_in_an_experiment as _wie
     offer = getattr(controller, "offer_an_experiment", None)
     if not callable(offer) or not _wie.save_offer_applies(state):
@@ -258,10 +259,12 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
             log(f"The image on screen is not well {released}'s, so it is no longer treated as that "
                 f"well.")
     if kind == NO_EXPERIMENT:
-        # Herb, 2026-10-02: work INSIDE an experiment. The first save of an image that is not a slide is
-        # OFFERED one (raman.app.work_in_an_experiment), which asks which well it is and files it there by
-        # pressing this very button again, inside the experiment. Declined, nothing is saved; "Save
-        # Without an Experiment" is the standalone session save, unchanged, and says what it is not.
+        # Herb, 2026-10-02: work INSIDE an experiment. A save with none open is OFFERED one
+        # (raman.app.work_in_an_experiment), which asks which well the image is and files it there by
+        # pressing this very button again, inside the experiment.
+        # Herb, 2026-10-10: and a save GOES into an experiment. The offer lost its standalone button and is
+        # now put on every press, a slide included, so the fall-through below is reached only where nobody
+        # can be asked — a script (``ASK_DISABLED`` / no Qt application), or a controller with no offer.
         from raman.app import work_in_an_experiment as _wie
         offered = _offer_an_experiment(controller, state)
         if offered == _wie.CREATED:
@@ -273,8 +276,6 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
         op = session_ops.get("save")
         if op:
             op(save_as=False)
-        if offered == _wie.STANDALONE and (state.get("_saving") or state.get("session_path")):
-            log(_wie.STANDALONE_SAVED, "orange")
         return kind
     if kind == WELL:
         _flush_index(controller, log)

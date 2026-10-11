@@ -2432,12 +2432,17 @@ class SessionMixin(_Base):
         # the loaded file's name + "Saved" (session_path was set in _read_session).
         self._mark_clean()
 
-    def _load_session(self):
+    def _load_session(self, path=""):
         """Interactive session open: read + decode on a worker thread behind
-        the busy dialog, then apply on the main thread when ready."""
+        the busy dialog, then apply on the main thread when ready.
+
+        ``path`` is the bundle to open; without one the file picker asks (Ctrl+Shift+O). It is passed by
+        File ▸ Open Experiment or Session (2026-10-10), which has already asked — one picker there offers
+        both an experiment and a bundle — and must not ask a second time. Everything after the question is
+        shared, because a 1.03 GB bundle read on the UI thread would freeze the window either way."""
         from raman.app import dialogs
         import os as _os
-        path = dialogs.get_open_file(
+        path = str(path or "") or dialogs.get_open_file(
             self, "Open session", start_dir=self._sessions_dir(),
             filt="Session bundle (*.zip)")
         if not path:

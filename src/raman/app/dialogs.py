@@ -335,12 +335,6 @@ def choose_item(owner, title, label, items, current=0):
     return QInputDialog.getItem(main_parent(owner), title, label, list(items), int(current), False)
 
 
-def get_directory(owner, title, *, start_dir=""):
-    """Existing-directory picker → chosen folder or ``""``. Used for the experiment folder, which is a
-    directory (index + per-well bundles) rather than a single file."""
-    return QFileDialog.getExistingDirectory(main_parent(owner), title, start_dir) or ""
-
-
 def style_dialog(dlg, owner=None):
     """Give a hand-built ``QDialog`` the shared themed look + capture-hiding.
 
