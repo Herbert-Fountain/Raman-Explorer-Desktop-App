@@ -49,16 +49,12 @@ jobs:
           - os: ubuntu-latest
             python-version: '3.12'   # exercise the requires-python floor
     runs-on: ${{ matrix.os }}
-    # The WINDOWS job is advisory (2026-10-11), the way the lint and type-check steps are. Its tests PASS
-    # there — the run on this commit's parent reported "6752 passed, 37 skipped in 43:59" — but the
-    # process then sat for another 11 minutes after printing that summary and the job was cancelled at
-    # its limit, so the result it reports is unreadable and a permanently red check teaches you to ignore
-    # CI. The Windows signal is not lost: the same suite runs on Herb's own Windows machine before
-    # anything is merged (6,775 passed, 30m46s, exits cleanly), and the log here still shows the counts.
-    # Linux is where CI earns its keep anyway: it caught two real portability bugs on 2026-10-11.
-    # TO BRING IT BACK: find what keeps the interpreter alive after the summary (a non-daemon thread or a
-    # live Qt object), fix it, then delete this line.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # The Windows job was briefly advisory on 2026-10-11, while its tests passed (6752) and the process
+    # then sat for eleven minutes and the job was cancelled at the limit. Skipping the two
+    # mypy-in-a-subprocess tests in CI took that down to about six minutes of lingering AFTER the summary
+    # — still unexplained (a non-daemon thread or a live Qt object outliving the report), but bounded and
+    # well inside the limit — so the job finishes and reports for itself again, and the advisory flag is
+    # gone: a Windows failure must be able to turn this run red.
     # 40 was not enough from 2026-10-01: the suite grew from 4,298 tests to 6,800 and every job was
     # CANCELLED at the limit, which reads as a test failure and hid three real ones for ten days. Measured
     # on 2026-10-11 with coverage dropped: ubuntu 3.12 finished in 27m49s, ubuntu 3.14 in 48m22s, and

@@ -614,6 +614,15 @@ merged, in two seconds each on a warm cache. The final batch they sit in was re-
 sees it (``CI=true``): 15 passed, 14 skipped, nothing failing — so whatever the single F was, it is
 Linux-only, and the next run will be able to print its name instead of dying before the summary.
 
+**Green, on all three, for the first time since July.** Run 38165804685 on `main`: ubuntu 3.14 **6,749
+passed / 40 skipped in 23:21**, ubuntu 3.12 **6,749 / 40 in 33:30**, windows 3.14 **6,750 / 39 in 29:25**.
+The single unnamed F of the previous run was one of the two mypy tests all along — nothing else was
+failing. Skipping them also took the Windows lingering from eleven minutes to about six, which is inside
+the limit, so that job finishes and reports for itself and its advisory flag was removed the same day: a
+Windows failure must be able to turn the run red. The six minutes after the summary are still
+unexplained — something outlives the report, a non-daemon thread or a live Qt object — and are recorded in
+the workflow as the thing to find, not as a thing to tolerate forever.
+
 **Verification.** Both repaired tests pass locally (85 and 70 in their files), and the full suite was green
 on the merged tree before `main` moved (6,775 passed, 0 failed, 30 min 46 s). The true test is CI's own run
 on `main` after this push, which is the first one since 2026-07-23 that can both finish and be believed.
