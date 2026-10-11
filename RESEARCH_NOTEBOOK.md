@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-499 entries across 5 months, newest first — the same order as the notebook itself.
+500 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 19 entries
+### 2026-10 — 20 entries
 
+- 2026-10-11 — [The official copy becomes the app that is run, and the test runner on GitHub works again](#2026-10-11--the-official-copy-becomes-the-app-that-is-run-and-the-test-runner-on-github-works-again)
 - 2026-10-10 — [A save is an experiment, and one File entry opens either kind of save](#2026-10-10--a-save-is-an-experiment-and-one-file-entry-opens-either-kind-of-save)
 - 2026-10-02 — [A–G rules, version 3: G stays in the cell body](#2026-10-02--ag-rules-version-3-g-stays-in-the-cell-body)
 - 2026-10-02 — [Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary](#2026-10-02--working-inside-an-experiment-reviewed-a-file-is-not-an-image-a-cancelled-question-files-nothing-and-a-wells-name-holds-at-every-boundary)
@@ -536,6 +537,58 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-11 — The official copy becomes the app that is run, and the test runner on GitHub works again
+
+**Motivation (Herb, 2026-10-11).** "I want the online git hub repo to be in a good state by the end of this."
+Asked in plain questions, he confirmed that the online copy should match the app he launches, that he has
+been using the new cell-finding and fluorescence measuring and is happy with them, that finished side
+branches should be cleared out, and that work should reach the official copy without a review page waiting
+on him.
+
+**What was done.** `main` moved from `3ee7a84` to a single merge commit carrying 28 commits that had never
+been on it: the whole `feat/fl-auto-align` line (nucleus-seeded segmentation as the primary method,
+segmentation on bright field + fluorescence by default, automatic fluorescence alignment with no stretching
+of near-same-size exports, the 0.35/99.65% display window, the A–G point rules through the planner, preview
+and WITec export, targeting beyond the landmarks under an expected-error limit, the 40x default objective,
+work inside an experiment, no slide cut into wells before Raman) plus the 2026-10-10 save/open work. It is
+deliberately ONE merge commit, so a single revert backs all of it out if the new measuring turns out to
+disagree with older numbers. The merged tree is byte-identical to the tree the 6,775-test suite passed on.
+All 41 finished side branches were deleted from GitHub; only `main` remains, and nothing unmerged was lost
+(each deleted branch was verified to be an ancestor of `main` first).
+
+**What the merge uncovered: CI had been red for ten days, and nobody could see why.** The `fast-suite`
+workflow has a 40-minute job timeout. The suite has grown from 4,298 tests (2026-09-15) to ~6,800, and
+since the 2026-10-01 push to `main` every job was *cancelled* at the limit — which GitHub reports as a
+failure, indistinguishable at a glance from a test failing. Behind that timeout sat three real failures
+from the last run that did finish (2026-09-15, 22 min 30 s):
+
+1. `test_dialogs.test_main_parent_refuses_a_pathlib_path_owner` — a **platform assumption in the test**.
+   It asserted `Path("C:/x").root` is truthy, which holds on Windows and not on Linux, where `C:/x` is a
+   *relative* path with `root == ""`. The precondition failed, so the guard never got to the thing it
+   guards. It now builds the absolute path from the filesystem's own root (`Path.cwd().anchor`), so it
+   means the same thing on both platforms.
+2. `test_figure_briefs_band_stats.test_brief_claim_matches_the_shipped_asset[04-F37 …]` — **a published
+   number compared too strictly.** One claim pins `repr()` of a float, all seventeen digits, for the
+   copy-paste reproduction snippet in `04_Methods.md`. The last bits of a float computed through numpy are
+   not a cross-platform contract, so the brief matched on Windows and differed in the final digit on the
+   Linux runner. Printed numbers are now compared **as numbers** at a relative 1e-9 (`_same_number`), with
+   non-numeric claims still compared exactly. *Methodological note:* this is a loosening of a guard over
+   numbers that reach real slides, so its blunting is itself tested — 0.251 against 0.108909 (the actual
+   2026-07-22 kernel change this guard was built for), a rounded stand-in against the full-precision
+   value, and a row count off by one all still fail. 1e-9 is five orders of magnitude tighter than the
+   smallest staling the guard has ever had to catch.
+3. `test_no_conditional_state_restore` — already fixed since; it passes.
+
+The timeout went to 60 minutes with the reason recorded in the workflow, and the coverage run was dropped:
+nothing consumed the report (printed into the log, never uploaded, never gated on) and the instrumentation
+cost roughly a third of the runtime of a suite that had stopped finishing. `pytest --cov=src` still works
+for anyone who wants it locally.
+
+**Verification.** Both repaired tests pass locally (85 and 70 in their files), and the full suite was green
+on the merged tree before `main` moved (6,775 passed, 0 failed, 30 min 46 s). The true test is CI's own run
+on `main` after this push, which is the first one since 2026-07-23 that can both finish and be believed.
+
 
 ## 2026-10-10 — A save is an experiment, and one File entry opens either kind of save
 

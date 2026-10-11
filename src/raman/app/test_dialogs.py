@@ -54,12 +54,15 @@ def test_main_parent_refuses_a_pathlib_path_owner(_app):
     operator hit on the multi-coverslip workflow: TargetingWindow is built with ``root=<project
     Path>`` and several call sites passed ``self._root`` as the dialog owner."""
     from pathlib import Path
-    assert Path("C:/x").root, "precondition: an absolute Path has a truthy .root"
-    assert dialogs.main_parent(Path("C:/x")) is None
+    # The absolute path comes from the filesystem's own root, not from a literal: "C:/x" is absolute on
+    # Windows and RELATIVE on Linux (root ""), so a literal made this test pass here and fail in CI.
+    absolute = Path(Path.cwd().anchor) / "x"
+    assert absolute.root, "precondition: an absolute Path has a truthy .root"
+    assert dialogs.main_parent(absolute) is None
     assert dialogs.main_parent(Path(".")) is None
     # Build (never exec — that would enter a modal loop and hang the suite) a real box with a Path
     # owner: constructing it is what used to raise TypeError.
-    box = dialogs._build_message_box(Path("C:/x"), "Warning", "must not raise",
+    box = dialogs._build_message_box(absolute, "Warning", "must not raise",
                                      QMessageBox.StandardButton.Ok, QMessageBox.StandardButton.Ok)
     assert box.parent() is None
 

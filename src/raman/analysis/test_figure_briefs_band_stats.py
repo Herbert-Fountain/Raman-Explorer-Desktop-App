@@ -379,6 +379,23 @@ _SUPERSESSION_MARKERS = ("supersed", "do not print", "do not quote", "never 0.25
                          "recorded at the time", "recorded as", "when this plan was written")
 
 
+def _same_number(printed: str, derived: str) -> bool:
+    """Is the number a brief prints the same as the one derived from the asset?
+
+    Compared AS A NUMBER when both sides parse as one, to a relative 1e-9. One claim (04_Methods'
+    copy-paste reproduction snippet) pins ``repr`` of a float — all seventeen digits — and the last
+    bits of a float computed through numpy are NOT a cross-platform contract: that claim matched on the
+    developer's Windows box and differed in the final digit on the Linux CI runner, so the guard failed
+    for the platform rather than for a stale brief. 1e-9 is far tighter than any staling this guard
+    exists to catch (the real event moved protein-lipid from 0.251 to 0.108909) and far looser than a
+    last-bit difference. Anything that does not parse as a number is compared exactly, as before.
+    """
+    try:
+        return float(printed) == pytest.approx(float(derived), rel=1e-9, abs=1e-12)
+    except (TypeError, ValueError):
+        return printed == derived
+
+
 @pytest.mark.parametrize("name, what, pattern, expected", CLAIMS,
                          ids=[f"{c[0][:2]}-{c[1]}" for c in CLAIMS])
 def test_brief_claim_matches_the_shipped_asset(name, what, pattern, expected):
@@ -391,7 +408,7 @@ def test_brief_claim_matches_the_shipped_asset(name, what, pattern, expected):
     want = expected(_facts())
     for hit in hits:
         got = (hit,) if isinstance(hit, str) else tuple(hit)
-        assert got == want, (
+        assert len(got) == len(want) and all(_same_number(g, w) for g, w in zip(got, want)), (
             f"{name}: {what} is STALE. The brief prints {got}, the shipped asset says {want}.\n"
             f"Re-derive it (see docs/figures/briefs — these specs are built into real slides) "
             f"rather than editing this guard.")
@@ -499,3 +516,20 @@ def test_the_catalog_index_carries_the_same_band_count_as_the_briefs():
     assert f"{n} cited" in row, (
         f"{index.name}: the F03 row does not say '{n} cited' -- the asset has {n} rows.\n"
         f"row: {row[:200]}")
+
+
+def test_the_number_comparison_still_catches_a_stale_brief():
+    """The loosening in :func:`_same_number` must not blunt the guard.
+
+    It exists so a last-bit float difference between the developer's Windows box and the Linux CI runner
+    is not reported as a stale brief. Every staling this guard has ever caught is orders of magnitude
+    larger than that, and must still fail — including the real one (protein-lipid 0.251 -> 0.108909) and
+    a row count off by one.
+    """
+    assert _same_number("0.108909", "0.108909")
+    assert _same_number("0.10890900000000001", "0.108909"), "a last-bit difference is not staleness"
+    assert not _same_number("0.251", "0.108909"), "the 2026-07-22 kernel change must still fail"
+    assert not _same_number("0.1089", "0.108909"), "a rounded stand-in is not the full-precision value"
+    assert not _same_number("41", "40"), "a row count off by one must still fail"
+    assert _same_number("not a number", "not a number")
+    assert not _same_number("not a number", "0.108909")
