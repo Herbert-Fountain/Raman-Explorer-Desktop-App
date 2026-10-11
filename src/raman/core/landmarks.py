@@ -257,3 +257,79 @@ def landmark_pixel_z_arrays(landmarks):
                   dtype=float).reshape(-1, 2)
     z = np.array([float(l["z"]) for l in zc], dtype=float).reshape(-1)
     return px, z
+
+
+# ---- Targeting accuracy instead of the landmark hull (2026-10-02) -----------------------------------------
+#
+# The pixel->stage map is ONE similarity transform for the whole image, so it extrapolates; what used to
+# stop it was the rule that every cell outside the landmarks' convex hull is dropped. On the 40-landmark
+# session of 2026-07-07 (Save_Session_21_Date_7_7_26.zip), fits on 3-12 CENTRAL landmarks predicted the
+# other landmarks 5-7 mm away to a median 2.0-2.9 um and a worst 4.4-6.1 um — no worse than inside — so the
+# hull is replaced by each cell's EXPECTED error, and a cell is held back only when that is too large.
+
+#: The radius (um) within which a target is expected to land with 95% confidence, above which a cell is
+#: held back unless the operator includes it. The instrument's own per-point error floor alone is ~4.9 um at
+#: 95% (below), so this leaves room for extrapolation while staying well inside a cell at 40x.
+TARGET_ACCURACY_LIMIT_UM = 10.0
+#: Per-axis error (um) of one point no fit can remove — clicking a landmark, reading the stage, the stage's
+#: repeatability. The 40-landmark fit's own RMS was 2.2 um; with fewer landmarks the scatter cannot be
+#: estimated, so this is the floor.
+POINT_ERROR_FLOOR_UM = 2.0
+#: 95% radius of a 2-D isotropic normal error, in sigmas (sqrt of the chi-square 2-dof 95% quantile).
+_R95_2D = 2.4477
+
+
+class AccuracyRegion:
+    """Where the landmark fit is trusted, as an expected-error radius per point instead of a hull.
+
+    For a least-squares similarity fit to ``n`` landmarks with per-axis scatter ``sigma``, a target at
+    pixel ``p`` lands within ``r95(p) = 2.45 * sigma * sqrt(1 + 1/n + |p - c|^2 / S)`` of where it is sent
+    with ~95% confidence (``c`` the landmarks' centroid, ``S`` the sum of their squared distances from it;
+    the "1 +" is the point's own error). ``sigma`` is the fit's scatter on ``2n - 4`` degrees of freedom,
+    floored at :data:`POINT_ERROR_FLOOR_UM`. Validated on the 40 real landmarks: across 200 random subsets
+    of 3-8 landmarks, >= 94% of the held-out landmarks fell inside their r95 in 9 sets of 10.
+
+    ``lm_px`` are the landmark pixels in the SAME space the cells are divided into (``x / fac``), as the
+    hull was. ``include_all`` keeps every cell (the operator's override)."""
+
+    def __init__(self, lm_px, rms_um, *, limit_um=TARGET_ACCURACY_LIMIT_UM, include_all=False):
+        self.lm_px = np.asarray(lm_px, dtype=float).reshape(-1, 2)
+        n = len(self.lm_px)
+        ssr = float(rms_um) ** 2 * n if rms_um is not None and np.isfinite(rms_um) else 0.0
+        dof = 2 * n - 4
+        self.sigma_um = max(np.sqrt(ssr / dof) if dof > 0 else 0.0, POINT_ERROR_FLOOR_UM)
+        self.centroid = self.lm_px.mean(axis=0) if n else np.zeros(2)
+        self.spread = float(((self.lm_px - self.centroid) ** 2).sum()) if n else 0.0
+        self.limit_um = float(limit_um)
+        self.include_all = bool(include_all)
+
+    def expected_error_um(self, px):
+        """95% expected targeting error (um) at each pixel of ``px`` (``(N, 2)``, landmark space)."""
+        px = np.asarray(px, dtype=float).reshape(-1, 2)
+        n = max(len(self.lm_px), 1)
+        far = ((px - self.centroid) ** 2).sum(axis=1) / self.spread if self.spread > 0 else np.inf
+        return _R95_2D * self.sigma_um * np.sqrt(1.0 + 1.0 / n + far)
+
+    def filter_cells(self, cells, fac=1.0):
+        """``(kept, n_held_back)``: the cells whose expected error is within :attr:`limit_um` — or all of
+        them under ``include_all``. Same contract as :func:`cells_inside_hull`."""
+        cells = list(cells or [])
+        if not cells or self.include_all:
+            return cells, 0
+        err = self.expected_error_um([[c["x"] / fac, c["y"] / fac] for c in cells])
+        ok = err <= self.limit_um
+        return [c for c, k in zip(cells, ok) if k], int((~ok).sum())
+
+    def radius_px(self):
+        """Radius (landmark-space px) around :attr:`centroid` inside which the expected error is within
+        the limit — the region is a disc. 0 when nowhere is (the scatter alone exceeds the limit)."""
+        n = max(len(self.lm_px), 1)
+        k = (self.limit_um / (_R95_2D * self.sigma_um)) ** 2 - 1.0 - 1.0 / n
+        return float(np.sqrt(k * self.spread)) if k > 0 and self.spread > 0 else 0.0
+
+    def worst_error_um(self, cells, fac=1.0):
+        """The largest expected error over ``cells`` (um), or None for no cells."""
+        cells = list(cells or [])
+        if not cells:
+            return None
+        return float(self.expected_error_um([[c["x"] / fac, c["y"] / fac] for c in cells]).max())

@@ -1699,3 +1699,28 @@ def test_wells_edited_in_targeting_setup_are_seen_on_return_without_a_rebuild(_a
     assert combo.currentData() is None
     assert _item_rect(ew._ex_bf) == (0.0, 0.0, 90.0, 60.0)
     assert [int(d) for d in ew._scat.data["data"]] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("which, back", [("y", "fluor"), ("x", "cell_area")])
+def test_cell_count_histogram_and_back_redraws_and_still_saves_the_gate(_app, which, back):
+    """Herb 2026-10-02: axis title -> Cell Count -> back left the dot plot EMPTY on the count range, and every
+    later redraw raised, so a released threshold line was never saved for the WITec export. The histogram
+    branch assigned ``self._brush`` and shadowed the ``_brush`` method every dot redraw calls."""
+    import numpy as np
+    st = _per_color_state()
+    ew = _built(st)
+    xs0, ys0 = (np.asarray(a, float).copy() for a in ew._scat.getData())
+    assert sorted(xs0) == [10.0, 20.0, 30.0] and sorted(ys0) == [100.0, 300.0, 500.0]   # control
+    assert st["fl"]["gates"]["0"]["thresholds"] == [250.0]                              # control
+    ew._set_axis(which, "cell_count")                    # what the axis-title menu action calls
+    assert ew._scat.getData()[0].size == 0 and (ew._hist.isVisible() or ew._hist_h.isVisible())
+    ew._set_axis(which, back)
+    xs, ys = (np.asarray(a, float) for a in ew._scat.getData())        # RENDERED dots
+    assert (xs.tolist(), ys.tolist()) == (xs0.tolist(), ys0.tolist())
+    (vx0, vx1), (vy0, vy1) = ew._scat_plot.getViewBox().viewRange()
+    assert vx0 <= xs.min() and xs.max() <= vx1 and vy0 <= ys.min() and ys.max() <= vy1
+    assert ew._thr_line.isVisible()
+    ew._thr_line.setValue(400.0)
+    ew._on_threshold_line_finished()                     # DISTINCT from the saved 250
+    assert st["fl"]["gates"]["0"]["thresholds"] == [400.0]           # what the export reads
+    assert ew._scat.getData()[0].size == 3

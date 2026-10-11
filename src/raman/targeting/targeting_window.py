@@ -26,6 +26,7 @@ from raman.targeting.targeting_common import (  # noqa: F401 — re-exported for
     _exclusion_log_now,
     _sample_points_for_cell,
     default_opacity,
+    POINTS_PER_CELL_TOOLTIP_SPREAD,
 )
 from raman.targeting.targeting_segmentation import SegmentationMixin
 from raman.targeting.targeting_acquisition import AcquisitionMixin
@@ -479,6 +480,28 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _acq_form.addRow(_max_per_well_hint)      # spans both columns, directly under the row
         _acq_form.addRow("Points/cell:", pts_per_cell_spin)
         _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
+        # A point that fails the A–G QC (a cytoplasm point outside the cell, D outside the nucleus, the
+        # cytoplasm too short for the spacing, …) is left out of the point list unless the operator says
+        # otherwise here (Herb's spec: "excluded from the output for acquisition unless I override").
+        # Recorded in the manifest and the session, and said in orange whenever it is on.
+        chk_include_failed = QCheckBox("Include Points That Fail QC")
+        self._chk_include_failed_pts = chk_include_failed
+        chk_include_failed.setChecked(False)
+        chk_include_failed.setToolTip(
+            "Off (the default): a point that fails the A–G rules' quality checks is left out of the point "
+            "list, and its name is skipped (e.g. no c12_p6) — never renumbered. On: those points are "
+            "written too. The choice is recorded with the point list and said in the export log.")
+        chk_include_failed.toggled.connect(lambda *_a: self._on_include_failed_toggled())
+        _acq_form.addRow(chk_include_failed)
+        # The preview's colour key for the A–G letters (and the X of an included failed point), shown only
+        # while the A–G rules are the layout (targeting_point_layout.sync_legend, from the Points per Cell
+        # limit sync). Review 2026-10-02: the dots were coloured by letter with no key anywhere.
+        from raman.targeting.targeting_point_layout import legend_html as _ag_legend_html
+        _ag_legend = QLabel(_ag_legend_html())
+        _ag_legend.setWordWrap(True)
+        _ag_legend.setVisible(False)
+        self._ag_legend_lbl = _ag_legend
+        _acq_form.addRow(_ag_legend)
         grp_acq_l.addLayout(_acq_form)
         # Config VALUES that persist to the session manifest but have no _state key (read from the widget
         # at save time), so the AppState dirty hook can't see them: connect each to _mark_dirty so
@@ -492,6 +515,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                                ("_pxsz_spin", "valueChanged"),
                                ("_blank_spin", "valueChanged"),
                                ("_pts_per_cell_spin", "valueChanged"),
+                               ("_chk_include_failed_pts", "toggled"),
                                ("_max_per_well_spin", "valueChanged"),
                                ("_focal_tile_spin", "valueChanged"),
                                ("_band_tol_spin", "valueChanged"),
@@ -692,7 +716,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ---- Include ("keep only these areas") polygons -----------------------
         btn_clear_includes.clicked.connect(self._clear_include_polys)
 
-        btn_segment_mosaic.clicked.connect(self._on_segment_mosaic)
+        btn_segment_mosaic.clicked.connect(self._on_segment_cells_pressed)
 
         browse_btn.clicked.connect(self._on_browse_csv)
 
@@ -1149,11 +1173,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             pts_per_cell_spin.setValue(int(cfg["targeting"]["points_per_cell"]))
         except Exception:
             pts_per_cell_spin.setValue(5)
-        pts_per_cell_spin.setToolTip(
-            "How many Raman points to place INSIDE each cell. 1 = cell centre "
-            "only. >1 spreads points across the cell (centre + radial spokes for "
-            "compact cells, along the spine for spindly ones) so you can measure "
-            "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
+        # The tooltip and the upper limit follow the point layout in force (1–7 with the A–G rules, which
+        # a nucleus layer switches on; 1–50 with the older spread layout): _sync_points_per_cell_limit.
+        pts_per_cell_spin.setToolTip(POINTS_PER_CELL_TOOLTIP_SPREAD)
         # NOTE: this spinner is added to the right-panel "Acquisition & time
         # estimate" form (under Accumulations), not here — see that section.
 
@@ -1177,6 +1199,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         out_row_layout.addWidget(out_csv_edit)
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
+        # Hidden (Herb, 2026-10-02): the point list goes beside the saved session, or beside the bright
+        # field before the first save (AcquisitionMixin._point_list_out_path), and every export names the
+        # file it wrote. The box still carries a path a session restores or the Browse button sets.
+        out_row.setVisible(False)
+        _out_lbl = grp4_layout.labelForField(out_row)
+        if _out_lbl is not None:
+            _out_lbl.setVisible(False)
 
         # NO bulk "Load Band Results" here. Results come back the way they go out:
         # ONE file per focal band, through "Load Band Result" in "4. Focal Z-banding".
@@ -1210,7 +1239,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         for _olbl, _omag in (("4× (0.13)", 4.0), ("10× (0.3)", 10.0), ("20× (0.45)", 20.0),
                              ("40× (0.6)", 40.0), ("20× (0.75, Apo)", 20.0), ("40× (0.95, Apo)", 40.0)):
             obj_combo.addItem(_olbl, _omag)
-        obj_combo.setCurrentIndex(2)                 # 20× (0.45) — a common default
+        # 40× (0.6) by default (Herb, 2026-10-02): his wells are imaged at 40x, NA 0.60. A saved session
+        # restores the objective it recorded (_restore_imaging_controls), so only new work starts here.
+        obj_combo.setCurrentIndex(obj_combo.findText("40× (0.6)"))
         obj_combo.wheelEvent = lambda e: e.ignore()
         obj_combo.setToolTip("The objective used to acquire this image (Keyence). Sets the pixel size "
                              "(µm/px), which drives the scale bar, the segmentation cell diameter, and "
@@ -1407,6 +1438,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_model_h.addWidget(QLabel("Model:"))
         seg_model_combo = QComboBox()
         self._seg_model_combo = seg_model_combo
+        # Nucleus-seeded is the primary method (2026-10-01): one cell per nucleus of a loaded nuclear
+        # stain, grown through the bright field's texture. Without a stain loaded, Segment Cells falls
+        # back to Cellpose-SAM and says so.
+        seg_model_combo.addItem("Nucleus-seeded (needs a nuclear stain)", "nucleus_seeded")
         seg_model_combo.addItem("Cellpose-SAM (in-app)", "cpsam")
         seg_model_combo.addItem("cyto3 (better for spindly cells)", "cyto3")
         seg_model_combo.setToolTip(
@@ -1414,9 +1449,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "fragments) but needs a one-time setup: run  python tools/setup_cellpose3_env.py")
         _seg_model_h.addWidget(seg_model_combo, 1)
         grp_seg_layout.addWidget(_seg_model_row)
-        # Which channel(s) Cellpose segments on. Bright field alone misses the confluent, low-contrast
-        # cells that fluorescence resolves; combined lets the model use both. Default bright field, so
-        # nothing changes until asked.
+        # Which channel(s) Cellpose segments on. Default Bright field + Fluorescence (2026-10-01): on the
+        # Well A1 40x Hoechst it found 89% of the nuclei against <=38% for bright field alone at any cell
+        # size. With no fluorescence loaded the run segments the bright field alone and says so.
         _seg_input_row = QWidget()
         _seg_input_h = QHBoxLayout(_seg_input_row)
         _seg_input_h.setContentsMargins(0, 0, 0, 0)
@@ -1426,10 +1461,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         seg_input_combo.addItem("Bright field", "bf")
         seg_input_combo.addItem("Fluorescence", "fl")
         seg_input_combo.addItem("Bright field + Fluorescence", "both")
+        seg_input_combo.setCurrentIndex(seg_input_combo.findData("both"))
         seg_input_combo.setToolTip(
-            "Which image Cellpose segments. Bright field is the default. Fluorescence usually finds "
-            "many more cells in a dense, low-contrast field (but only where the stain marks them). "
-            "Bright field + Fluorescence hands the model both as one 2-channel image.")
+            "Which image Cellpose segments. Bright field + Fluorescence (the default) hands the model "
+            "both as one 2-channel image; with a nuclear stain it finds far more cells than bright field "
+            "alone. When no fluorescence is loaded, the bright field is segmented on its own. "
+            "Fluorescence alone finds cells only where the stain marks them.")
         _seg_input_h.addWidget(seg_input_combo, 1)
         grp_seg_layout.addWidget(_seg_input_row)
         # Which loaded COLOR "Fluorescence" / "Bright field + Fluorescence" segments on (per-color
@@ -1438,7 +1475,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_fl_row = QWidget()
         _seg_fl_h = QHBoxLayout(_seg_fl_row)
         _seg_fl_h.setContentsMargins(0, 0, 0, 0)
-        _seg_fl_h.addWidget(QLabel("Fluorescence channel:"))
+        self._lbl_seg_fl_channel = QLabel("Fluorescence channel:")   # "Nuclear stain:" for nucleus-seeded
+        _seg_fl_h.addWidget(self._lbl_seg_fl_channel)
         seg_fl_channel_combo = QComboBox()
         seg_fl_channel_combo.setObjectName("cmb_seg_fl_channel")
         seg_fl_channel_combo.setToolTip(
@@ -1598,10 +1636,18 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
-            "Run Cellpose over the loaded Bright Field image to detect cells "
-            "(tiled, with a progress bar). Does NOT need the stage calibration — "
-            "do that after, then export targets.")
+            "Find the cells, with the Model chosen above (nucleus-seeded by default: one cell per nucleus "
+            "of the nuclear stain, inside the well). Places the well first if none is placed. Does NOT "
+            "need the stage calibration — do that after, then export targets.")
         grp_seg_layout.addWidget(btn_segment_mosaic)
+        # Why a press did not start a run, in red under the button (2026-10-02) — hidden until then.
+        lbl_seg_reason = QLabel("")
+        lbl_seg_reason.setObjectName("lbl_seg_reason")
+        lbl_seg_reason.setWordWrap(True)
+        lbl_seg_reason.setStyleSheet("color: #b00; font-size: 11px;")
+        lbl_seg_reason.setVisible(False)
+        self._lbl_seg_reason = lbl_seg_reason
+        grp_seg_layout.addWidget(lbl_seg_reason)
 
         # The plain-language front door to the two knobs above. "Shape tolerance" and "Detection
         # threshold" are Cellpose's names for real quantities, but nothing about them tells an operator
@@ -1639,6 +1685,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # cellprob/diameter widgets exist, so the handler can touch them — and after the combo was
         # populated above, so building the combo does not fire a spurious reset.
         self._seg_model_combo.currentIndexChanged.connect(self._on_seg_model_changed)
+        # Cellpose's own settings are shown only when Cellpose is the model (Herb, 2026-10-02): nucleus-
+        # seeded takes none of them, and a box that changes nothing is a box to wonder about.
+        self._seg_input_row = _seg_input_row
+        self._cellpose_only_widgets = [_seg_diam_row, _seg_diam_um_row, _seg_flow_row, _seg_prob_row,
+                                       _seg_clahe_row, chk_seg_by_region, btn_find_more, btn_find_fewer,
+                                       lbl_sensitivity]
+        self._seg_model_combo.currentIndexChanged.connect(lambda *_a: self._sync_seg_model_controls())
+        self._sync_seg_model_controls()
 
         chk_show_outlines = QCheckBox("Show cell outlines")
         chk_show_outlines.setChecked(True)
@@ -1657,9 +1711,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._chk_preview_pts = chk_preview_pts   # Phase-B: read by the _update_sample_preview method
         chk_preview_pts.setToolTip(
             "Show the Raman sample points that WILL be exported: for the banded / "
-            "gated cells (coloured by FL gate) once bands are computed, else every "
-            "included cell (cyan). Recomputes when you change Points/cell or bands. "
-            "Off = hidden.")
+            "gated cells once bands are computed, else every included cell. "
+            "Recomputes when you change Points/cell or bands. Off = hidden.\n\n"
+            "With a nucleus layer (the A–G rules) each point is coloured by its LETTER — "
+            "A at the nucleus through G at the far end, as the key under the box shows — "
+            "outlined in its FL gate's colour once bands are computed; a point that fails "
+            "the QC is drawn only when “Include Points That Fail QC” is ticked, as an X. "
+            "Without one (the older spread layout) points are coloured by FL gate, else cyan.")
 
         chk_preview_pts.toggled.connect(self._update_sample_preview)
 
@@ -1981,6 +2039,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             pen=_pg_setup.mkPen((0, 220, 220), width=1), connect='finite')
         _mosaic_manual_outlines_item.setZValue(5)
         plot.addItem(_mosaic_manual_outlines_item)
+        # Flagged cells (nucleus-seeded, 2026-10-02: a nucleus that does not look like one ordinary nucleus —
+        # hook / worm / triangle cells, saturated stain, an ambiguous core) render ORANGE. They are INCLUDED
+        # like any other cell (Herb: "They can be flagged but should be included"); the colour only says
+        # "look at this one".
+        _mosaic_flagged_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 140, 0), width=1), connect='finite')
+        _mosaic_flagged_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_flagged_outlines_item)
         # Selected-cell highlight (white, thick) for the Edit-cells mode.
         _cell_sel_item = _pg_setup.PlotCurveItem(
             pen=_pg_setup.mkPen((255, 255, 255), width=3))
@@ -2032,6 +2098,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._sample_pts_item = _sample_pts_item
         self._mosaic_outlines_item = _mosaic_outlines_item
         self._mosaic_manual_outlines_item = _mosaic_manual_outlines_item
+        self._mosaic_flagged_outlines_item = _mosaic_flagged_outlines_item
         self._mosaic_excl_dots_item = _mosaic_excl_dots_item
         self._mosaic_excl_outlines_item = _mosaic_excl_outlines_item
         self._mosaic_region_dots_item = _mosaic_region_dots_item
@@ -2639,6 +2706,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_reset_fl_align = QPushButton("Reset Fluorescence Alignment")
         btn_reset_fl_align.setEnabled(False)
         self._btn_reset_fl_align = btn_reset_fl_align
+        btn_auto_fl_align = QPushButton("Auto-Align Fluorescence")
+        btn_auto_fl_align.setEnabled(False)
+        btn_auto_fl_align.setToolTip("Measure the aligning color's shift against the bright field automatically "
+                                     "(by matching cells in a grid of image regions) and apply it. Done "
+                                     "automatically when a color is added; use this for a color loaded "
+                                     "earlier. Recompute per-cell readouts after aligning.")
+        self._btn_auto_fl_align = btn_auto_fl_align
+        _fl_align_form.addRow(btn_auto_fl_align)
         _fl_align_form.addRow(btn_reset_fl_align)
         # The alignment block and the flat-field block live in ONE advanced box, hidden behind "Show
         # Advanced Options" — but never while it holds a non-default value (_sync_fl_advanced_options).
@@ -2705,6 +2780,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         spn_fl_dx.valueChanged.connect(lambda _v: self._nudge_fl())
         spn_fl_dy.valueChanged.connect(lambda _v: self._nudge_fl())
         btn_reset_fl_align.clicked.connect(self._reset_fl_alignment)
+        btn_auto_fl_align.clicked.connect(self._auto_align_fl)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once cells and at least one
         # color are loaded — otherwise it's a no-op (SegmentationMixin._on_flatfield_toggled).
@@ -2829,6 +2905,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         for _oname, _ona in [("20×", 0.50),
                              ("50×", 0.55)]:
             laser_obj_combo.addItem(_oname, _ona)
+        # 50× by default (Herb, 2026-10-02): the WITec objective he measures with. Set before the
+        # currentIndexChanged connection below, with the NA box built to match.
+        laser_obj_combo.setCurrentText("50×")
         # Keep the combo narrow so it does NOT force the right panel wider than
         # its scroll area (which clipped the stage-coordinate fields), and so the
         # NA box sits right next to it instead of being pushed off the edge.
@@ -2838,7 +2917,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # while still narrow enough not to force the right panel past its scroll area.
         laser_obj_combo.setMinimumContentsLength(5)
         laser_obj_combo.setMaximumWidth(76)
-        na_edit = _QLineLS("0.50")
+        na_edit = _QLineLS(f"{float(laser_obj_combo.currentData()):.2f}")   # the default objective's NA
         self._na_edit = na_edit   # Phase-B: objective NA field; read by the laser-spot methods
         na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
         na_edit.setMaximumWidth(64)

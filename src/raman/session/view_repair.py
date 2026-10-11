@@ -29,7 +29,7 @@ So a rebuild READS THE OLD RECORD FIRST and carries four fields forward untouche
 the bundle would answer ``""``, ``(0, 0)``, ``NaN`` and a different hash — and ``capture_id`` is the
 *recorded basis* for saying two wells' fluorescence is comparable at all, so wiping it turns a true
 statement ("cut from one capture, one exposure, one gain") into a false one ("imaged separately") on
-a File ▸ Open Experiment. A repair must never lose what it did not measure.
+a File ▸ Open Experiment or Session. A repair must never lose what it did not measure.
 
 THE CROP CASE
 -------------
@@ -129,6 +129,7 @@ def bundle_cells(bundle_path: str) -> list:
     except (OSError, zipfile.BadZipFile):
         _logger.debug("could not read cells from %s", bundle_path, exc_info=True)
         return []
+    from raman.imaging.nucleus_link import decode as _nucleus_decode
     out = []
     for row in csv.DictReader(io.StringIO(text)):
         out.append({
@@ -143,7 +144,14 @@ def bundle_cells(bundle_path: str) -> list:
             # can recover it — and must: "Debris Removed" reads it, and a repair that wrote the column
             # back empty turned a rule's real removals into a measured-looking zero.
             "excl_reason": str(row.get("excl_reason") or "").strip(),
+            "flag": str(row.get("flag") or "").strip(),
         })
+        # The cell's own nucleus (nucleus_link, 2026-10-02): small, and the one record that says which
+        # nucleus is this cell's, so it is carried although the cell outline is not. Absent for a cell
+        # with no nucleus and for a table written before the column existed.
+        _nrec = _nucleus_decode(row.get("nucleus"))
+        if _nrec is not None:
+            out[-1]["nucleus"] = _nrec
     return out
 
 
@@ -1052,7 +1060,7 @@ def repair_experiment_views(folder: str, *, capture_ids=None) -> dict:
     experiment index open. A well absent from it is not "no capture" — it is "the caller did not
     say", so the rebuild carries the record's own capture id forward. The app's only caller supplies
     no map at all, which is precisely why the absent case must not resolve to ``""``: that blanks the
-    shared-capture provenance of every well on a File ▸ Open Experiment.
+    shared-capture provenance of every well on a File ▸ Open Experiment or Session.
 
     ``unrepairable`` now means one thing only: **the bundle could not produce a bright field** (it is
     missing, unreadable, or holds no bright-field member). It no longer covers "the bundle could not

@@ -272,3 +272,22 @@ def test_cells_inside_hull_matches_closure_formula():
     kept, n_out = lm.cells_inside_hull(cells, hull, fac=fac)
     assert [c["id"] for c in kept] == [c["id"] for c, ok in zip(cells, ins) if ok]
     assert n_out == int((~ins).sum())
+
+
+# ---- the targeting-accuracy region that replaced the hull clip (2026-10-02) ------------------------------
+
+def test_the_accuracy_region_grows_with_distance_and_its_disc_matches_its_own_limit():
+    import numpy as np
+    from raman.core.landmarks import AccuracyRegion
+    reg = AccuracyRegion([[0, 0], [100, 0], [0, 100], [100, 100]], 0.0, limit_um=10.0)
+    near, far = reg.expected_error_um([[50, 50], [2000, 50]])
+    assert near < far and near >= 2.4477 * 2.0, "never below the instrument's own per-point error"
+    r = reg.radius_px()
+    assert r > 0
+    on_edge = reg.expected_error_um([[50 + r, 50]])[0]
+    assert abs(on_edge - 10.0) < 1e-6, "the drawn disc is exactly where the expected error reaches the limit"
+    cells = [{"x": 50.0, "y": 50.0}, {"x": 50.0 + 2 * r, "y": 50.0}]
+    kept, held = reg.filter_cells(cells)
+    assert [c["x"] for c in kept] == [50.0] and held == 1
+    reg.include_all = True                      # the operator's override keeps every cell
+    assert reg.filter_cells(cells) == (cells, 0)

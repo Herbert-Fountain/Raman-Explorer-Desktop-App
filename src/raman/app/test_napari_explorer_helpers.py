@@ -8,6 +8,7 @@ their call sites unchanged. Characterization tests: they lock in the *existing* 
 lift is provably behaviour-preserving and the helpers can't silently regress as decomposition
 continues.
 """
+import os
 import types
 
 import numpy as np
@@ -220,11 +221,20 @@ def test_make_experiment_controller_switch_enters_experiment_mode():
     assert calls["styled"] == ["Experiment"]
 
 
-def test_make_experiment_controller_open_routes_to_targeting_on_success(monkeypatch):
-    _qapp()
-    from raman.session import experiment as _exp
+def _controller_in_an_experiment(tmp_path):
+    """A controller with an experiment FOLDER open — the only state in which a well opens (2026-10-02:
+    with none open, a well click is offered an experiment instead; see test_work_in_an_experiment)."""
     deps, calls = _experiment_controller_deps()
     ctrl = ne._make_experiment_controller(**deps)
+    ctrl.new_experiment(str(tmp_path / "Plate.rexp"))
+    calls["routed"].clear()
+    return ctrl, calls
+
+
+def test_make_experiment_controller_open_routes_to_targeting_on_success(monkeypatch, tmp_path):
+    _qapp()
+    from raman.session import experiment as _exp
+    ctrl, calls = _controller_in_an_experiment(tmp_path)
     monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: {"well_id": wid})
     ctrl.on_open_well("A1")
     # Both windows are ensured built BEFORE the swap; a successful swap routes to Targeting Setup.
@@ -232,14 +242,30 @@ def test_make_experiment_controller_open_routes_to_targeting_on_success(monkeypa
     assert calls["routed"] == ["Targeting Setup"]
 
 
-def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatch):
+def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatch, tmp_path):
+    _qapp()
+    from raman.session import experiment as _exp
+    ctrl, calls = _controller_in_an_experiment(tmp_path)
+    swapped = []
+    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: swapped.append(wid))   # -> None: abort
+    ctrl.on_open_well("A1")
+    assert swapped == ["A1"], "the swap was never reached, so this proves nothing about its abort"
+    assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
+
+
+def test_with_no_experiment_open_a_well_is_offered_one_and_never_swapped_in(monkeypatch):
+    """Herb, 2026-10-02: with no experiment open a well click is OFFERED an experiment. Declined (which is
+    what a headless run answers), nothing is swapped in, nothing is routed, and the plate is handed the
+    sentence that says so — the click used to swap the derived plate's well in, or do nothing silently."""
     _qapp()
     from raman.session import experiment as _exp
     deps, calls = _experiment_controller_deps()
     ctrl = ne._make_experiment_controller(**deps)
-    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: None)   # guarded abort
-    ctrl.on_open_well("A1")
-    assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
+    swapped = []
+    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: swapped.append(wid) or {"well_id": wid})
+    said = ctrl.on_open_well("B2")
+    assert swapped == [] and calls["routed"] == [], (swapped, calls["routed"])
+    assert isinstance(said, str) and "B2 was not opened" in said and "nothing is filed" in said, said
 
 
 def test_commit_slide_regions_is_registered_into_the_targeting_shared_bus():
@@ -710,8 +736,12 @@ class TestBuildFileMenu:
 
 
 class TestWireExperimentFileActions:
-    """``_wire_experiment_file_actions`` — the whole File menu: ▸ Save As, ▸ Open Experiment. Wired
-    AFTER ``_build_file_menu``, because both entries need a controller that cannot exist that early."""
+    """``_wire_experiment_file_actions`` — the whole File menu: ▸ Save As, ▸ Open Experiment or Session.
+    Wired AFTER ``_build_file_menu``, because both entries need a controller that cannot exist that early.
+
+    Asserted against ``FILE_MENU_ENTRIES`` rather than hard-coded labels: the open entry was renamed on
+    2026-10-10 when it learnt to open a session bundle as well, and a test spelling the old name would have
+    failed for the renaming rather than for anything being wrong."""
 
     def _controller(self):
         calls = []
@@ -719,14 +749,15 @@ class TestWireExperimentFileActions:
             calls=calls,
             get_experiment=lambda: types.SimpleNamespace(name="Dox #3"),
             save_experiment_as=lambda folder, name="": calls.append(("save_as", folder, name)),
-            open_experiment=lambda folder: calls.append(("open", folder)))
+            open_experiment=lambda folder: calls.append(("open", folder)),
+            open_session=lambda path: calls.append(("session", path)))
 
     def test_adds_both_actions_and_registers_them_with_the_prune_set(self, monkeypatch):
         monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
         menu = _FakeMenu()
         acts = ne._build_file_menu(menu)
         ne._wire_experiment_file_actions(menu, None, acts, self._controller())
-        assert [a.text for a in menu.added] == ["Save As", "Open Experiment"]
+        assert [a.text for a in menu.added] == list(ne.FILE_MENU_ENTRIES)
         # Registering into the prune set is what stops them being hidden on the next show — the set is
         # re-read by the closure, so a late addition survives.
         menu.show_menu()
@@ -735,7 +766,7 @@ class TestWireExperimentFileActions:
     def test_the_menubar_fallback_adds_both_actions(self):
         bar = _FakeMenu()
         ne._wire_experiment_file_actions(None, bar, None, self._controller())
-        assert [a.text for a in bar.added] == ["Save As", "Open Experiment"]
+        assert [a.text for a in bar.added] == list(ne.FILE_MENU_ENTRIES)
 
     def test_save_as_reaches_the_controller_with_the_folder_the_operator_named(self, monkeypatch):
         """Asserts the entry SAVES, not that a label exists: the controller records the call. Driven
@@ -754,8 +785,8 @@ class TestWireExperimentFileActions:
         (kind, folder, name), = ctl.calls
         assert kind == "save_as" and name == "Dox #3"
         assert folder.replace("\\", "/").endswith("/plates/Dox #3.rexp")
-        # ...and it is NOT the same action as Open Experiment — distinct handlers, distinct effects.
-        assert by_text["Save As"].handler is not by_text["Open Experiment"].handler
+        # ...and it is NOT the same action as the open entry — distinct handlers, distinct effects.
+        assert by_text["Save As"].handler is not by_text[ne.FILE_MENU_ENTRIES[1]].handler
 
     def test_the_suffix_is_appended_when_the_operator_leaves_it_off(self, monkeypatch):
         from raman.app import dialogs
@@ -829,17 +860,29 @@ class TestWireExperimentFileActions:
         save_as()
         assert shown == []
 
-    def test_opening_a_folder_that_is_not_an_experiment_is_reported(self, monkeypatch):
+    def test_opening_a_folder_that_is_not_an_experiment_is_reported(self, monkeypatch, tmp_path):
+        """Two ways to miss, both reported by name rather than raised into a Qt slot: a folder whose index
+        has gone (the picker answered with its ``experiment.json``, which the load then cannot read) and a
+        pick that is neither kind of save."""
         from raman.app import dialogs
         shown = []
-        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/somewhere")
+        index = tmp_path / "Gone.rexp" / "experiment.json"
+        index.parent.mkdir()
+        index.write_text("{}")
+        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(index))
         monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
         ctl = types.SimpleNamespace(
             save_experiment_as=lambda *a, **k: None,
+            open_session=lambda *a, **k: None,
             open_experiment=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
         _save_as, open_exp = ne._wire_experiment_file_actions(None, None, None, ctl)
         open_exp()
-        assert shown and "experiment.json" in shown[0]
+        assert shown and "experiment.json" in shown[0], shown
+        other = tmp_path / "Well A1.tif"
+        other.write_bytes(b"II*\x00")
+        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(other))
+        open_exp()
+        assert "Well A1.tif" in shown[-1], shown
 
 
 def _menu_routes_named_in_source():
@@ -854,8 +897,14 @@ def _menu_routes_named_in_source():
     found = {}
     root = pathlib.Path(ne.__file__).resolve().parent
     # "File ▸ Save As to store…" / "(File ▸ Save As)" — take the words up to the first token that
-    # cannot be part of a menu entry (lower-case word, punctuation, end of string).
-    pattern = re.compile(r"File\s*▸\s*((?:[A-Z][A-Za-z]*)(?:\s+[A-Z][A-Za-z]*)*)")
+    # cannot be part of a menu entry (lower-case word, punctuation, end of string). A lower-case
+    # CONNECTOR is part of the entry only when a capitalised word follows it, which is what "Open
+    # Experiment or Session" needs and what keeps "Save As to store these parameters" from being read as
+    # one long entry name.
+    # "File" after a connector is the NEXT route being named ("File ▸ Save As and File ▸ Open …"), never
+    # part of this entry's name, so it ends the match instead of extending it.
+    pattern = re.compile(r"File\s*▸\s*((?:[A-Z][A-Za-z]*)"
+                         r"(?:\s+(?:or|and|of)\s+(?!File\b)[A-Z][A-Za-z]*|\s+[A-Z][A-Za-z]*)*)")
     for py in sorted(root.glob("*.py")):
         if py.name.startswith("test_"):
             continue
@@ -909,7 +958,7 @@ class TestFileMenuContents:
                                                 open_experiment=lambda *a, **k: None))
         return menu
 
-    _EXPECTED = ["Save As", "Open Experiment"]
+    _EXPECTED = ["Save As", "Open Experiment or Session"]
 
     def test_the_file_menu_is_exactly_these_two_entries(self, monkeypatch):
         menu = self._build(monkeypatch)
@@ -928,21 +977,26 @@ class TestFileMenuContents:
         menu.show_menu()
         assert [a.text for a in menu.added if a.visible] == self._EXPECTED
 
-    def test_every_entry_carries_its_own_handler(self, monkeypatch):
+    def test_every_entry_carries_its_own_handler(self, monkeypatch, tmp_path):
         """DISTINCT probes, so an equal-value coincidence cannot hide a crossed wiring: each entry is
-        fired and must reach its OWN controller method."""
+        fired and must reach its OWN controller method. The open entry is answered with a REAL experiment
+        folder, because it resolves what it was given before opening anything."""
         from raman.app import dialogs
-        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: "/plates/P.rexp")
-        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: "/plates/P.rexp")
+        folder = tmp_path / "P.rexp"
+        folder.mkdir()
+        (folder / "experiment.json").write_text("{}")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: str(tmp_path / "P.rexp"))
+        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(folder / "experiment.json"))
         fired = []
         ctl = types.SimpleNamespace(
             save_experiment_as=lambda *a, **k: fired.append("save_as"),
-            open_experiment=lambda *a, **k: fired.append("open"))
+            open_experiment=lambda *a, **k: fired.append("open"),
+            open_session=lambda *a, **k: fired.append("session"))
         menu = self._build(monkeypatch, controller=ctl)
         by_text = {a.text: a for a in menu.added}
         assert sorted(by_text) == sorted(self._EXPECTED), sorted(by_text)
         by_text["Save As"].handler()
-        by_text["Open Experiment"].handler()
+        by_text["Open Experiment or Session"].handler()
         assert fired == ["save_as", "open"]
         assert len({id(by_text[t].handler) for t in self._EXPECTED}) == 2, (
             "two File-menu entries share one handler")
@@ -954,6 +1008,122 @@ class TestFileMenuContents:
         texts = [a.text for a in menu.added]
         for gone in ("Save Experiment", "New Experiment", "Open Session", "Save Session"):
             assert gone not in texts, texts
+
+
+class TestOpenExperimentOrSession:
+    """ONE File entry that opens either kind of save, from one picker.
+
+    OPERATOR REPORT 2026-10-10 (Herb): "When I open the app and click File and then Open Experiment I can
+    not find Well A1 40x 10_2_26." It was a session BUNDLE — one 1.03 GB ``.zip`` — and the entry asked
+    for an existing DIRECTORY, which cannot show a file. The only route into a loose bundle was
+    Ctrl+Shift+O, whose icon had been removed, so the app could write a session it could not reopen.
+
+    The picker is an open-FILE dialog filtered to ``experiment.json *.zip``: one Qt dialog cannot offer a
+    folder and a file at once (in ``FileMode.Directory`` Qt disables Choose while a file is selected), so
+    an experiment is chosen through the index that identifies it. :mod:`raman.app.open_target` decides
+    which was picked; this class asserts each lands on its own controller route, and that anything else is
+    refused with a sentence instead of opened on a guess.
+    """
+
+    @staticmethod
+    def _wire(monkeypatch, picked, calls, *, start_dir="/data/targeting/sessions"):
+        from raman.app import dialogs
+        asked = {}
+
+        def _get_open_file(owner, title, *, start_dir="", filt=""):
+            asked.update(title=title, start_dir=start_dir, filt=filt)
+            return picked
+        monkeypatch.setattr(dialogs, "get_open_file", _get_open_file)
+        monkeypatch.setattr(dialogs, "error", lambda *a, **k: calls.append(("error", str(a[1]))))
+        ctl = types.SimpleNamespace(default_location=lambda: start_dir,
+                                    save_experiment_as=lambda *a, **k: None,
+                                    open_experiment=lambda folder: calls.append(("experiment", folder)),
+                                    open_session=lambda path: calls.append(("session", path)))
+        _save_as, open_either = ne._wire_experiment_file_actions(None, None, None, ctl)
+        return open_either, asked
+
+    def test_an_experiments_index_opens_that_experiment(self, monkeypatch, tmp_path):
+        folder = tmp_path / "Doxo.rexp"
+        folder.mkdir()
+        (folder / "experiment.json").write_text("{}")
+        calls = []
+        open_either, _asked = self._wire(monkeypatch, str(folder / "experiment.json"), calls)
+        open_either()
+        assert calls == [("experiment", os.path.abspath(str(folder)))], calls
+
+    def test_a_session_bundle_opens_as_a_session(self, monkeypatch, tmp_path):
+        bundle = tmp_path / "Well A1 Bright Field 40x 10_2_26.zip"
+        bundle.write_bytes(b"PK\x05\x06" + b"\0" * 18)
+        calls = []
+        open_either, _asked = self._wire(monkeypatch, str(bundle), calls)
+        open_either()
+        assert calls == [("session", os.path.abspath(str(bundle)))], calls
+
+    def test_the_picker_offers_both_kinds_where_the_saves_live(self, monkeypatch, tmp_path):
+        calls = []
+        _open, asked = self._wire(monkeypatch, "", calls)
+        _open()
+        assert "experiment.json" in asked["filt"] and "*.zip" in asked["filt"], asked
+        assert asked["start_dir"] == "/data/targeting/sessions", asked
+        assert calls == [], "a cancelled picker opened something"
+
+    def test_anything_else_is_refused_by_name_and_opens_nothing(self, monkeypatch, tmp_path):
+        tiff = tmp_path / "Well A1 Bright Field 40x.tif"
+        tiff.write_bytes(b"II*\x00")
+        calls = []
+        open_either, _asked = self._wire(monkeypatch, str(tiff), calls)
+        open_either()
+        assert [k for k, _v in calls] == ["error"], calls
+        assert "Well A1 Bright Field 40x.tif" in calls[0][1], calls
+
+    def test_a_controller_that_cannot_open_sessions_says_so_rather_than_raising(self, monkeypatch,
+                                                                               tmp_path):
+        """A Qt slot swallows exceptions, so a route the controller lacks must be a sentence, not silence."""
+        bundle = tmp_path / "loose.zip"
+        bundle.write_bytes(b"PK\x05\x06" + b"\0" * 18)
+        calls = []
+        open_either, _asked = self._wire(monkeypatch, str(bundle), calls)
+        from raman.app import dialogs
+        ctl = types.SimpleNamespace(default_location=lambda: "", save_experiment_as=lambda *a, **k: None,
+                                    open_experiment=lambda folder: None)
+        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(bundle))
+        _save_as, open_either = ne._wire_experiment_file_actions(None, None, None, ctl)
+        open_either()
+        assert [k for k, _v in calls] == ["error"], calls
+
+
+class TestOpenASessionByHand:
+    """``Ctrl+Shift+O`` must not be the quiet way round the File entry's unsaved-work question.
+
+    It is the older route into a session bundle and the one an operator reaches with their hands already
+    on the keyboard, so it asks the same thing first — before its own file picker, because there is no
+    point choosing a file only to be told the work on screen stands in the way.
+    """
+
+    @staticmethod
+    def _parts(dirty):
+        loaded, switched = [], []
+        tw = types.SimpleNamespace(_state={"_dirty": dirty}, _targeting_shared={},
+                                   _log=lambda msg, color=None: None)
+        router = types.SimpleNamespace(switch=lambda mode: switched.append(mode))
+        return tw, router, {"load": lambda: loaded.append("load")}, loaded, switched
+
+    def test_unsaved_work_stops_the_shortcut_before_the_picker(self, monkeypatch):
+        from raman.app import dialogs
+        from raman.app import new_experiment as _new_exp
+        asked = []
+        tw, router, ops, loaded, switched = self._parts(True)
+        tw._targeting_shared[_new_exp.SAVE_SESSION] = lambda: None     # a save IS reachable
+        monkeypatch.setattr(dialogs, "save_discard_cancel",
+                            lambda owner, text, **k: (asked.append(text), "cancel")[1])
+        assert ne._open_a_session_by_hand(tw, router, ops) is None
+        assert asked and "unsaved changes" in asked[0].lower(), asked
+        assert loaded == [] and switched == [], f"loaded={loaded} switched={switched}"
+
+    def test_with_nothing_unsaved_it_switches_and_loads_as_it_always_did(self):
+        tw, router, ops, loaded, switched = self._parts(False)
+        ne._open_a_session_by_hand(tw, router, ops)
+        assert switched == ["Targeting Setup"] and loaded == ["load"]
 
 
 class TestNewExperimentLocation:
@@ -1015,20 +1185,26 @@ class TestNewExperimentLocation:
         save_as()
         assert calls == []
 
-    def test_open_experiment_also_starts_in_the_sessions_folder(self, monkeypatch):
+    def test_open_experiment_also_starts_in_the_sessions_folder(self, monkeypatch, tmp_path):
+        """The experiments AND the loose bundles both live there, which is the whole reason one entry can
+        now open either: in that folder the operator sees both kinds of save side by side."""
         from raman.app import dialogs
         seen = {}
+        folder = tmp_path / "Plate 7.rexp"
+        folder.mkdir()
+        (folder / "experiment.json").write_text("{}")
 
-        def _dir(owner, title, *, start_dir=""):
-            seen["start_dir"] = start_dir
-            return "/data/targeting/sessions/Plate 7.rexp"
+        def _pick(owner, title, *, start_dir="", filt=""):
+            seen.update(start_dir=start_dir, filt=filt)
+            return str(folder / "experiment.json")
 
-        monkeypatch.setattr(dialogs, "get_directory", _dir)
+        monkeypatch.setattr(dialogs, "get_open_file", _pick)
         calls = []
         _save_as, open_exp = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
         open_exp()
         assert seen["start_dir"] == "/data/targeting/sessions"
-        assert calls == [("open", "/data/targeting/sessions/Plate 7.rexp")]
+        assert "*.zip" in seen["filt"], seen["filt"]
+        assert calls == [("open", os.path.abspath(str(folder)))], calls
 
     def test_a_controller_without_a_location_still_works(self, monkeypatch):
         """The targeting window may not be built yet; an empty start dir is the Qt default, not a
@@ -1327,8 +1503,9 @@ class TestSaveAsRoundTrip:
 
         reopened, _c = _cold_start_controller(monkeypatch)
         assert reopened.get_experiment().name != "Round Trip", "the control: nothing is open yet"
-        monkeypatch.setattr(dialogs, "get_directory", lambda *a, **k: dest)
-        self._menu(monkeypatch, reopened)["Open Experiment"].handler()
+        monkeypatch.setattr(dialogs, "get_open_file",
+                            lambda *a, **k: os.path.join(dest, "experiment.json"))
+        self._menu(monkeypatch, reopened)[ne.FILE_MENU_ENTRIES[1]].handler()
         assert reopened.get_experiment().name == "Round Trip"
         assert reopened.experiment_folder() is not None
 

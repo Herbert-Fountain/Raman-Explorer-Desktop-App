@@ -189,3 +189,29 @@ def test_python_logging_still_reaches_the_console(tmp_path):
         import time; time.sleep(0.5)
     """, tmp_path)
     assert proc.stderr.count("py-stderr-line") == 1, f"expected exactly one copy: {proc.stderr!r}"
+
+
+def test_napari_notifier_writes_the_crash_log_while_the_event_loop_runs(monkeypatch):
+    """napari.run() enters ``with notification_manager:``, which sets sys.excepthook to the manager's
+    receive_error for the whole session. After wrap_napari_notifications, an exception reaching THAT hook
+    (what a raising Qt slot does) is in the crash log and still shown by napari."""
+    import io
+    from napari.utils.notifications import NotificationManager
+    buf = io.StringIO()
+    monkeypatch.setattr(crash_logging, "_CRASH_FH", buf)
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)          # restored after the test
+    nm = NotificationManager()
+    shown = []
+    nm.notification_ready.connect(lambda e: shown.append(e))
+    crash_logging.wrap_napari_notifications(nm)
+    crash_logging.wrap_napari_notifications(nm)                      # idempotent: wrapped once
+    nm.install_hooks()                                               # exactly what napari.run() does
+    try:
+        try:
+            raise TypeError("'QBrush' object is not callable")
+        except TypeError as e:
+            sys.excepthook(type(e), e, e.__traceback__)
+    finally:
+        nm.restore_hooks()
+    assert "QBrush" in buf.getvalue() and buf.getvalue().count("unhandled exception (shown in napari)") == 1
+    assert shown, "napari no longer shows the error"

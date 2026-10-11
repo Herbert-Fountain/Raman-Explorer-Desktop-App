@@ -26,7 +26,8 @@ def test_fit_uses_the_thin_plate_spline_with_enough_landmarks():
     x, y = px[:, 0], px[:, 1]
     z = 5.0 + 0.01 * x - 0.02 * y + 0.003 * x * y     # tilt + a strong twist a plane cannot represent
     hm = HeightMap.fit_pixel_frame(px, z)
-    assert hm.kind == "tps" and hm.coef is None
+    # coef is the plane through all points, used only OUTSIDE the hull since 2026-10-02.
+    assert hm.kind == "tps" and hm.coef is not None and hm._rbf is not None
     # the spline reproduces the surface at the landmarks (interpolation) — a plane cannot
     got = hm.predict_pixel(px)
     assert float(np.sqrt(np.mean((got - z) ** 2))) < 0.05
@@ -104,10 +105,17 @@ def test_height_map_needs_refocus_vectorised_mask():
     assert list(mask) == [False, True]
 
 
-def test_height_map_too_few_points_raises():
-    with pytest.raises(ValueError, match="4"):
-        HeightMap.fit_pixel_frame(np.array([[0, 0], [10, 0], [0, 10]], float),
-                                  np.array([0., 0., 1.]))
+def test_few_focus_z_landmarks_give_a_flat_focus_or_an_exact_plane():
+    """Z must not be what limits a run on a flat sample (2026-10-02): one or two landmarks give a FLAT focus
+    at their mean, three the exact plane through them; none is still refused."""
+    with pytest.raises(ValueError):
+        HeightMap.fit_pixel_frame(np.empty((0, 2)), np.empty(0))
+    one = HeightMap.fit_pixel_frame(np.array([[5.0, 5.0]]), np.array([12.0]))
+    assert one.kind == "flat" and one.predict_pixel([[400.0, -300.0]]) == pytest.approx(12.0)
+    two = HeightMap.fit_pixel_frame(np.array([[0.0, 0.0], [10.0, 0.0]]), np.array([4.0, 6.0]))
+    assert two.kind == "flat" and two.predict_pixel([[0.0, 99.0]]) == pytest.approx(5.0)
+    three = HeightMap.fit_pixel_frame(np.array([[0, 0], [10, 0], [0, 10]], float), np.array([0., 0., 1.]))
+    assert three.kind == "plane" and three.predict_pixel([[0.0, 20.0]]) == pytest.approx(2.0)
 
 
 # ---- Task 2.5b: evaluate the pixel-frame surface through THIS visit's transform ----

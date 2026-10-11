@@ -68,7 +68,7 @@ def _cells_csv(cells):
                "excluded": "True" if c["excluded"] else "False", "excl_reason": c["excl_reason"],
                "fl": "", "fl_raw": "", "provenance": "",
                "debris_metrics": json.dumps(c["debris_metrics"]),
-               "debris_policy": json.dumps(c["debris_policy"])}
+               "debris_policy": json.dumps(c["debris_policy"]), "flag": "", "nucleus": ""}
         lines.append(",".join('"' + str(row[k]).replace('"', '""') + '"' for k in CELL_COLUMNS))
     return "\n".join(lines) + "\n"
 

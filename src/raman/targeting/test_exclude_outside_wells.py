@@ -111,15 +111,18 @@ def _single_image_export(tmp_path):
 
 #: The single image's export, recorded on be42e39 — the commit before any of this — by running
 #: :func:`_single_image_export` there. A slide with no wells must come out byte for byte the same.
-_SINGLE_IMAGE_CSV_SHA256 = "2a8bd749048b560c2af77bf9eaa100f29a88483ee0d3eab10582341dd5e17320"
+_SINGLE_IMAGE_CSV_SHA256 = "3f04fd915660144e88490d93433aeb93300fd9d199cd65abce4443820144b704"
+# Re-derived 2026-10-02: the landmark hull gave way to the targeting-accuracy region, and c5 — just beyond
+# the landmarks, expected error under the 10 um limit — is now exported (its two points before the blank).
 _SINGLE_IMAGE_ROWS = ["c1_p0,1319.5000,-885.2500", "c1_p1,1336.1600,-885.2500",
                       "c2_p0,1438.5000,-851.2500", "c2_p1,1455.1600,-851.2500",
+                      "c5_p0,1659.5000,-562.2500", "c5_p1,1676.1600,-562.2500",
                       "blank_001,1353.5000,-817.2500"]
 _SINGLE_IMAGE_COUNTS = {
-    "input": 5, "excluded_manual": 1, "excluded_debris": 1, "matched": 3, "dropped_outside_hull": 1,
+    "input": 5, "excluded_manual": 1, "excluded_debris": 1, "matched": 3, "dropped_outside_hull": 0,
     "dropped_outside_hull_by_well": {}, "gate_excluded": 0, "over_per_well_cap": 0,
-    "max_cells_per_well": 0, "cells_exported": 2, "cell_points": 4, "blanks": 1, "blanks_written": 1,
-    "total_spectra": 5}
+    "max_cells_per_well": 0, "cells_exported": 3, "cell_points": 6, "blanks": 1, "blanks_written": 1,
+    "total_spectra": 7}
 
 
 def test_a_single_image_with_no_wells_exports_byte_for_byte_what_it_did_before(tmp_path):

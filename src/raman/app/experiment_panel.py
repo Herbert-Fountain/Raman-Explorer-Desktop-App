@@ -3017,7 +3017,7 @@ class _ExperimentPanel:
         readout is sampled at the cell's bright-field coordinates, so a mismatched pair would read
         intensities from the wrong pixels. Checking here means the mistake is caught where it was
         made, not much later as an overlay that looks subtly wrong."""
-        from raman.imaging.fl_channels import fl_fits_bf, same_field_scale
+        from raman.imaging.fl_channels import canvas_fits_bf, fl_fits_bf, same_field_scale
         try:
             bf_shape = self._probe_shape(bf)
         except Exception as exc:
@@ -3028,10 +3028,13 @@ class _ExperimentPanel:
             fl_shape = self._probe_shape(fl)
         except Exception as exc:
             return f"could not read the fluorescence image ({exc})"
-        # Accept an exact match OR a same-field copy at a different resolution (a Keyence "Full Scale" FL
-        # is 1/3 the BF); the loader resamples the latter to match. A different-shaped / rotated FL fails
-        # both and is refused here, where the mistake was made.
-        if not fl_fits_bf(bf_shape[:2], fl_shape) and same_field_scale(bf_shape[:2], fl_shape) is None:
+        # Accept an exact match, a same-pixel-size file on a slightly different canvas (two exports of one
+        # stitched scan differ by their stitch margins; the loader crops/pads it, and opening the well
+        # measures its alignment — well_swap._build_fresh), OR a
+        # same-field copy at a different resolution (a Keyence "Full Scale" FL is 1/3 the BF; the loader
+        # resamples it). A different-shaped / rotated FL fails all three and is refused here.
+        if (not fl_fits_bf(bf_shape[:2], fl_shape) and not canvas_fits_bf(bf_shape[:2], fl_shape)
+                and same_field_scale(bf_shape[:2], fl_shape) is None):
             return (f"the fluorescence image {tuple(fl_shape)} does not match the bright field "
                     f"{tuple(bf_shape[:2])}. They must cover the same field of view")
         return None
@@ -3382,23 +3385,24 @@ class _ExperimentPanel:
         ANY well of an open experiment opens, empty ones included — that is how a well gets its
         images. This used to be two rules: the Open button allowed an empty well while double-click
         refused it, and removing the button would have quietly dropped the looser rule with it.
-        Outside an experiment there is nowhere to put anything, so a well must already hold something.
+
+        Outside an experiment there is nowhere to put anything, and this used to return with a debug
+        line — a dead double-click (Herb, 2026-10-02). The click now goes to the controller, which
+        OFFERS to create an experiment (``raman.app.work_in_an_experiment``); what it says when nothing
+        opened is shown here, on the page the operator is looking at.
         """
-        exp = self._get_experiment()
-        h = exp.wells.get(well_id)
-        holds_something = h is not None and (h.bundle_path or h.source)
-        if not (getattr(exp, "folder", None) or holds_something):
-            _logger.debug("open ignored for well %s: it holds nothing and there is no experiment",
-                          well_id)
-            return
         try:
-            self._on_open_well(well_id)
+            said = self._on_open_well(well_id)
         except Exception as exc:
             # Materializing a well touches the filesystem: an image whose file has moved, an
             # unreadable bundle. Unhandled, that traceback escapes the Qt button handler and the
             # operator sees a dead click and nothing else. Report it where they are looking.
             _logger.exception("could not open well %s", well_id)
             self._breadcrumb.setText(f"Could not open {well_id} — {exc}")
+            return
+        if isinstance(said, str) and said:
+            self._breadcrumb.setText(said)
+            self._breadcrumb.setVisible(True)
 
     # --- inspection surface (tests / diagnostics) ---------------------------
     def legend_entries(self):

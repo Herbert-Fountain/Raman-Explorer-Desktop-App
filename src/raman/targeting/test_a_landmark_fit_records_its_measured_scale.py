@@ -157,6 +157,7 @@ def test_a_saved_session_records_the_scale_its_landmarks_measured(plain):
         "the fit reached the registration slot only, which is what a committed well's reopen nulls")
     out = plain.tmp / "session.zip"
     tw._state["session_path"] = str(out)
+    tw._state["_session_bf_path"] = tw._state["bf_path"]  # a real save/open records the image with the file
     tw._save_session()
     man = _manifest_in(out)
     assert man["fit_um_per_px"] == pytest.approx(_FIT, rel=1e-9), (
@@ -172,6 +173,7 @@ def test_the_reload_puts_the_measured_scale_back_and_the_areas_use_it(plain):
     _place_a_fit(tw, _FIT)
     out = plain.tmp / "session.zip"
     tw._state["session_path"] = str(out)
+    tw._state["_session_bf_path"] = tw._state["bf_path"]  # a real save/open records the image with the file
     tw._save_session()
     # Stand another scale in the slots, so "it came back" cannot be "it was never cleared".
     tw._state["fit_um_per_px"] = None
@@ -192,6 +194,7 @@ def test_a_bundle_written_before_the_key_existed_is_RECOVERED_from_its_own_landm
     _place_a_fit(tw, _FIT)
     out = plain.tmp / "old.zip"
     tw._state["session_path"] = str(out)
+    tw._state["_session_bf_path"] = tw._state["bf_path"]  # a real save/open records the image with the file
     tw._save_session()
     _strip_key(out, "fit_um_per_px")
     assert "fit_um_per_px" not in _manifest_in(out), "control: the bundle now looks like an old one"
@@ -239,6 +242,7 @@ def test_a_committed_well_keeps_its_measured_scale_and_keeps_the_export_blocked(
     tw._state["acquisition_sessions"] = [{"acq_date": "2026-09-01", "round_id": 1}]
     out = plain.tmp / "committed.zip"
     tw._state["session_path"] = str(out)
+    tw._state["_session_bf_path"] = tw._state["bf_path"]  # a real save/open records the image with the file
     tw._save_session()
     tw._state["fit_um_per_px"] = None
     tw._load_session_path(str(out))
@@ -353,8 +357,13 @@ def test_a_cut_well_CALIBRATED_ON_ITS_OWN_keeps_its_fit_through_the_floppy_and_a
     assert man["fit_um_per_px"] == pytest.approx(_FIT, rel=1e-9), (
         f"the well's own fit was not recorded: {man.get('fit_um_per_px')!r}")
     _open(well_slide, "A1")
-    assert _iscale.measurement_scale(tw._state) == _WS_SCALE, (
-        "control: well A1 was never calibrated and still reports at its slide's wells scale")
+    # A1 is cut from the SAME capture, so it reports the capture's measured scale — under the capture's own
+    # tag, never as a fit of its own (Herb, 2026-09-23: a crop does not change µm/px; see
+    # session/test_a_captures_measured_scale_reaches_every_well.py). Since 2026-10-02 the floppy refreshes
+    # the experiment's index when the well lands, so this holds at once rather than after a reopen.
+    assert _iscale.measurement_scale(tw._state) == (pytest.approx(_FIT, rel=1e-9),
+                                                    _iscale.SCALE_SOURCE_CAPTURE_FIT), (
+        _iscale.measurement_scale(tw._state))
     assert tw._state.get("fit_um_per_px") is None, (
         "B2's fitted scale carried into A1 — one well's measurement on another well's cells")
     _open(well_slide, "B2")

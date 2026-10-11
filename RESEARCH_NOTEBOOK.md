@@ -19,9 +19,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-478 entries across 4 months, newest first — the same order as the notebook itself.
+499 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-09 — 121 entries
+### 2026-10 — 19 entries
+
+- 2026-10-10 — [A save is an experiment, and one File entry opens either kind of save](#2026-10-10--a-save-is-an-experiment-and-one-file-entry-opens-either-kind-of-save)
+- 2026-10-02 — [A–G rules, version 3: G stays in the cell body](#2026-10-02--ag-rules-version-3-g-stays-in-the-cell-body)
+- 2026-10-02 — [Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary](#2026-10-02--working-inside-an-experiment-reviewed-a-file-is-not-an-image-a-cancelled-question-files-nothing-and-a-wells-name-holds-at-every-boundary)
+- 2026-10-02 — [Work inside an experiment: the app offers one, always asks which well the image is, and names the one well's circle after the well it is filed under](#2026-10-02--work-inside-an-experiment-the-app-offers-one-always-asks-which-well-the-image-is-and-names-the-one-wells-circle-after-the-well-it-is-filed-under)
+- 2026-10-02 — [A–G points reach the microscope: the planner, preview and WITec export place nucleus-to-edge points, and every export records where its points were](#2026-10-02--ag-points-reach-the-microscope-the-planner-preview-and-witec-export-place-nucleus-to-edge-points-and-every-export-records-where-its-points-were)
+- 2026-10-02 — [Explore's dot plot after a Cell Count histogram: an empty plot, and a gate line that was not saved](#2026-10-02--explores-dot-plot-after-a-cell-count-histogram-an-empty-plot-and-a-gate-line-that-was-not-saved)
+- 2026-10-02 — [A–G rules: B halfway between C and E, and B is never dropped (Herb's amendments to R7 and R8)](#2026-10-02--ag-rules-b-halfway-between-c-and-e-and-b-is-never-dropped-herbs-amendments-to-r7-and-r8)
+- 2026-10-02 — [Each cell keeps its own nucleus, and the A–G nucleus-to-edge point rules exist as a tested module](#2026-10-02--each-cell-keeps-its-own-nucleus-and-the-ag-nucleus-to-edge-point-rules-exist-as-a-tested-module)
+- 2026-10-02 — [Nucleus-seeded segmentation, version 2: each nucleus at its own edge, glass gaps between cells left open, borders along the bright field's ridges](#2026-10-02--nucleus-seeded-segmentation-version-2-each-nucleus-at-its-own-edge-glass-gaps-between-cells-left-open-borders-along-the-bright-fields-ridges)
+- 2026-10-02 — [Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override](#2026-10-02--targets-beyond-the-landmarks-an-expected-error-limit-replaces-the-hull-z-never-blocks-and-the-operator-can-override)
+- 2026-10-02 — [Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs](#2026-10-02--segment-cells-always-visibly-does-something-and-targeting-setup-shows-what-one-well-per-image-needs)
+- 2026-10-02 — [Bright fields open at a usable brightness, and the WITec objective defaults to 50×](#2026-10-02--bright-fields-open-at-a-usable-brightness-and-the-witec-objective-defaults-to-50)
+- 2026-10-02 — [The imaging objective defaults to 40× (NA 0.60)](#2026-10-02--the-imaging-objective-defaults-to-40-na-060)
+- 2026-10-02 — [Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed](#2026-10-02--overnight-review-of-the-fluorescence-and-nucleus-seeded-changes-what-was-wrong-and-what-was-fixed)
+- 2026-10-01 — [Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus](#2026-10-01--nucleus-seeded-segmentation-becomes-the-primary-method-one-cell-per-nucleus-never-a-split-nucleus)
+- 2026-10-01 — [Segment on bright field + fluorescence by default; how a plain texture filter compares](#2026-10-01--segment-on-bright-field--fluorescence-by-default-how-a-plain-texture-filter-compares)
+- 2026-10-01 — [Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst](#2026-10-01--segmentation-on-a-single-40-well-stay-inside-the-well-refuse-an-impossible-cell-size-and-segment-on-bright-field--hoechst)
+- 2026-10-01 — [The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels](#2026-10-01--the-fluorescence-display-window-0359965-of-informative-pixels-instead-of-298-of-all-pixels)
+- 2026-10-01 — [Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically](#2026-10-01--fluorescence-that-sat-40-pixels-off-its-cells-stop-stretching-near-same-size-exports-and-measure-the-shift-automatically)
+
+### 2026-09 — 123 entries
 
 - 2026-09-29 — [Missing large cells is a ceiling inside Cellpose; the debris rule gains a guard, not a new floor](#2026-09-29--missing-large-cells-is-a-ceiling-inside-cellpose-the-debris-rule-gains-a-guard-not-a-new-floor)
 - 2026-09-28 — [The blanks-on-a-new-image clear ships guarded: three tests, and the control that had to come first](#2026-09-28--the-blanks-on-a-new-image-clear-ships-guarded-three-tests-and-the-control-that-had-to-come-first)
@@ -68,6 +90,8 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-09-22 — [A well cut from a slide states what its slide was imaged at](#2026-09-22--a-well-cut-from-a-slide-states-what-its-slide-was-imaged-at)
 - 2026-09-22 — [What the per-well export promised and what it wrote: nine corrections from the adversarial review](#2026-09-22--what-the-per-well-export-promised-and-what-it-wrote-nine-corrections-from-the-adversarial-review)
 - 2026-09-22 — [How many cells to collect per well, and one point list per well](#2026-09-22--how-many-cells-to-collect-per-well-and-one-point-list-per-well)
+- 2026-09-22 — ["Raman has been collected" has to mean on THIS image, not anywhere in this app run](#2026-09-22--raman-has-been-collected-has-to-mean-on-this-image-not-anywhere-in-this-app-run)
+- 2026-09-22 — [A slide is not cut into wells until Raman has been collected on it](#2026-09-22--a-slide-is-not-cut-into-wells-until-raman-has-been-collected-on-it)
 - 2026-09-22 — [A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes](#2026-09-22--a-saved-slide-stays-protected-on-every-route-save-as-the-wells-provenance-and-the-reopened-boxes)
 - 2026-09-22 — [The floppy saves the slide itself into the experiment, and the Experiment page opens it again](#2026-09-22--the-floppy-saves-the-slide-itself-into-the-experiment-and-the-experiment-page-opens-it-again)
 - 2026-09-22 — [A slide re-cut never replaces work the slide does not have](#2026-09-22--a-slide-re-cut-never-replaces-work-the-slide-does-not-have)
@@ -512,6 +536,1591 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-10 — A save is an experiment, and one File entry opens either kind of save
+
+**Motivation (Herb, 2026-10-10).** "When I open the app and click File and then Open Experiment I can not
+find *Well A1 40x 10_2_26*. Is this because this is not considered an experiment? If not, why not? Even if a
+user saves a single well, the save should be as an experiment that just contains a single well."
+
+It was not an experiment. What he had was
+`data/targeting/sessions/Well A1 Bright Field 40x 10_2_26.zip` — one standalone session bundle of 1.03 GB,
+written at 17:51 on 2026-10-02. An experiment is a FOLDER (`Name.rexp/` holding `experiment.json`,
+`wells/<id>.zip`, `views/`, `captures/`), and File ▸ Open Experiment asked for an existing DIRECTORY, so no
+file could appear in that picker whatever it was called. Two separate failures had met:
+
+1. **Nothing offered him an experiment.** The create-an-experiment offer (notebook entry *Working inside an
+   experiment*, commit `ed64d93`) landed at 15:45 on 2026-10-03 — the day AFTER that save. On 2026-10-02 the
+   floppy simply wrote a loose bundle without a word.
+2. **Nothing could read it back.** The only route into a loose bundle was `Ctrl+Shift+O`; its toolbar icon
+   was removed on 2026-07-28 at Herb's own request, so the app could write a session it had no visible route
+   to reopen. A 1.03 GB lab record was reachable only by a shortcut nothing mentions.
+
+The same shape is visible elsewhere in his sessions folder: `Doxo 40x Well B5 9_28_26 attempt 2.rexp.zip` is
+a loose bundle with the experiment suffix typed into its *name*, and `Doxo 40x Well B5 9_28_26.rexp` /
+`Doxo aquisition 40x well A5 9_25_26.rexp` hold their 201 MB and 1.6 GB images under `slides/` with no well
+at all — a different symptom of the same question ("where does one well's image go?") and NOT fixed here.
+
+**What was implemented.**
+
+*A save goes into an experiment.* The offer a save puts (`raman.app.work_in_an_experiment`) loses its middle
+button. "Save Without an Experiment" — the button that wrote the bundle he could not find — is gone, leaving
+Create an Experiment… and Cancel, with Cancel the default so a reflexive Enter writes nothing.
+`save_offer_applies` drops both conditions it used to carry:
+
+- *not the first save of this image.* The offer used to be silenced once the session had a file of its own,
+  a state only a loose save could create — so a loose bundle, once written, was re-saved in silence for
+  ever. That is how a 1.03 GB session came to exist with nothing in the app able to show it.
+- *not a slide.* A slide has no single well to ask about, so it was never offered one and saved loose. It is
+  offered now and kept IN the experiment as a slide, which is what `new_experiment.file_the_image_on_screen`
+  already does for one; the offer's own wording promises no which-well question in that case.
+
+What remains is the only fact that decides whether there is anything to offer: an image is on screen.
+`Ctrl+Shift+S` (session Save As, the quietest remaining route — it has no icon either) goes through the same
+offer, so the rule has no exceptions: **with no experiment open, a save creates one.** Nothing changes for a
+script: `ASK_DISABLED`, and a process with no Qt application, still answer "standalone", because what they
+are answering is "nobody can be asked" — flows, `scripts/verify_multiwell.py` and the test suite go on
+writing bundles exactly as before.
+
+*One File entry opens either kind of save.* "Open Experiment" is now **"Open Experiment or Session"**, and
+its picker is an ordinary open-FILE dialog filtered to `experiment.json *.zip`, starting in the sessions
+folder where both kinds of save already live. A new pure module, `raman.app.open_target`, decides from the
+path alone which was picked — the index (or a folder holding one) is an experiment, a `.zip` is a session —
+and refuses anything else with a sentence naming it, because an exception inside a Qt slot is silence. A
+session opens through the Targeting window's own interactive load (off the UI thread, behind the progress
+bar), which is what `Ctrl+Shift+O` has always used; `_load_session` simply takes the path when the caller
+has already asked. When a session lands with no experiment open, the status box now says what it is: "…is a
+standalone session: it is in no experiment, so it does not appear on the Experiment page and is not filed
+under any well. Press Save to create an experiment and file it under a well." That one press is the whole
+migration for the bundles already on disk — no conversion script, nothing moved behind his back.
+
+*And it asks before it replaces what is on screen.* Opening a session has always discarded unsaved work
+without a word, which was survivable while the only route was `Ctrl+Shift+O` — a shortcut with no icon that
+nothing in the app mentions. Putting that route on the File menu, which is the whole point of the change,
+would have made a silent, unrecoverable loss easy to reach by accident. So the route now asks first, with
+the same answer set as the well swap and for the same reason (notebook entry *The unsaved-work warning
+offers a way out that keeps the work*): save it first, discard it, or cancel, with **Cancel the default**.
+"Save it first" presses the save and then VERIFIES — the write is asynchronous, so a refused or failed save
+cancels the open rather than carrying on to discard the work the operator just asked to keep, and says so.
+The new `well_swap.keep_unsaved_work_before` sits beside `WellSwapDriver.confirm` and shares its sentence
+and its timeout, so the two questions about the same fact cannot drift apart unseen; it is deliberately not
+the same code, because a swap also quiesces workers and clears the dirty flag on a discard, and neither
+applies here (the load that follows replaces the state and marks it clean itself, and if the load never
+happens the work is still unsaved, which the flag should go on saying). `Ctrl+Shift+O` asks it too, or it
+would have been the quiet way round the question — it is the older route and the one an operator reaches
+with their hands already on the keyboard. There the question comes BEFORE the file picker and so cannot
+name the file ("another session"): there is no point choosing a file only to be told the work on screen
+stands in the way.
+
+**Methodological decisions.**
+
+- **One Qt dialog cannot offer a folder and a file at once, measured rather than assumed.** The obvious
+  design — a single picker listing `*.rexp` folders beside `*.zip` files — was probed on this build
+  (PySide6, Qt 6.11, offscreen). `FileMode.Directory` with `ShowDirsOnly(False)` does list both, and
+  `selectedFiles()` does return whichever is selected, but Qt **disables the Choose button whenever a file
+  is selected** (`selected 'Doxo.rexp' -> enabled=True`, `selected 'Well A1 40x.zip' -> enabled=False`), and
+  four attempts at rewiring the button box left the dialog stuck open. Shipping that would have meant
+  re-enabling Qt's own button and fighting its selection handler on every click, in the app that holds the
+  lab's data records. The open-file dialog stays native and costs one extra double-click for an experiment
+  (into `X.rexp`, then its `experiment.json`), which is the honest trade.
+- **No data is reinterpreted, moved or converted.** Every bundle and every experiment folder on disk is read
+  exactly as before. The change is which routes WRITE a loose bundle (none, for an operator) and which route
+  can READ one (the File menu, visibly). An existing loose session is still re-savable through the session
+  save itself; what the operator now gets instead is the offer.
+- **A declined save writes nothing at all** — not the session, not a renamed copy, not a file-name question.
+  The alternative (keep re-saving the loose file, and say in orange what it is) was rejected: it would have
+  left the silent route that produced the problem in place, merely with a caption.
+- **`dialogs.get_directory` was deleted.** After this change it had no caller, and leaving a directory
+  picker in the dialogs façade is an invitation to the exact mistake this entry is about.
+
+**Reviewed, and three things it found.** A ten-agent adversarial read of the change (three lenses — the
+save routes, the open routes, callers and contracts — each finding checked by a tracing skeptic) upheld six
+findings, three of them the same defect seen from three sides:
+
+- *The File entry opened a session and never showed it.* `prepare` was `open_targeting_setup_window`, which
+  BUILDS the Targeting panel without making it central (`TargetingWindow.open()`; the reveal lives in the
+  router's own handler). The app launches onto the Experiment plate, so Herb would have picked his bundle,
+  watched the progress dialog run to 100%, and seen nothing change — the very symptom the entry was added
+  to remove — with the "press Save to create an experiment" sentence written into a status box that was not
+  on screen. It now switches to Targeting Setup before the load, as `Ctrl+Shift+O` always has. The test that
+  missed it asserted only that the sentence reached the log; it now also asserts the route switched, which
+  is the "guard the RENDERED state" lesson in a new costume.
+- *A save could create an experiment in the middle of a well swap.* With no experiment open the plate shows
+  the loose session on screen as A1, and a DOUBLE CLICK on it ran a full A1-to-A1 swap on the derived,
+  folderless experiment. Its dirty guard presses the floppy, and since a save now creates an experiment,
+  that press created one mid-swap: the swap then reloaded the OLD loose bundle over the screen (the work
+  gone from the display while the save was aimed at the newly filed well, so the next Save would have
+  written the stale screen over it) and `_aim_session_at_the_well` raised on the stale folderless copy. The
+  fix is at the source: the plate's read-out of the session on screen is not opened by either route — it is
+  already on screen, so there is nothing to open and nothing to reload. `_aim_session_at_the_well` also
+  reads the OPEN experiment now rather than one a caller bound earlier, so its folder check and the path it
+  writes cannot disagree.
+- *Two sentences no longer told the truth.* `standalone_session_line` said the bundle "does not appear on
+  the Experiment page", but with no experiment open that page IS a read-out of the one open file and shows
+  it as a well (`experiment.import_legacy_session`) — the operator's own question ("is this not considered
+  an experiment?") answered with a contradiction. It now says it is not filed under any well, and that the
+  page shows it as one well because it is the file that is open. And `image_layout.no_experiment_line` still
+  told a slide's owner that "a save writes a standalone session", which this change made false.
+
+One finding was refuted (that the slide offer's wording hides a cut of every coverslip — the mechanism
+traces, the premises do not). The reviewers ran no tests, by instruction: a full suite was running at the
+time, and a read-only review cannot be slowed by contention or blamed for it.
+
+**Verification.**
+
+- `raman.app.open_target`: 8 new tests over the whole decision space (an experiment folder, its index, a
+  bundle, a bundle named `… attempt 2.rexp.zip`, a folder with no index, a tiff, a missing path, nothing
+  chosen). Mutation: removing the `experiment.json` guard turns the folder test red.
+- The offer, driven through a real `TargetingWindow`, the real experiment controller, the real floppy and
+  the real session writer (`test_work_in_an_experiment.py`, 30 tests): the box has exactly Create and
+  Cancel; declining writes no `.zip` anywhere; the offer is put on EVERY press; a slide is offered one and
+  accepted is kept under `slides/`; `Ctrl+Shift+S` is offered one too; re-saving a loose session is offered
+  instead of overwritten, and its bytes are unchanged after a decline. Four mutations, each red: restoring
+  the first-save-only condition, restoring the slide exclusion, restoring the third button, and unrouting
+  `Ctrl+Shift+S`.
+- The unsaved-work question before an open (`test_swap_guard_offers_to_save.py`, 6 new tests beside the
+  swap's own): it is asked only when there is unsaved work, it names the file, Cancel opens nothing,
+  Discard opens and saves nothing, "Save it first" presses the save and a save that leaves the state dirty
+  stops the open and says so, and with no save reachable the question is the two-way destructive confirm.
+  Three mutations red: never asking, dropping the verification, and unwiring the guard from the open route.
+- The File entry (`test_napari_explorer_helpers.py`, 5 new tests + the existing menu guards): an index opens
+  the experiment, a bundle opens as a session, the picker offers both patterns in the sessions folder, a
+  tiff is refused by name, and a controller without a session route says so rather than raising. Two
+  mutations red: ignoring the session branch, and silencing the standalone line. The static scanner that
+  catches app strings naming a dead File route needed widening for a lower-case connector ("or Session"),
+  and immediately earned its keep — it found all six prose mentions of the old entry name.
+- `--flow loose_sessions` on Herb's real Well A1 bright field (277 MB), reworked to the new rules and run
+  end to end: the save offers and declines without writing; a bundle written the way every bundle on disk
+  was opens through File ▸ Open Experiment or Session and says what it is; the plate reads it as A1;
+  another image over it is offered, declined, and A1's file is byte-for-byte unchanged; the C5 → Create →
+  cancel-which-well path is as before; C4 is filed; and the experiment itself reopens through the same File
+  entry by its index.
+- Guards: `test_codebase_metrics` (the controller crossed the function-length ceiling at 813 lines, so
+  `open_session_file`'s body moved to module scope rather than the ceiling moving), `test_no_dangling_globals`,
+  `test_self_attrs_exist`, `test_targeting_surface`, `test_ui_titlecase`, `test_no_bare_prints`, plus the
+  save, slide, swap-guard, session-restore, view-repair and dock test files.
+
+
+## 2026-10-02 — A–G rules, version 3: G stays in the cell body
+
+**Motivation (Herb).** In the version-2 QC overlays of Well A1, G often ran out to the tip of a long, thin
+process. The far end was the geodesically farthest point that was still at least `g_edge_frac × h_max` deep,
+and a fibroblast's processes are often that wide. On a process a Raman spot partly samples glass, and the
+assignment of a process to its cell is the least certain part of the segmentation. Herb: "keep G in the cell
+body".
+
+**The rule** (`raman.imaging.cell_path_points`, `VERSION` 3, new parameter `body_frac`, default 0.5).
+- *The body.* It is the part of the cell that a disk of radius r = `body_frac × h_max` can reach while staying
+  inside the cell, attached to the nucleus. The core is every cell pixel at least r from the edge; only core
+  pieces within r + 1.5 px of the nucleus are kept (the 1.5 px is a rasterisation tolerance); the body is
+  every cell pixel within r of a kept core pixel. In words: the part of the cell at least half as wide as its
+  widest point. A wide lobe beyond a narrow neck is not body.
+- *G (R3).* G candidates are now the deep, usable pixels inside the body, and G is the farthest of them along
+  the cell. When the body has none, R3 falls back in order:
+  1. deep pixels anywhere in the cell;
+  2. usable pixels in the body, with "G edge distance relaxed";
+  3. any usable pixel.
+
+  "G body rule relaxed" is raised exactly when G lies outside the body.
+- *Unchanged.* The R4 path still runs through the whole cell, and B–F are as in version 2 (B halfway
+  between C and E). Setting `body_frac = 0` reproduces version 2 exactly, notes included.
+
+**How 0.5 was chosen, on all 375 real A1 cells** (through the app's own placement, 343 placed):
+- Version 2 put G where the cell is less than half as wide as its widest part in 230 of 343 cells.
+- Ten cells were viewed at body_frac 0.3, 0.4, 0.5, 0.6 and 0.7, with the body outlined:
+  - at 0.3, G stays partway up two long processes;
+  - at 0.4 it sits in their necks;
+  - 0.5 is the smallest value that keeps G in the body of all four long-process cells of Herb's overlay
+    (#83: path 29.2 → 6.9 r_n; #106: 23.8 → 5.8; #116: 21.2 → 7.5).
+- 0.5 is also the largest value that leaves plain spindle cells alone: median path length 1.00× version 2
+  for the 18 solid elongated cells, falling to 0.94× at 0.6 and 0.66× at 0.7.
+- Round cells are unchanged, and no A1 cell needs the fallback.
+
+**Data consequences (Herb chose this behaviour when shown it).**
+- *G changes side in 35% of cells.* G is now the far end of the BODY. In 120 of 343 A1 cells (35%) it lies on
+  the other side of the nucleus from version 2's G, usually toward the wider pole and away from a tapering
+  tail; the A→G transect points the other way. Herb chose this ("farthest point of body") over keeping
+  version 2's direction and stopping G at the root of the process. In 29 of those 120 cells the two ends are
+  within 10% of each other ("ambiguous branch").
+- *Shorter paths.* The median path length falls to 0.81× version 2, so B–F move toward the nucleus with it.
+  "Curved path" drops from 79 cells to 47, and "ambiguous branch" goes from 60 to 67.
+- *One more spacing failure.* R8 failures go from 5 to 6. The new one is cell 136, a cell its "nucleus"
+  nearly fills (saturated stain): its path goes from 1.5 to 1.1 r_n, so F and G are dropped and B is kept.
+
+**Verification.**
+- `test_cell_path_points.py` has 111 tests. New ones cover:
+  - a process wider than the G depth floor but thinner than the body, at several widths: version 2 puts G at
+    the tip, version 3 keeps it in the body;
+  - an independent widest-disk check of G;
+  - a wide lobe beyond a neck;
+  - the fallbacks and their notes;
+  - `body_frac = 0` reproducing version 2's notes on every flag cell;
+  - the new cells in the required 0.5×/1×/2× scale-invariance test.
+- Ten of ten one-statement mutations of the rule turned tests red.
+- One adversarial review found 3 issues, all confirmed and fixed:
+  - the fallback order skipped the body when no pixel was deep enough;
+  - the body note was raised when nothing changed;
+  - the Points per Cell tooltip still described version 2.
+- The four QC fields were rendered again through the app's export path. In every placed cell G is in the
+  body, both by the module's rule and by an independent widest-disk check, and the overlays equal the
+  written positions. They are in `C:/Code/Raman Analysis Archive/2026-10-02 A-G point placement/app path v3
+  (G in body)/`, with the sweep montages in `…/G in body/`.
+
+## 2026-10-02 — Working inside an experiment, reviewed: a file is not an image, a cancelled question files nothing, and a well's name holds at every boundary
+
+### Motivation
+
+The entry below ("Work inside an experiment…") was put through an adversarial review: two lenses, the
+operator's and data integrity, each with a skeptic who reproduced every claim on the real app before it was
+accepted. Nine findings were confirmed. Most share one root. "The session on screen" was identified by the
+session's FILE NAME (`session_path`), and that name survives a new bright field. Reopen `Well A1 loose.zip`
+and load the next well's tiff over it, and the app still believed A1 was on screen. The other findings
+concern the order in which filing, saving and the plate happen, and how far "the well IS the well it is
+filed under" was enforced.
+
+### What the review found, and what was done
+
+**1. A new image over a loose session was written over that session's file.** The setup: no experiment is
+open, A1 has been saved standalone, and the next well's tiff is loaded. Pressing Save then gave no offer and
+no file dialog. The new image, its circle and its cells were written over `Well A1 loose.zip`, and A1's saved
+session was gone. The only line was "✓ Saved session → Well A1 loose.zip". Two changes:
+- The floppy's offer now decides "first save" from the image, not the file name. It is put whenever no file
+  exists yet or the file holds another image (`work_in_an_experiment.save_offer_applies`, using
+  `holds_its_own_image`: `bf_path` against `_session_bf_path`, the same test `floppy_save._is_the_open_well`
+  already used).
+- The session writer itself, with no experiment open, will not re-save to a file that holds another image.
+  It asks for a name, defaulting to the new image's, and says why in orange. This is the single choke point
+  for every caller of the session save. Inside an experiment the save is aimed at the open well's bundle on
+  purpose, and the floppy decides that case.
+
+**2. The plate's no-experiment "A1" was matched to the screen by file name only.** With another image loaded
+over the reopened session, clicking A1 showed that image under A1, with no offer and no word. Creating an
+experiment from that state dropped the A1 session. `holds_the_session_on_screen` now requires the image as
+well as the file. In that state a click on A1 is offered an experiment, and declined it says the image on
+screen is not A1. The reverse case is covered too: reopen X and save it again as Y, and the image on screen is
+still X's. The session's open now records which file it came from with which image (`_opened_session`), so X
+is not carried in as A1 on top of being filed under the well asked. Creation carries the loose A1 in by reference again, and says so by file: "…keeps the
+standalone session the Experiment page showed as A1, “Well A1 loose.zip”, as its well A1 — referenced where
+it is on disk, not copied. It is not the image on screen."
+
+Answering A1 for the image on screen while A1 is that carried reference is now protected too.
+`image_layout.measured_well_refusal` and `replacing_image_question` read the well's bundle wherever it is
+(`well_bundle_on_disk`: its own `wells/<id>.zip`, else the file its handle refers to). Filing over it is
+therefore refused if it holds Raman, and otherwise confirmed by file name. When the well's own bundle lands,
+the handle is re-pointed at it, because `sync_wells` never replaces a handle's bundle.
+
+**3. Cancelling "which well" inside the offer filed the image as a slide.** Measured on Herb's real A1:
+click C5, Create an Experiment…, choose the folder, Cancel. Nothing was recorded, so the floppy read the
+image as never asked and filed it the legacy way, as `slides/cap_*.zip`. C5 then opened and took the image
+off the screen, under a line telling him to "find its wells (Find Wells)".
+
+The cancelled (or un-puttable) question is now recorded as `image_layout.UNANSWERED`, the value that module
+defines for exactly this. The floppy refuses ("it will not guess"), and nothing is written as a slide or
+under a well, as on the bright-field-load route. The clicked well is not opened while the unfiled image is on
+screen, and one line says why and what to do. An answer already recorded is left as it was.
+
+The reviewer also suggested carrying the loose session as A1 whenever it was not filed. That was not done:
+calling it A1 is the by-fiat name Herb's decision removed. It is carried only in finding 2's case, where it
+is genuinely not the session on screen.
+
+**4 and 8. Renaming the circle after points were exported.** With no experiment open, Segment Cells asks the
+well (say A1), and the points are exported as `A1__…`. Filing later asks the well again, with no preset. A
+different answer renamed the circle without a word. The status box then claimed "every point exported from
+them now carry B3", which was false for the files already on the microscope, and every one of those bands
+loaded "no points tagged for the active well B3". Changes:
+- **Confirm by name.** When filing would rename a circle whose points were exported (any of
+  `exported_point_px`, `bands_exported`, `band_npts`, `measured_ids`, `band_results`, `point_list_path`),
+  the filing asks first, naming both tags. Declined, nothing is filed and the circle keeps the name its
+  exported points carry.
+- **The status box says only what is true.** "Its N cells now carry B3, and every point exported from now
+  on is tagged B3__". When anything was exported, an orange line follows: "The point lists already exported
+  from this image carry A1__ … Results measured from them will NOT load into B3".
+- **The rename is kept.** It is recorded in the session's band audit (`{"well_renamed": {"from", "to"}}`,
+  saved and restored with the session), and the audit-log line notes "exported under A1__ before the
+  rename".
+- **Read-back explains by name.** A file tagged with a former name now gets "…they were exported when this
+  well's circle was named A1, before the image was filed as B3. Nothing was loaded into B3 — export the bands
+  not yet measured again".
+
+**5. A loose session opened by hand inside an experiment kept the open well's identity.** Opening a loose
+zip with Ctrl+Shift+O while B3 was open left the title on B3 and kept read-back keyed on B3. On the next
+return to the plate, B3's comparison record (`views/B3.npz`) was overwritten from the loose session. The
+interactive open now tells the controller (`session_opened`). If the file is not the open well's own bundle,
+the well is let go, the selection is cleared, and one line says so. If the file is another well's bundle,
+the line says it is that well's session opened as a file, not as the well.
+
+The swap's own `_load_session_path` is untouched, because it is how every well's bundle is opened.
+
+**6. Two untrue messages.**
+- With a slide on screen, the well-click offer no longer promises a which-well question that is never put.
+  A slide is kept as a slide, and declined, the line does not call it "not well X".
+- When a well answered at Find Well is refused (it holds Raman) or not confirmed, the circle's reason is
+  "the well you chose was not filed (see above)" instead of "it was not answered". "Filing this image as one
+  already-cropped well" is no longer logged under the refusal.
+
+**7. A well just filed by File ▸ Save As opened EMPTY from the plate.** The sequence:
+- Save As landed on the plate BEFORE filing the image, so B3 was drawn empty.
+- Nothing adopted `wells/B3.zip` when its asynchronous write landed.
+- A double-click ran a full B3→B3 swap, found no bundle on the handle, and reset the well, taking the image,
+  the cells and the blanks off the screen under "Saved".
+- Reloading the same tiff then skipped the replace-this-well question, because `_session_bf_path` had
+  survived the reset, and the next Save overwrote the filed segmentation.
+
+Four changes, each covering the others:
+- **Land after filing.** Save As now files and saves first, and only then shows the plate.
+- **Adopt on landing.** A session save that lands at a well bundle of the open experiment is adopted at once
+  (`session_saved` → `work_in_an_experiment.adopt_a_landed_bundle` → `sync_wells`), and a plate on screen
+  is redrawn.
+- **Swap path.** Opening the well that is already open, on screen and aimed at its bundle, is a no-op
+  (`is_already_open`). A swap whose destination handle lacks a bundle re-reads the folder after the save
+  wait (`WellSwapDriver._adopt_bundle_on_disk`).
+- **Reset.** The empty-well reset clears `_session_bf_path` (`app_state._WELL_FILE_FACTS`).
+
+**9. The filed well's name was enforced only at placement and at filing.** The Well row's combo stayed live
+after filing. Setting it to C5 inside B3 renamed the circle, silently if no cells existed yet, and every
+point was exported `C5__` from an image filed under B3. Bundles saved before the rule reopened with their
+positional A1. Changes:
+- While the image is filed under a well, the row is held to that well, with a tooltip pointing at This Image
+  Is.
+- Opening a well renames its one circle to the well (`_follow_the_filed_well`), so a pre-rule bundle reopens
+  named after its well, with the rename said.
+- The export refuses a one-well circle named another well than its filing, naming both wells
+  (`misnamed_one_well_reason`).
+
+### Methodological decisions (affect the exported and recorded data)
+
+- **The point-name tag.** It is still the circle's name, and that name is now held to the filed well at every
+  boundary (placement, filing, opening, the export). An export whose tag would differ from the filed well is
+  refused rather than written.
+- **No aliasing at read-back.** A result tagged with a former name of the circle is NOT loaded into the
+  renamed well. In an experiment that also has a real well of the old name the cell ids overlap, and that
+  well's results would land in the wrong sample. The operator is told to re-export the bands not yet
+  measured. Spectra already measured under the old tag stay in their files, unloaded.
+- **`point_layout.border_signature` ignores the name of a lone well.** It still includes the geometry and
+  the segmentation record. A pure rename of a one-well image (same box, same circle, and `seg_params
+  ["per_well"]` re-keyed along with the name) is therefore not a placement change, and re-exporting does not
+  drop the recorded positions of points an earlier file holds.
+  - Slides keep names in the signature, because there the name says which region is which.
+  - A–G export records made earlier today for one-well images carry the named signature. Their next
+    re-export is treated as from changed inputs and re-places those cells: identical pixels, with older
+    letters not re-exported dropped from the record.
+- **A rename after export is recorded in the session** (band audit) as well as in the exclusions audit log.
+- **What filing writes is unchanged.** It is still one bundle per well through the ordinary session writer,
+  with the three scale slots untouched.
+- **Bundles are adopted earlier.** They are now adopted when they land rather than at the next visit to the
+  plate, so the index's cached `(has_spectra, stamp)` pair is refreshed at that moment. A floppy test that
+  simulated a stale fact was adjusted to restore the stale stamp with the stale fact, because the two are
+  always written together. The guard it protects (`write_index` never pairs an old fact with a new stamp) is
+  mutation-proved.
+
+### Verification
+
+- **New real-app flows on Herb's real Well A1 bright field (11544 × 11490).** Stand-in cells and blanks are
+  used, because these flows are about filing, not segmentation.
+  - `--flow loose_sessions`: 23/23. It covers findings 1, 2, 3 and 5. "The next well" is the same tiff
+    mirrored, written as `Well C4 Bright Field 40x.tif`.
+  - `--flow save_as_filed_well`: 12/12. It covers findings 4/8, 7 and 9.
+- **Control.** The same two flows were run on a copy of the source with every review fix reverted at once
+  (built by `make_control.py`; that script, the mutation runner and every flow log of this entry are kept in `Raman Analysis Archive/2026-10-02 Well tracking review/`).
+  - `loose_sessions` scored 11/23. At [3] the overlaid image was shown as A1 with no offer. At [4] there was
+    no offer and no name was asked, and `Well A1 loose.zip` was overwritten. At [5] the cancelled question
+    filed `slides/cap_d22a886305190b58.zip`, C5 opened and the image left the screen, and the loose A1 was
+    not carried. [6] and [7] fail as a consequence.
+  - `save_as_filed_well` scored 7/12. At [2] there was no confirmation and the line made the false claim. At
+    [3] B3 was painted empty. At [4] the double-click left no bright field, 0 of 20 cells and 0 of 6 blanks,
+    under "Well B3 — Saved". At [5] there was no Well row.
+- **Unit tests on the real windows and the real controller.**
+  - `test_work_in_an_experiment.py` gained 13 tests and `test_one_well_is_named_after_its_filed_well.py`
+    gained 8.
+  - Two older tests were updated to the corrected contract. In `test_save_as_keeps_the_session.py` the
+    which-well question is now answered (B5), because an unanswered question no longer files a slide. The
+    stale-index simulation in `test_floppy_saves_the_experiment.py` is described above.
+- **Mutation check.** 28 one-statement reverts (`mutate_fix.py`, same folder), each run against the tests
+  that claim to cover it: 28/28 went RED, and every file was restored byte-for-byte.
+- **Static guards pass**, including the function-length ceiling. The experiment controller is 794 lines
+  against 803; to make room, `commit_slide_regions`, `_write_active_view` and the "well not opened" report
+  moved to module scope.
+- **Existing flows re-run on the final code, on Herb's real files:**
+  - `well_tracking`: 38/38. Its rename line now reads "its 375 cells now carry B3, and every point exported
+    from now on is tagged B3__".
+  - `new_experiment`: 18/18.
+  - `slide_regions`: 17/17.
+  - `nucleus_seeded`: 32/32.
+  - `one_image_is_one_well`: 113/114. The one failure is the pre-existing slide cut-before-Raman expectation,
+    which fails identically on HEAD.
+  - The A–G tooltip-version test (`test_point_layout_review`) fails because of the concurrent A–G version-3
+    edit to `cell_path_points.py`, not because of this change.
+
+**The full suite, and what it found (orchestrator, 2026-10-02/03).** The agents ran only the tests of the
+modules they touched. The full suite then ran past its 60-minute limit twice, with no failure printed.
+- *The hang.* `_save_session` now (correctly) asks for a new name when the session's file holds another
+  image. About 16 test files stand in "this session's own file" by setting `session_path` by hand, without
+  the `_session_bf_path` that a real open or save always records with it. Each of those reached a real
+  `QFileDialog` with nobody to answer, and a hang reads as progress.
+- *Guard against the next one.* `src/conftest.py` now makes every real file dialog in a test raise
+  `UnexpectedFileDialog`, naming the dialog and the fix. A test that means to answer one monkeypatches it,
+  which overrides the guard for that test.
+- *Test fixes.* The tests that stood in a session file now set both fields, the way a real save does.
+- *A real robustness gap it exposed.* `_experiment_on_the_bus` promised "None in a test double that has no
+  bus" but read `self._targeting_shared` directly. The new well-naming code reaches it from window-level
+  tests, which raised `AttributeError`. It now reads the attribute with `getattr`.
+- *A test control that predated a design decision.* `test_a_cut_well_CALIBRATED_ON_ITS_OWN…` expected
+  sibling well A1 to report the slide's wells scale after well B2 was calibrated. Since 2026-09-23 (Herb: a
+  crop does not change µm/px), a sibling cut from the same capture reports the capture's measured scale,
+  under its own `capture_landmark_fit` tag and never as a fit of its own. That is what
+  `test_a_captures_measured_scale_reaches_every_well.py` specifies.
+  - *Why the old control passed.* The capture's scale is derived from the experiment index on each well
+    open, and before this change the index was stale until a later save or reopen. The floppy now refreshes
+    the index when the well lands, so the sibling reports the measured scale at once.
+  - *Checked.* A clean checkout of HEAD showed A1 at 0.8 from the well geometry; this tree shows 1.37 from
+    the capture fit. A1's own saved file holds no fit, and its `fit_um_per_px` is None.
+  - *The test now.* Its control asserts the capture scale and its tag. Its real guard, that B2's own fit
+    never becomes A1's, is unchanged and passes.
+
+## 2026-10-02 — Work inside an experiment: the app offers one, always asks which well the image is, and names the one well's circle after the well it is filed under
+
+### Motivation
+
+Herb, from the bench: the plate did not change after he saved a well in Targeting Setup, and every plate
+well he clicked opened A1's data. Two investigations (each with an independent skeptic) reproduced both on
+his real Well A1 40x pair and traced them to one condition and three further defects.
+
+**He was working with no experiment open.** In that state the Experiment page is a derived read-out of
+whatever single session was last opened from a file — keyed on that file, calling it "A1" by fiat — so
+nothing he saved could reach it, and a plate click selected a well while Targeting Setup went on showing
+the one image in memory. Silently: the 2026-07-26 entry ("The tabs follow the selected well") had already
+named exactly this as the bug — "the wrong well's data simply appears". Meanwhile the app told him it was
+"Filing this image as one already-cropped well", the Well panel named the circle A1, and the title read
+Saved. Nothing had been filed anywhere.
+
+**The circle's name was its grid position.** Find Well and Segment Cells' automatic placement put a
+one-well image's single circle through the slide rule (`grid_well_ids`), and one circle is row A, column 1
+— so it was A1 on every image, whichever well the image was. That name is the `'{well}__'` tag on every
+exported point and the only thing that routes a returned spectrum back to its sample. Measured on the real
+A1 well filed under B3 (the control run below): 1711 of 1711 exported names were `A1__…`, and a result read
+back into B3 keeps only points tagged B3 — so it would have loaded nothing. Herb confirmed no wrong-well
+export exists, so nothing needs repairing.
+
+**Three smaller defects, all reproduced:** an empty well opened inside an experiment kept the previous
+well's circle and Well-panel row (still connected, so a nudge wrote `{"A1": …}` into the empty well); an
+untouched well opened reading "Unsaved changes" (two routes, below); and File ▸ Save As said "the session on
+screen is being written into it" one line under the floppy's refusal to file it.
+
+### Herb's decisions (2026-10-02)
+
+1. Work INSIDE an experiment. With none open, the first time a plate well is clicked (selected then a
+   well-bound tab, or double-clicked) or a one-well image is saved, OFFER to create one through the existing
+   creation route (File ▸ Save As with nothing open), and if an image is on screen ASK which well it is —
+   always asked, nothing preset: no default selection, no positional A1, no file-name parsing. File it
+   there, then continue to the clicked well. Declined: say plainly that nothing is filed and that the image
+   on screen is not the clicked well; a loose standalone save stays possible.
+2. The well name of a one-well image is the well it is FILED under, never its grid position; with no well
+   open or aimed, ask (no preset). The image-layout dialog's well picker starts with nothing selected.
+3. No wrong-well exports exist: nothing to repair.
+
+### What was implemented
+
+**The offer** (`raman.app.work_in_an_experiment`, new). With no experiment open:
+
+- *A plate click* — select then Targeting Setup/Explore/Results (`follow_selection`), or a double-click
+  (`experiment_panel._maybe_open`, which now hands the click to the controller instead of returning with a
+  debug line) — puts "No experiment is open, so well B2 has nowhere to keep its images, cells and points…
+  Create an experiment now?" with **Create an Experiment…** / **Not Now**. Not Now is the default, so a
+  reflexive Enter creates nothing. Declined, the status box (and, for a double-click, the plate page) says
+  "Well B2 was not opened, and nothing is filed: no experiment is open. The image on screen, “Well A1 Bright
+  Field 40x.tif”, is not well B2, and it is not filed under any well." The selection is let go, so the next
+  tab press does not ask again. The plate's own read-out of the loose session on screen is that session, so
+  clicking it is not offered anything.
+- *The first floppy save* of an image that is not said to be a slide and has never been saved anywhere puts
+  the offer with **Create an Experiment…** / **Save Without an Experiment** / **Cancel** (default Cancel).
+  "Save Without an Experiment" is the standalone save, unchanged, followed by a line saying it is not in an
+  experiment and is filed under no well; after that the floppy re-saves the loose file without asking.
+- Accepted, it asks where (File ▸ Save As's own folder question, now shared), creates the experiment without
+  leaving the tab, asks which well the image on screen is, files it there, presses the floppy, and — for a
+  click — then opens the clicked well.
+
+**Asking which well** (`new_experiment.file_the_image_on_screen`). Creating an experiment around an image —
+the offer *and* File ▸ Save As — puts the image-layout question with the well picker shown and nothing
+pre-picked, and lands the answer where every answer lands (`_apply_image_layout_answer`): recorded,
+remembered as the experiment's, and "one already-cropped well of B3" aims the save at `wells/B3.zip` with
+the existing refusal (a measured well is never overwritten) and confirmation (a well's own saved session is
+replaced only when confirmed by name). Asked before the floppy is pressed, never by it. A slide is not
+asked (kept whole as a slide); a declined question records nothing, so an image nobody ever answered for
+files exactly as it did before, and one said to be a well with no well named is refused out loud.
+
+**The dialog's well picker starts with nothing chosen** (`image_layout_dialog`): it opens on "Choose a
+well", OK is out of reach under One Already-Cropped Well until a well is picked, and the dialog is no longer
+handed the plate's selected well to pre-pick (in the offer, that is the well clicked — exactly the well the
+image is not).
+
+**The one well's circle is named after its filed well** (`targeting_slide_regions._one_well_name`). One
+circle on an image not said to be a slide is one well; its name is, in order, the well the image is filed
+under (the experiment's aimed well), else the well the operator already chose on that circle, else ASKED
+(`_ask_which_well_this_image_is`: the image-layout question with the plate's wells, a prompt saying the
+circle and every exported point are named after the answer, and — with no experiment — a hint that nothing
+is filed yet). Declined, the circle is left unnamed and the status box says why; Segment Cells then says the
+circle is on the image but has no well, instead of "the well could not be placed". A slide keeps the
+positional rule untouched.
+
+**Filing renames the circle** (`targeting_display._well_was_filed` → `_name_the_one_well`). When an image is
+filed under a well, the circle takes that well's name through its own Well-panel row, so the one writer of
+`slide_regions` runs and the Well panel, the export and the save all follow. The status box calls it what it
+is — "The well's circle is now named B3 (it was A1): its 375 cells and every point exported from them now
+carry B3." — rather than "That edit moved 375 cells between wells" (`renamed_only`), and it is audited in the
+exclusions log like a membership change. The same hook tells the controller over the shared bus
+(`well_filed`), so the plate selection, the title ("… — Well B3 — Saved") and `state["active_well_id"]`
+(which the read-back of returned spectra keys on) name the filed well. Before, a well filed through the
+dialog left all three on the previous well, and the title read "Unsaved changes" over a saved bundle.
+
+**Honesty fixes.**
+- With no experiment open, choosing an answer logs "This image is one already-cropped well, but no
+  experiment is open, so it is not filed under any well. Pressing Save offers to create an experiment…"
+  instead of "Filing this image as one already-cropped well" (`image_layout.no_experiment_line`).
+- `new_experiment._a_write_started` treats the floppy's three refusal cases as no write, so Save As no
+  longer says "being written into it" under a refusal.
+- The derived no-experiment plate reads a reopened session's rung from its manifest
+  (`import_legacy_session(has_spectra=…)`): an image-only session is 'imaged' (blue), not 'acquired'
+  (green "Raman Acquired"). It no longer blocks well names: `_slide_region_wells` filters acquired wells only
+  for an experiment folder (it refused the next image the name A1 "already acquired in this experiment" with
+  no experiment open), and creating an experiment around the loose session on screen no longer also carries
+  it in as "A1" by reference (one session at two wells).
+
+**Untouched wells open clean, empty wells show nothing.**
+- `WellSwapDriver.OVERLAY_REFRESHERS` gained `_clear_well_outlines` (circles, rows, "Apply to" quietly back
+  on All wells, the panel re-stated), so an empty well opens with no circle and no Well row.
+- `_mark_dirty` honours `AppState.suspend_dirty`, which the state's own hook always did: materialising a well
+  set the pixel-size box and its `valueChanged` marked the untouched well dirty.
+- Building the Cell Spectra Figure panel writes its sanitized settings back under `suspend_dirty` — still in
+  the state and in the next save, no longer an "edit" that made every reopened well read Unsaved changes.
+
+### Methodological decisions
+
+- **The exported point tag is a data-routing field, so this is a data-integrity change.** A one-well
+  image's points are now tagged with the well its bundle is filed under; before, with the positional A1.
+  Nothing about how any quantity is computed changes; which sample a returned spectrum is filed under does.
+  The rename is reported and audited exactly because it re-files every cell of the image under a different
+  sample.
+- **The filed well wins over a name chosen earlier on the circle**, because the decision is that the well
+  name IS the filed well; a name the operator gave with no well filed stands until the image is filed, and a
+  second Find Well does not re-ask it.
+- **Nothing is filed by guess, in any of the new routes.** The offer and the questions have no default that
+  files or creates anything; a headless run (the `ASK_DISABLED` flags, set in `src/conftest.py` for the
+  offer as for the question) answers the way the app behaved before the offer existed.
+- **Nothing on disk is reinterpreted.** Bundles saved with a positional A1 are not re-keyed on open
+  (decision 3: nothing to repair); an image with no recorded answer classifies as before.
+- **One change was tried and withdrawn.** Running the empty-well reset's overlay refresh inside the dirty
+  suspension could not be shown to matter (the control already opened empty wells clean, and the mutation
+  of it stayed green), so it was reverted rather than claimed.
+
+### How it was verified
+
+**The control first.** A new real-app flow, `python -m raman.app.gui_flows --flow well_tracking`, drives
+Herb's own sequence on his real `Well A1 Bright Field 40x.tif` + `Well A1 Hoechst 40x.tif` (11544 × 11490):
+no experiment → add both → This Image Is ▸ One Already-Cropped Well → Segment Cells; click B2 and decline;
+the floppy → offer → create → which well → **B3** (deliberately not A1, so nothing positional can pass for
+right); the plate; back to B3, scaffold landmark fit (the A–G QC's 0.1887 µm/px, 1.7°, mirrored) and export;
+C3; B3 again. Run on the code before the change it recorded **22/39**: "Filing this image…" with no
+experiment; no question at Segment Cells; no offer on a click, a double-click or the floppy (the floppy
+wrote a loose `….rexp.zip`); after filing through the designed route the circle still A1 and **all 1711
+exported names `A1__…`**; the title without B3 and reading "Unsaved changes" over a saved bundle; the empty
+C3 still showing the `A1` Well row.
+
+**After: 38/38.** The question at Segment Cells and at filing both opened with nothing chosen and OK out of
+reach until a well was picked; the declined click left Targeting Setup on the A1 file with the plain line,
+created nothing and opened no well; `wells/B3.zip` was the only bundle; the circle became B3 with the rename
+line; the plate read B3 'imaged' in the imaged colour and every other well 'empty'; **1711 of 1711 exported
+names began `B3__`**; C3 opened empty (no image, cells, circle or row) reading "Well C3 — Saved"; B3 came
+back with its 11544 × 11490 image, its 375 cells and its B3 circle, clean.
+
+Unit tests, on the real `TargetingWindow` built offscreen with the real controller and floppy:
+`test_work_in_an_experiment.py` (13: the floppy offer accepted/declined/standalone, a slide not offered,
+the plate click and double-click declined, accepted from a click then the clicked well opened, the plate's
+own session not offered, Save As asking and filing, Save As reporting a refusal, the loose session not also
+carried as A1, the derived plate's rung), `test_one_well_is_named_after_its_filed_well.py` (9, including the
+control that the positional name WOULD have been A1), `test_untouched_wells_open_clean.py` (3),
+`test_image_layout_dialog.py` (6), one panel test in `test_cell_spectra_panel.py` and one controller test in
+`test_napari_explorer_helpers.py` (with no experiment open a well is offered one and never swapped in). **Mutation-checked one
+statement at a time: 21 of 21 retained guards went RED** (the 22nd mutation is the withdrawn change above).
+One test was found vacuous by its mutation — the untouched-well test passed with the fix removed, because
+its pixel-size box was already at the new well's value — and was corrected to start from another well's
+pixel size, as Herb's did; it now goes red without the fix.
+
+Updated tests, each to the new contract with the reason written in: the picker tests (nothing pre-picked),
+the panel's no-experiment double-click (handed to the controller, its sentence shown), the controller's
+open-route tests (open inside an experiment; a new test pins the no-experiment route), and two fakes that
+model an experiment with an acquired well (given a folder). The other flows were re-run on the change: `new_experiment` 18/18 (its Save As now asks which well,
+answered C4, and files `wells/C4.zip`), `nucleus_seeded` 32/32 on the real A1 pair (Segment Cells asks the
+circle's well with nothing preset), `slide_regions` 17/17. `one_image_is_one_well` is 113/114 and
+`slide_wells` 2/3; the same flows on the unchanged code (HEAD exported to a scratch folder) scored 110/115
+and 2/3, and the two remaining failures — a slide expected to be cut into wells before any Raman (the
+2026-09-22 rule cuts only after Raman) and a "Find Wells" button the flow cannot find (cause not
+investigated here) — fail identically there and are left for their owners. Three of the HEAD failures were the harness: its message
+driver answered the swap's three-way box (2026-09-28) with Cancel, so the leg's well never opened — and on
+HEAD the unchosen picker then filed day one's image as **`A1.zip`**, the very default removed here. The
+driver now answers that box the way the legs always meant (`three_way="discard"`). Static guards green;
+the longest function is unchanged at 803 lines (`_make_experiment_controller` went from 802 to 791 by moving
+four self-contained helpers to module scope), and the stringly-subscript count is unchanged.
+
+## 2026-10-02 — A–G points reach the microscope: the planner, preview and WITec export place nucleus-to-edge points, and every export records where its points were
+
+**Motivation.** Herb asked that the A–G rules replace the old placement rules inside the existing planner,
+not alongside it. Concretely, that meant three things:
+- the same Points per Cell control, preview, WITec files and manifest;
+- QC-failed points left out unless he overrides;
+- what was measured always recoverable.
+
+**What was built** (`raman.targeting.point_layout`, `raman.targeting.targeting_point_layout`, plus the
+planner, export, session and replay modules).
+
+- **Layout choice.**
+  - *When A–G is used.* Every export, the preview and the time estimate take their placement from one place.
+    It uses the A–G layout (`geodesic_A_to_G/<rules version>`) whenever the session has a nucleus layer in
+    the bright field's frame.
+  - *Fallback.* Without one (no nuclear stain, an empty mask, another frame, or a restored stitched mosaic),
+    it falls back to the old spread layout. The export log says so in orange, and the manifest records why.
+- **Per cell.**
+  - *Inputs.* The placement uses the cell's own nucleus (`nucleus_link.own_nucleus_masks`, judged against
+    every cell, excluded ones included), the cell raster on the integer pixel grid, and a border.
+  - *Border.* The image edge, plus everything beyond the segmenter's inner well band r·(1 − `WALL_BAND_FRAC`)
+    of the cell's well circle.
+  - *Reuse.* Each placement is keyed on a hash of its exact inputs, so an unchanged cell is reused and an
+    edited one is placed again. Moving the well circle re-places the cells it affects; this was a review
+    finding. A whole A1 well takes about 9 s the first time.
+- **Fixed letters.** Point names stay `c<id>_p<k>`, with k = A→0 … G→6 fixed, so a QC-failed or absent letter
+  leaves a gap and nothing is renumbered.
+  - *Points per Cell* is 1–7 under A–G and takes the first n letters (R9); the visit order within a cell is
+    A→G.
+  - *Preview.* It colours points by letter, with a colour key.
+- **QC.**
+  - *Failed points.* They are left out of the point list unless "Include Points That Fail QC" is ticked. That
+    choice is saved, logged in orange and recorded in the manifest.
+  - *Skipped cells.* Cells skipped by R0 get no points and are counted by reason in the log, the export
+    summary, the manifest and the per-cell table. Per-well sample sizes and gate caps are no longer spent on
+    them (review finding).
+- **Recording on every export path.**
+  - *Positions.* Whole-population exports now record each written point's planned pixel position, which only
+    focal-band exports did before.
+  - *Layout record.* A new saved record, `exported_point_layout`, keeps per cell the layout, rules version,
+    parameters, QC choice, nucleus-layer and segmentation signatures, and Points per Cell.
+  - *Replay.* No replay path ever re-places an A–G cell with the old rules: point positions, point
+    provenance, the nucleus/cytoplasm labelling, the acquired-points overlay and the calibration probe all use
+    recorded positions, or report them as unknown. Old spread sessions replay exactly as before.
+  - *Display fix.* The acquired-points overlay now uses the recorded positions, which it had ignored.
+- **Beside each point list.**
+  - `{base}.points.csv`: one row per written point with Herb's R10 fields, the name, well, pixel position
+    and stage X/Y as written.
+  - `{base}.cells.csv`: every staged cell, with its skip reason.
+  - A QC overlay PNG per export (spec styling, failed points as X).
+  - *Report-only µm.* The CSVs carry µm columns (arc and edge distance, r_n, h_max, S, nearest written
+    neighbour, and notes when a neighbour is closer than the 1.3 µm laser spot or the landmark-fit RMS). They
+    use the scale in force and never move a point.
+
+**Methodological decisions that change the data.**
+- New exports place nucleus-to-edge transects, not area-spread points. The per-cell "cell spectrum" (the
+  mean of a cell's points) therefore becomes a transect mean weighted toward the nucleus. It is not
+  comparable with spread-layout sessions, and the layout is recorded so the two can be told apart.
+- With A–G, the manifest's optical spacing floor is null. The rules space points by r_n and the laser spot
+  is reported, never enforced. On the whole A1 well, 151 of 2,387 written points have a neighbour closer
+  than 1.3 µm, mostly A–D–C in small nuclei.
+- A session already exported with the spread layout and continued under A–G is warned about (review
+  finding). Its skipped cells stay in that round's band plan, so band indices stay stable.
+
+**Real data (Well A1, nucleus-seeded v2, rules v2, scaffold transform since A1 has no landmarks).**
+- 375 cells: 343 placed, 32 skipped as touching the well wall. 2,387 points written at 7 per cell; 14
+  QC-failed points left out.
+- QC overlays of four fields (dense, sparse, wall, long processes) were rendered through the export's own
+  path. They equal the written positions to 0 px, and the WITec file to under 1e-4 µm.
+- `C:/Code/Raman Analysis Archive/2026-10-02 A-G point placement/app path/`.
+
+**Observations for Herb (from the QC review).** These are rule behaviour, not changed:
+1. *Oversized "nuclei" in saturated, stain-bright cells* (5 cells over 4× the median nucleus). The rules
+   trust the nucleus layer, so r_n inflates and B–G are squeezed. Segmentation already flags these cells.
+2. *Where two cells touch end to end*, both paths run to the shared partition, so G lands on the least
+   certain part of the segmentation.
+3. *G is the geodesically farthest point*, so a long process assigned to the wrong cell takes that cell's
+   E–G.
+4. *The wall rule skips any cell that reaches the inner band*, including a large cell whose nucleus is far
+   inside, because one thin process reaches it.
+
+**Review.** A builder wired it in; two reviewers (data integrity and spec/operator lenses) reported 13
+findings; skeptics confirmed all 13; a fixer applied them. The high-severity one: a moved well circle was
+never picked up, and a reopened session served stale placements. The others:
+- a QC choice mislabelled on save;
+- the reopen overlay built before A–G cells were marked;
+- the calibration probe re-deriving A–G positions with the old rules;
+- no warning on a layout change mid-round;
+- skipped cells consuming per-well quotas;
+- re-export deleting unloaded positions (now said in orange);
+- no inspectable record of failed points;
+- the preview legend;
+- a stale tooltip;
+- the wall test for non-circular wells.
+
+**Verification.**
+- New tests: `test_point_layout.py` and `test_point_layout_review.py`, 45 tests including 2 on the real A1
+  files.
+- Batches of touched modules: 598 + 82 static guards + 889 export, session and window tests, all passing.
+  The key guards were mutation-checked.
+- `gui_flows --flow nucleus_seeded` on the real A1 files: 31/31. The new steps check that the preview shows
+  A–G points.
+
+**Not yet done.**
+- The QC overlay adds about 23 s to a whole-well export (PNG encoding, synchronous).
+- Cellpose cells segmented per rectangle are not treated as cut at the box edge.
+- The opt-in GUI golden needs re-blessing (new checkbox and colour key).
+- The calibration records were not regenerated.
+
+## 2026-10-02 — Explore's dot plot after a Cell Count histogram: an empty plot, and a gate line that was not saved
+
+**Motivation (Herb).** "If I am in the explore tab post computing the cell values and looking at the scatter
+plot then change the mode of the axis and then back again, on the return the plot no longer shows the data."
+His screenshot (Well A1, 349 cells) showed an empty plot with an area axis of 0–70,000 px² and a
+fluorescence axis of about 10–70, although the Blue readouts are thousands of counts.
+
+**Root cause.** Two independent investigators reproduced it on the real A1 data by driving the app's own
+axis-title menu, and agreed on the cause.
+- *What breaks.* `ExploreWindow` has a cached brush factory, the method `_brush`, which every dot redraw
+  calls. The Cell Count histogram branch assigned `self._brush = pg.mkBrush(...)`, and that instance
+  attribute hides the method for the rest of the window's life.
+- *What follows.* Every later redraw raised `TypeError: 'QBrush' object is not callable` before setting the
+  dots. The plot stayed empty and kept the histogram's ranges, which is the 10–70 axis in the screenshot.
+- *Where it came from.* The 2026-07-12 closure-to-method conversion (B3.4) rewrote a local variable as
+  `self._brush`. A comment in the class even recorded the clash as out of scope. No test drove an axis
+  change.
+
+**Data consequence.** Once a histogram had been shown, every redraw raised, and that includes releasing the
+gate line. So a threshold moved after looking at a Cell Count histogram updated Explore's display but was
+never written to the saved gate that **Export WITec Targets** reads. On Herb's numbers, releasing at 6,000
+gave 100 positive cells on screen while the saved gate stayed at 27,922 (2 cells).
+- *Who could be affected.* Any export since 2026-07-12 where the operator viewed a histogram and then moved
+  the line could have used the earlier gate.
+- *How to check.* The export's manifest records the gate actually used.
+
+**Fix.** The histogram's bar brush is a local variable again, as before 2026-07-12, and the misleading class
+comment is gone.
+
+**Guards.**
+- An Explore test (y and x axes) round-trips through Cell Count and back. It asserts that the RENDERED dots
+  and the view range return, and that a line released at a value different from the saved one is saved for
+  the export.
+- `src/test_no_method_shadowing.py` scans every class in `raman/` for `self.<name> = …` where `<name>` is one
+  of that class's own methods. Mechanical refactors can recreate this anywhere. This was the only such
+  assignment in the package.
+
+**Why it left no trace.** `napari.run()` enters `with notification_manager:`, whose `install_hooks()`
+replaces `sys.excepthook` with napari's GUI notifier for the whole session. That undoes the crash-log
+wrapper installed just before it, so every exception raised inside a button, menu action or timer reached
+only a napari notification and never `logs/crash.log`.
+- *Fix.* `crash_logging.wrap_napari_notifications` wraps the notifier's own `receive_error`, so the hook
+  napari installs also writes the crash log. It is called just before `napari.run()`.
+- *Test.* A test drives `install_hooks()` exactly as `napari.run()` does and checks that the exception lands
+  in the log and is still shown by napari.
+
+**Verification.**
+- The new tests fail on the old code (3 failed, 1 error) and pass on the new.
+- With the crash-log wrapper disabled, the crash-log test fails.
+- On the real A1 well, after the fix, all 375 points return to view after every axis round trip, and the
+  gate line is back.
+- Explore, crash-logging, app-helper and metric tests: all pass.
+
+## 2026-10-02 — A–G rules: B halfway between C and E, and B is never dropped (Herb's amendments to R7 and R8)
+
+**Motivation (Herb).** On the first real A1 overlays, B sat half a nuclear radius past C, at R7's
+`b_offset_rn * r_n`, crowded against C while E sat several radii farther out. Herb: "Put B halfway between C
+and E". Asked about short cells, where C–B is shorter than the minimum spacing, he chose "Keep B" over
+dropping it.
+
+**What changed** (`raman.imaging.cell_path_points`, `VERSION` 1 → 2).
+- **R7.** E, F and G stay exactly where the spec puts them:
+  - "nuclear" mode: E and F divide the span from `b_offset_rn * r_n` to G evenly;
+  - "fraction" mode and its fallback: S/2, 3S/4, S.
+
+  B then moves to the arc-length midpoint of C and E. In fraction mode that is the spec's own S/4, so short
+  cells are unchanged. A typical A1 cell (S ≈ 11.5 r_n) puts B at 2.1 r_n from C instead of 0.5. The ideal
+  test ellipse puts B at 1.47 r_n, with E at 2.94.
+- **R8.** The drop order is the spec's: G, then F, then E. B is never dropped. This undoes the earlier
+  extension that failed B. When C–B is still shorter than the minimum spacing after E is gone (every
+  fraction-mode fallback with the defaults), B is kept and acquired. The cell still carries "insufficient
+  cytoplasm length" whenever B is returned, so a short cell is never silent.
+
+**Data.** This moves B in every cell placed in "nuclear" mode, and keeps B in short cells. Placements are
+stamped with the rule version, so points made under version 1 can be told apart. No acquisition used
+version 1, which was never wired to the export.
+
+**Verification.**
+- All 64 module tests pass, including the 0.5×/1×/2× scale-invariance tests and the eight prototype
+  scenarios (B stays in usable cytoplasm in every one).
+- Tests were updated for the new B position and the kept B.
+- Mutation-checked: putting B back at `b_offset_rn * r_n` fails 2 tests; making R8 drop B again fails 5;
+  not flagging a short C–B fails 4.
+
+## 2026-10-02 — Each cell keeps its own nucleus, and the A–G nucleus-to-edge point rules exist as a tested module
+
+**Motivation (Herb).** Herb specified a new way to place Raman points
+(`docs/superpowers/specs/2026-10-02-geodesic-point-placement-A-to-G.md`): up to seven points, A to G, along a
+geodesic path from the nucleus into the cytoplasm. Every length is a ratio of three references measured on
+the cell itself:
+- r_n, the nuclear equivalent radius;
+- h_max, the cell's largest half-width;
+- S, the path length.
+
+This is so the rules behave identically at any magnification. Two things were needed before the rules could
+reach the microscope, and this entry records both:
+1. **The link between each cell and its own nucleus.** Herb: "The link should be stored so that we keep track
+   of nuclear data and the cell it belongs to". The segmenter knew which nucleus grew each cell, then threw
+   that away.
+2. **The rules themselves**, written and tested exactly as specified.
+
+Wiring the rules into the point planner and the WITec export is a separate entry. Herb's decisions on the
+spec:
+- the bright field is DIC;
+- adapt the existing planner rather than build a parallel one;
+- cells cut by the well wall count as touching the border;
+- keep the A→G visit order within each cell;
+- placement never depends on µm, though µm may be reported.
+
+**What was built — the link** (`raman.imaging.nucleus_link`; segmenter, session and edit hooks).
+- *The record.* A cell with a nucleus carries `cell["nucleus"] = {x, y, area_px, outline, n_components,
+  source}`, in the same pixel frame as the cell. The whole-frame `nucleus_mask` is unchanged for every
+  existing consumer.
+- *Nucleus-seeded cells* get the exact record from the seed that grew them (source "seeded"). On Well A1:
+  - 375 of 375 cells have a record;
+  - each record's area equals its seed's pixel count, and its centroid matches to under 1e-6 px;
+  - the record areas sum to the mask (315,297 px).
+- *Other cells* (Cellpose, aiSEGcell nuclei, hand edits, old sessions) get a record derived from the mask:
+  - the cell's outline is rasterised on the integer pixel grid and intersected with the mask;
+  - a nucleus piece belongs to the cell unless another cell holds strictly more of that same nucleus, so a
+    sliver of a neighbour's nucleus inside an outline is ceded to the neighbour;
+  - `n_components` counts pieces of at least 10% of the largest.
+- *Keeping it current.* Nucleus draw, redraw and delete re-derive only the cells the edit touches, plus every
+  cell sharing a nucleus the edit reached. Cell edits pass their old and new outlines. A seeded run keeps its
+  exact records. An aiSEGcell run derives records on the worker thread.
+- *Saved* as a new last column `nucleus` (JSON) of the cells table, written by both writers. Old tables
+  without the column load unchanged. An old session with a nucleus mask derives its links once, while loading
+  (Save_Session_23, 3,999 cells: 3.9 s).
+- *Shifted* by `capture_split._translated_cell` together with the cell, so per-well bundles and per-region
+  runs keep correct nucleus coordinates. Before, only the cell's own centroid and outline moved.
+- *Faster rasterisation.* A polygon rasteriser was written for this (`fill_polygon`). It uses skimage's
+  crossing rule but evaluates it only near each edge crossing: identical pixels on 13,875 test outlines and
+  about 9× faster. A test compares it with the existing rasteriser.
+
+**Methodological change — nucleus/cytoplasm labels of Raman points.**
+- *What changed.* `label_points` used to call a point "nuclear" when it fell in ANY nucleus pixel of the
+  frame. It now uses the point's own cell's nucleus. A point in a neighbour's nucleus (possible where outlines
+  overlap) is cytoplasm of its own cell, and a cell with no nucleus of its own has only cytoplasm points.
+- *Callers.* All of them now pass the cells: the nucleus-vs-cytoplasm comparison (Ask), the acquired-point
+  display, sensor placement and the calibration probe.
+- *Measured effect.*
+  - Save_Session_23 (a real acquisition, aiSEGcell nuclei): 4 of 5,327 acquired points change, all from
+    nuclear to cytoplasm, all in a sliver of a neighbour's nucleus. Paired cells drop from 296 to 294.
+  - A1 (nucleus-seeded): 0.
+- *Not yet changed.* `point_provenance` (field reconstruction) still uses the whole-frame mask cropped to the
+  cell's box; recorded as a follow-up.
+
+**What was built — the A–G rules** (`raman.imaging.cell_path_points`, a pure module with no I/O and no
+pixel size). R0–R10, the QC failures and notes, and the outputs are as specified:
+- `place_points(cell_mask, nucleus_mask, params)`, returning points, path and flags;
+- a batch function that works from per-cell crops;
+- per-point and per-cell CSVs;
+- the QC overlay in the specified colours, with failed points drawn as an X.
+
+The implementation decisions that affect positions, each with its reason:
+- *Path smoothing.* The C→G pixel path is simplified to within 1 px before arc length, S and straightness
+  are taken. Without this, a straight cell at 22.5° read as 0.92 straight and got a false "curved path" note;
+  with it, above 0.99. C and G are kept exactly.
+- *D.* The in-nucleus A→C route is pulled taut before D is taken. A uniform-cost path search has many
+  equal staircases, which moved D by pixels; for a convex nucleus D is now the straight-line midpoint, as R6
+  says.
+- *A on a crescent.* When the centroid is outside the nucleus, A is the deepest point. Any pixel within
+  0.5 px of the maximum depth counts, and the one nearest the centroid wins. With an exact maximum, A jumped
+  between scales on a horseshoe.
+- *Cost semantics, verified.* In this skimage version, negative and infinite costs are impassable.
+- *R8 extended (for Herb to confirm).* The spec drops G, then F, then E when adjacent points are too close.
+  When C–B itself is shorter than the minimum spacing, dropping those never satisfies the rule, so the module
+  also fails B. B keeps its position and is only kept out of acquisition unless overridden. With the defaults
+  this happens exactly when a short cell falls back to "fraction" mode, since S/4 < 0.25 r_n whenever
+  S ≤ r_n. Two small round cells on A1's wall patch were affected.
+- *Border.* The image edge is always a border. For a well, the border is the segmenter's inner band
+  r·(1 − `WALL_BAND_FRAC`), not the physical circle. The segmenter stops cells at that band, so a cell cut by
+  the wall ends there. With the physical circle, 5 of 42 cells on the wall patch were skipped; with the band,
+  10.
+
+**Real-data check (A1, 5,000 px central patch).**
+- 76 cells: 61 placed with no failures, 15 skipped for touching the patch edge, 0 for nucleus count.
+- About 19 ms per cell.
+- Medians: S/r_n 11.5, straightness 0.97, r_n 14 px, h_max 35 px.
+- Notes, which are informational:
+  - "ambiguous branch" on 16 cells: bipolar fibroblasts with a central nucleus, where either arm is a valid
+    end; the other end is recorded;
+  - "curved path" on 17 cells.
+- QC overlays of three central fields and the wall patch: `C:/Code/Raman Analysis Archive/2026-10-02 A-G
+  point placement/`.
+
+**Verification.**
+- `test_cell_path_points.py`, 64 tests:
+  - the eight scenarios of Herb's prototype (ideal, tilted, off-axis, curved, large nucleus in a short cell,
+    thin process, branched, crescent);
+  - the required scale-invariance test at 0.5×, 1× and 2×, plus four cells that exercise the fallback,
+    relaxed-G, R8 and ambiguity paths across scales;
+  - the edge cases and n_points 1–7;
+  - determinism;
+  - a check that the module's source contains no units or pixel size.
+  - Reviewer finding: the first version of the scale test could not detect a pixel-unit leak in the usable
+    cytoplasm rule. The new thin-rim and relaxed-G cells fail it for every leak tested from 1 to 8 px.
+- `test_nucleus_link.py`, 28 tests. These cover slivers, ties, a nucleus extending past its cell, edits that
+  re-judge sharers, and real Save_Session_23 cells. Every guard was mutation-checked.
+- The real-A1 segmentation test gains an exact-record check.
+- `gui_flows --flow nucleus_seeded`: 22/22, and 26/26 with four extra link steps (save writes the column for
+  all 375 rows; reopen restores them).
+- Review: each part was reviewed adversarially, and each finding went to a skeptic who had to reproduce it.
+  - Link: 3 of 4 findings confirmed and fixed:
+    - a neighbour's sliver could become a cell's only nucleus;
+    - a cell with no nucleus fell back to the any-nucleus rule;
+    - link derivation ran on the UI thread.
+  - Rules: 4 of 4 confirmed and fixed:
+    - a supplied well border switched off the image-edge rule;
+    - a short C–B passed silently;
+    - the scale test gap above;
+    - the batch dropped skipped cells' reasons.
+
+## 2026-10-02 — Nucleus-seeded segmentation, version 2: each nucleus at its own edge, glass gaps between cells left open, borders along the bright field's ridges
+
+**Motivation (Herb).** Herb reviewed seven screenshots of the nucleus-seeded result on Well A1 (Keyence 40×,
+bright field + Hoechst, primary fibroblasts). He pointed at five faults:
+- touching cells cut apart by straight lines;
+- nucleus masks that ran into the cytoplasm (comet tails, hooks, half a cell body);
+- whole odd-shaped cells taken as nuclei;
+- a small stain fragment that started a cell of its own;
+- a ring of glass between touching cells counted as cell.
+
+His answers to the questions that followed set the rules for this work:
+1. That ring is "3 separate cells that are touching each other forming a ring of empty space in the middle of them", not one cell and not a vacuole.
+2. Hook, worm and triangle cells may be dying, but "we can't make that assumption": they "can be flagged but should be included".
+3. Long thin processes "matter but are not critical".
+4. Fix the borders and the nuclei first.
+
+**Diagnosis of version 1, measured on the whole A1 well (375 cells).**
+- *Straight cuts.* Cells were grown by a marker watershed on an all-zero surface with skimage's default 4-connectivity. That is a breadth-first flood: each pixel goes to the nucleus with the fewest city-block steps, and city-block midlines are made of horizontal, vertical and 45° segments. The image was never consulted.
+  - 26.7% of all cell–cell border pixels lay on straight 15-px horizontal or vertical runs.
+  - Those borders sat on weaker bright-field edges than the cells' interiors: mean gradient ratio 0.92.
+- *Leaks.* One well-wide nucleus cut (the two-stage Otsu threshold) cannot serve both a thin cell and a thick one, whose cytoplasm, or granule-rich zone around the nucleus, carries enough Hoechst to clear it.
+  - 78 nuclei were over twice the median and 42 over three times.
+  - 16 cells had a "nucleus" larger than half the cell.
+- *Gap.* Holes in the texture mask were filled up to 20 median nuclei in area, which filled glass gaps enclosed by cells.
+
+**How the method was chosen.**
+- *Workbench.* A copy of version 1, split into its stages and returning label images, reproduced the app function cell for cell (375 cells, identical areas).
+- *Shared crops.* Sixteen crops were picked automatically by the problems themselves, not by hand: 6 clusters of touching cells, the 6 worst nuclei (largest, least solid), the largest filled glass gap, and 3 ordinary isolated cells as controls that must not change.
+- *Candidates.* Seven candidates were built and scored on the whole well against those crops:
+  - three border methods: watershed on gradient magnitude; the ridge band below; CellProfiler-style propagation;
+  - three nucleus methods: local re-threshold; the sharpest-edge contour below; Cellpose-SAM on the Hoechst channel;
+  - one hole rule.
+- *Judging.* Two independent reviewers looked at every panel, one through a segmentation lens and one through a Raman-targeting and data-integrity lens. Both chose the ridge band for borders and the hole rule.
+  - Propagation was rejected because its image term is unbounded: it handed a whole process to a neighbour.
+  - Cellpose-SAM on Hoechst was rejected: it took about 2 min on the GPU, and it put a seed on the bright cytoplasm of the triangle cell, splitting one cell in two.
+  - For nuclei, one reviewer preferred the local re-threshold (it leaves ordinary nuclei untouched) and one the sharpest edge (one rule for every nucleus; it fixed leaks the re-threshold missed). The sharpest edge was taken, with each of its weaknesses fixed (below).
+- *Combination.* The three winners were then run together, and that combined run exposed a coupling: smaller nuclei used as grow markers moved borders by about 30 px. This led to the object markers below.
+
+**What was implemented** (`raman.imaging.nucleus_refine`, `raman.imaging.seeded_partition`, orchestrated by `raman.imaging.nucleus_seeded`, now `VERSION = 2`).
+
+1. *Each nucleus at its own sharpest edge.* Each object of the global cut is scanned at 40 log-spaced stain levels, from its own surroundings (the median stain in a ring around it) up to its peak.
+   - Every connected piece at every level is a candidate. It scores the mean stain-gradient magnitude along its contour × its solidity.
+   - The best piece is the nucleus, unless a compact core inside it (≤ half its area, scoring ≥ 0.9 of it) exists; the core then replaces it.
+   - Contour pixels near clipped stain (≥ 0.999 of the camera maximum, within 2σ + 1 px) are left out of the score. Otherwise the clip edge wins and truncates elongated saturated nuclei.
+   - **Never split a solid nucleus:** one object gives one nucleus, and a second only when the existing seam rule holds for the refined pieces. That happened once on A1, for two nuclei joined by bright cytoplasm.
+   - A piece smaller than half the median that does not stand out from its own surroundings (peak < 2× its ring) and lies within 2 median diameters of a bigger nucleus is cytoplasmic stain. It leaves the nucleus mask, keeps its pixels as cell, and seeds no cell (1 on A1: Herb's image 3 fragment).
+2. *Glass gaps stay open.* A hole of the texture mask (under the old 20-nuclei cap) stays open only when all four hold:
+   - it holds no nucleus pixel;
+   - it is at least 0.25 median nuclei in area;
+   - at least half its core looks like this well's own open floor (bright-field intensity within the floor's 1st–99th percentiles, and fine texture under its 99th);
+   - its median raw stain is at or below the floor's 95th percentile.
+   On A1: 916 candidate holes; 24 opened (42,187 px); 2 Hoechst-lit pockets kept as cytoplasm. The stain-gate margin is thin and is recorded in `info["holes"]`: highest open hole 2,148 counts, floor p95 2,254, lowest gated 2,620.
+   A hole enclosed by ONE cell is given back to that cell after the borders are drawn (5,327 px on A1). A stored outline has no inner ring, so an opened hole inside one cell would be glass inside its outline that its area did not count, and the targeting sampler would still place points there. Only gaps BETWEEN cells open.
+3. *Borders follow the image.* Where two or more nuclei share a region:
+   - Each pixel first goes to the nucleus with the shortest 8-connected path inside the region (a geodesic partition, near-Euclidean).
+   - Every pixel within one median nucleus diameter D of a resulting border (A1: D = 39 px) is then re-decided by a compact marker watershed on a ridge map of the bright field. The map uses Hessian lineness at 0.05 D and 0.10 D, with bright and dark lines both counting: in phase contrast a cell–cell border is a thin halo or a dark line, and granules are discounted.
+   - The ridge map is divided by its 90th percentile over the cells and clipped at 4. A ridge of height 1 costs 4 D of distance.
+   - A majority vote smooths pixel-scale zigzags, and every cell keeps only its piece 4-connected to its own nucleus.
+   - A border can therefore move at most one D, about 7 µm, from the geodesic midline. A misleading ridge cannot hand a whole process to a neighbour.
+   - Regions with one nucleus are flooded exactly as before.
+   - The grow markers are each nucleus plus the rest of its global-cut stained object (its own Hoechst-lit perinuclear cytoplasm). Tightening the nucleus contour therefore moves no border.
+4. *Flags, never exclusions.* A cell is flagged when its nucleus is very large (> 3× the refined median), irregular (solidity < 0.85), has saturated stain (> 2% clipped), or was chosen on a near tie (core-to-outer score ratio < 1.1), or when the nucleus is more than half the cell.
+   - A flagged cell is a cell like any other: segmented, targeted, exported, analysed.
+   - It is drawn with an orange outline and keeps its reason in `cell["flag"]`, saved as a new last column `flag` of `mosaic_cells.csv`. Both writers produce it, and older sessions read without it.
+   - The export manifest lists `flagged_cells` (id → reason), so those cells' spectra can be looked at separately.
+   - A1: 35 flagged (10 saturated stain, 8 nucleus fills its cell, 6 ambiguous nucleus, 5 large, the rest combinations), including the hook and worm cells, whose stain is saturated along their whole length so no contour separates a nucleus.
+5. *Provenance.* `info["version"] = 2`, and the segmentation record (`seg_params`) of a nucleus-seeded run now carries `version`. The well-level warning that the nucleus cut may sit in the cytoplasm is still computed on the global cut's objects, which is what its 0.2 threshold was set on (A1: 0.079).
+
+**Methodological decisions that change the data.**
+- **The nucleus is redefined.** Its boundary moves from about 25% of the stain's height (the global cut) to about its half-maximum, the sharpest edge.
+  - Worked example, control cell 3: plateau about 45,000 counts, surrounding cytoplasm about 5,000. The global cut was 35 px across, the half-maximum crossing 29 px, the new contour 27 px (about 1 px inside the half-maximum on each side).
+  - The bright field shows the new contour on the nuclear envelope; the old one sat about 4 px outside it, in the blur tail.
+  - The median nucleus falls from 1,206 to 672 px (0.56×).
+  - **Raman points in the old perinuclear skirt are now labelled cytoplasm, not nucleus.** Nucleus-versus-cytoplasm results from version 1 and version 2 masks are not comparable. Sessions keep the masks they were saved with, and the version is recorded.
+- **Cell areas change where cells touch:** 1.85% of version 1's cell pixels change owner and 33,932 px of glass leave cells. Each version 1 cell was matched to the version 2 cell it overlaps most: 60 cells change area by more than 5%, 14 by more than 25%, 1 by more than 50% (median ratio 1.00, 5th–95th percentile 0.90–1.08). Per-cell fluorescence readouts of those cells change accordingly. The three control cells are identical, pixel for pixel.
+- **Glass between cells is no longer cell**, so glass-like pixels inside cells fall from 0.74% to 0.33% of cell area. This matters because glass carries the ~1097/569 cm⁻¹ substrate bands.
+- **Glass enclosed by a single cell still counts as that cell**, as before, until outlines can carry inner rings.
+- **A float stain on a 0–1 scale is still not log-scaled** by the nucleus threshold step. `log1p` is log-like only on a camera's count scale, and on a real A1 crop the same stain as 0–1 floats gave 18 nuclei instead of 27. This was already true in version 1. Keyence exports are uint16, which is what the app passes.
+- **Every constant was fitted on one well (A1, 40×, fibroblasts).** The LaminB1 field in Downloads was not a usable second test: it is not a well, its blue background is ~17,000 counts and > 1% of it is saturated, and both versions fail there in different ways. A second Hoechst well is needed before these constants are trusted.
+
+**Whole-well result on A1, version 1 → version 2.**
+
+| | v1 | v2 |
+|---|---|---|
+| Cells | 375 | 375 |
+| Nuclei > 2× / > 3× median | 78 / 42 | 34 / 9 |
+| Nuclei with solidity < 0.85 | 29 | 4 |
+| Cells whose nucleus > half the cell | 16 | 9 |
+| Straight runs in cell–cell borders | 26.7% | 0.9% |
+| Border edge strength vs cell interior | 0.92 | 1.07 |
+| Glass-like pixels inside cells | 0.74% | 0.33% |
+| Time, whole well (function alone) | 14 s | 40 s |
+
+Still wrong, judged by eye:
+- Where the centre cell meets a narrow neighbour, the border sits 30–50 px inside the centre cell, short of the neighbour's halo.
+- A neck between two cells with no visible edge is cut arbitrarily.
+- At an X-crossing of two thin processes, there is a short lengthwise cut (~65 px).
+- Debris fields beside cells are still owned by cells.
+
+**Review.** Three independent reviewers read the change (code, data-science and app-integration lenses), and each finding went to a separate skeptic who had to reproduce it. 12 were confirmed and 6 refuted; all 12 are fixed:
+1. *Border vote cost.* The border majority vote blurred the whole region window once per cell, so its cost grew with cells × region area. A confluent well, where the cells form one region, would have taken hours. Each cell now votes inside its own box: labels are identical on A1, the vote is 30–190× faster on large synthetic regions, and Cancel is honoured inside a large region.
+2. *Wrong version stamp.* The method version was stamped from the Model dropdown, so a run that fell back to Cellpose-SAM could be recorded as nucleus-seeded version 2. It now follows what actually ran.
+3. *Gap count.* The log counted glass gaps that were later given back to a single cell ("24 left open" when 16 were).
+4. *Float stains.* For a float stain, the fragment test divided by a 1-count floor (every small nucleus on a 0–1 scale was dropped), and its brightest pixel counted as clipped. A float stain now has no clip level, and the floor scales with it.
+5. *Cytoplasm warning.* It now says what it measures (the global cut's objects) and quotes the refined nuclei beside it.
+6. *Redrawn cells.* A redrawn cell kept "nucleus fills its cell", which was about its old outline. That reason is dropped on redraw and the nucleus-derived ones are kept; a flagged hand-edited cell is now drawn orange too, so the screen matches the saved table.
+7. *Manifest scope.* `flagged_cells` in the export manifest now lists only cells that export wrote.
+8. *Outline toggles.* Show Cell Outlines also hides the orange and cyan outlines. Separately, and pre-existing: an empty view now clears the cyan outlines.
+
+**Verification.**
+- The app function reproduces the workbench result exactly on the whole real well: the nucleus mask is identical, and the cell labels are identical except the 5,327 px given back.
+- `test_nucleus_seeded_real.py` runs the app's own call on Herb's A1 files (skipped where they are absent). It checks four things:
+  - every nucleus lies whole in one cell;
+  - the cell–cell border is under 5% straight runs;
+  - a point 27 px inside the three-cell glass gap is in no cell;
+  - the worm cell is flagged and kept, and cells = nuclei.
+- Each check was mutation-tested, and fails alone when its fix is reverted:
+  - a flat 4-connected flood gives 22.8% straight runs;
+  - no hole opened puts the gap point in a cell;
+  - dropping flagged cells loses the worm cell;
+  - nuclei dilated by 25 px are shared by 20 cells.
+- A save/reopen test carries a flag through the real writer and reader.
+- Real app, `gui_flows --flow nucleus_seeded` on A1: 22/22 (Segment Cells 59 s, 375 cells, one nucleus each, readouts current). The flow now also requires `seg_params` version 2, and that the orange outlines are actually drawn: 35 flagged cells, all included.
+- Tests:
+  - after the review fixes, the real-data tests plus the targeting, session and metric tests: 1,443 passed;
+  - after the port and before the review: targeting, imaging, session, core and app 5,086 passed, and analysis plus the top-level tests 1,417 passed, 43 skipped.
+- Before/after panels for all 16 crops and the metrics: `C:/Code/Raman Analysis Archive/2026-10-02 Segmentation v2/`.
+
+## 2026-10-02 — Targets beyond the landmarks: an expected-error limit replaces the hull, Z never blocks, and the operator can override
+
+**Motivation (Herb).** Placing landmarks around the whole well to satisfy the convex-hull rule costs time at
+the microscope: "if I measured a few landmark points in say the center of the image, then we could estimate
+the grid/positions of everything fairly confidently in at least the x and y dimensions." He asked that Z not
+be a limiting factor ("my samples these days are much much flatter and will require less measures") and that
+a low-accuracy export be his decision, not a stop ("I am not completely stopped during a planned imaging
+session at the machine").
+
+**Is extrapolation sound? Measured on the real landmark sets on disk.** The pixel→stage map is one
+similarity transform; the stage is square (0.0097° off, 2026-07-17 entry). Fitting on the 3–8 landmarks
+nearest the centroid and predicting every other measured landmark:
+
+| session | landmarks (span) | all-landmark fit RMS | 3 central: miss median / worst | 6 central: median / worst |
+|---|---|---|---|---|
+| Doxo A5 40× (2026-09-22) | 20 (4.5 × 4.2 mm) | 2.19 µm | 3.5 / 8.0 µm | 4.1 / 7.3 µm |
+| Session 21 (2026-07-07) | 40 (9.2 × 9.3 mm) | 2.21 µm | 2.0 / 5.8 µm | 2.7 / 5.9 µm |
+| Session 22 (2026-07-15) | 40 (9.2 × 9.3 mm) | 2.21 µm | 3.3 / 6.3 µm | 2.0 / 4.8 µm |
+| Plate A A2 (2026-07-25) | 27 (9.6 × 9.6 mm) | 4.85 µm | 9.0 / 16.1 µm | 4.5 / 8.1 µm |
+
+Misses 3–9 mm from the landmarks are no worse than the instrument's own scatter on a normal day.
+
+**The rule.** `core.landmarks.AccuracyRegion`: each target's 95% expected error
+`r95 = 2.45 · σ · √(1 + 1/n + |p − c|² / S)` (least-squares prediction band of the fit; `c`, `S` the
+landmarks' centroid and squared spread; the "1 +" is the point's own click/stage error; σ the fit's scatter
+on 2n − 4 degrees of freedom, floored at 2.0 µm). Cells with `r95` over **10 µm** are held back; the region is
+a disc, drawn on the image where the hull outline was. Coverage of real misses by `r95`: Session 21, 200
+random subsets of 3–8 landmarks, ≥ 94% in 9 of 10; Doxo A5 0.93–0.94; Session 22 1.00; **Plate A A2 (a
+noisy day) 0.50 with 3 central landmarks, 0.71 with 6** — with 3–4 landmarks the scatter of a bad day is not
+visible. A small-sample (F-distribution) multiplier fixed that (≥ 0.83 everywhere) but flagged every cell at
+3 landmarks (r95 17–34 µm against real misses of ~3 µm), which defeats the purpose; it was not adopted. The
+limitation is stated here and in the module: on a noisy day with 3–4 landmarks the estimate can be
+optimistic; with ≥ 4 landmarks the leave-one-out check still runs.
+
+**Operator override.** A poor fit (in-sample RMS or leave-one-out over the 5 µm gate) no longer disables
+Export: the button stays live with the reason as a warning, and Export asks "Export anyway?". Cells beyond the
+accuracy limit are offered with "Include them anyway?" (default No; No then asks to export the rest, as
+before). Both choices are logged in orange and written to the export manifest under `targeting_accuracy`
+(model, limit, σ, worst expected error, `low_accuracy_cells_included`, `poor_fit_exported_anyway`). The
+leave-one-out check is skipped below 4 landmarks (`LOO_MIN_LANDMARKS`): with 3, each held-out fit has 2
+points, and on Doxo A5 three central landmarks gave a 59.5 µm held-out residual while predicting the other 17
+landmarks to 3.5 µm median.
+
+**Z.** The focus surface needs one focus Z instead of six: 1–2 landmarks give a flat focus at their mean, 3
+an exact plane, 4–9 a fitted plane, 10+ the spline — and outside its landmarks the spline hands over to the
+plane through all of them (a spline extrapolates steeply). Cells beyond the Z landmarks are banded by their
+extrapolated Z and said in grey, no longer excluded. On Doxo A5 (Z range 0–1.4 µm) a plane through 3–6
+central landmarks predicted the others to ≤ 1.7 µm.
+
+**Also fixed.** Sensor placement's drop confirmation passed `dialogs.confirm` a title as an extra positional
+argument, a TypeError whenever a cell was dropped.
+
+**Data.** Changes which cells are exported and banded: cells beyond the landmark hull but within the
+accuracy limit are now targeted; a band can be assigned from an extrapolated Z.
+
+**Verification.** Real app (`gui_flows --flow extrapolated_export`, Doxo A5, 20 landmarks trimmed to the
+3 nearest the centroid): the old hull would keep 3 of 828 cells; Compute Bands banded 828 (Z from 3 landmarks,
+a plane) and the whole-well export wrote 828 cells / 8,280 points with no question asked (worst expected error
+7.88 µm, under the limit); the manifest carries `targeting_accuracy` — 6/6. Tests: targeting, app, core,
+imaging, session (5,080) pass; tests that pinned the hull were re-derived (the single-image export now
+includes c5, which sits just beyond its landmarks at an expected 6.6 µm), and `AccuracyRegion` has a unit
+test pinning the disc radius to the limit and the override.
+
+## 2026-10-02 — Segment Cells always visibly does something, and Targeting Setup shows what one well per image needs
+
+**Motivation (Herb).** "When I press the segment cells button there is no progress indicator. Nothing appears
+to happen and the cells did not get segmented." The press had been refused — nucleus-seeded will not run
+without a well circle (entry below) — and the reason went only to the status box, which was scrolled out
+of sight. He also asked to hide Cellpose's settings unless Cellpose is in use, to hide the Output CSV box,
+and to cut the Slide Wells panel down now that he uploads one well per image.
+
+**What changed.**
+- *Segment Cells places the well itself.* With nucleus-seeded and no well placed, it runs the single-well
+  finder (`find_single_well`) through the same applier Find Wells uses, says so, and segments inside it.
+  Only when the floor is not a clean disc does it stop, and then —
+- *a press that starts no run says why under the button,* in red (`_on_segment_cells_pressed`: the last
+  line the app logged during the press, whatever the refusal). Hidden again on the next press.
+- *Cellpose's own settings* (cell diameter, cell size, shape tolerance, detection threshold, CLAHE, segment
+  each coverslip, Find More / Fewer Cells and the sensitivity line) and "Segment on" are shown only when
+  the model is Cellpose-SAM or cyto3. For nucleus-seeded the colour row reads "Nuclear stain:" and stays
+  visible whatever "Segment on" reads.
+- *Output CSV row hidden.* The point list goes to the path a session restored or Browse set; otherwise
+  beside the saved session (`<session>_point_list.csv`, the per-well default reopened sessions already
+  used); otherwise beside the bright field; and every export logs the full path and opens the folder.
+  This removes the old fall-back to a bare relative `output/point_list.csv`, which wrote into whatever
+  folder the app was started from — two wells exported before saving would have overwritten each other.
+- *The wells panel follows "This Image Is".* Answered "A Slide Holding Several Coverslips" it is the full
+  Slide Wells panel; otherwise (one well per image) it is a compact "Well" panel: Find Well, the well's
+  row, Lock Well Outlines and the status lines, with a three-line explanation. Hidden controls keep their
+  values.
+
+**Verification.** Real app on the Well A1 pair (`gui_flows --flow nucleus_seeded`, Herb's click path:
+load, then Segment Cells straight away): compact panel, Cellpose settings and Output CSV hidden, no well
+placed before the press; the press placed the well ((5399, 5465), r 5,192), segmented 375 cells inside it
+in ~30 s, filled the nucleus layer, readouts current — 22/22. Targeting (1,408) and app / session / core /
+imaging (3,674) tests pass; tests that build the SLIDE panel now answer "a slide" in their fixtures, and
+the colour-row test checks both models.
+
+## 2026-10-02 — Bright fields open at a usable brightness, and the WITec objective defaults to 50×
+
+**Bright-field default brightness (Herb: "the picture is too dark… I have to increase the brightness").**
+The bright field's automatic display window was the 2nd–98th percentile of the overview. On Herb's 40×
+single-well images 19–29% of the frame is the overexposed area outside the well, which pins the 98th
+percentile at 65,535, so the well floor displayed at 2–19% grey (Well A1 2%, B5 8%, A5 19%); the LaminB1
+bright field had the opposite problem (floor at 98%). `rgba_overlay.bf_display_window` keeps the 2/98
+WIDTH (the contrast) but slides the window so the floor — the histogram mode of the pixels strictly between
+the image's own minimum and maximum (clipped and padding pixels left out, whatever the dtype: the app
+hands it a float32 grey, where 21% of A1 sits at exactly 65,535 and would otherwise be the mode) — sits at
+45% grey. A1's new window is −4,776 to 44,300, essentially what Herb set by hand (brightness +88 → about
+−5,100 to 43,900); all four real images now show the floor at 45%. Targeting Setup stores it; Explore and
+Results use the same function when no level was stored. Display only.
+
+**WITec objective default (Herb).** "Fit Accuracy & Laser Spot" now starts at **50×** with its NA (0.55,
+Zeiss LD EC Epiplan-Neofluar) instead of 20× / 0.50; the laser-spot size in µm follows. Saved sessions are
+unaffected (this control's value is not restored from them; the spot is display only).
+
+**Verification.** Real images rendered before/after (`BF_default_brightness_before_after.png`);
+targeting / app / analysis / core / session tests 5,310 passed with 2 failures: the test pinning the 2/98
+bright-field levels (updated to the shared function) and an animation-viewer test that passes on its own
+(a timing flake under load).
+
+## 2026-10-02 — The imaging objective defaults to 40× (NA 0.60)
+
+**Change (Herb).** Targeting Setup's "Imaging objective" now starts at **40× (0.6)** instead of 20× (0.45):
+his wells are imaged on the Keyence at 40×, NA 0.60, and the 20× default had been left in place on Well A1
+(images at 40×), making every scale-derived number wrong by 2×.
+
+**Data.** For a new image without its own embedded scale and without a landmark fit, the pixel size taken
+from the objective is now 0.18872 µm/px instead of 0.37744 µm/px (S₁₁ = 7.54884 / magnification). That
+halves every µm length and quarters every µm² area derived from it (cell areas, the debris rule's µm²
+cutoffs converted to pixels, the laser-spot size in pixels, scale bars). A landmark fit or a file's own
+scale still takes precedence. A saved session restores the objective it recorded, so reopened work is
+unchanged. Nucleus-seeded segmentation does not use the pixel size.
+
+**Verification.** Targeting, app and session tests pass (3,743); three tests that pinned the 20× default
+were updated: the cut-well inheritance tests now pick 20× as their non-default value, and the
+objective-scale test expects 0.18872 µm/px.
+
+## 2026-10-02 — Overnight review of the fluorescence and nucleus-seeded changes: what was wrong, and what was fixed
+
+**Motivation.** Herb asked for the app to be "sorted out by the morning", and said he will upload one well
+per image from now on. The day's changes (auto-align, canvas fit, display window, single-well circle,
+nucleus-seeded segmentation) were reviewed by three independent reviewers — developer, data-scientist
+and operator lenses — and every reported defect was handed to a separate skeptic who had to reproduce it
+(on the real Well A1 files where it mattered). 19 findings; 18 confirmed, 1 refuted.
+
+**Fixed (each re-checked on the real A1 pair or in the real app):**
+
+- *Find Wells never tried the single-well finder at the default "Expected wells" (18)* — the gate asked
+  for 0 or 1, and the real-app flow had hidden it by setting 1. It now tries the dark-floor finder
+  whenever the slide detector places nothing; the flow leaves the default and passes.
+- *Nucleus-seeded could run with no well circle* (Segment Cells before Find Wells, or after Find Wells
+  refused). Over the whole frame the dark surround becomes Otsu's background class and cytoplasm passes
+  as nucleus: on A1, 533 cells, median 119,667 px (vs 15,690), 52 centred outside the well. It now
+  segments inside the placed wells even with "Segment each well separately" unticked, and with no well it
+  refuses in red and says to press Find Wells. Checked in the real app.
+- *A well opened from the Experiment page was never auto-aligned* (only Add Tiff File measured), so its
+  Hoechst stayed ~(41, 40) px off and nucleus-seeded centroids moved by a median 30 px. The fresh-well
+  build now measures every colour before applying it; a refitted file that arrives unmeasured is said in
+  orange.
+- *An empty well could turn noise into cells* (both thresholds and the size floor are relative). If the
+  nucleus cut is under 1.5× the stained cut (A1: 3.07; an empty floor: ~1.1) the pass returns no cells
+  and says why.
+- *Glare and debris at the wall became top-ranked "cells".* Objects touching the 3% wall band are now
+  dropped when they are over 10× the median nucleus or > 30% camera-saturated. A first version dropped
+  every wall-touching object; inspected on A1 that removed 14, of which 11 were real nuclei by the wall —
+  the size/saturation rule drops exactly the 3 junk ones (two glare patches 15× and 31× the median, one
+  saturated speck).
+- *A stain that does not mark every nucleus (EdU) silently drops cells.* Each pass counts cell-sized
+  textured areas with no nucleus; above 20% of the cell count the log says so in orange and suggests
+  Cellpose-SAM. It also warns when the median nucleus exceeds 20% of the median cell (A1: 7.8%) — the
+  cut may be in the cytoplasm. A1: 8 nucleus-free cell-sized areas for 376 cells — no warning.
+- *Find More / Find Fewer Cells left their stepped knobs behind when Segment Cells refused* (e.g. the
+  diameter guard), so the next press stepped from a rung that never ran. Knobs are restored when no run
+  starts (counted launches, so a synchronous run is not mistaken for a refusal).
+- *An "Apply to" nucleus-seeded run recorded its nuclei as hand-drawn ("manual").* New cells are seeded
+  "auto" before the status is re-derived from the mask.
+- *Flat-field background fit read the bright-field cell mask in the bright-field frame on the shifted
+  fluorescence plane* — with the now-default non-zero offset, a ~40 px rim of every cell entered the
+  background sample. The mask is shifted into each colour's plane frame first. **Changes flat-field
+  corrected readouts** (flat-field is off by default).
+
+**Not fixed (low; recorded):** (1) A pre-2026-10-01 session whose offset was set by hand on the old
+stretched image: once readouts are recomputed the "out of date" flag clears although that offset may no
+longer fit the pixel-for-pixel file — re-run Auto-Align on such sessions. (2) The canvas fit is
+top-left anchored, so the |dx|, |dy| px a shift needs at the far edge are cropped before the shift (A1:
+41/40 px at the right/bottom, outside the well). (3) The objective dropdown defaults to 20× while Herb's
+wells are 40× — the nucleus-seeded method no longer depends on it, but µm-based quantities do.
+
+**Verification.** Real app, `gui_flows --flow nucleus_seeded` (Expected wells at its default, a
+premature Segment Cells refused): 20/20 — 375 cells, all inside the well, all with a nucleus in the
+nucleus layer, readouts current. Targeting / imaging / well-swap tests and the metric ratchets pass; the
+full suite was re-run after these fixes: 6,495 passed, 43 skipped, 0 failed (28 min). The run before the
+fixes had 8 failures — 2 were real (the flow registry test and the string-subscript ratchet, both fixed
+here); the other 6 passed when re-run on their own and in this final run.
+
+## 2026-10-01 — Nucleus-seeded segmentation becomes the primary method: one cell per nucleus, never a split nucleus
+
+**Decision (Herb).** Make the nucleus-seeded method the primary segmentation; ignore cells without a
+nucleus; split two nuclei only where there is a gap between them, halfway; and — added while it was being
+built — **a single solid nucleus must never be split, however elongated**.
+
+**Method** (`raman.imaging.nucleus_seeded`; constants named in the module):
+
+1. *Nuclei.* Stain smoothed (σ 1.5 px), log-scaled; Otsu inside the well separates stained from
+   background, and a second Otsu **on the stained pixels only** separates nucleus from cytoplasm.
+   Measured on A1: a single threshold found whole cells (Hoechst lights the cytoplasm), and a three-class
+   Otsu moved with the amount of empty floor in view (10,036 counts on a patch, 3,959 over the well — the
+   latter is cytoplasm); the two-stage cut gave 12,729 / 10,870. Holes filled; objects under 0.25× the
+   median nucleus dropped (see "Size rules made relative" below).
+2. *Touching nuclei.* A first attempt split nuclei at narrow necks of their shape (distance transform).
+   It cut single elongated nuclei and bright whole cells (12 of 48 objects split on the patch), and was
+   removed. The rule now: an object is split only where the smoothed stain (σ 3 px) dips ≥ 25% between
+   two bright regions **and every resulting piece looks like a whole nucleus** — solidity ≥ 0.93 and
+   0.5–2× the median nucleus area. Over the whole A1 well the dip alone proposed 14 splits; by eye 5 were
+   touching pairs and 9 were not (7 bright whole cells, 2 small nuclei with internal texture). The piece
+   rule kept all 5 and rejected all 9 (measured table in the evening's working; the boundary values were
+   chosen from these 14, so this is fitted on one well). A solid nucleus cannot yield two whole-nucleus
+   pieces, so it is never cut.
+3. *Where cells are.* Local standard deviation of the bright field in a 7-px window (15 px widened every
+   outline ~7 px), Otsu on its log inside the well, closed, and holes filled **only up to 20 median
+   nuclei** — filling every hole filled the whole A1 well, because the textured rim at the wall is a
+   closed ring. The texture mask stops 3% of the radius short of the wall.
+4. *One cell per nucleus.* Each nucleus grows through the texture mask by marker watershed on a flat
+   surface (touching cells divide midway between their nuclei), no farther than 20 median-nucleus
+   diameters from a nucleus — a guard against a texture region running on. Texture no nucleus reaches is
+   dropped.
+
+**Whole A1 well (real data):** 378 nuclei → 378 cells, 5 touching pairs split, 4,518 nucleus-free
+textured areas left out, median cell 552 µm², **14.6 s** (Cellpose-SAM, bright field only, same well:
+164 s). Figures: `A1_nucleus_seeded_whole_well.png`, `A1_seeded_cells_and_nuclei.png` (cells yellow,
+nuclei magenta).
+
+**In the app.** Model "Nucleus-seeded (needs a nuclear stain)" is first and the default. It uses the
+colour chosen under "Fluorescence channel", shifted by that colour's alignment offset, and the bright
+field; per well (inside each circle) when "Segment each well separately" / "Apply to" is used, else the
+whole image. With no fluorescence loaded, or on a restored mosaic without the bright-field array, it
+falls back to Cellpose-SAM and says so in orange; the method that actually ran is recorded in
+`seg_params["model"]`. The cell diameter, the Cellpose thresholds and Find More / Find Fewer Cells do not
+apply (those buttons say so). Each pass logs its nucleus threshold, nucleus count, splits and dropped
+areas.
+
+**Data.** Changes which cells exist, their outlines, and therefore every per-cell readout, gate and Raman
+target, for every new segmentation with a nuclear stain loaded. Outlines include thin processes
+(Cellpose's are tighter); a readout averaged over the cell includes them.
+
+**Size rules made relative (same night).** The first real-app run (`gui_flows --flow nucleus_seeded`)
+found 394 cells where the script had found 378: the flow left the objective at its default, so the µm/px
+in force was wrong — the same trap as Herb's session — and the two size rules were in µm (smallest nucleus
+10 µm², reach 150 µm). Both are now relative to the image's own median nucleus: smallest nucleus 0.25×
+the median (among objects ≥ 20 px), reach 20 median-nucleus diameters (~780 px on A1). The app then
+found 378, the true-scale count. `um_per_px` is no longer used by the method.
+
+**Real-app check.** `python -m raman.app.gui_flows --flow nucleus_seeded` drives the Well A1 40× pair
+through Targeting Setup: bright field, Hoechst into Blue (auto-aligned (−41, −40), canvas fit, display
+window 293–19,969), Find Wells (one well, (5399, 5465) r 5,192), "Segment each well separately" ticked,
+Segment Cells (nucleus-seeded by default; 378 cells, ~20 s, none outside the well, `seg_params.model`
+recorded), Compute Per-Cell Readouts (378 of 378, current). 17/17 steps.
+
+**Nuclei go into the nucleus layer.** A nucleus-seeded run now also installs its nuclei as the app's
+`nucleus_mask` — after the cells, so the cell install cannot clear them — and re-derives each cell's
+nucleus status and the overlay through the same resync a hand-drawn nucleus uses. Under "Apply to" only
+that well's box is replaced. Until now the only nucleus source was the bright-field aiSEGcell model,
+which does not find nuclei on this data; with a nuclear stain loaded, the nucleus-vs-cytoplasm tools
+have a real nucleus mask. Real app, A1: 378 of 378 cells have a nucleus (mask 798,578 px). The flow
+now checks this (19/19), and its screenshot is of Targeting Setup (`flow_nucleus_seeded.png`).
+
+**Verification.** Real-data runs above; existing targeting / imaging / well-swap tests pass (2,476). Tests
+that exercise Cellpose now select it explicitly (`test_segmentation_records_its_input`,
+`test_find_more_per_well`), and the Find More stand-in binds the new guard. No new unit tests were written
+for the method itself (Herb asked for progress over test-writing this evening).
+
+## 2026-10-01 — Segment on bright field + fluorescence by default; how a plain texture filter compares
+
+**Change.** "Segment on" now starts at **Bright field + Fluorescence** (Herb's decision, from the A1
+measurement in the entry below: 89% of Hoechst nuclei covered vs ≤ 38% for bright field alone). With no
+fluorescence loaded, Segment Cells segments the bright field alone and says so in the log, instead of
+refusing. The choice is recorded with the cells as before (`seg_params` input). **This changes which
+image every new segmentation sees whenever a fluorescence colour is loaded**, including whole-cell
+stains, where the earlier measurement found no gain (+3.4%, mostly churn) and fluorescence added bubbles
+and fibres; on such data the operator can switch back to Bright field.
+
+**Texture filter vs Cellpose (question from Herb; same real A1 patch and answer key, 53 nuclei).** A
+local-standard-deviation filter (15-px window, Otsu on its log, closing, holes filled, objects under
+800 px² removed) against Cellpose-SAM:
+
+| method | objects | nuclei covered | objects with no nucleus | objects with > 1 nucleus | time |
+|---|---|---|---|---|---|
+| texture filter | 86 | 96% | 63 | 6 | 1.2 s |
+| Cellpose, bright field | 41 | 32% | 24 | 0 | 15.6 s |
+| Cellpose, bright field + Hoechst | 68 | 89% | 21 | 0 | 15.1 s |
+
+The texture filter is the best detector of *where* cells are and an order of magnitude faster, but it
+does not separate touching cells (the branching group at the top-left is one object) and it also
+outlines non-cell texture (fibres, debris, a scratch). Cellpose's strength is splitting cells; the
+nuclear channel is what lets it find them. Not acted on: a nucleus-seeded split of the texture mask
+(the CellProfiler primary/secondary pattern) would combine the two. Figure:
+`A1_texture_vs_cellpose.png`.
+
+**Nucleus-seeded texture segmentation, tried on the same patch (not in the app).** Seeds: Otsu on the log
+of the 3-px-smoothed Hoechst, objects ≥ 150 px, opened — 47 nuclei found automatically (the answer key,
+a fixed 8,000-count threshold, has 53; the two are correlated, so "nuclei covered" flatters this method).
+Each seed is grown through the texture mask (plus the nuclei themselves) by marker watershed on a flat
+surface, i.e. touching cells are split midway between their nuclei; texture reachable from no nucleus
+is dropped.
+
+| method | cells | key nuclei covered | cells with no key nucleus | cells with > 1 key nucleus | time |
+|---|---|---|---|---|---|
+| nucleus-seeded texture | 47 | 98% | 5 | 5 | 2.0 s |
+| Cellpose, bright field + Hoechst | 68 | 89% | 21 | 0 | 16.4 s |
+
+On the 47 cells both found, the outlines overlap at a median IoU of 0.43 and the seeded cells are 2.3×
+Cellpose's area: the seeded outline takes in the thin processes Cellpose leaves out, and is also widened
+by the 15-px texture window (≈ 7 px all round) — a whole-cell readout averaged over it would include a
+rim of background. Its failure modes: two nuclei too close to separate become one seed (5 merged cells),
+and a cell touching fibrous texture can take a ragged tail. Deterministic, 8× faster, and needs a nuclear
+stain. Figure: `A1_seeded_vs_cellpose.png`. Only this one image pair has bright field + a nuclear stain
+on disk, so this is one field of one well.
+
+## 2026-10-01 — Segmentation on a single 40× well: stay inside the well, refuse an impossible cell size, and segment on bright field + Hoechst
+
+**Motivation.** Herb's Well A1 40× segmentation was "all over the place from run to run": outlines and
+targets across the white, striped region outside the well, many cells inside it with no outline, a few
+large blobs. He proposed estimating cell size from the image and the objective so Cellpose is not left
+guessing.
+
+**What the record showed.** The crash log holds the settings of the evening's three runs on this image:
+auto / auto / **14 px**, the last two at Find More Cells' first rung (flow 0.5, cellprob −1). The bad run
+was the 14 px one — 2.6 µm at the true 0.1887 µm/px (5.3 µm at the 20× objective the session wrongly had
+set), smaller than any cell. The variation between runs was the settings changing, not randomness. Two
+structural causes were also confirmed in code: a single-well image is never restricted to the well
+("One Already-Cropped Well" decides only where work is saved), and Cellpose normalises each block's
+contrast on its own, so the overexposed rim's stripes become high-contrast texture.
+
+**What was measured (real data only).** On a 4,000 × 4,000 px patch of A1 with its aligned Hoechst as the
+answer key (53 nuclei; a nucleus inside an outline = a found cell):
+
+| Cellpose-SAM input | outlines | nuclei covered | outlines with no nucleus |
+|---|---|---|---|
+| bright field, auto size | 41 | 32% | 24 |
+| bright field, 45 / 60 / 90 / 120 px | 31 / 26 / 9 / 12 | 38 / 32 / 17 / 19% | 11 / 9 / 0 / 2 |
+| bright field + CLAHE (auto / 45 px) | 24 / 19 | 17 / 21% | 15 / 8 |
+| **bright field + Hoechst, auto size** | **68** | **89%** | 21 |
+| bright field + Hoechst, 45 px | 59 | 85% | 14 |
+| Hoechst only, auto size | 59 | 85% | 14 |
+
+No cell size makes the bright field alone work on this image (≤ 38%), so an image-based size estimate —
+the original plan — was dropped: Cellpose-SAM is trained across sizes and its auto mode is not the
+problem. Measured sizes on four in-well tiles were also too scattered (medians 20–81 px, 2–5 cells per
+tile) to be one "diameter". Adding the nuclear stain as a second channel more than doubles recall, and
+the outlines follow whole spindle cells, not nuclei (`A1_segment_bf_vs_bf_plus_hoechst.png`). This
+reverses, **for a nuclear stain**, the earlier finding that the fluorescence channel does not help (+3.4%,
+measured on a whole-cell stain with bubbles and fibres in the fluorescence).
+
+**What was implemented.**
+
+1. *A single round well is found automatically* (`well_detection.find_single_well`, called by Find
+   Wells when the slide detector refuses and at most one well is expected). The overview is smoothed,
+   split at Otsu's threshold, and the largest dark region (holes filled) is replaced by the circle of
+   equal area at its centroid — accepted only when that region overlaps the circle at ≥ 95%
+   (intersection over union), because a wrong circle silently drops the real cells it cuts off. Real
+   40× crops: A1 0.984 (accepted, centre (5399, 5465), radius 5,192 px); A5 0.931 and B5 0.814 refused
+   (B5's floor has a bright ring inside its wall). A refusal still asks for one drawn circle, as before.
+2. *Cellpose no longer sees outside a well's circle* (`segment_mosaic.fill_outside_circle`, in
+   `run_segmentation_by_regions`): pixels of the well's box outside its circle are set to the median of
+   the floor, per channel, before CLAHE and Cellpose. Segmentation input only — display and readouts
+   keep the raw pixels. **This changes segmentation for every circular-well run** (the 18-well slide
+   too): the corners no longer set the contrast of the blocks that touch them. On A1 (auto size, bright
+   field only) the run found 348 outlines inside the well and none outside.
+3. *An implausible typed cell diameter is refused* (`_cell_diameter_is_plausible`): outside 6–400 µm at
+   the scale in force, Segment Cells stops and says the size in µm, the scale and its source, and to use
+   Auto or the cells' real size and check the objective. Auto is never checked. Without a scale nothing
+   is judged.
+
+**Operator guidance (no code change).** For a sample with a nuclear stain loaded, choose **Segment on:
+bright field + fluorescence**. Set the imaging objective correctly (this session read 20× for 40× images).
+
+**Verification.** The real-data runs above; the existing well-detection, per-well segmentation,
+slide-wells and outside-wells tests pass (275). No new unit tests were written for these three changes.
+
+## 2026-10-01 — The fluorescence display window: 0.35/99.65% of informative pixels instead of 2/98% of all pixels
+
+**Motivation.** Herb saw nuclei on the microscope but whole cells in the app for the Well A1 40× Hoechst.
+The data are nuclear (background ~1,700 counts, cytoplasm ~3,100, nuclei ~12,500 with per-nucleus peaks
+~41,500, measured over 199 nuclei), but the overlay's automatic window was the 2nd–98th percentile of
+all pixels, 329–5,598: with nuclei covering ~1% of the frame the top landed in the cytoplasm, so nuclei
+and cytoplasm saturated together, and in-well background sat at ~25% opacity (a blue haze). The
+brightness/contrast sliders could raise the top only to ~13,500.
+
+**What changed.** `raman.core.rgba_overlay.fl_display_window` sets the window to the 0.35th and 99.65th
+percentiles of the *informative* pixels — exact zeros (canvas padding) and, for integer images, the dtype
+maximum (camera-saturated pixels, often a whole debris blob) are left out. Targeting Setup computes each
+colour's base levels with it (`_show_fl_channel`); the exported cell figure reuses those stored levels.
+The bright field keeps its 2/98 window. Levels are not saved in sessions, so reopened sessions use the
+new rule.
+
+**Data.** Display only — no readout, gate or statistic uses the window.
+
+**How it was chosen (real files only).** Current vs candidates on eight of Herb's fluorescence files
+(Well A1 Hoechst 40×, HDF7 2B Hoechst, EdU 20×, EdU 4× pHDFs, HDF7 2C Live/Dead blue, DAPI Sample A,
+LaminB1 green, XY01 A2 FL). A1: 329–5,598 → 293–19,969, nuclei distinct, cytoplasm faint, no haze; EdU 20×
+and XY01 roughly double their top; the dense fields look as before. Rejected on the same files: a
+noise-floor + top-of-foreground rule and a fixed median–99.9% window (the top was set by debris and blobs,
+cells too dim), and a per-object rule (picked noise specks). Limits: no global window fixes uneven
+illumination (LaminB1), and a stain covering under ~0.35% of the frame would again top out below it.
+Sheets: `C:/Code/Raman Analysis Archive/2026-10-01 FL display window/`.
+
+**Verification.** The function reproduces the compared windows on all eight files exactly; unit tests in
+`core/test_rgba_overlay.py` (mutation-checked); targeting, core and cell-figure tests green (1801), and the
+`fl_channels` flow 114/114.
+
+## 2026-10-01 — Fluorescence that sat 40 pixels off its cells: stop stretching near-same-size exports, and measure the shift automatically
+
+**Motivation.** On the Well A1 40× pair (`Well A1 Bright Field 40x.tif`, `Well A1 Hoechst 40x.tif`) the
+Hoechst overlay sat visibly off its cells — by roughly a nucleus near the top-left of the well, and
+hardly at all near the bottom-right. Herb asked whether the software could correct this automatically
+whenever two or more channels are provided. Every per-cell fluorescence readout is sampled under the
+cell's bright-field outline, so a misregistration of this size moves each readout onto background or a
+neighbouring cell; it is a data problem, not a cosmetic one.
+
+**What was wrong.** The two exports are different sizes: bright field 11544 × 11490, Hoechst 11600 × 11535
+(an RGB file with the stain in the blue plane only). The loader treated any same-aspect size difference
+as a *resolution* difference (`same_field_scale`, written for Keyence ⅓-resolution exports) and
+stretched the fluorescence by ~0.5% to fit. It is not a resolution difference. Matching the bright
+field against the stain in a grid of tiles on the *unstretched* file gave a near-constant shift of about
+(−41, −40) px everywhere, and a fitted scale term of −5 ± 4 px per 10 000 px — zero within error,
+against the −48 px per 10 000 px the stretch assumed. The extra pixels are stitch margin, not scale. The
+stretch therefore replaced a uniform 40-px shift with one that varies across the frame (≈40 px at the
+top-left corner, cancelling near the bottom-right), which is exactly what the screenshot showed.
+
+**What was implemented.**
+
+1. *Near-same-size files are placed pixel-for-pixel, never stretched* (`fl_channels.canvas_fits_bf`,
+   `fl_size_fit`, `_canvas_to_bf`). When each fluorescence dimension is within 2% of the bright field's
+   (`CANVAS_TOL`), the file is put on the bright field's canvas at its own pixel size, top-left anchored:
+   extra rows/columns at the bottom/right are cropped, missing ones are zero. A true resolution
+   difference (the ⅓ Keyence export) is still resampled as before; anything else is still refused. The
+   rule lives in `resample_fl_to_bf`, so every reader — interactive load, session restore, well swap,
+   bundle repair — applies the same geometry. Experiment well setup accepts such pairs.
+2. *Automatic alignment* (`raman/imaging/fl_autoalign.py`, `estimate_fl_offset`). Because bright field
+   and fluorescence look different, they are not correlated directly; each is turned into a "where are
+   the cells" map — the bright field's smoothed gradient magnitude (outlines and cytoplasmic texture),
+   the stain's smoothed intensity. A 7 × 7 grid of 1024-px tiles is matched by normalised
+   cross-correlation within ±256 px; the per-tile correlation *surfaces* are summed and the peak of the
+   sum is the shift. Confidence is reported, not assumed: a tile is "reliable" when its own best match
+   reaches NCC 0.3, and the result is accepted only when at least 60% of reliable tiles (and at least 4)
+   peak within 15 px of the consensus, and the consensus is not on the edge of the search window. The
+   60% bar was set on the real pair: its correct geometry gives 78% agreement, the stretched geometry
+   51%. The precision reported is the standard error of the inlier tiles' own peaks (tile-to-tile scatter
+   only; a bias common to every tile would not appear in it). Translation only, whole pixels — the same
+   integer per-colour offset the manual alignment controls already store, so the shift reaches the
+   overlay and readout sampling through the existing, tested path (`shift_plane_to_bf`, 2026-08-06
+   convention).
+3. *When it runs.* Every colour added or replaced in Targeting Setup is measured on the load worker and,
+   when confident, its offset is set before it is drawn; the log states the shift, its precision and how
+   many regions agreed, and names any previous manual offset it replaced. When not confident the offset
+   is left as it was and the log says why, in orange. An **Auto-Align Fluorescence** button (under Show
+   Advanced Options) re-measures the aligning colour on demand — for colours loaded before this change —
+   and applies the result through the ordinary nudge path. Each colour is aligned to the bright field
+   independently; one colour's shift is not borrowed for another, because separately exported channels
+   need not share a stitch.
+
+**Methodological decisions affecting the data.**
+
+- *Geometry change for near-same-size files.* Fluorescence values for such files are now sampled from
+  the file's native pixels plus a measured shift, instead of from a 0.5%-stretched, cubic-interpolated
+  image. The readout provenance now records the fit (`size_fit`), and `fl_slots.readouts_out_of_date`
+  reports any readouts not measured on the pixel-for-pixel geometry as **out of date** once such a file is
+  reopened. Those readouts were measured on the distorted geometry and should be recomputed; nothing is
+  silently rewritten.
+- *Edge band.* Shifting by (dx, dy) leaves a |dx|- and |dy|-pixel band at one edge with no fluorescence
+  (zero), as any manual offset always has. At 40× in a round well that band is outside the well.
+- *Small shifts are applied too.* On the LaminB1 set of 2026-09-14 (all files the same size) the method
+  measures (2, −2) px with the gradient map and the same with an independent local-texture map, for all
+  three colours alike, with nearly every reliable tile agreeing (e.g. 32 of 33). A shared shift of a few
+  pixels is typical of filter-cube registration on a widefield scope, so it is treated as real and
+  applied; the overlay remains the operator's check, and the manual controls remain.
+
+**Verification.**
+
+- *Real data, Well A1 40×:* through the app's own reader the Hoechst file is read as a "canvas" fit
+  (11600 × 11535 → 11544 × 11490 in 1.1 s) and aligned to (−41, −40) ± 1.3 px with 28 of 36 reliable
+  regions agreeing (4.5 s). On the stretched geometry the app used before, the same method finds no
+  consistent shift (refused at 51% agreement) — the signature of a shift that varies across the frame.
+  Before/after overlays of three regions (top-left, centre, bottom-right) are in
+  `C:/Code/Raman Analysis Archive/2026-10-01 FL auto-align/`: the top-left goes from stain beside the
+  cells to stain on them; the bottom-right was already close and stays so.
+- *Unit tests* (`imaging/test_fl_autoalign.py`): recovery of known shifts including (−41, −39), zero
+  and mixed signs on a synthetic field whose bright field and stain look deliberately different; the
+  measured offset applied with `shift_plane_to_bf` reproduces the registered plane exactly; an unrelated
+  field, a blank image, a shift beyond the window and a too-small image are all refused with a reason.
+  Canvas fitting (`test_fl_channels.py`): pixels identical to the source, zero padding, RGB layout kept,
+  aspect-ratio change tolerated, ⅓ export still resampled. Stale-readout flag (`test_fl_slots.py`).
+  Window (`targeting/test_fl_auto_align_window.py`, real widgets over a real AppState): the overlay is
+  *drawn* at the measured offset, a failed match keeps the offset and says so, Replace names the offset
+  it replaced, the button applies through the nudge and marks the session dirty, and a measurement that
+  finishes after the plane changed is dropped. Each guard was mutation-tested (canvas branch, stale flag,
+  apply-on-load, result sign, confidence bar) and went red.
+- *Real app:* `gui_flows --flow fl_channels` on the LaminB1 set passes 114/114, including a new step that
+  each added colour's stored offset equals an independent re-measurement; its steps that assumed every
+  colour starts at (0, 0) now start from the automatic offsets.
+- *Full suite:* 6490 passed, 43 skipped, 1 failed (28.5 min). The failure was the stringly-subscript
+  ratchet (453 > 449): the Auto-Align busy flag and worker handle had been written as `_state[...]` keys,
+  landing in the untyped `_extra` store. They are now declared on `RuntimeFlags` (never persisted) and
+  written through `_state.flags`; the ratchet, `core`, well-swap and both fluorescence-window test files
+  re-run green (408 passed) and the `fl_channels` flow again passes 114/114. The full suite was not re-run
+  after that three-line change.
+- *Imaging objective:* this session's dropdown read 20×; the images are 40× (Herb, 2026-10-01). The
+  objective sets the pixel size, so it must be corrected in the session; alignment is in pixels and is
+  unaffected.
 
 ## 2026-09-29 — Missing large cells is a ceiling inside Cellpose; the debris rule gains a guard, not a new floor
 
@@ -6781,6 +8390,255 @@ Both operator flows pass on the native platform: `gui_flows --flow slide_wells -
 `--flow slide_regions --save-wells` (38/38). The rendered panel was captured off the real window with a
 six-well slide loaded and the number set to 500: the row reads "Cells to collect per well: 500 cells" with
 the grey hint under it, and the export group shows "Wells to export: All wells — one file".
+## 2026-09-22 — "Raman has been collected" has to mean on THIS image, not anywhere in this app run
+
+### Motivation
+
+The safeguard in the entry below — the floppy does not cut a slide into wells until Raman has been
+collected on it — was reviewed adversarially (a data-integrity lens and a real-app lens, the second
+driving the real 0.77 GB culture array), and the guard turned out to be off in the most ordinary
+circumstance of all: the second slide of a session. A session holds four records of a collection, and
+the predicate counted all four. Only one of them, `measured_ids`, is cleared when a new bright field is
+loaded (`targeting_display._apply_bf_loaded`); `bands_collected`, `band_results` and
+`acquisition_sessions` survive that load. So after opening a well that held Raman — or after finishing
+one slide — loading the next culture array in the same app run left the app still answering "yes, Raman
+was collected", and one floppy press filed that brand-new, uncalibrated slide as separate wells with
+empty landmark rows, asking nothing and printing no line about a cut being skipped. Reproduced on Herb's
+own image: the real culture array loaded over a slide carrying a committed round, its 15 wells found and
+named, not one landmark carrying a stage reading, one press — 15 bundles written. That is his original
+report happening again, one image later, produced by the code meant to prevent it.
+
+The same review found the plain line untrue in the state Herb's slide is in right now. Once the wells
+HAVE been filed (he took the escape hatch, or filed them in an earlier run), a press that cuts nothing
+told him they "are filed as separate wells once you have collected Raman data" while the Experiment page
+listed 15 filed wells — and said nothing about the fact that those 15 bundles do not carry the
+calibration he had just done on the single image. The next thing he would meet is the export refusing
+with "Place ≥3 complete landmarks (pixel + stage) to calibrate before exporting", with nothing
+connecting it to a press that said Saved.
+
+### What was implemented
+
+- **The predicate asks about the image on screen.** `experiment_store.slide_has_raman` now reads
+  `measured_ids` and nothing else: the one record of a collection that a bright-field load clears, and
+  therefore the only one that can be said to belong to the image in front of the operator. Both callers
+  (the floppy and the Save Slide Wells question) are unchanged — there is still one definition.
+- **The line says what is true for the state it is in.** A second named constant,
+  `slide_files.SLIDE_SAVED_SOME_ALREADY_FILED`, is chosen by one condition
+  (`slide_files.already_filed_wells`: which of the wells named on screen the experiment already holds a
+  bundle for, read from disk): *"Saved the slide (15 wells found). Its 15 already filed well(s) were
+  left exactly as they are, so they do NOT carry the landmarks or the cells on screen; they are filed
+  again from this slide once you have collected Raman data on it, or now with Save Slide Wells."* One
+  writer, `slide_files.not_cut_line`, picks between the two, so the floppy still has a single line to say.
+
+### Methodological decisions
+
+- **Per-image evidence, not per-session evidence.** This is the whole correction. `measured_ids` is the
+  record of WHICH CELLS of the image on screen were measured, and the bright-field load clears it
+  because a new image has measured nothing. The other three are session-scoped by design:
+  `acquisition_sessions` and `band_results` are the multi-round audit trail, and an appended acquisition
+  round deliberately keeps them across the re-mounted sample's new bright field — that is how round 1's
+  provenance survives into round 2. So the fix belongs in the predicate, not in the bright-field reset:
+  clearing those three on every load would destroy the record of a previous round, which is a far worse
+  fault than the one being fixed.
+- **Nothing honest is lost by reading one record.** Every path that brings spectra back writes
+  `measured_ids`: the per-band import unions it for every point it reads and only then adds
+  `bands_collected`, the area-scan coverage load sets it, an appended round clears `bands_collected` but
+  keeps it, and a reopened session restores it from `manifest["display"]["measured_ids"]`. And the cost
+  asymmetry still holds: a false negative costs one deliberate press of Save Slide Wells, a false
+  positive costs exactly what Herb asked to be protected from.
+- **A cut carries the calibration that exists WHEN IT RUNS.** Already-filed wells are left byte-identical
+  by a press that cuts nothing, so landmarks placed after they were filed are not in them; they reach
+  those wells only when the cut runs again. The line now states that instead of implying the filing is
+  still ahead. This also spells out the recovery for Herb's current experiment: Open Slide on the
+  Experiment page brings the single image back, he calibrates there, and the next cut carries the
+  landmarks into every well that is still an untouched cut of that capture — a well he has since opened
+  and saved on its own, or that holds Raman, is protected by `recheck_before_cut` and therefore does NOT
+  receive the new calibration.
+- **The invariant is pinned where it lives.** Because the predicate now rests on the bright-field reset
+  clearing `measured_ids`, a test asserts exactly that and fails if that line goes away, rather than
+  leaving the coupling implicit.
+
+### Verification
+
+- `src/raman/app/test_wells_are_cut_after_raman.py` grew from 22 to 31 tests, all through the real
+  objects. New section 2b sets each of the four records BEFORE loading a different bright field through
+  the real Load Bright Field path, names the next slide's wells under names the first slide never used
+  (so the cut-from-another-slide protection cannot be what stops a cut), and asserts the predicate reads
+  False, no bundle is written and the plain line appears; the control records the same signal AFTER the
+  load and gets the cut. A further test asserts the button still asks in that state, and one asserts the
+  bright-field load clears `measured_ids` while the other three survive. Section 6 covers the line: file
+  the wells with the button, calibrate on the single image, press the floppy — the line names the six
+  already-filed wells and says they do not carry what is on screen, no bundle is rewritten, and the
+  bundles still hold no stage reading; then record Raman and press again, and every well's manifest
+  carries all four stage readings. Its control is a slide whose wells are named C1…C6, where nothing is
+  filed and the other line is used.
+- Mutation-proved one statement at a time: the predicate restored to the four-record version (11 tests
+  red, including all three leak cases), the already-filed branch forced off (2 red), and the
+  `measured_ids` clearing removed from `targeting_display._apply_bf_loaded` (2 red, one of them the
+  invariant test). Each reverted before the next.
+- Re-run green: `test_wells_are_cut_after_raman.py` (31), `test_floppy_saves_the_experiment.py`,
+  `test_floppy_saves_the_slide.py`, `test_slide_session_is_protected.py`,
+  `test_napari_explorer_helpers.py` (187 together), `session/test_capture_split.py`,
+  `session/test_experiment_store.py`, `targeting/test_slide_wells_keep_one_capture.py`,
+  `test_opening_a_slide_cut_well.py`, `test_find_more_per_well.py`, `test_well_swap.py` (267 together),
+  and the static guards (`test_no_silent_duplicates`, `test_codebase_metrics`, `test_targeting_surface`,
+  `test_no_bare_prints`, `test_research_notebook_toc`).
+- Both GUI flows re-run natively: `--flow slide_regions --save-wells` 39/39 and `--flow slide_wells
+  --save-wells` 60/60. The floppy step of the slide_wells flow is pressed in the already-filed state, so
+  it now asserts the line the operator actually reads there.
+
+
+## 2026-09-22 — A slide is not cut into wells until Raman has been collected on it
+
+### Motivation
+
+Herb loaded the whole culture-array slide, let Find Wells find and name its 15 wells, segmented it,
+pressed the toolbar floppy, closed the app and opened the file again — and found the slide had been
+split into 15 separate wells. He had not yet read a single stage coordinate; the Landmarks table was
+still empty. In his words:
+
+> "This would be fine if I had already collected the Raman data however I had not had a chance to
+> calibrate the stage coordinates yet and now I would have to do so for each well separately whereas I
+> was hoping to calibrate on the original single image in different locations. Can we have a safe guard
+> that moving forwards we dont split into wells until after the Raman data has been collected. I like
+> how it was split into wells in general but not before Raman data has been collected so that I can do
+> calibration on a single image rather than individual wells."
+
+He is right, and the mechanism says exactly why. Calibration here is the Landmarks table — at least
+three landmarks each carrying a pixel AND a WITec stage reading — plus the affine fit those imply, and
+every stage coordinate the app exports for acquisition comes out of that one fit. Done on the whole
+slide it is one registration whose fiducials span ~45 mm, which is the best lever arm available and
+also the only one that can be checked against the well lattice. Done inside a 6 mm well crop it is one
+registration per well, each constrained by fiducials inside a single disc, and 15 wells means 15
+registrations and 45+ stage readings at the microscope instead of three.
+
+The cut itself is not the problem — it is the ORDER. Cutting *after* the landmarks are placed carries
+everything: `capture_split.write_slide_wells` re-injects the slide's landmarks into each well SHIFTED
+by that well's crop origin, records the origin beside them, and `targeting_session._restore_landmarks`
+re-establishes the fit on every open, so each well reopens calibrated and exports at the slide's own
+fit with the operator redoing nothing (measured: 0.95 mm for the first well of the real 18-well slide,
+43.7 mm for the last, at fit RMS 0.000 µm). Cutting *before* them writes `landmarks: []` and
+`pixel_size_um: null` into every well, and `targeting_export.export_block_reason` then blocks each one
+with "Place ≥3 complete landmarks (pixel + stage) to calibrate before exporting." That is the state
+Herb's 15 wells were in.
+
+### What was implemented
+
+- **The floppy never cuts a slide that holds no Raman.** On a slide whose wells are named it now asks
+  one question first — has Raman been collected on this slide? — and if not it saves the experiment's
+  index and the slide's own whole session (`slides/<capture id>.zip`, unchanged) and touches no well
+  bundle at all. One plain line says what happened and names the way to override it:
+  *"Saved the slide (15 wells found). They are filed as separate wells once you have collected Raman
+  data, so the stage calibration stays one fit on this single image until then — press Save Slide Wells
+  if you want them filed now."* Once the slide does hold Raman the press behaves exactly as it did
+  before: the cut, its per-well report, every existing protection, then the index, then the slide.
+  *(Corrected the same day — see the entry above: when the experiment already holds bundles for those
+  wells, the line says instead that they were left exactly as they are and do not carry what is on
+  screen.)*
+- **Save Slide Wells stays the operator's escape hatch, and says what it costs.** Pressed before any
+  Raman it asks for confirmation, defaulting to No, in plain words: each well becomes a session of its
+  own with its own stage calibration; the landmarks placed on the slide so far are carried into every
+  well as they stand, but any calibration from here on has to be done per well; and any Raman collected
+  later stays in the slide's own session rather than being copied into the wells. Confirming proceeds
+  exactly as before; declining changes nothing and says so. The question lives in the button's handler,
+  not inside `save_slide_wells`, because the floppy calls that same function and must never raise a
+  dialog — and because `save_slide_wells` puts up a busy dialog of its own, behind which a modal is the
+  classic freeze.
+- **One predicate decides "has Raman".** `experiment_store.slide_has_raman(state)` reads the SLIDE's own
+  session state — `measured_ids`, `bands_collected`, `band_results`, `acquisition_sessions` — and is the
+  single definition both callers import. *(Corrected the same day — see the entry above: three of those
+  four records outlive the image they were collected on, so the predicate reads `measured_ids` alone.)*
+- **A cut well now inherits its slide's imaging provenance.** `slide_bundle.build_well_bundle_manifest`
+  takes `imaging` (`imaging_objective`, `imaging_binning`, `imaging_zoom`, `slide_wells_expected`) and
+  `well_diameter_mm`, and Save Slide Wells reads them off the slide's own panel the same way it already
+  read the acquisition settings.
+
+### Methodological decisions
+
+- **Calibration belongs to the whole slide until acquisition.** This is the scientific content of the
+  change. A landmark fit is a property of the coordinate frame the landmarks were measured in, and a
+  crop is a rigid translation of that frame, so a fit made on the slide is exactly as valid inside each
+  well once its pixels are shifted — whereas a fit made *inside* one 6 mm well is a different, worse
+  estimate of the same transform. Deferring the cut therefore does not merely save the operator work:
+  it keeps every well of the slide on ONE registration, which is what makes stage coordinates, and the
+  cells they were measured at, comparable between wells.
+- **What a cut carries, and what it does not.** A cut well bundle carries its cells (translated into
+  its own frame), its cropped label mask, its well circle, references to the experiment's single kept
+  copy of the capture files, each colour's flat-field provenance, the slide's acquisition settings, the
+  slide's measurement scale (`image_um_per_px` + its source) and the slide's landmarks shifted into the
+  well's frame with `crop_origin` recorded beside them. It does NOT carry the slide's Raman: there is no
+  `band_results.npz`, no `acquisition_sessions.json`, no `display.measured_ids`. Verified by probe
+  before this build and unchanged by it. **So cutting after acquisition does not put a well's spectra in
+  its bundle** — they stay in the slide's own saved session, which does carry them. Nothing is lost, but
+  it is not per-well, and the new line and the confirmation text are worded not to imply otherwise.
+  Subsetting a `MergedResult` onto one well's cells is deliberately NOT in this build: the cell ids map
+  across cleanly, but deciding which background a well's spectra are netted against when the blanks were
+  measured in the PDMS *between* wells is a methodological question, not plumbing, and it is left open
+  rather than defaulted.
+- **The predicate is deliberately narrow, and its safety direction is the opposite of
+  `bundle_has_spectra`'s.** For the protection that refuses to overwrite a saved bundle, "cannot tell"
+  must read as "holds Raman". Here "has Raman" is what PERMITS the cut, so the conservative answer is
+  False: a false positive cuts a slide the operator did not want cut, a false negative only means one
+  press of Save Slide Wells. So it requires positive evidence — `measured_ids` (non-empty; `None` and
+  the empty set both read False), `bands_collected`, `band_results is not None` (tested for identity
+  rather than truth, so a future `__len__` on `MergedResult` cannot silently flip it) and a committed
+  `acquisition_sessions`. Signals that mean "targets went OUT" rather than "spectra came BACK" are
+  excluded on purpose: `bands_exported`, `point_list_path`, `band_plan`, `blank_px`. So are
+  `band_results_npz`, `cell_collect_z` and `collected_band_snapshot`, which do evidence collection but
+  can only ever be set alongside one of the four.
+- **The imaging inheritance is a data-integrity fix, not cosmetics.** An opened cut well read "Imaging
+  objective: 20× (0.45)" and "Expected wells 18" because the bundle stated neither and
+  `_restore_imaging_controls` skips a key whose value is None, leaving the widgets at their construction
+  defaults — for a slide imaged at 10× with 15 wells. The objective combo is wired to
+  `targeting_display._on_imaging_scale_changed`, which rewrites `image_um_per_px` from the Keyence
+  S₁₁ formula. Herb's PDMS culture array carries no scale tag and its ~0.92 µm/px comes from the well
+  geometry, which is NOT the 10× formula, so an operator who "corrected" the wrong label would have
+  replaced a measured scale with a computed one and moved every cell area in µm² and every µm gate in
+  that well. The stated well diameter travels with the three imaging keys for the same reason: it is
+  the entry that scale was derived from.
+
+### Verification
+
+- New file `src/raman/app/test_wells_are_cut_after_raman.py` (22 tests), driven through the real
+  objects — a real `TargetingWindow` built offscreen, the real experiment controller, the real session
+  writer and loader, real experiment folders under `tmp_path`, every dialog question failing the test
+  unless a test answers it on purpose. It covers: a named slide with no Raman saves `slides/<cap>.zip`
+  and the index, creates no well bundle, leaves an already-cut well byte-identical, asks nothing and
+  logs the plain line; each of the four Raman signals on its own makes the same press file all six
+  wells and save the slide; the empty forms of those records (`None`, `set()`) do not; a measured well
+  is still left as it was; the button asks once before Raman, writes nothing when declined, files the
+  wells when confirmed, and asks nothing after Raman; the predicate reads each signal separately
+  against a real `AppState` with an all-absent control run first; and a cut well inherits distinct
+  imaging values (40×, binning 3, zoom 2.5, 4 expected wells, 6.00 mm) both in its manifest and in the
+  widgets when the well is opened.
+- The workflow Herb asked for, end to end: four landmarks with pixel AND stage readings placed on the
+  single image, floppy, a different image loaded (control: the calibration is gone and the export is
+  blocked), Open Slide — the landmarks come back pixel-for-pixel and stage-for-stage and the real export
+  gate `_export_block(_preview_plan())` returns None.
+- Every new guard mutation-proved: eleven mutants, one statement at a time (the floppy's gate forced
+  false; each of the three state keys dropped from the predicate; the `band_results` arm removed; an
+  excluded near-miss signal added; the confirmation removed; `imaging` and `well_diameter_mm` cut off at
+  the call site; the display block's imaging keys removed; the unknown-key refusal turned into a pass).
+  All eleven went red on the named test, none survived.
+- Existing tests updated only where the requested behaviour changed: 19 places in
+  `test_floppy_saves_the_experiment.py`, 7 in `test_floppy_saves_the_slide.py` and 3 in
+  `test_slide_session_is_protected.py` now record Raman on the slide (a new shared helper,
+  `_raman_on_the_slide`) before the press they are about, because the floppy files a slide's wells only
+  in that state; two of them exercise the button, which now asks. No assertion was weakened, and the old
+  cut path stays fully covered.
+- Files run green: the three above plus `test_napari_explorer_helpers.py`, `test_well_swap.py`,
+  `test_gui_flows.py`, `test_save_slide_wells_keeps_each_colours_collapse_rule.py`,
+  `session/test_capture_split.py`, `session/test_experiment_store.py`,
+  `targeting/test_slide_wells_keep_one_capture.py`, `test_opening_a_slide_cut_well.py`,
+  `test_find_more_per_well.py`, `test_save_state.py`, `test_targeting_window.py`, and the static guards
+  (`test_no_silent_duplicates`, `test_codebase_metrics`, `test_targeting_surface`, `test_no_bare_prints`,
+  `test_research_notebook_toc`).
+- Both GUI flows re-run natively and updated to the new behaviour, checking the user-visible outcome
+  rather than the internals: `--flow slide_regions --save-wells` 39/39 steps, `--flow slide_wells
+  --save-wells` 60/60. The slide_wells flow now presses the floppy TWICE — once before any Raman, where
+  it asserts no well bundle's mtime moved and the status box carries the plain line, and once after
+  recording measured cells, where it asserts every well is filed again with the per-well report — and
+  both flows assert the button's question actually reaches the operator.
 
 ## 2026-09-22 — A saved slide stays protected on every route: Save As, the wells, provenance, and the reopened boxes
 

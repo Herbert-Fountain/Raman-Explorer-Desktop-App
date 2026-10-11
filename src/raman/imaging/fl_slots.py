@@ -216,10 +216,18 @@ def readouts_out_of_date(fl: dict, cid: str) -> bool:
     """True when ``cid``'s readout provenance records the rotation and offset used at compute time AND
     either differs from the channel's current value. Legacy provenance without both keys, no
     provenance, or no record -> False. Present-but-unreadable provenance -> True (it cannot prove the
-    readouts match the current alignment)."""
+    readouts match the current alignment).
+
+    Also True — whatever else the provenance holds — when the color's file is now placed
+    pixel-for-pixel on a slightly different canvas (runtime ``size_fit == "canvas"``) but the readouts
+    were not measured that way: before 2026-10-01 such a file was STRETCHED to the bright field's size,
+    a geometry that misplaced cells by up to tens of pixels toward the frame edges."""
     _slot(cid)
     prov = ((fl or {}).get("readout_flatfield") or {}).get(cid)
     rec = _records(fl).get(cid)
+    if (isinstance(prov, dict) and rec is not None and rec.get("size_fit") == "canvas"
+            and prov.get("size_fit") != "canvas"):
+        return True
     if not isinstance(prov, dict) or rec is None or "rot" not in prov or "offset" not in prov:
         return False
     then_rot, then_off = _as_rot(prov.get("rot")), _as_offset(prov.get("offset"))

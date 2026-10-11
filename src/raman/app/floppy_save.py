@@ -8,14 +8,26 @@ the floppy is the one control an operator presses without reading, so it must ne
 
 What it saves, decided from what is loaded (:func:`classify`):
 
-``no experiment``  the standalone session save, unchanged: re-saves to the session's own file, and
-                   asks for a name only the first time (that is naming a file, not filing data).
+``no experiment``  OFFER one and file the image in it — since 2026-10-10 (Herb: "even if a user saves a
+                   single well, the save should be as an experiment that just contains a single well") the
+                   offer is put on EVERY press, a slide included, and its only other button is Cancel,
+                   which writes nothing (:mod:`raman.app.work_in_an_experiment`). The standalone session
+                   save behind it is now reached only where nobody can be asked — a script, a flow, a test
+                   — and is what the bundles already on disk were written by.
 ``no image``       the experiment's index.
-``slide``          a slide whose wells are named: exactly what Save Slide Wells saves, for every well,
-                   with the same per-well report in the status box; then the index; then the SLIDE
-                   itself — its whole session, into ``slides/<capture id>.zip`` of the experiment,
-                   referencing the images kept once (:mod:`raman.app.slide_files`). A well that holds
-                   Raman measurements is left as it was, and the report says so.
+``slide``          a slide whose wells are named. Once Raman has been collected on it
+                   (:func:`raman.session.experiment_store.slide_has_raman`): exactly what Save Slide
+                   Wells saves, for every well, with the same per-well report in the status box; then
+                   the index; then the SLIDE itself — its whole session, into
+                   ``slides/<capture id>.zip`` of the experiment, referencing the images kept once
+                   (:mod:`raman.app.slide_files`). A well that holds Raman measurements is left as it
+                   was, and the report says so.
+                   BEFORE any Raman it saves the index and the slide and cuts NOTHING (2026-09-22,
+                   Herb: a floppy press filed his not-yet-calibrated culture array as 15 separate
+                   wells, and the stage calibration is one landmark fit over the whole slide — a well
+                   cut from it is its own session with its own calibration, so cutting first would
+                   have turned one registration into fifteen). One plain line says so and names the
+                   escape hatch, which is the Save Slide Wells button; that button asks first.
 ``well``           a well opened from the plate, whose image IS that well: its bundle, silently; then
                    the index.
 ``unfiled``        an image that is neither: the index, and the image's whole session as a SLIDE of the
@@ -185,6 +197,17 @@ def _one_well_refusal(state, exp, bf):
     return _il.measured_well_refusal(exp, _il.aimed_at_a_well(state, exp))
 
 
+def _offer_an_experiment(controller, state):
+    """With no experiment open: ``"created"`` / ``"declined"`` — ``"standalone"`` only where nobody can be
+    asked, and None when there is nothing to offer (no image) or no offer to put (a controller without one:
+    every test double). Both of those fall through to the session save, as they always did."""
+    from raman.app import work_in_an_experiment as _wie
+    offer = getattr(controller, "offer_an_experiment", None)
+    if not callable(offer) or not _wie.save_offer_applies(state):
+        return None
+    return offer(for_save=True)
+
+
 def _flush_index(controller, log):
     """Write the experiment index (and publish the outcome to the title). A failed write is loud."""
     status = controller.save_experiment() or {}
@@ -235,7 +258,20 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
         if released:
             log(f"The image on screen is not well {released}'s, so it is no longer treated as that "
                 f"well.")
-    if kind == NO_EXPERIMENT:                     # the standalone session save, unchanged
+    if kind == NO_EXPERIMENT:
+        # Herb, 2026-10-02: work INSIDE an experiment. A save with none open is OFFERED one
+        # (raman.app.work_in_an_experiment), which asks which well the image is and files it there by
+        # pressing this very button again, inside the experiment.
+        # Herb, 2026-10-10: and a save GOES into an experiment. The offer lost its standalone button and is
+        # now put on every press, a slide included, so the fall-through below is reached only where nobody
+        # can be asked — a script (``ASK_DISABLED`` / no Qt application), or a controller with no offer.
+        from raman.app import work_in_an_experiment as _wie
+        offered = _offer_an_experiment(controller, state)
+        if offered == _wie.CREATED:
+            return classify(state, controller.get_experiment())
+        if offered == _wie.DECLINED:
+            log(_wie.SAVE_DECLINED, "orange")
+            return kind
         open_targeting_setup_window()
         op = session_ops.get("save")
         if op:
@@ -260,6 +296,17 @@ def save(*, controller, targeting_shared, session_ops, open_targeting_setup_wind
     if refused:
         _flush_index(controller, log)
         _slide_files.say_unsaved(window, log, refused, "orange")
+        return kind
+    from raman.session import experiment_store as _store
+    if not _store.slide_has_raman(state):
+        # Herb, 2026-09-22: the wells are not cut until Raman has been collected ON THIS IMAGE, so the
+        # stage is calibrated ONCE on the single image. The slide and the index are still saved; the
+        # wells are one press of Save Slide Wells away. No report to render — there is no cut — so the
+        # line is written from the state instead (and says so differently when wells are already filed).
+        landed = _flush_index(controller, log).get("saved") is not False
+        _slide_files.save_slide(controller=controller, window=window, state=state, log=log,
+                                landed=landed,
+                                done_line=_slide_files.not_cut_line(controller.get_experiment(), state))
         return kind
     report = controller.save_slide_wells()        # refusals are shown AND logged in there
     for msg, colour in slide_wells_report_lines(report or {}):

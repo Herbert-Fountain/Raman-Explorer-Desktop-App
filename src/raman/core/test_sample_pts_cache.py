@@ -266,3 +266,22 @@ def test_deserialize_rejects_a_blob_written_at_another_scale():
     assert spc.deserialize(blob, cells, variant=0.363) == {}
     restored = spc.deserialize(blob, cells, variant=1.5182)
     assert restored[5] == {1: [(5.0, 1.0)]}
+
+
+def test_a_cache_built_under_another_variant_is_not_persisted_under_the_current_one():
+    """Review 2026-10-02: the save tagged the blob with the CURRENT variant, whatever the points were built
+    under. "Include Points That Fail QC" ticked while the export is blocked re-plans nothing, so the cache
+    still held the other QC set — and on reopen it was restored as the new one, and the export wrote one QC
+    set under a manifest stating the other. The blob carries the variant the points were BUILT under, and
+    nothing is persisted when that is not the current one."""
+    def compute(cell, n):
+        return [(float(n), float(cell["id"]))]
+
+    cells = [_cell(1)]
+    cache = {}
+    spc.cached_points(cache, cells[0], 5, compute, variant="ag|failed=0")
+    assert spc.serialize(cache, 5, cells, variant="ag|failed=1") is None
+    blob = spc.serialize(cache, 5, cells, variant="ag|failed=0")
+    assert blob["variant"] == "ag|failed=0"
+    assert spc.deserialize(blob, cells, variant="ag|failed=1") == {}
+    assert spc.deserialize(blob, cells, variant="ag|failed=0")[5] == {1: [(5.0, 1.0)]}

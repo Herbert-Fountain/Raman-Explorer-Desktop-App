@@ -345,8 +345,9 @@ class DisplayMixin(_Base):
         self._mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
         self._mosaic_region_outlines_item.setPen(_cos_pen(_REGION_GREY, _wid))
         self._mosaic_manual_outlines_item.setPen(_cos_pen((0, 220, 220), _wid))
+        self._mosaic_flagged_outlines_item.setPen(_cos_pen((255, 140, 0), _wid))
         for _it in (self._mosaic_outlines_item, self._mosaic_manual_outlines_item,
-                    self._mosaic_region_outlines_item):
+                    self._mosaic_flagged_outlines_item, self._mosaic_region_outlines_item):
             _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
         # Manually-excluded (purple) outlines + dots are ALSO gated by the
         # separate 'Excluded cells' toggle, so you can keep the good outlines.
@@ -929,9 +930,9 @@ class DisplayMixin(_Base):
         return ov, ds, H, W
 
     def _show_fl_channel(self, cid):
-        """(Re)draw color ``cid``: build its overview, recompute its 2/98 % base levels into its record,
-        map the overview onto the full-res box at its offset, give both of its items its LUT and the
-        own opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
+        """(Re)draw color ``cid``: build its overview, recompute its base levels into its record
+        (``rgba_overlay.fl_display_window``), map the overview onto the full-res box at its offset, give
+        both of its items its LUT and the own opacity, apply its own brightness/contrast, and — when a zoom-in detail box is already
         loaded — composite its full-res detail for that box right away. Leaving the detail to
         _lod_update_single drew NOTHING while zoomed in, because that method returns early while the
         view stays inside the loaded box. Other colors' items and levels are not touched."""
@@ -945,11 +946,8 @@ class DisplayMixin(_Base):
             return
         item, detail = self._fl_item_pair(cid)
         ov, ds, H_full, W_full = self._make_overview(_np.asarray(plane))
-        lo = float(_np.percentile(ov, 2.0))
-        hi = float(_np.percentile(ov, 98.0))
-        if hi <= lo:
-            hi = lo + 1.0
-        ch["base_levels"] = (lo, hi)
+        from raman.core.rgba_overlay import fl_display_window
+        ch["base_levels"] = fl_display_window(ov)    # 0.35/99.65 % of informative pixels (2026-10-01)
         item.setOpts(autoDownsample=False)
         item.setImage(ov, autoLevels=False)
         # Always set the rect (even at ds == 1) so the offset applies and a stale rect from a previous,
@@ -1027,6 +1025,7 @@ class DisplayMixin(_Base):
         ch = _fls.ensure_channel(fl, cid)
         if not restoring:
             ch.update({k: v for k, v in _keep.items() if v is not None})
+            self._apply_auto_alignment(ch, res, slot)    # before the draw: the overlay reads the offset
         plane = res["plane"]
         ch["plane"] = plane
         ch["path"] = res.get("path")
@@ -1034,6 +1033,10 @@ class DisplayMixin(_Base):
         ch["collapse"] = res.get("collapse") or "plane"
         ch["rot"] = int(res.get("rot", ch.get("rot") or 0)) % 4
         ch["capture_field"] = res.get("capture_field")
+        # How the file was brought to the bright field's size ("exact" / "canvas" / "resampled"). Runtime
+        # only — re-derived from the shapes on every read — and copied into the readout provenance at
+        # compute time, so readouts measured on an older geometry report out of date (fl_slots).
+        ch["size_fit"] = res.get("size_fit")
         # The experiment's kept copy this colour was read from, when a session restore says so
         # (_restore_fl_channel); None for any file the operator adds, which then embeds as before.
         ch["shared"] = res.get("shared")
@@ -1059,6 +1062,12 @@ class DisplayMixin(_Base):
         except Exception as _pe:                  # display-only: a restore must not call this color missing
             self._log(f"Could not refresh the export preview: {_pe}", color="orange")
         if not restoring:
+            if res.get("size_fit") == "canvas" and res.get("source_hw"):
+                _sh = res["source_hw"]
+                self._log(f"{slot.label} fluorescence is {_sh[0]}×{_sh[1]} px and the bright field "
+                          f"{plane.shape[0]}×{plane.shape[1]}: the same pixel size on a slightly different "
+                          f"canvas, so it was placed pixel-for-pixel (cropped or padded at the bottom/right), "
+                          f"not stretched.", color="gray")
             _rs = res.get("resampled_from")
             if _rs is not None:
                 self._log(f"{slot.label} fluorescence was a lower-resolution copy ({_rs[0]}×{_rs[1]}) of this "
@@ -1172,7 +1181,7 @@ class DisplayMixin(_Base):
             if _s is not None:
                 _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
                 _s.setEnabled(cid is not None)
-        for _bn in ("_btn_rotate_fl", "_btn_reset_fl_align"):
+        for _bn in ("_btn_rotate_fl", "_btn_reset_fl_align", "_btn_auto_fl_align"):
             _b = getattr(self, _bn, None)
             if _b is not None:
                 _b.setEnabled(cid is not None)
@@ -1307,9 +1316,12 @@ class DisplayMixin(_Base):
         # rotated FL fails same_field_scale and is left to be rejected below. Same SHAPE is not proof of
         # same FIELD (see same_field_scale), so this is reported and the caller warns the operator.
         _resampled_from = None
+        _source_hw = _flc._fl_spatial_dims(raw.shape)
+        _size_fit = _flc.fl_size_fit(parent_hw or bf_hw, raw.shape)
         _matched = _flc.resample_fl_to_bf(raw, parent_hw or bf_hw)
         if _matched is not None:
-            _resampled_from = _flc._fl_spatial_dims(raw.shape)
+            if _size_fit == "resampled":
+                _resampled_from = _source_hw
             raw = _matched
         stack = _flc.as_channel_stack(raw, parent_hw or bf_hw)
         # Single-stain workflow: a tiff with multiple color planes (e.g. an
@@ -1333,7 +1345,8 @@ class DisplayMixin(_Base):
         stack = _flc.rotate_stack(stack, rot)
         _flc.validate_fl_dims(stack, bf_hw)
         return {"path": path, "stack": stack, "n_in": n_in, "plane_peaks": plane_peaks,
-                "capture_field": capture_field, "resampled_from": _resampled_from}
+                "capture_field": capture_field, "resampled_from": _resampled_from,
+                "size_fit": _size_fit, "source_hw": _source_hw}
 
     def _read_fl_channel(self, path, bf_hw, rot, slot_key, roi=None, parent_hw=None):
         """Qt-free, worker-safe read of ONE color's tiff (no Qt, no state mutation). In order:
@@ -1364,9 +1377,14 @@ class DisplayMixin(_Base):
         plane = sel.plane if sel.plane is arr else _np.array(sel.plane, order="C", copy=True)
         del arr
         _resampled_from = None
+        _source_hw = (int(plane.shape[0]), int(plane.shape[1]))
+        # "canvas" = the bright field's pixel size on a slightly different canvas (cropped/padded, never
+        # stretched); "resampled" = a different-resolution copy (interpolated). See fl_channels.fl_size_fit.
+        _size_fit = _flc.fl_size_fit(parent_hw or bf_hw, plane.shape)
         _matched = _flc.resample_fl_to_bf(plane, parent_hw or bf_hw)
         if _matched is not None:
-            _resampled_from = (int(plane.shape[0]), int(plane.shape[1]))
+            if _size_fit == "resampled":
+                _resampled_from = _source_hw
             plane = _matched
         capture_field = None
         if roi is not None:
@@ -1382,7 +1400,8 @@ class DisplayMixin(_Base):
         _flc.validate_fl_dims(rotated, bf_hw)
         return {"path": path, "plane": rotated[0], "collapse": "plane",
                 "plane_sums": tuple(sel.plane_sums), "warning": sel.warning,
-                "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4}
+                "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4,
+                "size_fit": _size_fit, "source_hw": _source_hw}
 
     def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """The LEGACY read — per-pixel max over the file's planes (collapse "max") via the unchanged
@@ -1396,7 +1415,8 @@ class DisplayMixin(_Base):
         return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
                 "plane_peaks": res["plane_peaks"],
                 "warning": None, "capture_field": res["capture_field"],
-                "resampled_from": res["resampled_from"], "rot": int(rot) % 4}
+                "resampled_from": res["resampled_from"], "rot": int(rot) % 4,
+                "size_fit": res.get("size_fit"), "source_hw": res.get("source_hw")}
 
     def _load_fl_channel_async(self, path, cid):
         """Interactive load of one color: read, select its plane, resample and rotate on a worker thread
@@ -1457,8 +1477,99 @@ class DisplayMixin(_Base):
                 self._rebuild_fl_rows()               # re-enable every Add/Replace
 
         from raman.core import qt_worker as _qw
+
+        def _read_and_measure():
+            res = self._read_fl_channel(str(path), bf_hw, rot, slot.key)
+            res["auto_align"] = self._measure_fl_offset(bf_img, res["plane"])
+            return res
         self._state["_fl_load_sig"] = _qw.run_in_thread(     # off-thread decode, applied on the main thread
-            lambda: self._read_fl_channel(str(path), bf_hw, rot, slot.key), _on_done, name="fl-load")
+            _read_and_measure, _on_done, name="fl-load")
+
+    @staticmethod
+    def _measure_fl_offset(bf_img, plane):
+        """Qt-free: fl_autoalign.estimate_fl_offset of ``plane`` against the bright field, or a not-ok
+        result carrying the error — a failed measurement must never fail the load itself."""
+        from raman.imaging.fl_autoalign import estimate_fl_offset
+        try:
+            return estimate_fl_offset(bf_img, plane)
+        except Exception as exc:
+            return {"ok": False, "offset": None, "reason": f"{type(exc).__name__}: {exc}"}
+
+    def _apply_auto_alignment(self, ch, res, slot):
+        """Set a just-loaded color's offset from the automatic measurement in ``res["auto_align"]`` and
+        say what happened. A confident measurement REPLACES the row's offset (a kept manual offset belonged
+        to the previous file; the log names it). A failed one leaves the offset as it was and says why,
+        pointing at the manual controls. No measurement (``auto_align`` absent) -> nothing."""
+        aa = res.get("auto_align")
+        if not isinstance(aa, dict):
+            if res.get("size_fit") in ("canvas", "resampled"):
+                # A refitted file arriving with no measurement is the case that needs one most.
+                self._log(f"{slot.label} fluorescence was not aligned automatically on this load — check "
+                          f"the overlay, and press Auto-Align Fluorescence under Show Advanced Options.",
+                          color="orange")
+            return
+        prev = [int(v) for v in (ch.get("offset") or [0, 0])]
+        if aa.get("ok") and aa.get("offset") is not None:
+            new = [int(aa["offset"][0]), int(aa["offset"][1])]
+            ch["offset"] = new
+            _was = f" (replacing the previous offset {tuple(prev)})" if prev not in ([0, 0], new) else ""
+            _pm = f" ± {aa['precision_px']}" if aa.get("precision_px") is not None else ""
+            self._log(f"{slot.label} fluorescence aligned automatically: shifted by {tuple(new)}{_pm} px "
+                      f"(x, y){_was} — {aa.get('inliers')} of {aa.get('tiles')} image regions agree. "
+                      f"Check the overlay; adjust under Show Advanced Options if needed.")
+        else:
+            self._log(f"{slot.label} fluorescence could not be aligned automatically: {aa.get('reason')}. "
+                      f"Its offset stays at {tuple(prev)} px — check the overlay and align it by hand "
+                      f"under Show Advanced Options.", color="orange")
+
+    def _auto_align_fl(self):
+        """Auto-Align button: measure the ALIGNING color's offset again (fl_autoalign) on a worker
+        thread, and on success apply it through the ordinary nudge path (spin boxes -> _nudge_fl), so it is
+        saved, redrawn and marks the readouts out of date exactly as a manual nudge does."""
+        from raman.imaging import fl_slots as _fls
+        from raman.core import qt_worker as _qw
+        cid = self._aligning_cid()
+        ch = _fls.channel(self._state.get("fl") or {}, cid) if cid is not None else None
+        bf_img = self._state.get("bf_img")
+        if ch is None or ch.get("plane") is None or bf_img is None:
+            self._log("Load a bright field and the fluorescence color to align first.", color="orange")
+            return
+        if self._state.get("_fl_loading") or self._state.get("_fl_rotating") or self._state.get("_fl_aligning"):
+            self._log("Still loading, rotating or aligning a fluorescence image — please wait.", color="orange")
+            return
+        slot = _fls.SLOT_BY_CID[cid]
+        plane = ch["plane"]
+        self._state.flags._fl_aligning = True
+        self._show_loading(f"Aligning {slot.label} fluorescence …")
+
+        def _on_done(aa):
+            self._state.flags._fl_aligning = False
+            self._hide_loading()
+            if (self._state.get("bf_img") is not bf_img or self._aligning_cid() != cid
+                    or (_fls.channel(self._state.get("fl") or {}, cid) or {}).get("plane") is not plane):
+                self._log(f"Dropped the {slot.label} alignment: the image or the aligning color changed "
+                          f"while it was measured.", color="gray")
+                return
+            if isinstance(aa, Exception):
+                aa = {"ok": False, "reason": f"{type(aa).__name__}: {aa}"}
+            if not aa.get("ok"):
+                self._log(f"{slot.label} could not be aligned automatically: {aa.get('reason')}. "
+                          f"The offset was left unchanged.", color="orange")
+                return
+            dx, dy = int(aa["offset"][0]), int(aa["offset"][1])
+            for _s, _v in ((self._spn_fl_dx, dx), (self._spn_fl_dy, dy)):
+                _s.blockSignals(True); _s.setValue(_v); _s.blockSignals(False)
+            self._nudge_fl()
+            _pm = f" ± {aa['precision_px']}" if aa.get("precision_px") is not None else ""
+            self._log(f"{slot.label} fluorescence aligned automatically: shifted by ({dx}, {dy}){_pm} px "
+                      f"(x, y) — {aa.get('inliers')} of {aa.get('tiles')} image regions agree.")
+            if ch.get("size_fit") == "resampled":
+                self._log(f"{slot.label} was interpolated from a different-resolution file, so a single "
+                          f"shift may not fit the whole image equally well — check the overlay at the "
+                          f"edges.", color="gray")
+
+        self._state.flags._fl_align_sig = _qw.run_in_thread(
+            lambda: self._measure_fl_offset(bf_img, plane), _on_done, name="fl-align")
 
     def _mk_slider(self, layer, field, lo, hi, scale):
         from qtpy.QtWidgets import QSlider as _QSl
@@ -1503,10 +1614,10 @@ class DisplayMixin(_Base):
             from raman.session.well_source import apply_roi as _apply_roi
             img = _apply_roi(img, roi)
         ov, ds, H_full, W_full = self._make_overview(img)
-        lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
-        hi = float(_np.percentile(ov, 98.0))
-        if hi <= lo:
-            hi = lo + 1.0
+        # Off the overview: fast + representative. The 2/98 window slid so the well floor sits a little
+        # below mid-grey (rgba_overlay.bf_display_window, 2026-10-02).
+        from raman.core.rgba_overlay import bf_display_window
+        lo, hi = bf_display_window(ov)
         from raman.imaging import image_scale as _iscale
         return {"path": path, "img": img, "ov": ov, "ds": ds,
                 "lo": lo, "hi": hi, "H": H_full, "W": W_full,
@@ -1677,13 +1788,7 @@ class DisplayMixin(_Base):
         self._clear_region_boxes()
         # ...and "Apply to" names none of them any more: a new image starts at All wells, quietly (the next
         # re-list of the wells would otherwise report the old slide's well as one that went away).
-        _scope = getattr(self, "_seg_scope_combo", None)
-        if _scope is not None:
-            _scope.blockSignals(True)
-            try:
-                _scope.setCurrentIndex(0)
-            finally:
-                _scope.blockSignals(False)
+        self._reset_seg_scope_quietly()
         self._bf_detail.clear()
         self._lod_detail_region["box"] = None   # stale crop must not be reused
         # A new/different BF is a different field of view, so EVERY color is stale: its plane, overlay
@@ -1899,7 +2004,7 @@ class DisplayMixin(_Base):
         (``targeting_shared["get_experiment"]``, beside ``commit_slide_regions`` / ``save_slide_wells``),
         so this window keeps knowing nothing about the Experiment page. None with no experiment open,
         and None in a test double that has no bus."""
-        get = (self._targeting_shared or {}).get("get_experiment")
+        get = (getattr(self, "_targeting_shared", None) or {}).get("get_experiment")
         try:
             exp = get() if callable(get) else None
         except Exception:
@@ -1941,11 +2046,10 @@ class DisplayMixin(_Base):
             # aimed at its bundle, the dialog withheld the picker because "a well is open" and Save
             # then refused because "no well is open", leaving the operator no way to name the well from
             # either surface. Two places deciding one thing from different facts is the exact shape of
-            # bug this build exists to remove, so they ask the same question. The plate's selected well
-            # is still offered, pre-picked, as the answer most likely to be right.
+            # bug this build exists to remove, so they ask the same question. Nothing is pre-picked in
+            # it (Herb, 2026-10-02: always ask, no preset) — not even the plate's selected well.
             answer, well_id = _ild.ask_layout(self, exp=exp,
                                               active_well=_il.aimed_at_a_well(self._state, exp),
-                                              selected_well=getattr(exp, "active_well_id", None),
                                               preset=remembered)
         except Exception as exc:
             # A dialog that could not be built or shown must leave the app REFUSING to file, never
@@ -2022,6 +2126,14 @@ class DisplayMixin(_Base):
                       f"not filed under a well. Choose the well in Load Bright Field Image ▸ This "
                       f"Image Is, or open another well from the Experiment page.", color="orange")
             return _il.stop_aiming_at_the_well(self._state, exp)
+        # Filing under a well renames the image's circle, and a circle whose points were already exported
+        # is renamed only when the operator confirms it by name (review 2026-10-02).
+        renaming = self._renaming_exported_circle_question(target)
+        if renaming and not _dlg.confirm(self, renaming, destructive=True):
+            self._log(f"  This image was not filed under {target}: its circle keeps its name, so the point "
+                      f"lists already exported from it still load back into it. File it under the well its "
+                      f"circle is named in Load Bright Field Image ▸ This Image Is.", color="orange")
+            return _il.stop_aiming_at_the_well(self._state, exp)
         _il.aim_at_well(self._state, exp, target)
         return _il.aimed_at_a_well(self._state, exp)
 
@@ -2048,10 +2160,83 @@ class DisplayMixin(_Base):
             # The confirmation that protects the well's existing session was reachable from only one of
             # them, and the unreachable one is the route an operator actually takes.
             aimed = self._file_under_the_well(exp, well_id, aimed)
-        if answer is not None:
+            if aimed:
+                self._well_was_filed(aimed)
+        # A well NAMED and not filed was refused or not confirmed, and said so in orange just above; "Filing
+        # this image as one already-cropped well" under that would be untrue (review 2026-10-02).
+        refused = answer == _il.ONE_WELL and exp is not None and bool(well_id) and not aimed
+        if answer in _il.ANSWERS and exp is None:
+            # NOTHING can be filed with no experiment open, and "Filing this image as…" said otherwise
+            # (Herb, 2026-10-02): the answer is recorded and the line says what will file it.
+            self._log(_il.no_experiment_line(answer, well_id), color="orange")
+        elif answer is not None and not refused:
             self._log(_il.applied_line(answer, aimed if answer == _il.ONE_WELL else None),
                       color=None if answer in _il.ANSWERS else "orange")
         self._sync_image_layout_row()
+
+    def _well_was_filed(self, well_id):
+        """The image on screen is now filed under ``well_id`` (``image_layout.aim_at_well``): tell the plate,
+        and name the image's one well after it.
+
+        ``aim_at_well`` sets the experiment's active well and aims the save, and nothing else did the rest:
+        the controller's plate selection still named whatever well was clicked last, the title had no well
+        in it and ``state["active_well_id"]`` (which the read-back of returned spectra keys on) stayed
+        None — measured 2026-10-02, a well filed through the dialog read "… — Unsaved changes" with no well
+        named. The controller publishes all three through ``well_filed`` on the shared bus, the route it
+        already uses for ``get_experiment``.
+
+        And the circle: Herb's decision is that a one-well image's well IS the well it is filed under, so
+        a circle Find Well named before the filing (by an earlier answer, or by the positional A1 an older
+        build gave it) takes the filed well's name now — its exported points are tagged with it, and a
+        result read back into the well keeps only the points tagged for it."""
+        tell = (self._targeting_shared or {}).get("well_filed")
+        if callable(tell):
+            try:
+                tell(well_id)
+            except Exception:
+                _logger.exception("the controller could not be told the image was filed under %s", well_id)
+        self._follow_the_filed_well(well_id)
+
+    def _ask_which_well_this_image_is(self):
+        """Ask which well a one-well image is, for its circle's name. ``(answer, well_id)``.
+
+        Put by Find Well and by Segment Cells' automatic placement when the one circle of an image that is
+        not a slide has no well to be named after — no experiment open, or no well of it aimed at. It was
+        named by its POSITION (``grid_well_ids``: one circle is row A, column 1, so always A1), and that name
+        is the tag on every exported point, so an image filed under B3 exported ``A1__…`` and its results
+        loaded nothing into B3. The question is the image-layout one, with the well picker shown whether or
+        not an experiment is open and NOTHING pre-picked (Herb, 2026-10-02: always ask, no preset).
+
+        The answer lands where every answer lands (:meth:`_apply_image_layout_answer`): in an experiment
+        "one already-cropped well of B3" FILES it under B3, with that path's refusal and confirmation, and
+        the circle takes the well it is filed under; with none open it is recorded and names the circle.
+        A SLIDE answer is returned so the caller names the circles as a slide's. A well ANSWERED whose filing
+        was refused (it holds Raman) or not confirmed comes back as ``FILING_REFUSED``, so the circle's
+        reason says that and not "it was not answered" (review 2026-10-02)."""
+        from raman.app import image_layout_dialog as _ild
+        from raman.session import image_layout as _il
+        from raman.session.experiment import plate_well_ids
+        exp = self._experiment_on_the_bus()
+        current = _il.answer_in(self._state)
+        try:
+            answer, well_id = _ild.ask_layout(self, exp=exp, preset=current if current in _il.ANSWERS else None,
+                                              wells=plate_well_ids(), prompt=_ild.WHICH_WELL_PROMPT,
+                                              hint=None if exp is not None else _ild.NO_EXPERIMENT_HINT)
+        except Exception as exc:
+            _logger.exception("the which-well question could not be put")
+            self._log(f"  The question about which well this image is could not be shown ({exc}).",
+                      color="red")
+            return _il.UNANSWERED, None
+        if answer not in _il.ANSWERS or (answer == _il.ONE_WELL and not well_id):
+            return _il.UNANSWERED, None
+        self._apply_image_layout_answer(answer, well_id, remember=True)
+        if answer == _il.ONE_WELL and exp is not None:
+            filed = _il.aimed_at_a_well(self._state, exp)
+            if not filed:
+                from raman.targeting.targeting_slide_regions import FILING_REFUSED
+                return FILING_REFUSED, None
+            return answer, filed
+        return answer, well_id
 
     def _sync_image_layout_row(self):
         """Show the answer in force in the permanent "This Image Is" control, without firing its own
@@ -2064,6 +2249,10 @@ class DisplayMixin(_Base):
                 rb.setChecked(key == answer)
             finally:
                 rb.blockSignals(False)
+        # The Slide Wells panel follows the answer: in full for a slide, compact for one well.
+        _sync_wells = getattr(self, "_sync_slide_wells_mode", None)
+        if callable(_sync_wells):
+            _sync_wells()
 
     def _on_image_layout_chosen(self, answer):
         """The permanent control: the operator changing their mind, with no dialog and no rework.
@@ -2091,9 +2280,7 @@ class DisplayMixin(_Base):
         well_id = None
         if needs_the_well:
             from raman.app import image_layout_dialog as _ild
-            _, well_id = _ild.ask_layout(self, exp=exp, active_well=None,
-                                         selected_well=getattr(exp, "active_well_id", None),
-                                         preset=_il.ONE_WELL)
+            _, well_id = _ild.ask_layout(self, exp=exp, active_well=None, preset=_il.ONE_WELL)
         self._apply_image_layout_answer(answer, well_id, remember=True)
         self._mark_dirty()
 
@@ -2205,5 +2392,7 @@ class DisplayMixin(_Base):
 
     def _toggle_outlines(self, on):
         self._mosaic_outlines_item.setVisible(on)
+        self._mosaic_flagged_outlines_item.setVisible(on)
+        self._mosaic_manual_outlines_item.setVisible(on)
         self._mosaic_excl_outlines_item.setVisible(on)
         self._mosaic_region_outlines_item.setVisible(on)

@@ -100,6 +100,7 @@ def test_an_edit_during_the_ordinary_session_save_also_stays_unsaved(rig, monkey
     _room_for_one_more_blank(rig)
     held = _hold_the_write(monkeypatch)
     rig.st["session_path"] = str(tmp_path / "plain.zip")
+    rig.st["_session_bf_path"] = rig.st.get("bf_path")  # a real save/open records the image with the file
     rig.tw._save_session()
     assert held, "control: the plain save reached the writer"
     write, on_done = held[0]

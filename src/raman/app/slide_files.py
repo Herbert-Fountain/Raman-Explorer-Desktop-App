@@ -33,6 +33,25 @@ _logger = _get_logger("raman.app")
 
 #: After the floppy on a slide whose wells are named, once the wells, the index and the slide landed.
 SLIDE_SAVED = "Saved the slide and its {n} wells."
+#: After the floppy on a slide whose wells are named but which holds NO Raman yet: the slide and the
+#: index landed and no well was cut, so the stage calibration stays one fit on the single image
+#: (:func:`raman.session.experiment_store.slide_has_raman`). It says what happens later, and it does
+#: NOT promise that the wells will then hold the spectra — a cut carries a well's cells, crop and the
+#: slide's calibration, never its band results, which stay in the slide's own session.
+SLIDE_SAVED_NOT_CUT = (
+    "Saved the slide ({n} wells found). They are filed as separate wells once you have collected Raman "
+    "data, so the stage calibration stays one fit on this single image until then — press Save Slide "
+    "Wells if you want them filed now.")
+#: The same press when the experiment ALREADY holds a bundle for one or more of the wells named on
+#: screen (the operator took the escape hatch earlier, or filed them in a previous run). Cutting nothing
+#: leaves those bundles untouched, so they carry neither the landmarks nor the cells on screen — and
+#: saying "they are filed once you have collected Raman data" in front of an Experiment page that lists
+#: them as filed would be false. It states what was left alone, and that a later cut is what carries
+#: this slide's calibration into them.
+SLIDE_SAVED_SOME_ALREADY_FILED = (
+    "Saved the slide ({n} wells found). Its {k} already filed well(s) were left exactly as they are, so "
+    "they do NOT carry the landmarks or the cells on screen; they are filed again from this slide once "
+    "you have collected Raman data on it, or now with Save Slide Wells.")
 #: After the floppy on an image filed under no well, once the index and the slide landed.
 UNFILED_SAVED = ("Saved this image as a slide of the experiment; it is not filed under a well yet — find "
                  "its wells (Find Wells) and save again to file them.")
@@ -88,6 +107,36 @@ def refusal_before_cut(exp, state):
         return None
     target = _store.slide_path_for(exp, _shc.capture_id_for(_shc.file_sha256(state.get("bf_path"))))
     return None if overwrite_allowed(target, None) else refusal_message(target, wells=True)
+
+
+def already_filed_wells(exp, state):
+    """The wells named on the slide on screen that the experiment ALREADY holds a saved bundle for.
+
+    Read from DISK rather than from the index's cached facts (a bundle can be written after the index
+    was last flushed), and only for the names this slide would file — a well filed under a name this
+    slide does not use is not this slide's business. A well filed from a DIFFERENT slide counts, because
+    a press that cuts nothing leaves it exactly as it is for the same reason.
+    """
+    from raman.session import experiment_store as _store
+    if exp is None or getattr(exp, "folder", None) is None:
+        return []
+    return [w for w in sorted((state or {}).get("slide_regions") or {})
+            if os.path.isfile(_store.bundle_path_for(exp, w))]
+
+
+def not_cut_line(exp, state) -> str:
+    """The ONE line the floppy says when it saved the slide and cut no well, for the state it is in.
+
+    Two constants, picked on the one condition that changes what is true for the operator: whether the
+    experiment already holds bundles for the wells on screen (:func:`already_filed_wells`). The well
+    count is ``len(state["slide_regions"])`` — the honest number, and the one ``_record_slide`` files as
+    the slide's ``wells``.
+    """
+    n = len((state or {}).get("slide_regions") or {})
+    filed = already_filed_wells(exp, state)
+    if filed:
+        return SLIDE_SAVED_SOME_ALREADY_FILED.format(n=n, k=len(filed))
+    return SLIDE_SAVED_NOT_CUT.format(n=n)
 
 
 def is_whole_image(state) -> bool:

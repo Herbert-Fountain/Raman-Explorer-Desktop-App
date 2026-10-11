@@ -223,6 +223,14 @@ def settings_accessors(ctx):
     return _get, _set
 
 
+def _not_an_edit(ctx):
+    """The session's ``suspend_dirty`` for the live state behind ``ctx``, or a no-op context for a bare test
+    ctx — the panel writing its own settings back while it is BUILT is not the operator editing anything."""
+    import contextlib
+    suspend = getattr(getattr(ctx, "app_state", None), "suspend_dirty", None)
+    return suspend() if callable(suspend) else contextlib.nullcontext()
+
+
 # --------------------------------------------------------------------------------------------------
 # Reading the live session: positions, scale, accuracy
 # --------------------------------------------------------------------------------------------------
@@ -1017,19 +1025,25 @@ class CellSpectraFigurePanel(QWidget):
         self._redraw_timer.setInterval(REDRAW_DEBOUNCE_MS)
         self._redraw_timer.timeout.connect(self._draw)
         self._build()
-        # The widgets are born at whatever value their factory was given; the SETTINGS are the source of
-        # truth. Seeding them here, BEFORE the first `_store`, is what keeps a restored session's tuning
-        # (and every checkbox's default, which a bare `QCheckBox` starts unchecked) from being collected
-        # away by the very first read of the widgets.
-        self._apply(self._settings)
-        self._register_click_listener()
-        self._populate_cells()
-        self._store()
-        # Seeded at BUILD, not only when the operator switches cells: populating the combo selects the
-        # first cell with its signals blocked, so a panel that seeded only on change opened every
-        # session with the 7-inch floor under a ten-trace stack.
-        self._seed_height()
-        self._refresh_line_list()
+        # BUILDING THE PANEL IS NOT AN EDIT. The writes below put the sanitized settings back into the
+        # session (``cell_spectra_figure`` is a savable key), and counted as the operator's edit they made
+        # every reopened well read "Unsaved changes" the moment Results was built — and the next well click
+        # asked to save work nobody had done (measured 2026-10-02). Suspended, they still land in the state
+        # and still go into the next save; they just do not claim to be unsaved work.
+        with _not_an_edit(ctx):
+            # The widgets are born at whatever value their factory was given; the SETTINGS are the source of
+            # truth. Seeding them here, BEFORE the first `_store`, is what keeps a restored session's tuning
+            # (and every checkbox's default, which a bare `QCheckBox` starts unchecked) from being collected
+            # away by the very first read of the widgets.
+            self._apply(self._settings)
+            self._register_click_listener()
+            self._populate_cells()
+            self._store()
+            # Seeded at BUILD, not only when the operator switches cells: populating the combo selects the
+            # first cell with its signals blocked, so a panel that seeded only on change opened every
+            # session with the 7-inch floor under a ten-trace stack.
+            self._seed_height()
+            self._refresh_line_list()
 
     # --- assembly ---------------------------------------------------------------------------------
     def _build(self):

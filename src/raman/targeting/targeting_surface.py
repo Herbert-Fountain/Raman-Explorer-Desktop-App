@@ -122,6 +122,7 @@ class _TargetingSurface(Protocol):
     _btn_flip_v: "QPushButton"               # checkable
     _btn_rotate_fl: "QPushButton"
     _btn_reset_fl_align: "QPushButton"
+    _btn_auto_fl_align: "QPushButton"
     _btn_compute_readouts: "QPushButton"
     _btn_remove_bf: "QPushButton"
     _btn_laser_spot: "QPushButton"           # checkable
@@ -136,6 +137,7 @@ class _TargetingSurface(Protocol):
     _chk_scalebar: "QCheckBox"
     _chk_nuc_edit: "QCheckBox"
     _chk_preview_pts: "QCheckBox"
+    _chk_include_failed_pts: "QCheckBox"     # "Include Points That Fail QC" (A-G layout; default off)
     _chk_show_bands: "QCheckBox"
     _chk_band_click: "QCheckBox"
     _chk_flatfield: "QCheckBox"
@@ -212,6 +214,7 @@ class _TargetingSurface(Protocol):
     _cell_sel_item: "pg.PlotCurveItem"
     _mosaic_outlines_item: "pg.PlotCurveItem"
     _mosaic_manual_outlines_item: "pg.PlotCurveItem"
+    _mosaic_flagged_outlines_item: "pg.PlotCurveItem"
     _mosaic_excl_outlines_item: "pg.PlotCurveItem"
     _mosaic_region_outlines_item: "pg.PlotCurveItem"
     _polygon_item: "pg.PlotCurveItem | None"          # the ONLY Optional item (None in the except branch)
@@ -294,6 +297,20 @@ class _TargetingSurface(Protocol):
     def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
     def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # GatingMixin; used by _fl_label_to_name
     def _refresh_seg_fl_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _apply_found_wells(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; Segment Cells places a well
+    def _well_record(self, *args: Any, **kwargs: Any) -> Any: ...          # SlideRegionsMixin (static)
+    def _place_single_well_now(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin
+    def _on_segment_cells_pressed(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _sync_seg_model_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
+    def _point_list_out_path(self, *args: Any, **kwargs: Any) -> Any: ...      # AcquisitionMixin; SensorPlacement too
+    def _sync_slide_wells_mode(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; Display calls it
+    def _experiment_on_the_bus(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin; SlideRegions too
+    def _ask_which_well_this_image_is(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
+    def _name_the_one_well(self, *args: Any, **kwargs: Any) -> Any: ...        # SlideRegionsMixin; on filing
+    def _follow_the_filed_well(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; filed/opened
+    def _renaming_exported_circle_question(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
+    def _reset_seg_scope_quietly(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin; BF load
+    def _accuracy_region(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; Registration + SensorPlacement
     def _on_seg_fl_channel_chosen(self, *args: Any, **kwargs: Any) -> Any: ...     # SegmentationMixin
     def _set_gate_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin
     def _refresh_gate_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # GatingMixin; Acquisition + Segmentation call it
@@ -330,7 +347,11 @@ class _TargetingSurface(Protocol):
     _mosaic_measured_outlines_item: Any
     def _rerender_coverage(self, *args: Any, **kwargs: Any) -> Any: ...
     def _invalidate_sample_pts_cache(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_well_geometry_changed(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; A-G wall
     def _measurement_um_per_px(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _point_layout(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; A-G or spread
+    def _include_failed_points(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
+    def _sample_points_variant(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
     def _point_on_cell(self, *args: Any, **kwargs: Any) -> Any: ...
     def _ensure_blank_labels(self, *args: Any, **kwargs: Any) -> Any: ...
     def _recompute_spatial_gates(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -402,6 +423,9 @@ class _TargetingSurface(Protocol):
     def _fl_offset(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _nudge_fl(self, *args: Any, **kwargs: Any) -> Any: ...             # DisplayMixin
     def _reset_fl_alignment(self, *args: Any, **kwargs: Any) -> Any: ...   # DisplayMixin
+    def _auto_align_fl(self, *args: Any, **kwargs: Any) -> Any: ...        # DisplayMixin
+    def _apply_auto_alignment(self, *args: Any, **kwargs: Any) -> Any: ... # DisplayMixin
+    def _measure_fl_offset(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin (static)
     def _sync_fl_offset_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
     def _sync_fl_advanced_options(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin
     def _opacity_pct(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin

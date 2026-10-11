@@ -29,6 +29,7 @@ reload without touching the orchestration or the guards. No caching is built now
 from __future__ import annotations
 
 import logging
+import os
 
 _logger = logging.getLogger("raman.app.well_swap")
 
@@ -41,6 +42,90 @@ UNSAVED = "The current well has unsaved changes."
 #: the swap. Matches ``experiment.SWAP_SAVE_TIMEOUT_S``, the budget step 2 of the same swap already
 #: allows an in-flight save, because this IS that wait — only started by us.
 SAVE_BEFORE_SWAP_TIMEOUT_S = 30.0
+
+
+def keep_unsaved_work_before(window, opening="", *, choose=None, confirm=None) -> bool:
+    """The unsaved-work question before something REPLACES what is on screen without swapping wells.
+    True = go ahead. ``opening``: the file about to be opened, named in the question; empty when it has
+    not been chosen yet (Ctrl+Shift+O asks this BEFORE its picker), and then the question says
+    "another session".
+
+    Written for File ▸ Open Experiment or Session (2026-10-10). Opening a session bundle has always
+    thrown away unsaved work without a word, and until that entry existed the only way to do it was
+    ``Ctrl+Shift+O``, a shortcut with no icon that nothing in the app mentions. Putting the route on the
+    File menu — which is the point of that change — would have made a silent, unrecoverable loss easy to
+    reach, so the route asks first, with the same answer set as the well swap: save it, discard it, or
+    cancel, Cancel the default. With no save reachable it is the two-way destructive confirm, word for
+    word as :meth:`WellSwapDriver.confirm`'s is.
+
+    It lives beside that method, and shares its sentence (:data:`UNSAVED`) and its timeout, so the two
+    questions about the same fact cannot drift apart unnoticed. It is NOT the same code: a swap also
+    quiesces workers and clears the dirty flag on a discard, neither of which applies here — the load
+    that follows replaces the whole state and marks it clean itself, and if the load never happens the
+    work is still there and still unsaved, which the flag should go on saying.
+
+    Save it first VERIFIES, for the reason the swap does: the write is asynchronous, so a refused or
+    failed save CANCELS the open rather than carrying on to discard the work the operator just asked to
+    keep. They are told so, and Discard is still there if they meant it.
+    """
+    from raman.app import new_experiment as _new_exp
+    state = getattr(window, "_state", None) or {}
+    if not state.get("_dirty"):
+        return True
+    what = os.path.basename(str(opening or "")) or "another session"
+    save = _new_exp.session_saver(window)
+    if save is None:
+        if confirm is None:
+            from raman.app import dialogs
+            confirm = dialogs.confirm
+        return bool(confirm(window, f"{UNSAVED} Switch wells and discard them?", destructive=True))
+    if choose is None:
+        from raman.app import dialogs
+        choose = dialogs.save_discard_cancel
+    answer = choose(window, f"{UNSAVED} Save them before opening “{what}”?",
+                    save_label="Save It First, Then Open", discard_label="Discard It And Open")
+    if answer != "save":
+        return answer == "discard"
+    save()
+    if _wait_for_save(window, SAVE_BEFORE_SWAP_TIMEOUT_S) and not (getattr(window, "_state", None)
+                                                                   or {}).get("_dirty"):
+        return True
+    _say_on(window, f"The save did not finish, so “{what}” was not opened and nothing was discarded — "
+                    f"see above. Open it again to choose Discard if you meant to lose the work.")
+    return False
+
+
+def _wait_for_save(window, timeout_s: float) -> bool:
+    """:meth:`WellSwapDriver.wait_for_save` for a window alone — pump until ``_saving`` clears."""
+    state = getattr(window, "_state", None) or {}
+    if not state.get("_saving"):
+        return True
+    from qtpy.QtCore import QElapsedTimer, QEventLoop
+    from qtpy.QtWidgets import QApplication
+    show = getattr(window, "_show_loading", None)
+    if callable(show):
+        show("Finishing save…")
+    clock = QElapsedTimer()
+    clock.start()
+    budget_ms = max(0, int(timeout_s * 1000))
+    try:
+        while state.get("_saving"):
+            if clock.elapsed() >= budget_ms:
+                _logger.warning("the save did not land in %.1fs — the open is cancelled", timeout_s)
+                return False
+            QApplication.processEvents(QEventLoop.AllEvents, 50)
+        return True
+    finally:
+        hide = getattr(window, "_hide_loading", None)
+        if callable(hide):
+            hide()
+
+
+def _say_on(window, line, colour="orange"):
+    """Put ``line`` in the window's status box when it has one (a stand-in may not)."""
+    log = getattr(window, "_log", None)
+    if callable(log):
+        log(line, color=colour)
 
 
 class WellSwapDriver:
@@ -93,7 +178,7 @@ class WellSwapDriver:
     QUIESCED_GROUPS = ("band-build", "find_wells", "debris_filter") + CANCEL_GROUPS
 
     def __init__(self, targeting_window, explore_window, *, confirm=None, choose=None, owner=None,
-                 get_captures=None):
+                 get_captures=None, get_experiment=None):
         self._tw = targeting_window
         self._ew = explore_window
         if confirm is None:
@@ -108,6 +193,9 @@ class WellSwapDriver:
         # Optional: the experiment's shared multi-well captures, needed only to resolve a `crop`
         # source. Injected so the driver stays constructible (and testable) without an Experiment.
         self._get_captures = get_captures
+        # Optional: the open experiment, so a well whose bundle is on disk but not yet on its handle
+        # (it landed after the index last looked) is opened FROM that bundle (:meth:`materialize`).
+        self._get_experiment = get_experiment
 
     # ---- guards / state reads --------------------------------------------------------------------
     def is_dirty(self) -> bool:
@@ -271,11 +359,33 @@ class WellSwapDriver:
         them. Only a well with no bundle at all is built fresh from its image source.
 
         Splits into the M4 seam :meth:`_materialize_destination` so a future warm-swap can swap in a
-        cache reload without touching the orchestration."""
+        cache reload without touching the orchestration.
+
+        **A bundle on disk counts even when the handle does not know it yet** (review 2026-10-02). The
+        index adopts a well's bundle when the plate is shown (``experiment_store.sync_wells``), and File ▸
+        Save As showed the plate BEFORE the image it filed under B3 had been written: B3's handle had no
+        bundle, so a double-click opened B3 as a never-saved well — reset, image, cells and blanks off the
+        screen, while ``wells/B3.zip`` held them all. By this point the swap has waited for any save in
+        flight, so the folder is the truth: it is re-read before the handle is trusted to be empty."""
+        if not handle.bundle_path:
+            self._adopt_bundle_on_disk()
         if handle.bundle_path:
             self._materialize_destination(handle.bundle_path)
         else:
             self._materialize_fresh_well(handle)
+
+    def _adopt_bundle_on_disk(self) -> None:
+        """Re-read the experiment folder (``sync_wells``, the one adopter of a bundle) so a handle whose
+        bundle has landed since the index last looked points at it. No experiment, no folder: nothing."""
+        get = self._get_experiment
+        exp = get() if callable(get) else None
+        if exp is None or getattr(exp, "folder", None) is None:
+            return
+        try:
+            from raman.session import experiment_store as _store
+            _store.sync_wells(exp)
+        except Exception:
+            _logger.exception("could not re-read the experiment folder before opening a well")
 
     def _materialize_destination(self, path: str) -> None:
         """SEAM (M4): turn a bundle path into a live, fully-built destination art.
@@ -357,6 +467,11 @@ class WellSwapDriver:
         "_refresh_band_overlay",     # focal-band bands drawn on the image
         "_rebuild_landmark_table",   # the Landmarks table rows (L1..L27) — re-read from state["landmarks"]
         "_refresh_round_ui",         # the Acquisition Rounds list — re-read from state["acquisition_sessions"]
+        # The well circles and their Well-panel rows. NOT a re-read of state like the others: the rows ARE
+        # the source the state is synced from, so they are taken down explicitly. Missing until 2026-10-02,
+        # and every EMPTY well opened after a well with a circle showed that well's circle and its "A1" row
+        # — still connected, so a nudge wrote {"A1": …} into the empty well and marked it dirty.
+        "_clear_well_outlines",
     )
 
     def _clear_well_overlays(self) -> None:
@@ -435,6 +550,12 @@ class WellSwapDriver:
         # (well_view.write_view_record's `origin`, read from the handle's own source), and it is
         # re-derivable from ResolvedSource.origin whenever it is wanted.
         for cid, path, res in reads:
+            # A fresh well has no alignment of its own yet: measure it, exactly as Add Tiff File does
+            # (2026-10-02 review — this path never aligned, so a well opened from the Experiment page
+            # kept its Hoechst ~(41, 40) px off). Qt-free and never raises; a failed measurement is
+            # said in orange by the apply.
+            from raman.targeting.targeting_display import DisplayMixin as _DM
+            res.setdefault("auto_align", _DM._measure_fl_offset(bf["img"], res["plane"]))
             # The per-colour applier returns True or raises (Section 2a); a False would be a contract
             # break and fails the swap loudly. An exception it raises propagates with its own reason.
             if self._tw._apply_fl_channel_loaded(res, cid, orig_name=os.path.basename(path)) is False:

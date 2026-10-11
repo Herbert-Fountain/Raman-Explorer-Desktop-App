@@ -70,3 +70,35 @@ def test_raw_availability_distinguishes_an_empty_layer_from_a_missing_one():
     assert empty["has_spectra_raw"] is True
     assert absent["has_point_spectra_raw"] is False and absent["has_spectra_raw"] is False
     assert absent["n_wn_raw"] == 0
+
+
+def _ellipse(cx, cy, ax, ay, n=72):
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    return [[float(cx + ax * np.cos(a)), float(cy + ay * np.sin(a))] for a in t]
+
+
+def test_the_probe_uses_recorded_positions_and_never_replays_an_a_to_g_cell():
+    """Review 2026-10-02: the probe replayed EVERY point with the old spread sampler and ignored the XY the
+    export recorded, so on an A–G session it labelled points where the laser never went (real Well A1: every
+    point moved, median 67 px; 41 % relabelled). Geometry here is plumbing, not a scientific value."""
+    from raman.imaging import cell_sampling as cs
+    cells = [{"id": 1, "x": 100.0, "y": 100.0, "outline": _ellipse(100, 100, 45, 18)},
+             {"id": 2, "x": 200.0, "y": 100.0, "outline": _ellipse(200, 100, 30, 14)}]
+    record = {"designs": {"k": {"design": "geodesic_A_to_G/2", "layout": "geodesic_A_to_G"}},
+              "by_cell": {"1": "k"}}
+    z = np.zeros(3)
+    spectra = {1: {0: z, 6: z}, 2: {0: z, 1: z}}
+    spread2 = [tuple(map(float, p)) for p in cs.points_for_outline(cells[1]["outline"], (200.0, 100.0), 2)]
+
+    def run(sample_points, display):
+        return sp.probe_point_positions([dict(c) for c in cells], spectra, sample_points, display, None)
+
+    got = run({1: {0: (5.0, 6.0), 6: (7.0, 8.0)}}, {"exported_point_layout": record})
+    assert got.positions[(1, 0)] == (5.0, 6.0) and got.positions[(1, 6)] == (7.0, 8.0)
+    assert [got.positions[(2, s)] for s in (0, 1)] == spread2, "an unrecorded spread cell replays as before"
+    got = run(None, {"exported_point_layout": record})
+    assert (1, 0) not in got.positions and (1, 6) not in got.positions and got.refused_layout_ids == [1]
+    assert [got.positions[(2, s)] for s in (0, 1)] == spread2
+    # the control: a bundle with no layout record (every session before 2026-10-02) replays cell 1 too
+    got = run(None, {})
+    assert (1, 0) in got.positions and got.refused_layout_ids == []

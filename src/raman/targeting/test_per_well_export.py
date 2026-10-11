@@ -263,7 +263,10 @@ def test_the_confirm_dialog_shows_the_operator_which_wells_lose_cells(tmp_path, 
                         {"label": "L1", "pixel": [100.0, 5.0], "stage": [100.0, 5.0], "z": None},
                         {"label": "L2", "pixel": [95.0, 100.0], "stage": [95.0, 100.0], "z": None},
                         {"label": "L3", "pixel": [3.0, 96.0], "stage": [3.0, 96.0], "z": None}],
-          "mosaic_cells": _well_cells({"A1": [(10, 10), (20, 20), (150, 10), (10, 150)],
+          # (1500, 10) / (10, 1500): far enough beyond the landmarks that the expected targeting error
+          # exceeds the limit (the accuracy region replaced the hull, 2026-10-02). The stubbed confirm
+          # declines the "include them anyway?" question and then the "export the rest?" one.
+          "mosaic_cells": _well_cells({"A1": [(10, 10), (20, 20), (1500, 10), (10, 1500)],
                                        "B1": [(60, 60), (61, 61), (62, 62), (63, 63)]}),
           "fl": {"gates": {}}}
     win = _StubWindow(st, os.path.join(str(tmp_path), "slide.csv"))

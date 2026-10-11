@@ -71,6 +71,33 @@ def wrap_excepthook():
     _sys.excepthook = _hook
 
 
+def wrap_napari_notifications(manager=None):
+    """Make napari's GUI notifier write the crash log too. Idempotent.
+
+    ``napari.run()`` enters ``with notification_manager:``, whose ``install_hooks()`` sets
+    ``sys.excepthook = notification_manager.receive_error`` for the WHOLE session — replacing the chain
+    :func:`wrap_excepthook` installed just before it. So every uncaught exception in a Qt slot (a button,
+    a menu action, a timer) went only to a napari notification and never to ``logs/crash.log``. Found
+    2026-10-02: the Explore dot plot raised on every redraw after a Cell Count histogram (since 2026-07-12)
+    and left no trace in the log. Wrapping the manager's own ``receive_error`` (an instance attribute
+    shadows the bound method) means the hook napari installs is this wrapper, whenever it installs it;
+    ``receive_thread_error`` routes through ``receive_error`` too."""
+    if manager is None:
+        try:
+            from napari.utils.notifications import notification_manager as manager
+        except Exception:
+            return
+    orig = manager.receive_error
+    if getattr(orig, "_crash_wrapped", False):
+        return
+
+    def _receive(exctype, value, traceback=None, thread=None):
+        crash_log_write("unhandled exception (shown in napari)", exctype, value, traceback)
+        return orig(exctype, value, traceback, thread)
+    _receive._crash_wrapped = True
+    manager.receive_error = _receive
+
+
 #: Tests point the log at a temp directory. Never set in the application.
 _LOG_DIR_OVERRIDE = None
 

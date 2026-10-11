@@ -105,6 +105,68 @@ def keep_the_session(window, folder):
                   f"says when it lands."), "written"
 
 
+def file_the_image_on_screen(window, exp):
+    """Ask which well of the experiment just created the image on screen is, and file it there. Returns the
+    well it is filed under, or None.
+
+    HERB'S DECISION, 2026-10-02: work INSIDE an experiment, and when one is created around an image, ALWAYS
+    ask which well that image is — no preset: not the well the plate has selected (in the offer that is the
+    well he CLICKED, which the image on screen is not), not the positional A1, not a well read from the file
+    name. Before this, creating the experiment kept the image only when it could be kept without a well: an
+    image the operator had said was one already-cropped well was refused ("no well of the experiment is
+    open"), and a session reopened from a loose ``.zip`` was carried in as "A1" by fiat.
+
+    The question is the image-layout one, so the answer lands where every answer lands
+    (``_apply_image_layout_answer``): it is recorded, remembered as the experiment's, and "one
+    already-cropped well of B3" aims the save at ``wells/B3.zip`` — which is exactly what opening B3 from
+    the plate does — so the floppy that :func:`keep_the_session` then presses writes it there. Asked BEFORE
+    that press, never by it: the floppy is the control an operator presses without reading.
+
+    Not asked when there is no image, or when the image is said to be a slide (a slide is kept whole as a
+    slide of the experiment).
+
+    **A question put and not answered is recorded as exactly that** — ``image_layout.UNANSWERED``, the
+    value that module defines for "the question was PUT and could not be answered … a declined dialog" —
+    when the image had no answer before. Review 2026-10-02, measured on Herb's real A1 bright field: a well
+    click → Create an Experiment… → the folder → Cancel at this question recorded nothing, so the floppy
+    that followed read the image as NEVER asked and filed it the legacy way, as a SLIDE
+    (``slides/cap_*.zip``), and the clicked well then opened and took the image off the screen — Herb's
+    2026-09-28 "it filed my well as a slide", on the one route where he had just declined to say what it
+    is. Recorded as unanswered, the floppy refuses out loud ("it will not guess") and nothing is written as
+    a slide or under a well, exactly as declining the same question on a bright-field load does. An answer
+    already recorded is left as it is: a one-well answer with no well is refused by the floppy too
+    (``floppy_save.UNFILED_NO_WELL``). Nothing is filed by guess."""
+    state = _bus(window).get("state") or {}
+    if state.get("bf_img") is None or exp is None or getattr(exp, "folder", None) is None:
+        return None
+    from raman.session import image_layout as _il
+    answer = _il.answer_in(state)
+    if answer == _il.SLIDE:
+        return None
+    from raman.app import image_layout_dialog as _ild
+    apply = getattr(window, "_apply_image_layout_answer", None)
+    try:
+        asked, well_id = _ild.ask_layout(window, exp=exp, active_well=None,
+                                         preset=answer if answer in _il.ANSWERS else None,
+                                         prompt=_ild.FILE_IT_PROMPT)
+    except Exception:
+        _logger.exception("the which-well question could not be put while creating the experiment")
+        asked, well_id = _il.UNANSWERED, None
+    if asked not in _il.ANSWERS or (asked == _il.ONE_WELL and not well_id):
+        if answer is None:
+            # Asked and not answered: say so in the record, through the one landing place, so the floppy
+            # refuses rather than filing the image as a slide (see the docstring).
+            if callable(apply):
+                apply(_il.UNANSWERED, None, remember=False)
+            else:
+                _il.record_answer(state, _il.UNANSWERED)
+        return None
+    if not callable(apply):
+        return None
+    apply(asked, well_id, remember=True)
+    return _il.aimed_at_a_well(state, exp)
+
+
 def _a_write_started(state, was_dirty, case) -> bool:
     """Did pressing the floppy actually start (or complete) a write of the session?
 
@@ -117,8 +179,14 @@ def _a_write_started(state, was_dirty, case) -> bool:
     So ask the state, which the floppy's own save path writes: a write in flight sets ``_saving``, and
     a write that finished within the press (synchronous mode) leaves the session no longer unsaved.
     With nothing unsaved before the press neither can be observed, and the floppy's own answer is all
-    there is to go on.
+    there is to go on — EXCEPT for the three cases that are refusals by definition. Measured 2026-10-02
+    on Herb's real A1 session, which was clean (saved standalone) when File ▸ Save As pressed the floppy:
+    the case was "unfiled: no well open", truthy, so the note said "the session on screen is being
+    written into it" while the log beside it said the image was not filed.
     """
+    from raman.app import floppy_save as _fs
+    if case in (_fs.UNFILED_NO_WELL, _fs.UNANSWERED, _fs.WELL_HOLDS_RAMAN):
+        return False
     if state.get("_saving"):
         return True
     if was_dirty:

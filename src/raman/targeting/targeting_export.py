@@ -16,8 +16,11 @@ Pipeline order (the canonical modern order, from ``_export_gated_targets``):
   1. drop manually-excluded cells
   2. hull clip  (cells_inside_hull — the calibration trust region)
   3. resolve_gates  (FL gating -> excluded ids + per-group target id lists)
+  3a. the cells the A–G layout gives no point (R0) out, before any cap draws from the rest
   4. cap_gate_targets  (per-group top-N by the extremes-of-fluorescence rule)
-  5. N points/cell  (_sample_points_for_cell, centre first -> c{id}_p{k})
+  5. N points/cell  (the injected sampler: the A–G rules with a nucleus layer, else the old spread
+                     -> c{id}_p{k}, k the point's FIXED index — an A–G letter, so a point left out
+                     leaves a gap and is never renumbered; ``point_layout.indexed_points``)
   6. pixel -> stage-um  (apply_similarity, after dividing by the overview factor)
   7. focal tiling  (assign_focal_tiles -> one file per focal plane)
   8. blank interleave  (_interleave_cells_and_blanks)
@@ -40,6 +43,8 @@ from raman.targeting.targeting import (
 )
 from raman.targeting.pointlist_export import assign_focal_tiles as _assign_focal_tiles
 from raman.targeting.targeting_common import _sample_points_for_cell
+from raman.targeting.point_layout import indexed_points as _indexed_points
+from raman.targeting.point_layout import skip_reason_counts as _skip_reason_counts
 
 _logger = _get_logger("export")
 
@@ -136,6 +141,21 @@ class PlanSummary:
     # cells come back partial, and nothing said so before 2026-09-27.
     smallest_split_slice: int = 0   # the fewest points any one file holds for a split cell (0 = none
     # split). 1 means some file carries a single point of a cell.
+    layout: str = ""             # the point layout that placed these points ("geodesic_A_to_G/1",
+    # "spread/2"; "" = not stated — a caller that passes no layout plans exactly as before 2026-10-02).
+    layout_note: str = ""        # why the A–G rules are NOT in use (no nucleus layer, …), said in orange
+    n_cells_skipped_by_layout: int = 0   # cells the plan staged that the A–G rules gave NO point (R0:
+    # touches the image border or the well wall, not exactly one nucleus, no usable cytoplasm). Counted
+    # apart from every filter above because they are not the operator's selection: a methods section has
+    # to say how many cells — of which sizes and positions — the RULES left out.
+    layout_skipped_by_reason: dict = field(default_factory=dict)   # {R0 reason: n cells}
+    n_dropped_by_layout: int = 0   # every cell the A–G rules gave no point that the plan took out BEFORE
+    # the per-well sample size and the gate cap (step 3a) — all wells, all groups; the term that makes the
+    # preview's "Cells: … → exported" arithmetic close. n_cells_skipped_by_layout is the reported subset
+    # (the one well exported alone, the gate's target groups).
+    n_failed_points_excluded: int = 0   # points that failed the A–G QC and were LEFT OUT of the files
+    n_failed_points_included: int = 0   # ...and those written anyway ("Include Points That Fail QC")
+    include_failed_points: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,15 +171,26 @@ class TargetFile:
 class TargetPlan:
     files: tuple                 # tuple[TargetFile]
     summary: PlanSummary
+    #: ``{canonical point name "c{id}_p{k}": (x, y)}`` — the planned full-resolution pixel of every cell
+    #: point the files hold, recorded at the moment it was planned (the export stores it in the session's
+    #: ``exported_point_px``, so reopening never has to replay the plan).
+    planned_px: dict = field(default_factory=dict)
+    #: ids of every cell the plan staged for the files — written AND given no point by the layout.
+    staged_ids: tuple = ()
 
 
-def _stage_targets_for_cells(items, transform, fac, npts, sampler):
-    """`items` = list of (name_prefix, cell). Expand each cell to npts sampled
-    points named ``{prefix}c{id}_p{k}`` (centre first), map pixel->stage-um, and
+def _stage_targets_for_cells(items, transform, fac, npts, sampler, planned=None):
+    """`items` = list of (name_prefix, cell). Expand each cell to its sampled
+    points named ``{prefix}c{id}_p{k}``, map pixel->stage-um, and
     return a list[TargetPoint]. Shared by every logical file so the naming and
     the coordinate transform are identical everywhere. ``sampler(cell, npts)``
     yields the per-cell points (the app injects its memoized cache so a live
-    preview reuses geometry instead of re-rasterizing every outline)."""
+    preview reuses geometry instead of re-rasterizing every outline).
+
+    ``k`` is the point's FIXED index as the sampler gives it (:func:`point_layout.indexed_points`): an
+    A–G point is ``(k, x, y)`` with k its letter (A = 0 … G = 6), so a letter left out by QC leaves a gap
+    in the names rather than shifting the letters after it; a spread point is ``(x, y)``, numbered by its
+    place. ``planned`` (a dict, optional) receives ``{"c{id}_p{k}": (x, y)}`` for every point staged."""
     from raman.session.pointlist_results import well_tagged_name
     rows = []                                   # (name, px, py, cell_id)
     for prefix, c in items:
@@ -168,8 +199,10 @@ def _stage_targets_for_cells(items, transform, fac, npts, sampler):
         # a '{well}__' tag so a returned spectrum routes to the right sample (cell ids are unique only
         # within one coverslip). A cell with no 'well' is untagged — the single-well name is unchanged.
         well = c.get("well")
-        for k, (px, py) in enumerate(sampler(c, npts)):
+        for k, px, py in _indexed_points(sampler(c, npts)):
             rows.append((well_tagged_name(well, f"{prefix}c{cid}_p{k}"), px, py, cid))
+            if planned is not None:
+                planned[f"c{cid}_p{k}"] = (float(px), float(py))
     if not rows:
         return []
     pix = np.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
@@ -288,7 +321,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        label_to_name: Optional[Callable[[str], str]] = None,
                        sampler: Optional[Callable] = None, order_seed=None,
                        max_per_well=0, split_by_well=False, only_well=None,
-                       um_per_px=None, design_detail=True):
+                       um_per_px=None, design_detail=True, layout=None):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -339,6 +372,11 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         is therefore planned and one well's rows are written — which is what makes this file exactly
         that well's rows of the all-wells file — and the counts describe the slide's plan, with
         ``n_not_in_scope_well`` naming what was planned and not written.
+    layout : the point layout the injected ``sampler`` places with (``point_layout.AGLayout`` or
+        ``SpreadLayout``), or None — exactly the planner of before 2026-10-02. It never places a point
+        itself (the sampler does); it NAMES the layout and supplies what only it knows: which staged
+        cells the A–G rules gave no point and why, which points failed QC, the shortfall reasons and the
+        ``sampling_design`` record.
 
     Returns a :class:`TargetPlan`.
     """
@@ -368,7 +406,12 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     hull_dropped_by_well = {}
     if hull is not None and kept:
         _well_before = _count_by_well(kept)
-        kept, n_dropped_outside_hull = _lmk.cells_inside_hull(kept, hull, fac)
+        # An AccuracyRegion (2026-10-02) holds back only cells whose EXPECTED error exceeds its limit; a
+        # polygon is the old hull clip, still accepted from callers that pass one.
+        if hasattr(hull, "filter_cells"):
+            kept, n_dropped_outside_hull = hull.filter_cells(kept, fac)
+        else:
+            kept, n_dropped_outside_hull = _lmk.cells_inside_hull(kept, hull, fac)
         _well_after = _count_by_well(kept)
         hull_dropped_by_well = {w: (n - _well_after.get(w, 0), n)
                                 for w, n in _well_before.items() if n > _well_after.get(w, 0)}
@@ -377,6 +420,29 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     g_excl, g_targets = _flc.resolve_gates(kept, gates or {})
     n_gate_excluded = len(g_excl)
     kept = [c for c in kept if c.get("id") not in g_excl]
+
+    # 3a. the cells the A–G rules give NO point (R0: touches the image border or the well wall, not exactly
+    # one nucleus, no usable cytoplasm), taken out BEFORE the per-well sample size and the gate's top N
+    # (review 2026-10-02): those are known from geometry ahead of time, and drawn first they spent the
+    # operator's "Cells to collect per well" — on Well A1 a cap of 50 visited 44–47 cells while 325
+    # placeable cells were dropped "over the cap" — and a gate's extremes. Counted apart
+    # (n_dropped_by_layout) and still staged for the record ({base}.cells.csv lists each with its reason).
+    _ag = layout is not None and getattr(layout, "is_ag", False)
+    layout_skipped = {}
+    n_dropped_by_layout = 0
+    if _ag and kept:
+        _r0 = layout.skipped([int(c.get("id", 0)) for c in kept])
+        if _r0:
+            _cand = ({int(i) for ids in g_targets.values() for i in ids} if g_targets else None)
+            _well = {int(c.get("id", 0)): str(c.get("well") or "") for c in kept}
+            n_dropped_by_layout = len(_r0)
+            kept = [c for c in kept if int(c.get("id", 0)) not in _r0]
+            g_targets = {lab: [i for i in ids if int(i) not in _r0] for lab, ids in g_targets.items()}
+            # Reported for the cells this export would otherwise have considered: the target groups' cells
+            # when a gate targets, and the one well when only one is exported.
+            layout_skipped = {cid: why for cid, why in _r0.items()
+                              if (_cand is None or cid in _cand)
+                              and (not only_well or _well.get(cid) == only_well)}
 
     # 3b. per-well sample size. Applied HERE, after the hull clip and the gate exclusion, so the
     # number the operator sets is the number of cells the laser actually visits in that well rather
@@ -427,8 +493,12 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         # no target group -> one file with every gated-in cell
         logical.append(("", [("", c) for c in kept]))
 
+    planned_px = {}
+    staged = []
+
     def _files_of(items, suffix, blank_pts):
-        cell_tgts = _stage_targets_for_cells(items, transform, fac, npts, sampler)
+        staged.extend(int(c.get("id", 0)) for _p, c in items)
+        cell_tgts = _stage_targets_for_cells(items, transform, fac, npts, sampler, planned_px)
         return _tile_files(cell_tgts, blank_pts, suffix, tile_um)
 
     n_blanks_unfiled = 0
@@ -486,7 +556,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     # again, so the preview, the manifest and the file cannot state three different things.
     _kept_by_id = {int(c.get("id", 0)): c for c in kept}
     cells_short, min_spacing_um_by_cell = point_shortfall(
-        all_cell_tgts, int(npts), _kept_by_id, um_per_px)
+        all_cell_tgts, int(npts), _kept_by_id, um_per_px, layout=layout)
     n_split, smallest_slice = _split_across_files(files)
     # ...and HOW they were placed, for the cells this plan actually writes. Asked of the sampler
     # rather than read off the targets, because whether a point came from the shape pattern or
@@ -495,10 +565,18 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     # ``design_detail=False`` keeps only the O(1) half (the version, the floor, its source) — what
     # the live preview needs to quote the floor honestly. The per-cell half costs 0.96 ms/cell and
     # would be paid again on every spin-box click; see :func:`sampling_design`.
-    design = sampling_design([_kept_by_id[i] for i in sorted({int(t.source_label)
-                                                              for t in all_cell_tgts})
-                              if i in _kept_by_id], int(npts), um_per_px,
-                             detail=bool(design_detail))
+    staged_ids = tuple(sorted(set(staged) | set(layout_skipped)))
+    design = sampling_design(([{"id": i} for i in staged_ids] if _ag else
+                              [_kept_by_id[i] for i in sorted({int(t.source_label)
+                                                               for t in all_cell_tgts})
+                               if i in _kept_by_id]), int(npts), um_per_px,
+                             detail=bool(design_detail), layout=layout)
+    # What the LAYOUT left out, apart from every filter above: R0's skipped cells (no point at all; taken
+    # out at 3a) and the points that failed QC — left out, or written because the operator ticked to
+    # include them.
+    _skipped = layout.skipped(staged_ids) if _ag else {}
+    _n_failed = int(design.get("n_points_failed_qc") or 0) if _ag else 0
+    _incl = bool(getattr(layout, "include_failed", False)) if _ag else False
 
     summary = PlanSummary(
         n_input=n_input,
@@ -535,11 +613,20 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         design=design,
         n_cells_split_across_files=n_split,
         smallest_split_slice=smallest_slice,
+        layout=str(getattr(layout, "id", "") or "") if layout is not None else "",
+        layout_note=str(getattr(layout, "note", "") or "") if layout is not None else "",
+        n_cells_skipped_by_layout=len(_skipped),
+        n_dropped_by_layout=n_dropped_by_layout,
+        layout_skipped_by_reason=_skip_reason_counts(_skipped),
+        n_failed_points_excluded=0 if _incl else _n_failed,
+        n_failed_points_included=_n_failed if _incl else 0,
+        include_failed_points=_incl,
     )
-    return TargetPlan(tuple(files), summary)
+    return TargetPlan(tuple(files), summary, planned_px=planned_px, staged_ids=staged_ids)
 
 
-def point_shortfall(cell_targets, npts, cells_by_id=None, um_per_px=None):
+
+def point_shortfall(cell_targets, npts, cells_by_id=None, um_per_px=None, layout=None):
     """``(cells_short, spacing_um_by_cell)`` measured off the TARGETS THEMSELVES.
 
     ``cells_short`` is ``{cell_id: (n_placed, reason)}`` for every cell that got fewer
@@ -562,6 +649,10 @@ def point_shortfall(cell_targets, npts, cells_by_id=None, um_per_px=None):
     ``cells_by_id`` + ``um_per_px`` are optional and only used to NAME the reason for the
     few cells that fell short, by re-asking the (pure, deterministic) sampler for its
     refusal record. Without them the shortfall is still counted, just unexplained.
+
+    ``layout`` (``point_layout.AGLayout``) names an A–G cell's reason from its own record instead —
+    the letters that failed QC and were left out. A cell the A–G rules SKIPPED has no target at all, so
+    it is not "short" here; the plan counts it apart (``n_cells_skipped_by_layout``).
     """
     by_cell = {}
     for t in cell_targets:
@@ -578,7 +669,8 @@ def point_shortfall(cell_targets, npts, cells_by_id=None, um_per_px=None):
         k = len(by_cell[cid])
         if k >= int(npts):
             continue
-        short[cid] = (k, _shortfall_reason((cells_by_id or {}).get(cid), npts, um_per_px))
+        short[cid] = (k, _shortfall_reason((cells_by_id or {}).get(cid), npts, um_per_px,
+                                           layout=layout, cid=cid))
     return short, spacing
 
 
@@ -605,7 +697,7 @@ def _split_across_files(files):
     return len(sliced), min(min(counts.values()) for counts in sliced)
 
 
-def sampling_design(cells, npts, um_per_px=None, detail=True):
+def sampling_design(cells, npts, um_per_px=None, detail=True, layout=None):
     """The per-cell record of HOW this plan's points were placed, not just how many landed.
 
     Returns ``{}`` when there is nothing to ask, otherwise a dict with the sampler's design
@@ -635,11 +727,18 @@ def sampling_design(cells, npts, um_per_px=None, detail=True):
     points cached, the 973 ms a warm re-plan of A5 costs was ALL this block. So the preview pays
     for the floor honesty it needs (which is the O(1) part: ``_floor_um`` must never quote a floor
     the placement did not use) and the manifest, written once, carries the provenance.
+
+    ``layout``: an A–G layout (``point_layout.AGLayout``) records ITS design instead — layout, version,
+    parameters, the QC choice, the nucleus layer's signature, placed / skipped-by-reason / failed-point
+    counts (``AGLayout.design``); every cell staged counts, the skipped ones included. A spread layout
+    (or None) keeps the record above, unchanged.
     """
     from raman.imaging import cell_sampling as _cs
     rows = [c for c in (cells or []) if c is not None]
     if not rows:
         return {}
+    if layout is not None and getattr(layout, "is_ag", False):
+        return layout.design([int(c.get("id", 0)) for c in rows], int(npts), detail=bool(detail))
     floor_px, floor_source = _cs.spacing_floor_px(um_per_px)
     cheap = {"design": int(_cs.SAMPLING_DESIGN),
              "floor_um": round(float(floor_px) * float(um_per_px), 3) if um_per_px else
@@ -683,12 +782,21 @@ def sampling_design(cells, npts, um_per_px=None, detail=True):
             "min_depth_um": (min(depth_min.values()) if depth_min else None)}
 
 
-def _shortfall_reason(cell, npts, um_per_px):
+def _shortfall_reason(cell, npts, um_per_px, layout=None, cid=None):
     """One short phrase naming what stopped this cell taking ``npts`` points, from the
     sampler's own refusal record. The binding quantity is the interior's HALF-WIDTH, not
     its area: what defeats the packing is an eroded interior collapsed to a sliver, and
     on the motivating well the two objects that genuinely cannot hold ten are 138 and
-    118 µm² but 3.4 and 4.3 µm half-width."""
+    118 µm² but 3.4 and 4.3 µm half-width.
+
+    With an A–G ``layout`` the reason is the cell's own A–G record (the letters that failed QC and
+    were left out, or more points asked for than the rules define) — the spread sampler is never
+    asked about a cell it did not place."""
+    if layout is not None and getattr(layout, "is_ag", False):
+        _id = cid if cid is not None else (cell or {}).get("id")
+        if _id is None:
+            return "reason unavailable (no cell id)"
+        return layout.shortfall_reason(int(_id), int(npts))
     if cell is None:
         return "reason unavailable (cell geometry not passed in)"
     from raman.imaging import cell_sampling as _cs
@@ -727,9 +835,18 @@ def _floor_um(summary=None):
     :func:`sampling_design` and is read here."""
     from raman.imaging import cell_sampling as _cs
     src = (getattr(summary, "design", None) or {}).get("floor_source") if summary is not None else None
+    if summary is not None and _is_ag_summary(summary):
+        return None, False                 # the A–G rules have no optical floor: spacing is r_n-relative
     if summary is not None and src not in (None, "optical"):
         return float((summary.design or {}).get("floor_um") or 0.0), False
     return float(_cs.MIN_SPACING_FLOOR_UM), True
+
+
+def _is_ag_summary(summary) -> bool:
+    """Were this plan's points placed by the A–G rules?"""
+    from raman.targeting.point_layout import is_ag
+    return is_ag(getattr(summary, "layout", "")) or is_ag((getattr(summary, "design", None) or {})
+                                                         .get("design"))
 
 
 def shortfall_preview_line(summary):
@@ -770,6 +887,8 @@ def spacing_preview_line(summary, *, rms_um=None):
       not allowed to do — so it is stated instead, and an operator with a loose fit can see that
       the two numbers are the same size."""
     s = summary
+    if _is_ag_summary(s):
+        return _ag_spacing_line(s, rms_um)
     floor, in_force = _floor_um(s)
     d = s.design or {}
     txt = f"Closest two points in any cell: {s.min_achieved_spacing_um:.1f} µm "
@@ -792,6 +911,48 @@ def spacing_preview_line(summary, *, rms_um=None):
         if rms_um:
             txt += f" (fit RMS {rms_um:.2f} µm)"
     return txt
+
+
+def _ag_spacing_line(s, rms_um=None):
+    """The separation sentence for an A–G plan. The rules space points by the cell's own geometry (at
+    least ``min_spacing_rn`` x r_n along the path), never by an optical floor, so what the operator needs
+    beside the delivered separation is how many cells have a pair closer than the laser spot and than
+    the fit RMS — reported, never acted on (Herb's decision 6: µm never move a point)."""
+    from raman.analysis.cell_spectra_figure import DEFAULT_LASER_SPOT_UM as _spot
+    by = s.min_spacing_um_by_cell or {}
+    txt = (f"Closest two points in any cell: {s.min_achieved_spacing_um:.1f} µm (the A–G rules space "
+           f"points by each cell's own nucleus, not by an optical floor)")
+    n_spot = sum(1 for v in by.values() if v < _spot)
+    if n_spot:
+        txt += f". {n_spot} cell(s) have two points closer than the {_spot:g} µm laser spot"
+    if rms_um:
+        n_rms = sum(1 for v in by.values() if v < float(rms_um))
+        if n_rms:
+            txt += f". {n_rms} cell(s) have two points closer than the fit RMS ({float(rms_um):.2f} µm)"
+    return txt
+
+
+def layout_preview_lines(summary) -> list:
+    """What the point LAYOUT did, for the export preview: the A–G rules, the cells they gave no point
+    (with the reasons), and the points that failed QC — left out, or included as chosen. [] for a plan
+    that names no layout."""
+    s = summary
+    if not s.layout:
+        return []
+    if not _is_ag_summary(s):
+        return ([f"Points: the older spread layout — {s.layout_note}."] if s.layout_note else [])
+    from raman.targeting.point_layout import skipped_text
+    lines = ["Points: the A–G rules (from each cell's own nucleus along the cell; p0 = A … p6 = G)."]
+    if s.n_cells_skipped_by_layout:
+        lines.append(f"{s.n_cells_skipped_by_layout} cell(s) get no points — "
+                     f"{skipped_text(s.layout_skipped_by_reason)}.")
+    if s.n_failed_points_excluded:
+        lines.append(f"{s.n_failed_points_excluded} point(s) fail the A–G QC and are left out (their "
+                     f"names are skipped, never renumbered).")
+    if s.n_failed_points_included:
+        lines.append(f"⚠ {s.n_failed_points_included} point(s) that fail the A–G QC are INCLUDED, "
+                     f"as chosen.")
+    return lines
 
 
 def _count_by_well(cells) -> dict:
@@ -1004,8 +1165,8 @@ def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
                 f"toward itself — recheck that landmark's stage coordinate before exporting.")
     if not summary.n_cells_exported:
         if summary.n_matched and summary.n_dropped_outside_hull == summary.n_matched:
-            return ("No cells fall inside the landmark convex hull — add "
-                    "landmarks that enclose the cells.")
+            return ("Every cell is beyond the targeting accuracy limit — add landmarks nearer the "
+                    "cells, or include them when Export asks.")
         return "All cells are excluded — nothing to export."
     return None
 
@@ -1039,9 +1200,13 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
         lines.append(f"Cells in this band: {s.n_cells_exported}")
     else:
         trust = (f"Cells: {s.n_matched} in scope → {s.n_dropped_outside_hull} "
-                 f"outside hull")
+                 f"beyond the accuracy limit")
         if s.n_gate_excluded:
             trust += f", {s.n_gate_excluded} gate-excluded"
+        if s.n_dropped_by_layout:
+            # Before the cap, as the planner takes them out (step 3a): the per-well sample is drawn from
+            # cells that can take points.
+            trust += f", {s.n_dropped_by_layout} the A–G rules give no points"
         if s.n_dropped_over_cap:
             # Named as the form names it. It used to read "over the cap of 4/well", a third name for
             # the box the operator typed 4 into ("Maximum cells per well" being the second).
@@ -1056,6 +1221,9 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
     lines.append(f"Points/cell: {s.points_per_cell}    "
                  f"Blanks placed: {blanks_placed}    "
                  f"Blanks written: {s.n_blanks_written}")
+    # Which rules placed the points, the cells they gave none (and why), and the points QC left out —
+    # the A–G rules skip cells by position and size (border, wall), which a reader of the file must know.
+    lines.extend(layout_preview_lines(s))
     # The count is the operator's PROMISE, so a cell that will get fewer says so HERE, before the
     # file is written: after acquisition a point that was never planned is indistinguishable from
     # one lost at the instrument, which is how 1288 unplanned points on well A5 went unnoticed.
@@ -1222,6 +1390,21 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
         },
         "groups": dict(s.groups),
     }
+    # WHICH RULES placed the points (2026-10-02): the A–G layout and its version, or the older spread
+    # layout and why. Only when the planner was told the layout, so a manifest built by a caller that does
+    # not pass one is byte-identical to before. The full A–G record (parameters, nucleus-layer signature,
+    # skipped cells by reason, points failed QC) is ``points_per_cell_delivered.sampling_design``.
+    if s.layout:
+        man["point_layout"] = {
+            "layout": s.layout, "note": s.layout_note or None,
+            "include_failed_points": bool(s.include_failed_points),
+            "cells_skipped": int(s.n_cells_skipped_by_layout),
+            "cells_skipped_by_reason": dict(s.layout_skipped_by_reason),
+            "failed_points_excluded": int(s.n_failed_points_excluded),
+            "failed_points_included": int(s.n_failed_points_included),
+            "point_names": ("c<id>_p<k> with k the FIXED letter index (A = 0 … G = 6): a point left "
+                            "out leaves a gap, never a renumbering" if _is_ag_summary(s) else
+                            "c<id>_p<k>, k = 0 … n-1")}
     # Which wells this export wrote, recorded only when it was not the plain one-file export: a default
     # export's manifest stays byte-identical to every one written before the scope existed.
     if s.split_by_well or s.only_well:

@@ -16,7 +16,10 @@ answer, which this module keeps apart and labels:
     measurement, and it needs two things to be true — the recorded points-per-cell of the cell's band
     (``band_npts``), and an unchanged segmentation.
 ``refused``
-    The segmentation has changed since the export, so a replay would silently relocate every point
+    The points were placed by the A–G rules (2026-10-02, ``raman.targeting.point_layout``) and the
+    export's record does not cover them: those positions are NEVER replayed — the replay re-runs the old
+    spread sampler, a different design — so they are unknown and said to be.
+    Or the segmentation has changed since the export, so a replay would silently relocate every point
     (measured on a re-segmentation-like perturbation: median 5.0 px, max 15.4 px on a ~28 px-radius
     cell, with NO flag of its own). Refusing is the only safe answer; those cells fall back to their
     per-cell mean and are counted.
@@ -68,6 +71,9 @@ class ResolvedPositions:
     refused_template: str = ""
     #: Count-free caveats, appended after the refusal.
     caveats: list = field(default_factory=list)
+    #: Cells whose points the A–G rules placed and whose record does not cover every spectrum: those
+    #: points have NO position (never a spread replay). Counted apart from ``refused_ids``.
+    layout_refused_ids: list = field(default_factory=list)
 
     @property
     def n_recorded(self) -> int:
@@ -88,6 +94,8 @@ class ResolvedPositions:
         bits = []
         if self.refused_template and self.refused_ids:
             bits.append(self.refused_template.format(n=len(self.refused_ids)))
+        if self.layout_refused_ids:
+            bits.append(LAYOUT_REFUSED_TEMPLATE.format(n=len(self.layout_refused_ids)))
         bits += [c for c in self.caveats if c]
         return " ".join(bits)
 
@@ -98,9 +106,10 @@ class ResolvedPositions:
         keep = set(int(i) for i in ids)
         kept_pos = {c: v for c, v in self.positions.items() if int(c) in keep}
         kept_refused = [c for c in self.refused_ids if int(c) in keep]
+        kept_layout = [c for c in self.layout_refused_ids if int(c) in keep]
         # A caveat is about the cells in hand, so it goes only where some cell is in hand: a view with
         # none of its own says nothing.
-        covers_something = bool(kept_pos or kept_refused)
+        covers_something = bool(kept_pos or kept_refused or kept_layout)
         return ResolvedPositions(
             positions=kept_pos,
             sources={c: v for c, v in self.sources.items() if int(c) in keep},
@@ -109,6 +118,7 @@ class ResolvedPositions:
             refused_ids=kept_refused,
             refused_template=self.refused_template,
             caveats=(list(self.caveats) if covers_something else []),
+            layout_refused_ids=kept_layout,
         )
 
     def note(self) -> str:
@@ -131,6 +141,12 @@ class ResolvedPositions:
         return out
 
 
+#: The refusal for A–G-placed cells without a complete record, with ``{n}`` for the count.
+LAYOUT_REFUSED_TEMPLATE = ("{n} cell(s) were measured at points the A–G rules placed, and the export's "
+                           "record does not cover them: their positions are unknown (they are never "
+                           "re-derived with the older sampler), so they are shown at their cell mean.")
+
+
 def resolve_point_positions(*, point_spectra, recorded=None, mosaic_cells=None, band_npts=None,
                             cell_band=None, exported_seg_signature=None, um_per_px=None):
     """:class:`ResolvedPositions` for every acquired point of ``point_spectra`` (``{cid: {sub: spec}}``).
@@ -148,6 +164,10 @@ def resolve_point_positions(*, point_spectra, recorded=None, mosaic_cells=None, 
     between the export and the reopen is the one change this cannot detect. It only reaches the
     placement below ~0.65 µm/px, where the laser-spot term overtakes the 2 px edge-margin rule;
     every export in this project's data is at 1.5182 µm/px, where it is a no-op.
+
+    A cell whose points the A–G rules placed (``nucleus_points.replay_refused``: the live cell carries
+    the export's layout) is never replayed: its recorded points are used, any others are unknown and
+    counted in ``layout_refused_ids`` — the same answer whether or not the segmentation changed.
     """
     from raman.core.sample_pts_cache import seg_signature
     from raman.imaging.nucleus_points import reconstruct_point_positions_detailed
@@ -204,14 +224,17 @@ def resolve_point_positions(*, point_spectra, recorded=None, mosaic_cells=None, 
                         "since export (%d cell(s) affected)", len(todo))
         return out
     rec = reconstruct_point_positions_detailed(
-        cells_by_id, todo, band_npts=band_npts, cell_band=cell_band, um_per_px=um_per_px)
+        cells_by_id, todo, sample_points=recorded, band_npts=band_npts, cell_band=cell_band,
+        um_per_px=um_per_px)
+    out.layout_refused_ids = sorted(int(c) for c in getattr(rec, "refused_layout_ids", None) or ())
     for cid, (_n, src) in (getattr(rec, "npts_by_cell", None) or {}).items():
         if str(src) in ("observed", "default"):
             out.guessed_ids.append(int(cid))
     for (cid, sub), xy in rec.positions.items():
         out.positions.setdefault(int(cid), {})[int(sub)] = (float(xy[0]), float(xy[1]))
-        out.sources[int(cid)] = "recomputed"
-    missed = sorted(c for c in todo if int(c) not in out.positions)
+        out.sources[int(cid)] = ("recorded" if int(cid) in out.layout_refused_ids else "recomputed")
+    missed = sorted(c for c in todo if int(c) not in out.positions
+                    and int(c) not in out.layout_refused_ids)
     if missed:
         out.refused_ids = missed
         out.refused_template = ("{n} cell(s) could not be placed at all (no outline in the current "

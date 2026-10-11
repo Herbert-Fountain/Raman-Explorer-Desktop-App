@@ -83,19 +83,80 @@ def same_field_scale(bf_hw, fl_shape, *, tol=0.005, max_factor=8.0):
     return factor
 
 
+#: Largest relative size difference, per axis, treated as a different CANVAS of the same pixels rather
+#: than a different resolution. No objective/export pair differs in resolution by under 2%, while two
+#: exports of one stitched scan routinely differ by a few dozen pixels of stitch margin (Well A1 40x,
+#: 2026-10-01: 11600x11535 vs 11544x11490 — a pure (-41, -40) px shift, no scale; see fl_autoalign).
+CANVAS_TOL = 0.02
+
+
+def canvas_fits_bf(bf_hw, fl_shape) -> bool:
+    """True when the FL is the BF's pixel size on a slightly different canvas: not an exact fit, and each
+    spatial dim within :data:`CANVAS_TOL` of the BF's. Such a file is placed at its native pixels
+    (cropped / zero-padded at the bottom and right), never stretched — stretching it applies a scale
+    that is not there and leaves a misregistration that grows across the frame."""
+    if fl_fits_bf(bf_hw, fl_shape):
+        return False
+    sp = _fl_spatial_dims(fl_shape)
+    if sp is None:
+        return False
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    if min(h, w) <= 0:
+        return False
+    return abs(sp[0] / h - 1.0) <= CANVAS_TOL and abs(sp[1] / w - 1.0) <= CANVAS_TOL
+
+
+def fl_size_fit(bf_hw, fl_shape):
+    """How an FL of ``fl_shape`` is brought to the BF's size: ``"exact"`` (already fits), ``"canvas"``
+    (:func:`canvas_fits_bf` — crop/pad, no scaling), ``"resampled"`` (:func:`same_field_scale` — a
+    different-resolution copy, interpolated), or None (it does not fit and will be refused)."""
+    if fl_fits_bf(bf_hw, fl_shape):
+        return "exact"
+    if canvas_fits_bf(bf_hw, fl_shape):
+        return "canvas"
+    if same_field_scale(bf_hw, fl_shape) is not None:
+        return "resampled"
+    return None
+
+
+def _canvas_to_bf(arr, bf_hw):
+    """``arr`` placed on the BF's (H, W) canvas at its own pixel size, top-left anchored: pixel (0, 0)
+    stays (0, 0); extra rows/columns at the bottom/right are cropped, missing ones are zero. Channel
+    layout preserved. Any residual shift is the alignment offset's job (fl_autoalign)."""
+    import numpy as np
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    if arr.ndim == 2:
+        out = np.zeros((h, w), dtype=arr.dtype)
+        hh, ww = min(h, arr.shape[0]), min(w, arr.shape[1])
+        out[:hh, :ww] = arr[:hh, :ww]
+        return out
+    ch = next(i for i, n in enumerate(arr.shape) if int(n) <= 4)   # the channel axis (RGB/RGBA)
+    moved = np.moveaxis(arr, ch, -1)
+    out = np.zeros((h, w, moved.shape[2]), dtype=arr.dtype)
+    hh, ww = min(h, moved.shape[0]), min(w, moved.shape[1])
+    out[:hh, :ww] = moved[:hh, :ww]
+    return np.moveaxis(out, -1, ch)
+
+
 def resample_fl_to_bf(arr, bf_hw):
-    """Return ``arr`` resampled to the BF's EXACT (H, W) IF it is a same-field, different-resolution copy
-    (per :func:`same_field_scale`) that does not already fit; otherwise None — the caller keeps ``arr``
-    and lets the exact-size validation accept or reject it. Channel layout is preserved; a per-channel
-    cubic resize (the FL is typically upscaled from a reduced export) keeps peak memory to one plane over
-    the full-size buffer rather than letting the interpolator hold every channel at once.
+    """Return ``arr`` brought to the BF's EXACT (H, W) when it does not already fit, else None — the
+    caller keeps ``arr`` and lets the exact-size validation accept or reject it:
+
+    * a few-percent size difference (:func:`canvas_fits_bf`) is a different CANVAS: placed at native
+      pixels by :func:`_canvas_to_bf`, no interpolation (since 2026-10-01; it used to be stretched);
+    * a same-field, different-resolution copy (per :func:`same_field_scale`) is resized. Channel layout is
+      preserved; a per-channel cubic resize (the FL is typically upscaled from a reduced export) keeps
+      peak memory to one plane over the full-size buffer rather than letting the interpolator hold every
+      channel at once.
 
     See the LIMIT in :func:`same_field_scale`: same shape is not proof of same field, so a caller MUST
-    warn when this returns a resampled array."""
+    warn when this returns a refitted array (:func:`fl_size_fit` says which kind)."""
     import numpy as np
     arr = np.asarray(arr)
     if fl_fits_bf(bf_hw, arr.shape):
         return None                                   # already the right size — nothing to do
+    if canvas_fits_bf(bf_hw, arr.shape):
+        return _canvas_to_bf(arr, bf_hw)
     if same_field_scale(bf_hw, arr.shape) is None:
         return None                                   # not a same-field copy — let it be rejected
     import cv2

@@ -302,7 +302,7 @@ def test_block_reason_when_all_cells_outside_hull():
     cells = [_cell(1, 300, 300), _cell(2, 400, 400)]     # both outside
     plan = plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0, blanks=[])
     r = export_block_reason(plan.summary, calibrated=True, rms_ok=True)
-    assert r and "hull" in r.lower()
+    assert r and "accuracy limit" in r.lower()
 
 
 def test_block_reason_when_no_cells_at_all():
@@ -319,9 +319,9 @@ def test_preview_shows_the_trust_region_counts():
                                 rms_max=5.0, scope="all cells",
                                 gate_desc="no gate", blanks_placed=1)
     text = "\n".join(lines)
-    # matched 3 -> dropped 1 outside hull -> 2 exported
+    # matched 3 -> 1 beyond the accuracy limit -> 2 exported
     assert "3" in text and "1" in text and "2" in text
-    assert "hull" in text.lower()
+    assert "accuracy limit" in text.lower()
     assert str(plan.summary.n_total_spectra) in text
 
 
@@ -573,6 +573,11 @@ def _band_export_self(tmp_path, blank_px, band_blanks, npts=1, cells=None):
     ns._log = MagicMock()
     ns._pts_per_cell_spin.value = lambda: int(npts)
     ns._out_csv_edit.text = lambda: str(tmp_path / "out.csv")
+    # The REAL path rule, so the box above decides where the file goes (a MagicMock method would invent
+    # a path and write into the working directory).
+    import types as _types_pl
+    from raman.targeting import targeting_window as _tw_pl
+    ns._point_list_out_path = _types_pl.MethodType(_tw_pl.TargetingWindow._point_list_out_path, ns)
     ns._live_band_blanks = lambda bp: dict(band_blanks)
     for _name in ("_measurement_um_per_px", "_cached_sample_points", "_band_shortfall_text"):
         setattr(ns, _name, _bind(_tw.TargetingWindow, _name, ns))

@@ -180,6 +180,13 @@ def provenance_from_cells(point_spectra, mosaic_cells, labels,
         c = by_id.get(int(cid))
         if c is None:
             continue
+        if _nc.replay_refused(c):
+            # Placed by the A–G rules (2026-10-02): the spread sampler below never placed these points,
+            # so replaying it would put them where the laser never went. Only the RECORDED XY (the
+            # ``sample_points`` branch above) may place them; without it they carry no xy.
+            _logger.info("cell %s: its points were placed by the A-G rules and have no recorded "
+                         "position here, so none is replayed", cid)
+            continue
         try:
             # The same replay rule the nuc-vs-cyt path uses (nucleus_points._replay_points): the
             # scale the EXPORT placed with, and the raw centroid for a single point, because that

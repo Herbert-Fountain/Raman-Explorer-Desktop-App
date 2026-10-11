@@ -648,7 +648,10 @@ def prepare_region_comparison(*, cells_by_id, point_spectra, nucleus_mask, wn,
         cells_by_id, point_spectra, sample_points=sample_points,
         band_npts=band_npts, cell_band=cell_band, default_npts=default_npts,
         um_per_px=um_per_px)
-    labels = _ncp.label_points(rec.positions, nucleus_mask)
+    # Each cell's points against its OWN nucleus (nucleus_link). Judged against the cells handed in: the
+    # Ask panel hands the analysed (non-excluded) cells, so an excluded neighbour does not compete for a
+    # nucleus it shares with a cell that has no stored record (one with a record is unaffected).
+    labels = _ncp.label_points(rec.positions, nucleus_mask, cells=cells_by_id)
     deltas, cell_ids, counts = _ncp.paired_cell_deltas(point_spectra, labels)
     report = assess(region_confound_metrics(
         deltas=deltas, cell_ids=cell_ids, point_spectra=point_spectra, labels=labels,

@@ -40,6 +40,10 @@ _SEG_RUN_COUNT = 0
 #: These two constants are ONE change. Lifting the iteration count without this would trade a ceiling
 #: for a silent, hardware-dependent loss that appears only on a busy GPU.
 MIN_SEGMENTATION_MARGIN_PX = 256
+#: The range of cell diameters (µm) a typed Cellpose diameter must fall in at the scale in force. Run #3
+#: of 2026-10-01 segmented a 40x well at 14 px = 2.6 µm (0.1887 µm/px; 5.3 µm at the wrongly chosen 20x
+#: scale) — smaller than any cell — and outlined fragments and the striped rim instead of the cells.
+PLAUSIBLE_CELL_DIAMETER_UM = (6.0, 400.0)
 
 
 def _seg_run_note(knobs, diam, W, H):
@@ -133,6 +137,29 @@ def _next_cell_id(state):
         except (TypeError, ValueError):
             continue                     # no id, or an unreadable one: it names no cell
     return max(ids, default=0) + 1
+
+
+def _link_run_cells(cells, nucleus_mask):
+    """A Cellpose / cyto3 run's new cells linked to their own nuclei in ``nucleus_mask`` — the nucleus layer
+    as it was at launch (``raman.imaging.nucleus_link``), in place, ON THE WORKER: on the UI thread that cost
+    ~0.6 ms a cell, 4 s for a 6,422-cell slide (2026-10-02 review). Returns the very mask linked against, so
+    the install can tell whether the layer has changed since (``_install_seeded_nuclei``); None when there was
+    nothing to link or it failed — a failure costs the link, never the cells (the install then derives it)."""
+    if nucleus_mask is None or not isinstance(cells, list) or not cells:
+        return None
+    try:
+        from raman.imaging import nucleus_link as _nl
+        _nl.link_nuclei(cells, nucleus_mask)
+        return nucleus_mask
+    except Exception:
+        _logger.warning("the new cells' nucleus link was not derived on the worker", exc_info=True)
+        return None
+
+
+def _fls_loaded(state):
+    """True when at least one fluorescence colour has a plane loaded."""
+    from raman.imaging import fl_slots as _fls
+    return bool(_fls.loaded_cids((state or {}).get("fl") or {}))
 
 
 class SegmentationMixin(_Base):
@@ -269,6 +296,9 @@ class SegmentationMixin(_Base):
 
         The settings are recorded as THIS well's (``seg_params["per_well"]``). Discarded, and said, when the
         run belongs to a well swapped away from, or ``well`` is no longer one of the slide's wells.
+
+        Returns the new cells' ids — the cell<->nucleus link after the run touches only them and what
+        reaches into the well (:meth:`_install_seeded_nuclei`) — or None when the result was discarded.
         """
         from raman.imaging import debris_exclusion as _dbx
         from raman.session.capture_split import replace_well_cells
@@ -338,6 +368,7 @@ class SegmentationMixin(_Base):
         self._show_mosaic_cells()
         self._refresh_readouts_indicator()   # the new cells carry no readouts: "missing for N cells"
         self._log(said)
+        return [int(c["id"]) for c in added]
 
     def _point_on_cell(self, x, y):
         """True if (x, y) full-res px falls inside any cell outline."""
@@ -363,6 +394,274 @@ class SegmentationMixin(_Base):
         return {"flow_threshold": _val("_seg_flow_thr", 0.4),
                 "cellprob_threshold": _val("_seg_prob_thr", 0.0)}
 
+    def _log_seeded_info(self, info, where=""):
+        """One nucleus-seeded pass, said: its threshold and counts, and — in orange — the three things that
+        mean its cells should not be trusted as they stand (no nuclei at all; a nucleus cut that sits in
+        the cytoplasm; many cell-sized areas with no nucleus, i.e. a stain that does not mark every
+        nucleus)."""
+        from raman.imaging import nucleus_seeded as _ns
+        if info.get("no_nuclei_reason"):
+            self._log(f"  {where}no cells: {info['no_nuclei_reason']}.", color="orange")
+            return
+        n_cells = int(info.get("n_cells", 0))
+        self._log(f"  {where}{info.get('n_nuclei', 0)} nuclei (nucleus above "
+                  f"{info.get('nucleus_above', 0):,.0f} counts; {info.get('n_split', 0)} touching pair(s) "
+                  f"split along a dim seam; {info.get('n_on_wall', 0)} on the well wall left out) → "
+                  f"{n_cells} cells; {info.get('n_without_nucleus', 0)} textured area(s) with no nucleus "
+                  f"left out.")
+        holes = info.get("holes") or {}
+        n_gaps = int(holes.get("n_left_open", holes.get("n_open", 0)) or 0)
+        if n_gaps:
+            self._log(f"  {where}{n_gaps} gap(s) of glass between touching cells left open (not counted as "
+                      f"cell).")
+        n_flag = int(info.get("n_flagged", 0))
+        if n_flag:
+            self._log(f"  {where}{n_flag} cell(s) flagged in orange — the nucleus is not one ordinary nucleus "
+                      f"(very large, irregular, saturated stain, an unclear core, or it fills its cell). They are "
+                      f"kept; check them on the image.")
+        ratio = info.get("nucleus_to_cell_area")
+        if ratio is not None and ratio > _ns.MAX_NUCLEUS_TO_CELL:
+            _ref = info.get("refined_nucleus_to_cell_area")
+            self._log(f"  {where}the stain above the nucleus threshold covers {100 * ratio:.0f}% of each "
+                      f"cell's area (typically under {100 * _ns.MAX_NUCLEUS_TO_CELL:.0f}%"
+                      + (f"; the nuclei themselves {100 * _ref:.0f}%" if _ref is not None else "")
+                      + "): the threshold may have landed in the cytoplasm, so the borders between touching "
+                        "cells may follow cytoplasmic stain. Check the nuclei and the cell borders on the "
+                        "image.", color="orange")
+        n_bare = int(info.get("n_cell_sized_without_nucleus", 0))
+        if n_cells and n_bare > 0.2 * n_cells:
+            self._log(f"  {where}{n_bare} cell-sized area(s) have no nucleus in the chosen colour and were "
+                      f"not segmented. If that stain does not mark every nucleus (EdU marks dividing cells "
+                      f"only), choose Cellpose-SAM under Model.", color="orange")
+
+    def _install_seeded_nuclei(self, nuclei_out, for_well=None, new_ids=None, one_well=None,
+                               linked_against=None):
+        """Put a nucleus-seeded run's nuclei into the nucleus layer, AFTER its cells are installed, and
+        re-derive each cell's nucleus status and the overlay through the same resync a nucleus edit uses.
+        Only the boxes the run covered are replaced (one well under "Apply to"); elsewhere the layer is
+        kept. Nothing happens for a result discarded for another well.
+
+        The cell<->nucleus link (nucleus_link) after the run, without re-deriving what did not change —
+        on the UI thread that cost ~0.6 ms a cell, 4 s for a 6,422-cell slide (2026-10-02 review):
+
+        * another model (Cellpose): the worker already linked its cells against the nucleus layer as it
+          was at launch (``linked_against``, the very array). Only if the layer has changed since are this
+          run's cells (``new_ids``; every cell after a whole-slide run) re-derived here.
+        * ``one_well`` (the "Apply to" well; ``new_ids`` its new cells): every other well's cells are the
+          very objects they were, records included; only a cell of another well whose outline reaches into
+          this well's box — the one place a nucleus can be shared across the replacement — is re-judged
+          (:meth:`_relink_beside_well`)."""
+        import numpy as _np
+        mask = (nuclei_out or {}).get("mask")
+        active = self._state.get("active_well_id")
+        if for_well and active and for_well != active:
+            return                       # the cells were discarded for this, and that was said once
+        if mask is None:
+            live = self._state.get("nucleus_mask")
+            if live is not linked_against:
+                if live is None:         # the layer went while the run was out: no link to keep
+                    _ids = None if new_ids is None else {int(i) for i in new_ids}
+                    for c in self._state.get("mosaic_cells") or []:
+                        if _ids is None or (c.get("id") is not None and int(c["id"]) in _ids):
+                            c.pop("nucleus", None)
+                else:
+                    self._relink_nuclei(only_ids=new_ids)
+            if one_well:
+                self._relink_beside_well(one_well, new_ids)
+            return
+        boxes = nuclei_out.get("boxes")
+        old = self._state.get("nucleus_mask")
+        merged = bool(boxes and old is not None and _np.shape(old) == mask.shape)
+        if merged:
+            new = _np.asarray(old, dtype=bool).copy()
+            for x, y, w, h in boxes:
+                new[y:y + h, x:x + w] = mask[y:y + h, x:x + w]
+        else:
+            new = _np.asarray(mask, dtype=bool)
+        # Through update(), i.e. the mapping's __setitem__: these are saved keys, so the write must reach
+        # the dirty tracking exactly as a subscript would.
+        self._state.update(nucleus_mask=new)
+        # The cells this run just made carry no status yet; seeded as "auto" so the resync (which calls a
+        # cell it has no status for "manual" once a map exists — an "Apply to" run keeps the map) records
+        # the machine-found nucleus as found, and still writes "none" where no nucleus overlaps a cell.
+        _st = self._state.get("nucleus_cell_status")
+        if _st is not None:
+            _known = {str(k) for k in _st}
+            self._state.update(nucleus_cell_status={
+                **_st, **{int(c["id"]): "auto" for c in (self._state.get("mosaic_cells") or [])
+                          if c.get("id") is not None and str(c["id"]) not in _known}})
+        # This run's cells keep the exact record of the seed that grew them. After one well merged into the
+        # layer, only another well's cell reaching into its box is re-judged; otherwise the resync re-derives
+        # every cell WITHOUT an exact record (nucleus_link) — after a whole-slide run, none.
+        if one_well and merged:
+            self._relink_beside_well(one_well, new_ids, keep_ids=new_ids)
+            self._resync_after_nuc_edit(relink=False)
+        else:
+            self._resync_after_nuc_edit()
+        _st = self._state.get("nucleus_cell_status") or {}
+        _with = sum(1 for v in _st.values() if v != "none")
+        self._log(f"Nuclei from the nuclear stain are in the nucleus layer: {_with} of {len(_st)} cells "
+                  f"have one.")
+
+    def _apply_nucleus_links(self, linked):
+        """Install own-nucleus records a worker derived (``linked``: ``[{"id", "outline", "nucleus"?}]``,
+        :func:`raman.imaging.nucleus_link.link_nuclei` run on a snapshot of the outlines taken at launch).
+        A cell whose outline is no longer the very list the worker saw (redrawn meanwhile), or that is new,
+        is re-derived here instead; a cell with no outline is left as it is."""
+        live = {int(c["id"]): c for c in (self._state.get("mosaic_cells") or []) if c.get("id") is not None}
+        seen, again = set(), []
+        for snap in linked or ():
+            cid = int(snap["id"])
+            seen.add(cid)
+            cell = live.get(cid)
+            if cell is None or snap.get("outline") is None:
+                continue
+            if cell.get("outline") is not snap["outline"]:
+                again.append(cid)
+            elif isinstance(snap.get("nucleus"), dict):
+                cell["nucleus"] = snap["nucleus"]
+            else:
+                cell.pop("nucleus", None)
+        again += [cid for cid in live if cid not in seen]
+        if again:
+            # ...with every cell sharing a nucleus with them, judged against their outlines as they are now.
+            self._relink_nuclei(only_ids=again, around=[])
+
+    def _relink_beside_well(self, well, new_ids, keep_ids=None):
+        """After ONE well was segmented again: re-judge the link of every OTHER cell whose outline reaches
+        into that well's box, with every cell sharing a nucleus with it (``keep_ids``: cells whose exact
+        record stays — a nucleus-seeded run's own). Normally none: wells are apart, so this costs a pass over
+        the outlines' bounding boxes and nothing else."""
+        import numpy as _np
+        box = (self._state.get("slide_regions") or {}).get(well)
+        if box is None or self._state.get("nucleus_mask") is None:
+            return
+        x0, y0, w, h = (float(v) for v in tuple(box)[:4])
+        new = {int(i) for i in new_ids or ()}
+        near = []
+        for c in self._state.get("mosaic_cells") or []:
+            if c.get("id") is None or int(c["id"]) in new or not c.get("outline"):
+                continue
+            try:
+                p = _np.asarray(c["outline"], dtype=float)
+                if (p[:, 0].max() >= x0 - 1 and p[:, 0].min() <= x0 + w + 1
+                        and p[:, 1].max() >= y0 - 1 and p[:, 1].min() <= y0 + h + 1):
+                    near.append(int(c["id"]))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if near:
+            self._relink_nuclei(only_ids=near, around=[], keep_ids=keep_ids)
+
+    def _relink_nuclei(self, only_ids=None, changed=None, around=None, keep_ids=None):
+        """Keep every cell's own-nucleus record (``cell["nucleus"]``, :mod:`raman.imaging.nucleus_link`)
+        current after the nucleus layer or the cells changed (Herb, 2026-10-02: keep nuclear data tied to
+        the cell it belongs to).
+
+        ``changed`` (bool, the frame): the pixels a nucleus edit changed — the cells holding one, and every
+        cell holding part of a nucleus the edit touched (whose nucleus it is depends on all of them), are
+        re-derived, so the exact seeded record of every other cell survives the edit. ``only_ids``: exactly
+        these cells are re-derived (an outline redrawn, a whole new nucleus layer). ``around`` (outlines,
+        possibly none): the region of ``only_ids``' outlines plus these (outlines an edit took away) — every
+        cell holding part of a nucleus there is re-derived too. ``keep_ids``: never re-derived here (cells
+        whose exact seeded record was just written). None of them: every cell without an exact seeded
+        record. Without a nucleus layer nothing is done — the records are what the session stored. A failure
+        costs the link its update, never the edit."""
+        import numpy as _np
+        nm = self._state.get("nucleus_mask")
+        cells = self._state.get("mosaic_cells") or []
+        if nm is None or not cells:
+            return
+        from raman.imaging import nucleus_link as _nl
+        try:
+            if changed is not None:
+                only_ids = set(only_ids or ()) | _nl.touched_ids(cells, changed, nucleus_mask=nm)
+            if around is not None:
+                ids = {int(i) for i in only_ids or ()}
+                outlines = list(around) + [c.get("outline") for c in cells
+                                           if c.get("id") is not None and int(c["id"]) in ids]
+                regions = [_nl.cell_raster({"outline": o}, _np.shape(nm)) for o in outlines]
+                only_ids = ids | _nl.sharing_ids(cells, nm, regions)
+            if keep_ids and only_ids is not None:
+                only_ids = set(only_ids) - {int(i) for i in keep_ids}
+            _nl.link_nuclei(cells, nm, only_ids=only_ids)
+        except Exception:
+            _logger.warning("the cell-nucleus link was not updated", exc_info=True)
+
+    def _sync_seg_model_controls(self):
+        """Show Cellpose's settings (diameter, cell size, shape tolerance, detection threshold, CLAHE,
+        per-coverslip, Find More / Fewer) and "Segment on" only for a Cellpose model; for nucleus-seeded,
+        the colour row reads "Nuclear stain:". Run at build and on every model change."""
+        _mc = getattr(self, "_seg_model_combo", None)
+        cellpose = _mc is None or _mc.currentData() in ("cpsam", "cyto3")
+        for w in getattr(self, "_cellpose_only_widgets", None) or []:
+            w.setVisible(cellpose)
+        row = getattr(self, "_seg_input_row", None)
+        if row is not None:
+            row.setVisible(cellpose)
+        lbl = getattr(self, "_lbl_seg_fl_channel", None)
+        if lbl is not None:
+            lbl.setText("Fluorescence channel:" if cellpose else "Nuclear stain:")
+        _refresh = getattr(self, "_refresh_seg_fl_channel_combo", None)
+        if callable(_refresh):
+            _refresh()
+
+    def _place_single_well_now(self):
+        """Place the one round well of this image from its dark floor (well_detection.find_single_well),
+        through the same applier Find Wells uses, and say so. True when a well is now placed. Synchronous:
+        on a reduced overview it is about a second."""
+        bf = self._state.get("bf_img")
+        if bf is None:
+            return False
+        from raman.imaging import well_detection
+        notes = []
+        try:
+            ov = well_detection.overview_from_array(bf)
+            well = well_detection.find_single_well(ov.image, stride=ov.stride, notes=notes)
+        except Exception as exc:
+            self._log(f"The well could not be found automatically: {exc}", color="orange")
+            return False
+        if well is None:
+            for one in notes:
+                self._log(one, color="orange")
+            return False
+        self._log("No well was placed yet — placed this image's round well automatically (as Find Wells "
+                  "does). Check that its circle sits on the wall; drag it if not.")
+        self._apply_found_wells([self._well_record(well, ov.stride)],
+                                for_well=self._state.get("active_well_id"), plane=bf,
+                                notes=["Found the round well from its dark floor."])
+        return bool(self._state.get("slide_regions"))
+
+    def _on_segment_cells_pressed(self):
+        """The Segment Cells button. Runs the segmentation; if no run started, the reason the app logged
+        is ALSO shown in red under the button — the status box is often scrolled out of sight, and a press
+        that does nothing visible reads as a hang (Herb, 2026-10-02: "nothing appears to happen")."""
+        box = getattr(self, "_status_box", None)
+        before = box.toPlainText() if box is not None else ""
+        launched = getattr(self, "_seg_launches", 0)
+        lbl = getattr(self, "_lbl_seg_reason", None)
+        if lbl is not None:
+            lbl.setVisible(False)
+        self._on_segment_mosaic()
+        if getattr(self, "_seg_launches", 0) != launched or lbl is None:
+            return
+        after = box.toPlainText() if box is not None else ""
+        added = after[len(before):] if after.startswith(before) else after
+        lines = [ln.strip() for ln in added.splitlines() if ln.strip()]
+        lbl.setText("Segmentation did not start: " + (lines[-1] if lines else
+                    "no reason was given — check the status box below."))
+        lbl.setVisible(True)
+
+    def _sensitivity_steps_do_not_apply(self):
+        """True (and says so) when the model is nucleus-seeded: Find More / Find Fewer Cells step
+        Cellpose's two thresholds, and nucleus-seeded has neither — it finds one cell per nucleus."""
+        _combo = getattr(self, "_seg_model_combo", None)
+        if _combo is None or _combo.currentData() != "nucleus_seeded":
+            return False
+        self._log("Find More / Find Fewer Cells step Cellpose's thresholds; nucleus-seeded segmentation "
+                  "has none to step — it makes one cell per nucleus. Choose Cellpose-SAM under Model to "
+                  "use them.", color="orange")
+        return True
+
     def _on_find_more_cells(self):
         """Step the detector one rung more sensitive and segment again.
 
@@ -375,6 +674,8 @@ class SegmentationMixin(_Base):
         if self._segmentation_in_flight():
             self._log("A segmentation is already running — wait for it to finish before asking for "
                       "more cells.", color="orange")
+            return
+        if self._sensitivity_steps_do_not_apply():
             return
         # Step from what produced the cells ON SCREEN, not from whatever the widgets happen to show.
         # MEASURED 2026-07-27: a saved well held 9941 cells made at flow 0.8 / cellprob -3.0, the
@@ -410,7 +711,7 @@ class SegmentationMixin(_Base):
                   + (f" (was {before} cells)." if before else ".")
                   + (" If its cells are missed whole rather than in pieces, the cell diameter is the "
                      "better lever — see the tooltip on “Apply to”." if well else ""), color="gray")
-        self._on_segment_mosaic()
+        self._run_step_or_restore(knobs)
 
     def _on_find_fewer_cells(self):
         """Step the detector one rung LESS sensitive and segment again — the mirror of the button
@@ -428,6 +729,8 @@ class SegmentationMixin(_Base):
         if self._segmentation_in_flight():
             self._log("A segmentation is already running — wait for it to finish before stepping "
                       "back.", color="orange")
+            return
+        if self._sensitivity_steps_do_not_apply():
             return
         # Same baseline as the forward walk: step down from what produced the cells on screen, not
         # from whatever the widgets happen to show after a well was reopened.
@@ -447,7 +750,18 @@ class SegmentationMixin(_Base):
         self._refresh_sensitivity_label()
         self._log(f"Segmenting {f'well {well} ' if well else ''}again, one rung back — {step['label']}"
                   + (f" (was {before} cells)." if before else "."), color="gray")
+        self._run_step_or_restore(knobs)
+
+    def _run_step_or_restore(self, knobs):
+        """Segment at the rung just written; if Segment Cells refused and no run started (a refused cell
+        size, a missing input…), put the knobs back to ``knobs`` so the next press steps from the rung
+        that made the cells on screen, not from one that never ran (review 2026-10-02)."""
+        launched = getattr(self, "_seg_launches", 0)
         self._on_segment_mosaic()
+        if getattr(self, "_seg_launches", 0) == launched:
+            self._seg_flow_thr.setValue(float(knobs["flow_threshold"]))
+            self._seg_prob_thr.setValue(float(knobs["cellprob_threshold"]))
+            self._refresh_sensitivity_label()
 
     def _segmentation_baseline(self):
         """The settings to measure "more sensitive" AGAINST: those that produced the cells currently
@@ -508,6 +822,13 @@ class SegmentationMixin(_Base):
         }
         # Fresh lists: the record is saved state and must not alias the launch's capture.
         rec.update({k: (list(v) if isinstance(v, (list, tuple)) else v) for k, v in (seg_input or {}).items()})
+        if rec.get("model") == "nucleus_seeded":     # what actually RAN (seg_input), not the combo now
+            # Which version of the method: 2 (2026-10-02) changed the nucleus contour, the borders between
+            # touching cells and the glass gaps, so cells and nucleus labels from 1 and 2 are not alike.
+            from raman.imaging.nucleus_seeded import VERSION as _seeded_version
+            rec["version"] = int(_seeded_version)
+        else:
+            rec.pop("version", None)
         if well is not None:
             whole = dict(self._state.get("seg_params") or {})
             whole["per_well"] = {**(whole.get("per_well") or {}), str(well): rec}
@@ -938,6 +1259,11 @@ class SegmentationMixin(_Base):
         self._seg_flow_thr.setValue(float(d["flow_threshold"]))
         self._seg_prob_thr.setValue(float(d["cellprob_threshold"]))
         self._seg_mosaic_diam.setValue(int(d["diameter_px"]))     # 0 = auto; also drives the µm field
+        if model == "nucleus_seeded":
+            self._log("Nucleus-seeded selected — one cell per nucleus of the loaded nuclear stain, grown "
+                      "through the bright field. Cell diameter and the Cellpose thresholds are not used "
+                      "(they apply only if it falls back to Cellpose-SAM).")
+            return
         name = "cyto3" if model == "cyto3" else "Cellpose-SAM"
         diam_txt = "auto diameter" if not d["diameter_px"] else f"{int(d['diameter_px'])} px diameter"
         self._log(f"{name} selected — reset to its defaults: shape tolerance "
@@ -986,6 +1312,8 @@ class SegmentationMixin(_Base):
         if not cells:
             self._mosaic_cells_item.setData([], [])
             self._mosaic_outlines_item.setData([], [])
+            self._mosaic_flagged_outlines_item.setData([], [])
+            self._mosaic_manual_outlines_item.setData([], [])
             self._mosaic_excl_dots_item.setData([], [])
             self._mosaic_excl_outlines_item.setData([], [])
             self._mosaic_measured_dots_item.setData([], [])
@@ -1056,8 +1384,12 @@ class SegmentationMixin(_Base):
                                                 [c["y"] / fac for c in meas])
         _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
         _inc_man = [c for c in inc if c.get("provenance") == "manual"]
-        self._mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
-        self._mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
+        # Orange = a flagged cell (nucleus-seeded: its nucleus is not one ordinary nucleus), hand-edited or
+        # not, so the screen says what the saved table and the export manifest say. Still included.
+        _inc_flag = [c for c in inc if c.get("flag")]
+        self._mosaic_outlines_item.setData(*_outline_xy([c for c in _inc_auto if not c.get("flag")]))
+        self._mosaic_flagged_outlines_item.setData(*_outline_xy(_inc_flag))
+        self._mosaic_manual_outlines_item.setData(*_outline_xy([c for c in _inc_man if not c.get("flag")]))
         self._mosaic_excl_outlines_item.setData(*_outline_xy(exc))
         self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
         self._mosaic_measured_outlines_item.setData(*_outline_xy(meas))
@@ -1184,6 +1516,27 @@ class SegmentationMixin(_Base):
             self._refresh_cell_edit_lock()
             self._refresh_sensitivity_label()
 
+    def _cell_diameter_is_plausible(self, diam_px):
+        """False (and says why, in red) when a TYPED Cellpose diameter is not a cell's size at the scale
+        in force — outside :data:`PLAUSIBLE_CELL_DIAMETER_UM`. Without a scale nothing can be judged and
+        the run goes ahead. Auto (0) is never checked: Cellpose-SAM is trained across cell sizes and
+        needs no diameter."""
+        from raman.imaging.image_scale import measurement_scale, SCALE_SOURCE_WORDS
+        upp, src = measurement_scale(self._state)
+        if not upp:
+            return True
+        d_um = float(diam_px) * float(upp)
+        lo, hi = PLAUSIBLE_CELL_DIAMETER_UM
+        if lo <= d_um <= hi:
+            return True
+        _from = SCALE_SOURCE_WORDS.get(src, "the image's scale") if src else "the image's scale"
+        self._log(f"A cell diameter of {diam_px:.0f} px is {d_um:.1f} µm at {upp:.4f} µm/px ({_from}) — "
+                  f"{'smaller' if d_um < lo else 'larger'} than a cell, so Cellpose would look for the "
+                  f"wrong objects. Set the cell diameter to 0 (Auto; Cellpose-SAM does not need one), or "
+                  f"to the cells' real size, and check the imaging objective is right; then press Segment "
+                  f"Cells again.", color="red")
+        return False
+
     def _on_segment_mosaic(self):
         # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
         # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
@@ -1264,6 +1617,10 @@ class SegmentationMixin(_Base):
         # model use BF morphology AND FL signal. FL/combined need the fluorescence loaded and the same
         # pixel frame as BF (they are, being acquired/stitched together).
         _mode = self._seg_input_combo.currentData()          # "bf" | "fl" | "both"
+        if _mode == "both" and not _fls_loaded(self._state):
+            # The default; with no fluorescence loaded there is nothing to add to the bright field.
+            self._log("No fluorescence is loaded, so the bright field is segmented on its own.", color="gray")
+            _mode = "bf"
         _fl2d = None
         _seg_input = {"input": _mode}                        # recorded with the cells (seg_params)
         if _mode in ("fl", "both"):
@@ -1361,12 +1718,56 @@ class SegmentationMixin(_Base):
                 read_block = _seg.make_array_reader(_enhance(_src))
             else:
                 read_block = _seg.make_array_reader(_src)
-        self._log(f"Segmenting on {_mode_label}.")
         diam = float(self._seg_mosaic_diam.value())
-        # Which model: cellpose-SAM in-process, or cyto3 in the cellpose-3 sidecar. Resolve + gate on the
-        # GUI thread so a missing sidecar (or a model that needs the in-memory image) is reported before
-        # any worker starts, not swallowed inside one.
+        # Which model: nucleus-seeded (the primary), cellpose-SAM in-process, or cyto3 in the cellpose-3
+        # sidecar. Resolved + gated on the GUI thread so a missing input is reported before any worker.
         _model = self._seg_model_combo.currentData()
+        _nuc_plane = None
+        if _model == "nucleus_seeded":
+            _why = None
+            if not _fls_loaded(self._state):
+                _why = "no nuclear stain is loaded"
+            elif _bf is None or (st and st.get("plan")):
+                _why = "it needs the loaded bright-field image, and this is a restored mosaic"
+            if _why:
+                self._log(f"Nucleus-seeded segmentation needs a nuclear stain and the bright field, and "
+                          f"{_why} — segmenting with Cellpose-SAM instead.", color="orange")
+                _model = "cpsam"
+            else:
+                # Never on the whole frame: both of its thresholds are taken inside the well, and over a
+                # frame the dark surround becomes the background class, so cytoplasm passes as nucleus
+                # (review 2026-10-02, real A1 with no circle: 533 cells, median 119,667 px vs 15,690).
+                # With wells on the image it segments inside them even when "Segment each well
+                # separately" is unticked; with none it stops and says what to do.
+                if not _by_region:
+                    if not _regions and self._place_single_well_now():
+                        # One well per image (2026-10-02): no well placed yet, so place it now, exactly
+                        # as Find Wells would, rather than stopping the operator at the microscope.
+                        _regions = self._state.get("slide_regions") or None
+                        _shapes = self._state.get("slide_region_wells") or None
+                    if _regions:
+                        _by_region = True
+                    elif getattr(self, "_slide_region_rows", None):
+                        # The circle IS on the image; what is missing is its well, which is asked rather
+                        # than taken from its position (2026-10-02) — and was not answered.
+                        self._log("The well's circle is on the image, but no well is chosen for it, so "
+                                  "nothing was segmented: its well names every point exported from it. "
+                                  "Choose its well in the Well panel, then press Segment Cells.", color="red")
+                        return
+                    else:
+                        self._log("Nucleus-seeded segmentation works inside the well, and the well could "
+                                  "not be placed automatically on this image. Draw one circle on the well "
+                                  "and press Find Wells, then press Segment Cells.", color="red")
+                        return
+                _nuc_plane = self._segmentation_fl_plane()     # the chosen colour, aligned to the BF
+                if _nuc_plane is None:
+                    return
+                _seg_input = {"input": "both", **self._segmentation_fl_source()}
+                _mode_label = "bright field + nuclear stain (nucleus-seeded)"
+        _seg_input["model"] = _model                          # what actually ran, fallback included
+        if _model != "nucleus_seeded" and diam and not self._cell_diameter_is_plausible(diam):
+            return
+        self._log(f"Segmenting on {_mode_label}.")
         _cp3_py = None
         if _model == "cyto3":
             from raman.imaging import cellpose3_env as _cp3env
@@ -1381,6 +1782,8 @@ class SegmentationMixin(_Base):
             self._log("Segmenting with cyto3 (cellpose-3 sidecar).")
         # Read on the GUI thread, before any worker starts — a widget must never be touched off it.
         seg_knobs = self._segmentation_knobs()
+        from raman.imaging.image_scale import measurement_scale as _mscale
+        _seeded_upp = _mscale(self._state)[0]         # the smallest nucleus is set in µm² when known
         # The well this run belongs to. Captured NOW so a result that arrives after a well swap can be
         # recognised as belonging elsewhere and discarded rather than applied to whatever is open.
         seg_for_well = self._state.get("active_well_id")
@@ -1430,6 +1833,9 @@ class SegmentationMixin(_Base):
         if _model == "cyto3":
             _dlg_msg = "Loading cyto3 model…"
             self._log("Segmenting cells — loading cyto3 (cellpose-3 sidecar)…")
+        elif _model == "nucleus_seeded":
+            _dlg_msg = "Finding nuclei and growing cells…"
+            self._log("Segmenting cells — nucleus-seeded…")
         else:
             _dlg_msg = "Loading Cellpose-SAM model…"
             self._log("Segmenting cells — loading Cellpose-SAM model…")
@@ -1477,11 +1883,22 @@ class SegmentationMixin(_Base):
                              f"   eta {_fmt_dur(eta)}")
             dlg.setValue(done)
 
+        _nuclei_out = {}                    # nucleus-seeded: its nuclei, written by the worker before it returns
+        # Another model: the nucleus layer as it is now (the very array — an edit replaces it, never writes
+        # into it), which the worker links the new cells against (nucleus_link); "against" is set only once
+        # that has succeeded, so the install knows whether to re-derive.
+        _link = {"mask": (None if _model == "nucleus_seeded" else self._state.get("nucleus_mask")),
+                 "against": None}
+
         def _finish_ok(cells):
             if _one:                                # ONE well: its cells replaced, and nothing else
-                self._apply_one_well_result(_one, cells, for_well=seg_for_well, seg_input=_seg_input)
+                _new_ids = self._apply_one_well_result(_one, cells, for_well=seg_for_well, seg_input=_seg_input)
+                if _new_ids is not None:
+                    self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well, new_ids=_new_ids,
+                                                one_well=_one, linked_against=_link["against"])
                 return
             self._apply_segmentation_result(cells, for_well=seg_for_well, seg_input=_seg_input)
+            self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well, linked_against=_link["against"])
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
@@ -1525,6 +1942,11 @@ class SegmentationMixin(_Base):
                 _logger.debug("crash-log breadcrumb failed", exc_info=True)
 
         def _work(task):
+            res = _cells_of_run(task)
+            _link["against"] = _link_run_cells(res, _link["mask"])      # on the worker, not the UI thread
+            return res
+
+        def _cells_of_run(task):
             # FIRST thing on the worker thread, before anything that can take the process down.
             on_start = lambda: _seg_run_note(seg_knobs, diam, W, H)
             on_plan = lambda blk, gpu, vram: (_plan_note(blk, gpu, vram),
@@ -1536,6 +1958,15 @@ class SegmentationMixin(_Base):
             is_cancelled = cancel_ev.is_set
             on_region = lambda w, i, n, c: task.report(("region", w, i, n, c))
             on_dropped = lambda w, n: task.report(("dropped", w, n))
+            if _model == "nucleus_seeded":
+                from raman.imaging.nucleus_seeded import segment_nucleus_seeded_regions
+                on_start()
+                return segment_nucleus_seeded_regions(
+                    _np.asarray(_bf), _nuc_plane, (_regions if _by_region else None), shapes=_shapes,
+                    um_per_px=_seeded_upp, progress=progress,
+                    on_region=(on_region if _by_region else None),
+                    on_info=lambda w, info: task.report(("seeded_info", w, info)),
+                    is_cancelled=is_cancelled, nuclei_out=_nuclei_out)
             if _model == "cyto3":
                 # cyto3 can't run in this interpreter (cellpose 4) — hand the whole job to the cellpose-3
                 # sidecar process. The raw _src + the enhance SPEC cross the boundary (the closure can't);
@@ -1567,6 +1998,9 @@ class SegmentationMixin(_Base):
                 _wells["total"] = int(count) or _wells["total"]
                 _wells["done"] = int(index)
                 _upd(0, 0)                       # the bar and the count land exactly on this well
+            elif kind == "seeded_info":
+                _, well_id, info = msg
+                self._log_seeded_info(info, (f"{_unit.capitalize()} {well_id}: " if well_id else ""))
             elif kind == "dropped":
                 _, well_id, n = msg
                 self._log(f"  {well_id}: {n} detection(s) outside the well's circle were dropped "
@@ -1629,6 +2063,7 @@ class SegmentationMixin(_Base):
         # Un-grouped on purpose: group supersession calls cancel() on the previous task, and a
         # cancelled Task delivers no callbacks at all. The in-flight guard already prevents a second
         # run, so there is nothing for a group to supersede.
+        self._seg_launches = getattr(self, "_seg_launches", 0) + 1   # a run started (Find More reads it)
         self._seg_task = _qt_worker.run_task(
             _work, on_done=_on_done, on_error=_on_error, on_progress=_on_progress,
             name="cell-segmentation",
@@ -1718,7 +2153,13 @@ class SegmentationMixin(_Base):
         combo.setEnabled(combo.count() > 0)
         row = combo.parentWidget()
         if row is not None:
-            row.setVisible(self._seg_input_combo.currentData() in ("fl", "both"))
+            # Only with a colour to choose: Bright field + Fluorescence is the default, and an empty
+            # disabled list under it while nothing is loaded would ask for a choice that does not exist.
+            # Nucleus-seeded always needs its nuclear stain, whatever "Segment on" reads.
+            _mc = getattr(self, "_seg_model_combo", None)
+            _seeded = _mc is not None and _mc.currentData() == "nucleus_seeded"
+            row.setVisible((_seeded or self._seg_input_combo.currentData() in ("fl", "both"))
+                           and combo.count() > 0)
 
     def _on_flatfield_method_changed(self, *_):
         """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it
@@ -1827,9 +2268,15 @@ class SegmentationMixin(_Base):
                     # model fitted over that whole capture; refitting per crop would leave the
                     # between-well illumination difference uncorrected. The ONE bright-field cell mask
                     # is shared by every color (built above via _ensure_blank_labels).
+                    # The bright-field cell mask moved into THIS colour's plane frame before the flat-field
+                    # fit reads it: with a non-zero alignment offset (the default since auto-align) the
+                    # unshifted mask left a rim of every cell in the "background" (review 2026-10-02).
+                    _off = self._fl_offset(cid_key)
+                    _cm = (None if cmask is None else
+                           _fls.shift_plane_to_bf(cmask, (-int(round(_off[0])), -int(round(_off[1])))))
                     raw, active, prov = _flc.compute_readouts_dual(
-                        cells, ch["plane"], flatfield_on=flatfield_on, cell_mask=cmask, method=method,
-                        field=ch.get("capture_field"), offset=self._fl_offset(cid_key))
+                        cells, ch["plane"], flatfield_on=flatfield_on, cell_mask=_cm, method=method,
+                        field=ch.get("capture_field"), offset=_off)
                 except Exception as _exc:
                     # Per color: earlier readouts (if any) stay, but the color is marked failed so the
                     # indicator and the export preview never present them as a current ✓.
@@ -1847,8 +2294,12 @@ class SegmentationMixin(_Base):
                     self._log(f"{name}: flat-field skipped — too little background.", color="orange")
                 # The alignment the values were sampled at: a later rotate/nudge of this color makes
                 # them "out of date" (fl_slots.readouts_out_of_date) instead of silently current.
+                # size_fit: how the file was brought to the bright field's size, so readouts measured on
+                # a stretched near-same-size file (before 2026-10-01) report out of date once it is read
+                # pixel-for-pixel ("canvas") instead.
                 prov = dict(prov, rot=int(ch.get("rot") or 0),
-                            offset=list(ch.get("offset") or [0, 0]))
+                            offset=list(ch.get("offset") or [0, 0]),
+                            size_fit=ch.get("size_fit"))
                 for c in cells:
                     # Keyed by the color's FIXED slot cid, merged per cid: recomputing Green never
                     # touches Blue's or Red's stored values. `fl` = the active (corrected when applied)
@@ -1999,6 +2450,9 @@ class SegmentationMixin(_Base):
         _labels = self._ensure_blank_labels()
         _cids = [int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
                  if c.get("id") is not None]
+        # The outlines as they are NOW (the very lists), for the cell<->nucleus link the worker derives.
+        _link_cells = [{"id": int(c["id"]), "outline": c.get("outline")}
+                       for c in (self._state.get("mosaic_cells") or []) if c.get("id") is not None]
 
         def _on_prog(frac):
             dlg.setValue(max(0, min(100, int(frac * 100))))
@@ -2019,9 +2473,12 @@ class SegmentationMixin(_Base):
             # worker (see _work), because on a 190-megapixel mosaic the two-pass
             # threshold, the cleanup and the quality measurement together cost ~10 s and
             # this slot runs on the UI thread.
-            _mask, _cstat, _qual = res
+            _mask, _cstat, _qual, _linked = res
             self._state["nucleus_mask"] = _mask
             self._state["nucleus_cell_status"] = _cstat
+            # A whole new nucleus layer: every cell's own-nucleus record is re-derived from it (an exact
+            # seeded record named the nuclei this layer has just replaced) — computed on the worker.
+            self._apply_nucleus_links(_linked)
             # Re-segmentation may have given a nucleus to a cell previously excluded for "no_nucleus"
             # — reconcile the gates so it re-enters acquisition + analysis (and gets an audit row) now,
             # instead of lingering excluded until some later unrelated recompute frees it silently.
@@ -2082,7 +2539,11 @@ class SegmentationMixin(_Base):
             else:
                 _mask = (_raw if _labels is None else _nuc.refine_nucleus_mask(_raw, _labels))
                 _cstat = {}
-            return _mask, _cstat, _quality
+            # Each cell's own nucleus in the new layer (nucleus_link), against the outlines as they were
+            # at launch: about a millisecond a cell, which on a large well is seconds the UI is spared.
+            from raman.imaging import nucleus_link as _nl
+            _nl.link_nuclei(_link_cells, _mask, only_ids=[c["id"] for c in _link_cells])
+            return _mask, _cstat, _quality, _link_cells
 
         dlg.show()
         # Off-thread segmentation: on_progress drives the determinate dialog, on_done applies on the
@@ -2178,7 +2639,15 @@ class SegmentationMixin(_Base):
         else:
             self._cell_sel_item.setData([], [])
 
-    def _resync_after_cell_edit(self):
+    def _resync_after_cell_edit(self, edited_ids=None, old_outlines=None):
+        """Everything that hangs off the cell outlines, after a cell was drawn, redrawn or deleted.
+        ``edited_ids``: the cells whose outline is new — their own-nucleus record is re-derived from the
+        nucleus layer (a redrawn outline can take in or leave out nucleus pixels; nucleus_link).
+        ``old_outlines``: the outlines the edit took away (a redrawn cell's previous one, a deleted cell's)
+        — with the new ones, the region whose nuclei are re-judged: every cell holding part of a nucleus
+        there is re-derived, because whose nucleus a shared nucleus is depends on every cell holding it."""
+        if edited_ids or old_outlines:
+            self._relink_nuclei(only_ids=edited_ids, around=old_outlines)
         try:
             from raman.imaging.fl_channels import outlines_to_labels as _o2l
             if self._state.get("bf_img") is not None:
@@ -2217,15 +2686,26 @@ class SegmentationMixin(_Base):
                  "(double-click to close).")
             return
         _cells = self._state.setdefault("mosaic_cells", [])
+        _old_outlines = []
         if self._state.get("cell_draw_purpose") == "redraw":
             _sel = self._state.get("cell_edit_selected")
             _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
             if _tgt is None:
                 self._log("No selected cell to redraw."); return
+            _old_outlines = [_tgt.get("outline")]       # what it held before: re-judged below (nucleus_link)
             _tgt["outline"] = [[float(x), float(y)] for x, y in _verts]
             _tgt["x"], _tgt["y"] = _ce.polygon_centroid(_verts)
             _tgt["area_px"] = _ce.polygon_area(_verts)
             _tgt["provenance"] = "manual"
+            # A flag about the nucleus stays; "nucleus fills its cell" was about the OLD outline.
+            _keep = [r for r in str(_tgt.get("flag") or "").split("+") if r and r != "nucleus fills its cell"]
+            if _keep:
+                _tgt["flag"] = "+".join(_keep)
+            else:
+                _tgt.pop("flag", None)
+            # Its nucleus record was for the OLD outline: dropped here, re-derived by the resync below.
+            _tgt.pop("nucleus", None)
+            _edited = _sel
             self._log(f"Redrew cell {_sel} (now manual).")
         else:
             # Past every id EVER used, not just the ones on screen: a cell a per-well run replaced is still
@@ -2236,9 +2716,10 @@ class SegmentationMixin(_Base):
                 self._state["seg_params"] = dict(_rec, last_cell_id=_nc["id"])
             _cells.append(_nc)
             self._state["cell_edit_selected"] = _nc["id"]
+            _edited = _nc["id"]
             self._log(f"Added manual cell {_nc['id']} "
                  f"({len(_cells)} cells total).")
-        self._resync_after_cell_edit()
+        self._resync_after_cell_edit(edited_ids=[_edited], old_outlines=_old_outlines)
 
     def _nuc_mask_shape(self):
         """(H, W) for nucleus masks: the existing nucleus_mask, else the BF."""
@@ -2285,15 +2766,24 @@ class SegmentationMixin(_Base):
             self._state["nucleus_manual_mask"] = _mm
         return _mm
 
-    def _resync_after_nuc_edit(self):
+    def _resync_after_nuc_edit(self, changed=None, relink=True):
         """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
         points against the edited mask, redraw the selection, and re-derive the
         spatial gates. Re-deriving matters: a hand-drawn nucleus VOIDS a prior
         "no_nucleus" exclusion, so the annotated cell must re-enter the acquisition
         point list + all analysis (the reverse-order twin of the annotate->exclude
-        fix; without it the exclude->annotate order silently dropped the cell)."""
+        fix; without it the exclude->annotate order silently dropped the cell).
+
+        ``changed`` (bool, the frame): the pixels the edit changed. Only the cells
+        holding one, or part of a nucleus it touched, have their own-nucleus record
+        re-derived (nucleus_link), so an untouched cell keeps its exact seeded record;
+        without it, every cell lacking an exact record is re-derived (a new layer from
+        a nucleus-seeded run). ``relink`` False: the caller has brought the link up to
+        date itself (one well's nucleus-seeded run)."""
         self._state["acquired_points_disp"] = None
         self._state["nucleus_point_disp"] = None
+        if relink:
+            self._relink_nuclei(changed=changed)
         _nm = self._state.get("nucleus_mask")
         if _nm is not None:
             # Keep the per-cell nucleus status in sync with the EDITED mask, from the mask
@@ -2346,9 +2836,11 @@ class SegmentationMixin(_Base):
         if not _poly.any():
             self._log("Drawn nucleus was empty (outside image?)."); return
         _redraw = self._state.get("nuc_draw_purpose") == "redraw"
+        _changed = _poly                  # the pixels this edit changes, for the cell<->nucleus link
         if _redraw:      # remove the selected component first
             _sel = self._state.get("nucleus_sel_mask")
             if _sel is not None:
+                _changed = _poly | _np.asarray(_sel, dtype=bool)
                 _selb = _np.asarray(_sel, dtype=bool)
                 _nm0 = self._state.get("nucleus_mask")
                 if _nm0 is not None:
@@ -2368,7 +2860,7 @@ class SegmentationMixin(_Base):
         _mm[_poly] = True
         self._log("Redrew the selected nucleus (now manual)." if _redraw
              else "Added a manual nucleus.")
-        self._resync_after_nuc_edit()
+        self._resync_after_nuc_edit(changed=_changed)
 
     def _select_nucleus_at(self, x, y):
         from raman.imaging import nucleus_edit as _nue
@@ -2405,7 +2897,7 @@ class SegmentationMixin(_Base):
         if _mm is not None:
             _mm[_selb] = False
         self._state["nucleus_sel_mask"] = None
-        self._resync_after_nuc_edit()
+        self._resync_after_nuc_edit(changed=_selb)
         self._log("Deleted the selected nucleus.")
 
     def _on_delete_cell(self):
@@ -2419,7 +2911,8 @@ class SegmentationMixin(_Base):
             return
         _cells.remove(_tgt)
         self._state["cell_edit_selected"] = None
-        self._resync_after_cell_edit()
+        # A nucleus it shared with a neighbour is the neighbour's now: re-judged (nucleus_link).
+        self._resync_after_cell_edit(old_outlines=[_tgt.get("outline")])
         self._log(f"Deleted cell {_sel}.")
 
     def _select_cell_at(self, x, y):

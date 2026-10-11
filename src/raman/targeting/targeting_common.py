@@ -181,6 +181,32 @@ def _exclusion_log_now():
         return _dtx.datetime.now().isoformat(timespec="seconds")
 
 
+#: Points per Cell's upper limit with the older spread layout (the A–G rules allow 1–7: A … G).
+SPREAD_MAX_POINTS_PER_CELL = 50
+POINTS_PER_CELL_TOOLTIP_SPREAD = (
+    "How many Raman points to place INSIDE each cell. 1 = cell centre only. >1 spreads points across "
+    "the cell (centre + radial spokes for compact cells, along the spine for spindly ones) so you can "
+    "measure within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …\n\n"
+    "This is the older spread layout, used only when there is no nucleus layer: with nuclei segmented, "
+    "the A–G rules place the points instead.")
+#: The A–G ruleset version (``cell_path_points.VERSION``) the A–G tooltip below describes. A test pins the
+#: two equal, so a ruleset change that moves a letter cannot leave this text describing the old rules
+#: (review 2026-10-02: version 2 moved B to halfway between C and E while this still said "just outside
+#: the nucleus"; version 3 kept G in the cell body).
+POINTS_PER_CELL_TOOLTIP_AG_VERSION = 3
+POINTS_PER_CELL_TOOLTIP_AG = (
+    "How many of the A–G points to place in each cell (1–7), in the rules' priority order: A (nuclear "
+    "centre), B (in the cytoplasm, halfway along the path from C to E), C (nuclear edge), D (between A and "
+    "C), then E, F, G out along the cell to the far end of its body (G) — G stays in the cell body, never "
+    "out along a thin process. The points follow a path from the cell's OWN "
+    "nucleus through the middle of the cell, so they work for tilted, curved and branched cells at any "
+    "magnification.\n\n"
+    "Each point keeps its letter's number in the name — A = c<id>_p0 … G = c<id>_p6 — so a point that "
+    "fails the A–G QC and is left out leaves a gap (e.g. no _p6), never a renumbering. Cells touching the "
+    "image edge or the well wall, without exactly one nucleus, or without usable cytoplasm get no points; "
+    "the export says how many and why.")
+
+
 def _sample_points_for_cell(cell, n, um_per_px=None):
     """Sample points to acquire *inside* one cell, in the cell's own coordinate frame (the SAME
     frame as ``cell['x'], cell['y']`` — its rasterised outline). Returns a list of ``(x, y)`` with

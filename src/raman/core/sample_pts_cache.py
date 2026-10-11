@@ -23,6 +23,16 @@ serving points computed at the previous scale, and a persisted blob whose varian
 differs is rejected exactly as a stale segmentation signature is. It is handled HERE,
 in the one place every path (preview, export sampler, session restore) goes through,
 rather than by asking each of them to remember to invalidate.
+**...and of the point LAYOUT, since 2026-10-02.** With a nucleus layer the A–G rules
+(``targeting.point_layout``) place the points; their ``variant`` is a string naming the layout,
+the nucleus layer's signature, the ruleset's parameters, the "Include Points That Fail QC"
+choice and the well geometry the wall is taken from (``point_layout.ag_variant``), so a nucleus
+edit, a parameter change, the QC tick or a moved well circle drops the cache exactly as a scale
+change does. An A–G point carries its FIXED letter index, so a
+cached entry may be ``(k, x, y)`` rather than ``(x, y)``: a letter that failed QC leaves a gap
+and the index must never be re-derived from the position in the list
+(``point_layout.indexed_points`` reads both). The spread layout's variant is still the bare
+µm/px, so a session saved before keeps its persisted cache.
 Storing FULL-RES points makes the display's ÷overview factor irrelevant to the
 cache. Only two events invalidate: re-segmentation and session load (both replace
 the whole cell list, reusing ids for new geometry) — the app clears the cache
@@ -81,6 +91,14 @@ def _n_layers(cache):
     return [k for k in cache if k != VARIANT_KEY]
 
 
+def _point(p):
+    """One cached point: ``(x, y)`` (index = its place in the list — the spread layout) or
+    ``(k, x, y)`` (a FIXED index — the A–G layout's letter), floats with an int index."""
+    if len(p) >= 3:
+        return (int(p[0]), float(p[1]), float(p[2]))
+    return (float(p[0]), float(p[1]))
+
+
 def cached_points(cache, cell, n, compute_fn, max_n: int = 3, variant=None):
     """Full-res sample points for one cell, memoized in ``cache`` (nested dict,
     mutated in place) by ``(N, cell_id)``. A miss calls ``compute_fn(cell, n)``
@@ -114,7 +132,7 @@ def cached_points(cache, cell, n, compute_fn, max_n: int = 3, variant=None):
         cache[n] = cache.pop(n)                 # LRU: mark this N most-recently-used
     pts = layer.get(cid)
     if pts is None:
-        pts = [(float(x), float(y)) for x, y in compute_fn(cell, n)]
+        pts = [_point(p) for p in compute_fn(cell, n)]
         layer[cid] = pts
     return pts
 
@@ -126,7 +144,16 @@ def serialize(cache, current_n, cells, variant=None):
     bundle from bloating with every N ever scrubbed.
 
     ``variant`` is recorded beside the signature so a restore under a different pixel
-    size is rejected rather than reused (see the module docstring)."""
+    size is rejected rather than reused (see the module docstring).
+
+    The blob is tagged with the variant the points were BUILT under (the cache's own
+    :data:`VARIANT_KEY`), never the caller's alone, and nothing is persisted when the two
+    differ (review 2026-10-02): the caller's ``variant`` is the CURRENT choice, and a cache
+    can lag it — "Include Points That Fail QC" ticked while the export is blocked re-plans
+    nothing, so the cache still holds the other QC set. Tagged with the current choice, that
+    stale layer was restored on reopen as if it were the new one, and the export wrote one
+    QC set under a manifest stating the other. A cache with no recorded variant (built by
+    hand) is taken to be the caller's."""
     cache = cache or {}
     try:
         cn = int(current_n)
@@ -135,11 +162,16 @@ def serialize(cache, current_n, cells, variant=None):
     layer = cache.get(cn)
     if not layer:
         return None
+    built = cache.get(VARIANT_KEY, variant)
+    if built != variant:
+        _logger.debug("sample-point cache not persisted: built under %r, the current variant is %r",
+                      built, variant)
+        return None
     return {
         "sig": seg_signature(cells),
-        "variant": variant,
+        "variant": built,
         "n_values": {
-            str(cn): {str(cid): [[float(x), float(y)] for x, y in pts]
+            str(cn): {str(cid): [list(_point(p)) for p in pts]
                       for cid, pts in layer.items()},
         },
     }
@@ -164,7 +196,7 @@ def deserialize(blob, cells, variant=None):
         out = {VARIANT_KEY: variant}
         for ns, cells_d in (blob.get("n_values") or {}).items():
             out[int(ns)] = {
-                int(cs): [(float(p[0]), float(p[1])) for p in pairs]
+                int(cs): [_point(p) for p in pairs]
                 for cs, pairs in cells_d.items()
             }
         return out

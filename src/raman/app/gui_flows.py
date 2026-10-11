@@ -348,8 +348,15 @@ class MessageBoxDriver:
     Yes is answered Yes (or No when ``answer_yes`` is False); any other box is answered Ok.
     """
 
-    def __init__(self, answer_yes=True):
+    def __init__(self, answer_yes=True, three_way=None):
         self.answer_yes = answer_yes
+        #: How to answer the well swap's three-way box (Save It First / Discard It And Switch / Cancel,
+        #: 2026-09-28): "save", "discard" or "cancel". None keeps the old answer — Ok, which the box reads
+        #: as Cancel — so every flow written before that box exists unchanged. Two legs of
+        #: one_image_is_one_well meant "Yes, leave it behind" by ``answer_yes=True`` and were silently
+        #: answering Cancel: their well never opened, and on 2026-10-02 the unchosen well picker then filed
+        #: the image under A1. They now say "discard", which is what they always meant.
+        self.three_way = three_way
         self.messages = []          # (window title, text the operator would read)
         self._saved = {}
 
@@ -361,6 +368,10 @@ class MessageBoxDriver:
             yes = QMessageBox.StandardButton.Yes
             if box.standardButtons() & yes:
                 return yes if self.answer_yes else QMessageBox.StandardButton.No
+            three = {"save": QMessageBox.StandardButton.Save, "discard": QMessageBox.StandardButton.Discard,
+                     "cancel": QMessageBox.StandardButton.Cancel}.get(self.three_way)
+            if three is not None and box.standardButtons() & QMessageBox.StandardButton.Discard:
+                return three
             return QMessageBox.StandardButton.Ok
 
         self._saved = _patch_class_attrs(QMessageBox, ("exec", "exec_"), _exec)
@@ -429,6 +440,7 @@ class FileDialogAnswer:
         self.open_paths = [str(p) for p in open_paths]
         self.save_paths = [str(p) for p in save_paths]
         self.calls = []             # (kind, caption, parent)
+        self.starts = []            # the path each dialog was opened at — a save dialog's default name
         self.unexpected = []
         self._saved = []
 
@@ -438,6 +450,7 @@ class FileDialogAnswer:
         def _answerer(kind, queue):
             def _answer(parent=None, caption="", *a, **k):
                 self.calls.append((kind, caption, parent))
+                self.starts.append(str(a[0]) if a else str(k.get("dir", "") or ""))
                 if not queue:
                     self.unexpected.append(f"{kind}: {caption!r}")
                     return "", ""
@@ -933,9 +946,14 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
     # first — the operator said so directly, and it is the step they came to do.
     before_save = _rss_mb()
     t_setup = time.time()
-    with DialogRecorder() as rec3:
+    # Since 2026-09-22 this button asks first while no Raman has been collected on the slide (the floppy
+    # does not cut such a slide at all): each well would become a session of its own with its own stage
+    # calibration. Answered YES here, which is the operator taking the escape hatch on purpose.
+    with DialogRecorder() as rec3, MessageBoxDriver(answer_yes=True) as ask3:
         click(root, "Save Slide Wells")
         gui_probe.settle(1500)
+    step("Save Slide Wells asks before filing the wells of a slide with no Raman yet",
+         any("Raman" in t and "calibrat" in t for t in ask3.texts), f"{ask3.texts}")
     step("Save Slide Wells works BEFORE segmenting", not rec3.texts,
          f"{time.time() - t_setup:.0f}s; messages={rec3.texts}")
     exp0 = objs["experiment_controller"].get_experiment()
@@ -963,7 +981,7 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
 
     # save_slide_wells is deliberately synchronous, so the click returns only once it is finished.
     before, t0 = _rss_mb(), time.time()
-    with DialogRecorder() as rec4:
+    with DialogRecorder() as rec4, MessageBoxDriver(answer_yes=True):
         try:
             click(root, "Save Slide Wells")
             gui_probe.settle(1000)
@@ -1003,7 +1021,7 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
     tw._state["landmarks"] = slide_lms
     step("landmarks placed across the coverslips", len(slide_lms) == 2 * len(regions),
          f"{len(slide_lms)} landmarks over {len(regions)} coverslips")
-    with DialogRecorder() as rec5:
+    with DialogRecorder() as rec5, MessageBoxDriver(answer_yes=True):
         click(root, "Save Slide Wells")
         gui_probe.settle(1500)
     step("Save Slide Wells runs with landmarks placed", not rec5.errors and not rec5.texts,
@@ -1167,13 +1185,11 @@ def _flow_find_more_in_one_well(tw, root, placed_per_well):
     step("'Apply to' goes back to All wells", combo.currentData() == "", f"{combo.currentText()!r}")
 
 
-def _flow_floppy_on_named_slide(objs, tw, exp, wells):
-    """Press the menubar FLOPPY — the real button — on the slide whose wells are named.
+def _press_the_floppy(objs, tw, exp, wells):
+    """Click the menubar floppy with every question the dialogs module can ask declined and recorded.
 
-    OPERATOR REPORT 2026-09-22: here the floppy asked "Which well of <experiment> did you just image?",
-    and answering would have filed the whole slide as one well. It must save every well exactly as Save
-    Slide Wells does and ask NOTHING. Every question the dialogs module can ask is recorded and
-    declined (a real one is modal and would hang the flow), so a question is a failed step, not a hang.
+    A real question is modal and would hang the flow, so declining makes one a failed step instead of a
+    hang. Returns ``(asked, recorder, rewritten wells, new status-box lines)``.
     """
     import os as _os
 
@@ -1181,8 +1197,8 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
     from raman.app import gui_probe
     menubar = objs["viewer"].window._qt_window.menuBar()
     btn = getattr(menubar, "_save_button", None)
-    if not step("the floppy is on the menubar", btn is not None):
-        return
+    if btn is None:
+        return None, None, None, ""
     asked = []
     declines = {"choose_item": (None, False), "confirm": False, "question": False,
                 "get_save_file": "", "text_input": ("", False)}
@@ -1195,7 +1211,7 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
         return _rec
     stamps = {w: _os.stat(exp.wells[w].bundle_path).st_mtime_ns for w in wells
               if exp.wells[w].bundle_path and _os.path.isfile(exp.wells[w].bundle_path)}
-    log_before = tw._status_box.toPlainText().count("Saved slide wells")
+    log_before = len(tw._status_box.toPlainText())
     try:
         for name in declines:
             setattr(dialogs, name, _decline(name))
@@ -1205,13 +1221,49 @@ def _flow_floppy_on_named_slide(objs, tw, exp, wells):
     finally:
         for name, fn in originals.items():
             setattr(dialogs, name, fn)
+    rewritten = sorted(w for w, t in stamps.items()
+                       if _os.stat(exp.wells[w].bundle_path).st_mtime_ns != t)
+    return asked, rec, rewritten, tw._status_box.toPlainText()[log_before:]
+
+
+def _flow_floppy_on_named_slide(objs, tw, exp, wells):
+    """Press the menubar FLOPPY — the real button — on the slide whose wells are named, twice.
+
+    OPERATOR REPORT 2026-09-22 (a): here the floppy asked "Which well of <experiment> did you just
+    image?", and answering would have filed the whole slide as one well. It must ask NOTHING.
+
+    OPERATOR REPORT 2026-09-22 (b): pressing it on a slide whose stage was not calibrated yet filed the
+    culture array as 15 separate wells, each then needing its own registration. So while the slide holds
+    no Raman the floppy saves the slide and files NO well — and once Raman has been collected it files
+    them exactly as Save Slide Wells does. Both halves are pressed here, on the wells the button already
+    cut above, so "files no well" is checked against bundles that exist and could have been rewritten.
+    """
+    menubar = objs["viewer"].window._qt_window.menuBar()
+    if not step("the floppy is on the menubar", getattr(menubar, "_save_button", None) is not None):
+        return
+    asked, rec, rewritten, said = _press_the_floppy(objs, tw, exp, wells)
     step("the floppy asks nothing on a slide whose wells are named", not asked, f"{asked}")
     step("  ...and raises no warning", not rec.texts and not rec.errors, f"{rec.texts} {rec.errors}")
-    rewritten = [w for w, t in stamps.items() if _os.stat(exp.wells[w].bundle_path).st_mtime_ns != t]
-    step("  ...and saves every well again, as Save Slide Wells does",
-         sorted(rewritten) == sorted(wells), f"rewritten {sorted(rewritten)} of {sorted(wells)}")
-    step("  ...and puts the same per-well report in the log",
-         tw._status_box.toPlainText().count("Saved slide wells") == log_before + 1)
+    step("  ...and files no well while no Raman has been collected on the slide",
+         rewritten == [], f"rewritten {rewritten} of {sorted(wells)}")
+    # The wells were filed by the button above, so this press is in the state Herb's own slide is in:
+    # the line must not say they "are filed once you have collected Raman data" when the Experiment page
+    # already lists them, and must say that the filed wells do not carry what is on screen.
+    step("  ...saying so in one line: the wells filed earlier were left exactly as they are",
+         "already filed" in said and "do NOT carry" in said and "Save Slide Wells" in said,
+         repr(said[-400:]))
+
+    # Now the state the operator is in after acquisition: the returned spectra are recorded against the
+    # cells they were measured on. The same press must file every well, as it did before this rule.
+    cells = [c.get("id") for c in (tw._state.get("mosaic_cells") or []) if c.get("id") is not None]
+    tw._state["measured_ids"] = set(cells[:2]) or {1}
+    asked2, rec2, rewritten2, said2 = _press_the_floppy(objs, tw, exp, wells)
+    step("once Raman has been collected, the same press files every well",
+         rewritten2 == sorted(wells), f"rewritten {rewritten2} of {sorted(wells)}")
+    step("  ...still without asking anything, and with the per-well report in the log",
+         not asked2 and "Saved slide wells" in said2, f"{asked2} {said2[-400:]!r}")
+    step("  ...and raises no warning", not rec2.texts and not rec2.errors,
+         f"{rec2.texts} {rec2.errors}")
     _flow_open_slide(objs, tw, exp)
 
 
@@ -1546,7 +1598,9 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
 
     # --- Save Slide Wells, then the per-well statistics ------------------------------------------
     before_mb, t0 = rss_mb(), time.time()
-    with DialogRecorder() as rec3:
+    # The before-Raman question (2026-09-22), answered YES: this is the escape hatch, and what the
+    # flow is here to exercise is the cut itself.
+    with DialogRecorder() as rec3, MessageBoxDriver(answer_yes=True) as ask3:
         try:
             click(root, "Save Slide Wells")
             gui_probe.settle(1500)
@@ -1557,6 +1611,8 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
     step("Save Slide Wells runs on the real image without raising", crashed is None,
          f"{crashed or ''} {time.time() - t0:.0f}s, RSS {before_mb:.0f}->{rss_mb():.0f} MB; "
          f"messages={rec3.texts}")
+    step("  ...after asking, because no Raman has been collected on this slide yet",
+         any("Raman" in t and "calibrat" in t for t in ask3.texts), f"{ask3.texts}")
     exp = ctrl.get_experiment()
     saved = sorted(getattr(exp, "wells", {}) or {})
     step("every well is registered", saved == sorted(regions), f"{saved}")
@@ -1799,7 +1855,21 @@ def _flc_add_colors(ctx):
     ok, detail = budget_verdict(rss_mb(), ctx.rss.get("steady"))
     step("RSS with all three colors loaded is within budget", ok, detail)
     _flc_mem(ctx, "after three colors")
-    return step("all three colors are loaded, each in its own row", loaded == ["0", "1", "2"], f"{loaded}")
+    if not step("all three colors are loaded, each in its own row", loaded == ["0", "1", "2"], f"{loaded}"):
+        return False
+    # Each color was aligned automatically as it was added (2026-10-01): its stored offset is what an
+    # independent re-measurement of the same plane against the same bright field gives (or (0, 0) when
+    # that measurement is not confident). These are the baseline the alignment phase nudges from.
+    from raman.imaging.fl_autoalign import estimate_fl_offset
+    fl = tw._state.get("fl") or {}
+    ctx.auto = {}
+    want = {}
+    for s in fl_slots.SLOTS:
+        ctx.auto[s.cid] = [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
+        m = estimate_fl_offset(tw._state.get("bf_img"), fl_slots.plane(fl, s.cid))
+        want[s.cid] = m["offset"] if m["ok"] else [0, 0]
+    return step("each added color was aligned automatically to its own measured offset",
+                ctx.auto == want, f"stored={ctx.auto} measured={want}")
 
 
 def _flc_press_compute(ctx):
@@ -1897,9 +1967,16 @@ def _flc_compute_readouts(ctx):
     grp = group(ctx.central, _FL_GROUP)
     ff = [c for c in grp.findChildren(QCheckBox) if c.text() == "Apply Flatfield Correction"]
     box = named(grp, QWidget, "fl_advanced_box")
-    step("the alignment and flat-field options start hidden behind an unticked Show Advanced Options",
-         len(ff) == 1 and not ff[0].isVisibleTo(grp) and not box.isVisibleTo(grp)
-         and not named(grp, QCheckBox, "chk_fl_advanced").isChecked(), f"found={len(ff)}")
+    if any(v != [0, 0] for v in ctx.auto.values()):
+        # An automatic offset is IN USE, and an option in use is never hidden (it changes the readouts).
+        _adv = named(grp, QCheckBox, "chk_fl_advanced")
+        step("an automatic alignment is in use, so the advanced options are shown, ticked and locked",
+             len(ff) == 1 and box.isVisibleTo(grp) and _adv.isChecked() and not _adv.isEnabled(),
+             f"found={len(ff)} auto={ctx.auto}")
+    else:
+        step("the alignment and flat-field options start hidden behind an unticked Show Advanced Options",
+             len(ff) == 1 and not ff[0].isVisibleTo(grp) and not box.isVisibleTo(grp)
+             and not named(grp, QCheckBox, "chk_fl_advanced").isChecked(), f"found={len(ff)}")
     chk = _flc_show_advanced(ctx)
     step("  ...ticking Show Advanced Options shows them",
          chk.isChecked() and box.isVisibleTo(grp) and ff[0].isVisibleTo(grp), "")
@@ -1996,7 +2073,8 @@ def _flc_align_green(ctx):
         for ov in overviews:
             del ov.setImage
     after = {s.cid: tuple(rect_if_drawn(it) for it in tw._fl_item_pair(s.cid)) for s in fl_slots.SLOTS}
-    moved = tuple(None if r is None else (r[0] + dx, r[1] + dy, r[2], r[3]) for r in before["1"])
+    bx, by = ctx.auto["1"]                    # Green's automatic offset is where the nudge starts from
+    moved = tuple(None if r is None else (r[0] + dx - bx, r[1] + dy - by, r[2], r[3]) for r in before["1"])
     step("setting Green's offset moves ONLY Green's drawing, by exactly that offset",
          after["1"] == moved and after["0"] == before["0"] and after["2"] == before["2"],
          f"green {before['1']} -> {after['1']}; blue {before['0']} -> {after['0']}; "
@@ -2010,7 +2088,8 @@ def _flc_align_green(ctx):
     fl = tw._state.get("fl") or {}
     offsets = {s.cid: [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
                for s in fl_slots.SLOTS}
-    step("the offset is stored on Green alone", offsets == {"0": [0, 0], "1": [dx, dy], "2": [0, 0]},
+    step("the offset is stored on Green alone",
+         offsets == {"0": ctx.auto["0"], "1": [dx, dy], "2": ctx.auto["2"]},
          f"{offsets}")
     adv = named(grp, QCheckBox, "chk_fl_advanced")
     step("  ...and, being in use, keeps Show Advanced Options ticked and locked, saying why",
@@ -2025,7 +2104,7 @@ def _flc_align_green(ctx):
     offsets_after = {s.cid: [int(v) for v in ((fl_slots.channel(fl, s.cid) or {}).get("offset") or [0, 0])]
                      for s in fl_slots.SLOTS}
     step("choosing Blue as the aligning channel shows Blue's offset and nudges nothing",
-         (spin_dx.value(), spin_dy.value()) == (0, 0) and offsets_after == offsets,
+         [spin_dx.value(), spin_dy.value()] == ctx.auto["0"] and offsets_after == offsets,
          f"spins={(spin_dx.value(), spin_dy.value())} offsets={offsets_after}")
     select_combo(align, "Green")
     gui_probe.settle(150)
@@ -2258,7 +2337,8 @@ def _flc_save(ctx):
              and entries.get(c, {}).get("stored_as") in members for c in files),
          f"{[(c, entries.get(c, {}).get('filename'), entries.get(c, {}).get('stored_as')) for c in files]}")
     step("  ...and carries that color's offset, name, collapse rule and shape, plus the targeting gate",
-         entries.get("1", {}).get("offset") == list(ctx.offset) and entries.get("2", {}).get("offset") == [0, 0]
+         entries.get("1", {}).get("offset") == list(ctx.offset)
+         and entries.get("2", {}).get("offset") == ctx.auto["2"]
          and entries.get("1", {}).get("name") == "HarnessGreen" and entries.get("2", {}).get("name") == "HarnessRed"
          and all(entries.get(c, {}).get("collapse") == "plane"
                  and entries.get(c, {}).get("shape") == [ctx.h, ctx.w] for c in files)
@@ -2590,17 +2670,29 @@ def canvas_click(tw, x, y):
     gui_probe.settle(120)
 
 
-def file_save_as_action(objs):
-    """The real File ▸ Save As ``QAction`` off the real menubar, or ``None``."""
+def file_menu_action(objs, text):
+    """The real File-menu ``QAction`` whose label is ``text``, off the real menubar, or ``None``."""
     from qtpy.QtGui import QAction
     win = objs["viewer"].window._qt_window
     found = []
     for top in win.menuBar().actions():
         menu = top.menu()
         if menu is not None:
-            found += [a for a in menu.actions() if a.text() == "Save As"]
-    found += [a for a in win.findChildren(QAction) if a.text() == "Save As"]
+            found += [a for a in menu.actions() if a.text() == text]
+    found += [a for a in win.findChildren(QAction) if a.text() == text]
     return next(iter(found), None)
+
+
+def file_save_as_action(objs):
+    """The real File ▸ Save As ``QAction``, or ``None``."""
+    return file_menu_action(objs, "Save As")
+
+
+def file_open_action(objs):
+    """The real File ▸ Open Experiment or Session ``QAction``, or ``None``. Named off
+    ``FILE_MENU_ENTRIES`` so a renamed entry moves the flow with it rather than quietly finding nothing."""
+    from raman.app.napari_explorer import FILE_MENU_ENTRIES
+    return file_menu_action(objs, FILE_MENU_ENTRIES[1])
 
 
 def the_plate(objs):
@@ -2693,13 +2785,22 @@ def flow_new_experiment(objs, workdir, shot=None, **_unused):
     act = file_save_as_action(objs)
     if not step("File ▸ Save As is on the menubar", act is not None):
         return
-    with DialogRecorder() as rec, FileDialogAnswer(save_paths=[str(first)]) as picker:
+    # Creating the experiment around the image on screen ASKS which well it is (Herb, 2026-10-02), with
+    # nothing preset. C4 — not B5, the well clicked next — so the click that follows is a real swap.
+    from raman.app import image_layout_dialog as _ild
+    seen = {}
+    with DialogRecorder() as rec, FileDialogAnswer(save_paths=[str(first)]) as picker, \
+            ModalDriver(_ild.dialog_class(), answer_which_well("C4", seen)) as asked:
         act.trigger()
         gui_probe.settle(600)
         wait_for(lambda: not st.get("_saving"), timeout_s=300)
         gui_probe.settle(600)
+    step("Save As asks which well the image on screen is, with nothing preset",
+         len(asked.instances) == 1 and asked.error is None and no_preset(seen),
+         f"asked {len(asked.instances)}; {asked.error}; { {k: v for k, v in seen.items() if k != 'prompt'} }")
     bundles, cells, blanks = _bundle_counts(first)
-    step("Save As writes the WORK into the folder it just named", bool(bundles) and blanks == 3,
+    step("Save As writes the WORK into the folder it just named, under the well named",
+         bundles == ["wells/C4.zip"] and blanks == 3,
          f"bundles={bundles} cells={cells} blanks={blanks} "
          f"files={sorted(os.listdir(first)) if first.exists() else None}")
     step("  ...and says nothing went wrong", not rec.texts and not rec.errors,
@@ -2825,7 +2926,7 @@ def make_cropped_well(path, hw=ONE_WELL_HW, um_per_px=CROPPED_WELL_UM_PER_PX):
     return str(path)
 
 
-def answer_the_question(answer, well=None):
+def answer_the_question(answer, well=None, must_accept=True):
     """A ``ModalDriver`` interaction that ticks one option of the image-layout dialog, and picks a well
     when the dialog is offering the picker.
 
@@ -2836,13 +2937,19 @@ def answer_the_question(answer, well=None):
 
     def _interact(dlg):
         named(dlg, QRadioButton, f"image_layout_{answer}").setChecked(True)
-        if well is None:
-            return
-        combo = named(dlg, QComboBox, "image_layout_well_combo")
-        if not combo.isEnabled():
-            raise AssertionError("the well picker is DISABLED while One Already-Cropped Well is ticked "
-                                 "— an operator cannot say which well this image is")
-        select_combo(combo, str(well))
+        if well is not None:
+            combo = named(dlg, QComboBox, "image_layout_well_combo")
+            if not combo.isEnabled():
+                raise AssertionError("the well picker is DISABLED while One Already-Cropped Well is ticked "
+                                     "— an operator cannot say which well this image is")
+            select_combo(combo, str(well))
+        # OK as the operator would find it. The picker starts with NOTHING chosen (2026-10-02), so a leg
+        # that answers One Already-Cropped Well without naming a well while the picker is shown cannot
+        # press OK — and must not pass by the driver accepting a dialog the operator could not.
+        ok = getattr(dlg, "_ok", None)
+        if must_accept and ok is not None and not ok.isEnabled():
+            raise AssertionError(f"OK is DISABLED after answering {answer!r} with well {well!r} — an "
+                                 f"operator could not accept this answer")
     return _interact
 
 
@@ -2907,7 +3014,8 @@ def add_the_tiff(tw, root, path, answer, well=None, accept=True):
     from raman.core.qt_wait import wait_for
     grp = group(root, "Load Bright Field Image")
     with FileDialogAnswer(open_paths=[path]), \
-            ModalDriver(_ild.dialog_class(), answer_the_question(answer, well), accept=accept) as drv, \
+            ModalDriver(_ild.dialog_class(), answer_the_question(answer, well, must_accept=accept),
+                        accept=accept) as drv, \
             DialogRecorder() as rec:
         click_text(grp, "Add Tiff File")
         wait_for(lambda: not (tw._state or {}).get("_bf_loading"), timeout_s=900)
@@ -3437,7 +3545,7 @@ def _leg_answer_then_cancel(objs, workdir, well="B5"):
     # One answered tiff FIRST, in its own experiment, so the control carries a tick into what follows.
     # (The reproduction needed that: a control that has never been ticked can be blanked trivially.)
     ctrl, root = fresh_experiment(objs, workdir, "Answered Once")
-    with MessageBoxDriver(answer_yes=True):
+    with MessageBoxDriver(answer_yes=True, three_way="discard"):   # leave the last leg's work
         ctrl.on_open_well(well)
     add_the_tiff(objs["targeting_window"], root,
                  make_cropped_well(Path(workdir) / "answered once.tif"), _il.ONE_WELL)
@@ -3449,7 +3557,7 @@ def _leg_answer_then_cancel(objs, workdir, well="B5"):
     ctrl, root = fresh_experiment(objs, workdir, "Answer Then Cancel")
     exp = ctrl.get_experiment()
     folder = str(exp.folder)
-    with MessageBoxDriver(answer_yes=True):
+    with MessageBoxDriver(answer_yes=True, three_way="discard"):   # leave the last leg's work
         ctrl.on_open_well(well)
     drv, _rec = add_the_tiff(tw, root, make_cropped_well(Path(workdir) / "cancelled second.tif",
                                                          hw=(660, 660)), _il.ONE_WELL, accept=False)
@@ -3489,7 +3597,7 @@ def _leg_answer_then_cancel(objs, workdir, well="B5"):
 
 
 def _leg_next_day(objs, workdir, well="B5", other="C3"):
-    """DAY TWO: File ▸ Open Experiment, Targeting Setup, add a tiff — with "one already-cropped well"
+    """DAY TWO: reopen the experiment, Targeting Setup, add a tiff — with "one already-cropped well"
     remembered and NO well open.
 
     Measured 2026-09-28: the remembered answer was applied with no question and no well, the status box
@@ -3507,7 +3615,7 @@ def _leg_next_day(objs, workdir, well="B5", other="C3"):
     exp = ctrl.get_experiment()
     folder = str(exp.folder)
     tw = objs["targeting_window"]
-    with MessageBoxDriver(answer_yes=True):
+    with MessageBoxDriver(answer_yes=True, three_way="discard"):   # leave the last leg's work
         ctrl.on_open_well(well)
     add_the_tiff(tw, root, make_cropped_well(Path(workdir) / "day one.tif"), _il.ONE_WELL)
     place_the_work(tw)
@@ -3673,10 +3781,1160 @@ def flow_one_image_is_one_well(objs, workdir, shot=None, **_unused):
     return True
 
 
+# ---- nucleus-seeded segmentation on a real single well (2026-10-01) ---------------------------------------
+
+A1_BF = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "Well A1 Bright Field 40x.tif")
+A1_HOECHST = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "Well A1 Hoechst 40x.tif")
+
+
+def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
+    """One single round well with its nuclear stain, the way the operator works it on 2026-10-01:
+
+        python -m raman.app.gui_flows --flow nucleus_seeded
+
+    Add the bright field, add the Hoechst in the Blue row (it is aligned automatically and drawn with the
+    automatic display window), press Find Wells (one well, found from its dark floor), press Segment
+    Cells (nucleus-seeded is the default), then Compute Per-Cell Readouts. Real files only — the Well A1
+    40x pair by default (``--bf`` / ``--fl-blue`` override)."""
+    import time
+    from types import SimpleNamespace
+    from qtpy.QtWidgets import QCheckBox, QRadioButton, QSpinBox
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    from raman.imaging import fl_slots
+    # The LaminB1 defaults of --bf / --fl-blue belong to the fl_channels flow; anything else was asked for.
+    bf = str(bf) if bf and str(bf) != DEFAULT_BF else A1_BF
+    blue = (fl or {}).get("blue") if isinstance(fl, dict) else None
+    blue = str(blue) if blue and str(blue) != DEFAULT_FL["blue"] else A1_HOECHST
+    if not step("the bright field and the nuclear stain exist", os.path.exists(bf) and os.path.exists(blue),
+                f"bf={bf} blue={blue}"):
+        return
+    tw = objs["targeting_window"]
+    ctx = SimpleNamespace(objs=objs, tw=tw, workdir=Path(workdir), bf=str(bf), rss={},
+                          fl={"blue": str(blue)})
+    ctx.central = objs["open_targeting_setup_window"]()
+    gui_probe.settle(600)
+    if not step("Targeting Setup opens", ctx.central is not None):
+        return
+    if _flc_load_bright_field(ctx) is False:
+        return
+    said = _flc_add(ctx, "blue", ctx.fl["blue"])
+    fl_state = tw._state.get("fl") or {}
+    ch = fl_slots.channel(fl_state, "0") or {}
+    off = list(ch.get("offset") or [0, 0])
+    step("the stain loads into Blue and is aligned automatically",
+         ch.get("plane") is not None and off != [0, 0] and "aligned automatically" in said,
+         f"offset={off}; size_fit={ch.get('size_fit')}; said={said.strip()[-300:]!r}")
+    lv = ch.get("base_levels")
+    step("  ...and drawn with the automatic display window (not 2/98 %)",
+         lv is not None and float(lv[1]) > 10000, f"base_levels={lv}")
+
+    root = ctx.central
+    # The panels for one well per image (2026-10-02): a compact "Well" group, Cellpose's own settings and
+    # the Output CSV row hidden while nucleus-seeded is the model.
+    grp_w = getattr(tw, "_grp_slide_regions", None)
+    step("the wells panel is the compact one-well panel",
+         grp_w is not None and grp_w.title() == "Well" and tw._slide_wells_find_btn.text() == "Find Well"
+         and tw._slide_regions_btn.isHidden() and tw._slide_regions_save_btn.isHidden(),
+         f"title={grp_w.title() if grp_w else None!r}")
+    hidden = [w for w in getattr(tw, "_cellpose_only_widgets", [])]
+    step("Cellpose's settings are hidden while nucleus-seeded is the model",
+         hidden and all(w.isHidden() for w in hidden) and tw._seg_input_row.isHidden()
+         and tw._lbl_seg_fl_channel.text() == "Nuclear stain:", f"{len(hidden)} widgets")
+    step("the Output CSV row is hidden", tw._out_csv_edit.parentWidget().isHidden(), "")
+    # The operator's own click path: Segment Cells straight away, with no well placed. It places the
+    # well itself (as Find Well would) and segments inside it.
+    step("the segmentation model defaults to nucleus-seeded",
+         tw._seg_model_combo.currentData() == "nucleus_seeded", f"{tw._seg_model_combo.currentData()!r}")
+    step("there is no well placed before Segment Cells", not tw._state.get("slide_region_wells"), "")
+    t0 = time.time()
+    # No experiment is open, so the one circle Segment Cells places has no filed well to be named after: it
+    # is ASKED (2026-10-02), with nothing preset, and answered with the well this file is — A1.
+    from raman.app import image_layout_dialog as _ild
+    seen = {}
+    with DialogRecorder() as rec2, ModalDriver(_ild.dialog_class(), answer_which_well("A1", seen)) as asked:
+        click(root, "Segment Cells")
+        done = wait_for(lambda: bool(tw._state.get("mosaic_cells")) and not tw._segmentation_in_flight(),
+                        timeout_s=1800)
+    cells = tw._state.get("mosaic_cells") or []
+    params = tw._state.get("seg_params") or {}
+    step("Segment Cells makes one cell per nucleus", done and len(cells) > 50,
+         f"{time.time() - t0:.0f}s; cells={len(cells)}; model={params.get('model')!r}; "
+         f"messages={rec2.texts}")
+    step("  ...having asked which well its one circle is, with nothing preset",
+         len(asked.instances) == 1 and asked.error is None and no_preset(seen)
+         and sorted((tw._state.get("slide_regions") or {})) == ["A1"],
+         f"asked {len(asked.instances)}; {asked.error}; "
+         f"{ {k: v for k, v in seen.items() if k != 'prompt'} }; "
+         f"regions={sorted((tw._state.get('slide_regions') or {}))}")
+    from raman.imaging.nucleus_seeded import VERSION as _seeded_version
+    step("  ...and records that nucleus-seeded made them, and which version",
+         params.get("model") == "nucleus_seeded" and params.get("version") == _seeded_version,
+         f"seg_params={ {k: params.get(k) for k in ('model', 'version', 'input', 'fl_cid', 'n_cells')} }")
+    import numpy as np
+    _flagged = [c for c in cells if c.get("flag")]
+    _orange = tw._mosaic_flagged_outlines_item.getData()[0]          # the RENDERED orange outlines
+    _n_orange = 0 if _orange is None else int(np.count_nonzero(np.isfinite(_orange)))
+    step("  ...and odd cells are flagged but kept (drawn orange)",
+         bool(_flagged) and not any(c.get("excluded") for c in _flagged) and _n_orange > 0,
+         f"flagged={len(_flagged)} of {len(cells)}; orange outline vertices drawn={_n_orange}")
+    wells = dict(tw._state.get("slide_region_wells") or {})
+    step("  ...and placed the one well itself first", len(wells) == 1,
+         f"wells={ {k: (round(v['cx']), round(v['cy']), round(v['r'])) for k, v in wells.items()} }")
+    if len(wells) != 1:
+        return
+    (cx, cy, r), = [(w["cx"], w["cy"], w["r"]) for w in wells.values()]
+    outside = [c for c in cells if (c["x"] - cx) ** 2 + (c["y"] - cy) ** 2 > r * r]
+    step("  ...every cell inside the well", not outside, f"outside={len(outside)} of {len(cells)}")
+    nm = tw._state.get("nucleus_mask")
+    status = tw._state.get("nucleus_cell_status") or {}
+    with_nuc = sum(1 for v in status.values() if v != "none")
+    step("  ...and its nuclei fill the nucleus layer, one per cell",
+         nm is not None and nm.shape == tw._state.get("bf_img").shape[:2] and len(status) == len(cells)
+         and with_nuc >= 0.98 * len(cells),
+         f"mask={None if nm is None else (nm.shape, int(nm.sum()))}; cells with a nucleus "
+         f"{with_nuc} of {len(status)}")
+    with DialogRecorder() as rec3:
+        click(root, "Compute Per-Cell Readouts")
+        ok = wait_for(lambda: not tw._state.get("_readouts_running"), timeout_s=1800)
+        gui_probe.settle(300)
+    cells = tw._state.get("mosaic_cells") or []
+    have = [c for c in cells if (c.get("fl") or {}).get("0") is not None]
+    step("Compute Per-Cell Readouts gives every cell a Blue readout", ok and cells and len(have) == len(cells),
+         f"{len(have)} of {len(cells)}; status={tw._lbl_readouts.text()!r}; messages={rec3.texts}")
+    step("  ...and they are current (measured at the automatic offset, on the pixel-for-pixel file)",
+         not fl_slots.readouts_out_of_date(tw._state.get("fl") or {}, "0"),
+         f"prov={(tw._state.get('fl') or {}).get('readout_flatfield', {}).get('0')}")
+    _flow_ag_preview(tw, root)
+    if shot:
+        gui_probe.settle(300)
+        ctx.central.grab().save(str(shot))         # Targeting Setup itself, not the window in front
+        step("a screenshot of the window was written", os.path.isfile(str(shot)), str(shot))
+    _flow_ag_wall_drag(tw, root)
+    return True
+
+
+def _flow_ag_preview(tw, root):
+    """The cyan point preview on the real well shows the A–G points (2026-10-02): with the nucleus layer in
+    place the A–G rules are the layout, Points/cell is 1–7, every included cell's points are drawn at the
+    positions the layout placed — coloured by LETTER in the spec's palette — and "Include Points That Fail
+    QC" adds exactly the failed points. Read off the RENDERED scatter item, not the state."""
+    import collections
+    import time
+    import numpy as np
+    from raman.app import gui_probe
+    from raman.targeting import point_layout as _pl
+    spin = tw._pts_per_cell_spin
+    step("with the nucleus layer the A–G rules place the points, and Points/cell is 1–7",
+         tw._point_layout().is_ag and spin.maximum() == _pl.AG_MAX_POINTS and "A–G" in spin.toolTip(),
+         f"layout={tw._point_layout().id}; max={spin.maximum()}")
+    spin.setValue(_pl.AG_MAX_POINTS)
+    t0 = time.time()
+    click_text(root, "Preview points per cell")
+    gui_probe.settle(300)
+    lay = tw._point_layout()
+    cells = [c for c in (tw._state.get("mosaic_cells") or []) if not c.get("excluded")]
+    rgb = _pl.letter_rgb()
+
+    def _rendered():
+        item = tw._sample_pts_item
+        xs, ys = item.getData()
+        brushes = item.data["brush"] if len(item.data) else []
+        cols = [tuple(b.color().getRgb()[:3]) for b in brushes]
+        return list(zip(np.asarray(xs, float).tolist(), np.asarray(ys, float).tolist(), cols))
+
+    def _expected(include):
+        lay_i = _pl.AGLayout(lay.store, nucleus_sig=lay.nucleus_sig, include_failed=include)
+        return [(x, y, rgb[k]) for c in cells
+                for k, x, y in _pl.indexed_points(lay_i.points(c, _pl.AG_MAX_POINTS))]
+
+    def _same(a, b):
+        """Point for point: the same position (to 1e-6 px) and the same colour, in the same order."""
+        return len(a) == len(b) and all(abs(p[0] - q[0]) < 1e-6 and abs(p[1] - q[1]) < 1e-6 and p[2] == q[2]
+                                        for p, q in zip(a, b))
+
+    got, want = _rendered(), _expected(False)
+    placed = sum(1 for c in cells if not lay.store[int(c["id"])].skip_reason)
+    step("the preview draws every included cell's A–G points, where the layout placed them, coloured by letter",
+         len(want) > 1000 and _same(got, want),
+         f"{time.time() - t0:.1f}s; drawn {len(got)} vs placed {len(want)}; cells placed {placed} of {len(cells)}; "
+         f"first {got[:2]}")
+    by_col = collections.Counter(col for _x, _y, col in got)
+    step("  ...one colour per letter, A … G, as the spec's palette", set(by_col) == set(rgb.values()),
+         f"{ {_pl.letter_of(k): by_col.get(v, 0) for k, v in rgb.items()} }")
+    n_failed = sum(len(v) for v in lay.failed([int(c["id"]) for c in cells], _pl.AG_MAX_POINTS).values())
+    click_text(root, "Include Points That Fail QC")
+    gui_probe.settle(300)
+    got2 = _rendered()
+    step("  ...and ticking “Include Points That Fail QC” adds exactly the failed points",
+         _same(got2, _expected(True)) and len(got2) == len(got) + n_failed and n_failed > 0,
+         f"drawn {len(got2)} = {len(got)} + {n_failed} failed; log={log_text(tw)[-200:]!r}")
+    # Review 2026-10-02: an included failed point looked exactly like a passing one. Drawn as an X now — and
+    # ONLY those: the X's are exactly the layout's failed letters, at their positions.
+    syms = list(tw._sample_pts_item.data["symbol"])
+    lay_in = _pl.AGLayout(lay.store, nucleus_sig=lay.nucleus_sig, include_failed=True)
+    failed_at = sorted((round(lay.store[cid].xy(letter)[0], 6), round(lay.store[cid].xy(letter)[1], 6))
+                       for cid, letters in lay_in.failed([int(c["id"]) for c in cells], _pl.AG_MAX_POINTS).items()
+                       for letter in letters)
+    x_at = sorted((round(p[0], 6), round(p[1], 6)) for p, s in zip(got2, syms) if s == "x")
+    step("  ...each drawn as an X, and only they", x_at == failed_at and len(x_at) == n_failed,
+         f"{syms.count('x')} X of {len(syms)}; key shown={not tw._ag_legend_lbl.isHidden()}")
+    step("  ...and the A–G colour key is shown beside the box",
+         not tw._ag_legend_lbl.isHidden() and all(col in tw._ag_legend_lbl.text()
+                                                  for col in _pl._cpp.LETTER_COLORS.values()), "")
+    click_text(root, "Include Points That Fail QC")
+    gui_probe.settle(300)
+    step("  ...and unticking it takes them out again",
+         _same(_rendered(), want) and "x" not in list(tw._sample_pts_item.data["symbol"]), "")
+
+
+def _flow_ag_wall_drag(tw, root, dx=60):
+    """Review 2026-10-02 (finding 1): the well circle dragged AFTER segmenting — what the one-well log tells
+    the operator to do when the automatic circle is off the wall. The A–G rules judge each cell against the
+    wall, so the layout must re-place at once: the cells the moved band now cuts get no point and the cells
+    it frees get theirs — exactly a fresh placement on the circle now on screen — and the RENDERED preview
+    follows. Driven like a user: untick “Lock Well Outlines”, move the circle's outline."""
+    import numpy as np
+    from raman.app import gui_probe
+    from raman.targeting import point_layout as _pl
+    cells = tw._state.get("mosaic_cells") or []
+    nm = tw._state.get("nucleus_mask")
+    lay0 = tw._point_layout()
+    tw._chk_lock_wells.setChecked(False)
+    gui_probe.settle(200)
+    roi = tw._slide_region_rows[0][0]
+    cx0 = next(iter((tw._state.get("slide_region_wells") or {}).values()))["cx"]
+    p = roi.pos()
+    roi.setPos((float(p[0]) + dx, float(p[1])), finish=True)     # sigRegionChangeFinished -> the real sync
+    gui_probe.settle(800)
+    cx1 = next(iter((tw._state.get("slide_region_wells") or {}).values()))["cx"]
+    lay1 = tw._point_layout()
+    inc = [int(c["id"]) for c in cells if c.get("id") is not None and not c.get("excluded")]
+    wells = _pl.well_circles_for_cells(cells, tw._state.get("slide_regions"), tw._state.get("slide_region_wells"),
+                                       tw._state.get("seg_params"))
+    fresh = _pl.place_ag(cells, nm, inc, all_cells=cells, wells=wells)
+    differ = sorted(i for i in inc if (fresh[i].skip_reason is None) != (lay1.cell(i).skip_reason is None))
+    moved = sorted(i for i in inc if (lay0.cell(i).skip_reason is None) != (fresh[i].skip_reason is None))
+    step(f"dragging the well circle {dx} px re-places the A–G points against the moved wall at once",
+         abs(cx1 - cx0 - dx) < 1.0 and lay1.store is not lay0.store and moved and not differ,
+         f"cx {cx0:.1f} -> {cx1:.1f}; {len(moved)} cell(s) changed side of the wall {moved[:8]}; "
+         f"differ from a fresh placement: {differ[:8]}")
+    by = {int(c["id"]): c for c in cells}
+    served = sum(len(tw._cached_sample_points(by[i], _pl.AG_MAX_POINTS)) for i in inc if fresh[i].skip_reason)
+    xs, ys = tw._sample_pts_item.getData()
+    want = [(x, y) for i in inc for _k, x, y in lay1.points(by[i], _pl.AG_MAX_POINTS)]
+    step("  ...no point is served for a cell the moved wall cuts, and the preview shows the new placement",
+         served == 0 and len(xs) == len(want)
+         and np.allclose(np.c_[np.asarray(xs, float), np.asarray(ys, float)], np.asarray(want, float)),
+         f"served {served}; drawn {len(xs)} vs placed {len(want)}")
+    roi.setPos((float(p[0]), float(p[1])), finish=True)            # put it back where it was
+    gui_probe.settle(800)
+    tw._chk_lock_wells.setChecked(True)
+    gui_probe.settle(200)
+
+
+A5_SESSION = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))), "data", "targeting", "sessions",
+    "Doxo Aquisition Test Attempt 2 9_22_26.rexp", "wells", "A5.zip")
+
+
+def flow_extrapolated_export(objs, workdir, session=None, **_unused):
+    """Targets beyond the landmarks are exported (2026-10-02), on a REAL 40x well with real landmarks:
+
+        python -m raman.app.gui_flows --flow extrapolated_export [--session <well.zip>]
+
+    Opens the well (default: Doxo A5, 20 measured landmarks), keeps only the THREE landmarks nearest their
+    centroid — the operator's "a few landmarks in the middle" — and exports. Cells beyond those three
+    landmarks, which the old hull rule dropped, must be in the file; the export's manifest must record the
+    accuracy model and the operator's choices. Every question is answered Yes."""
+    import json as _json
+    import numpy as _np
+    from raman.app import gui_probe
+    from raman.core import landmarks as _lmk
+    src = session or A5_SESSION
+    if not step("the 40x well session exists (real data, not tracked)", os.path.exists(src), src):
+        return
+    ops = objs["targeting_session_ops"]
+    with DialogRecorder() as rec_load:
+        ops.get("load_path")(src)
+        gui_probe.settle(1500)
+    tw = objs["targeting_window"]
+    objs["open_targeting_setup_window"]()
+    gui_probe.settle(800)
+    lms = [lm for lm in (tw._state.get("landmarks") or []) if lm.get("pixel") and lm.get("stage")]
+    step("the well opens with its measured landmarks", len(lms) >= 6, f"{len(lms)} complete landmarks; "
+         f"messages={rec_load.texts}")
+    if len(lms) < 6:
+        return
+    px = _np.array([lm["pixel"] for lm in lms], float)
+    keep = _np.argsort(_np.hypot(*(px - px.mean(0)).T))[:3]
+    tw._state.update(landmarks=[lms[i] for i in sorted(keep)])
+    tw._refresh_fit_accuracy()
+    tw._redraw_corners()
+    cells = [c for c in (tw._state.get("mosaic_cells") or []) if not c.get("excluded")]
+    hull = _lmk.convex_hull_polygon(tw._corner_pts())
+    fac = (tw._state.get("stitch") or {}).get("overview_factor", 1) or 1
+    old_kept, old_dropped = _lmk.cells_inside_hull(cells, hull, fac)
+    step("with 3 central landmarks the old hull rule would have dropped most cells",
+         old_dropped > len(old_kept), f"inside the 3-landmark hull {len(old_kept)}, outside {old_dropped}")
+    # 1. Focal bands, recomputed from the three landmarks (three focus Z: a plane) — Z must not limit it.
+    with MessageBoxDriver(answer_yes=True), DialogRecorder():
+        tw._on_compute_bands()
+        gui_probe.settle(800)
+    bp = tw._state.get("band_plan") or {}
+    banded = sum(len(v) for v in (bp.get("band_cells") or {}).values())
+    step("Compute Bands bands the cells beyond the landmarks too (focus extrapolated, a plane)",
+         banded > len(old_kept), f"{banded} cells banded vs {len(old_kept)} inside the hull; "
+         f"log={log_text(tw)[-240:]!r}")
+    # 2. The whole-well export (no band selected): clear the band plan, as an operator not banding would.
+    tw._state.update(band_plan=None, selected_band=None)
+    out = os.path.join(str(workdir), "a5_extrapolated_point_list.csv")
+    tw._out_csv_edit.setText(out)
+    tw._refresh_export_preview()
+    with MessageBoxDriver(answer_yes=True) as boxes, DialogRecorder() as rec:
+        tw._on_export_coords()
+        gui_probe.settle(500)
+    rows = []
+    if os.path.exists(out):
+        with open(out, encoding="latin-1") as fh:
+            rows = [ln for ln in fh.read().splitlines() if ln.strip() and not ln.startswith("blank")]
+    exported_cells = {r.split("_p")[0] for r in rows}
+    step("the export wrote cells beyond the three landmarks", len(exported_cells) > len(old_kept),
+         f"{len(exported_cells)} cells exported vs {len(old_kept)} inside the hull; asked="
+         f"{[m[1][:120] for m in boxes.messages]}; log={log_text(tw)[-300:]!r}")
+    man_path = os.path.splitext(out)[0] + ".manifest.json"
+    acc = (_json.load(open(man_path, encoding="utf-8")).get("targeting_accuracy")
+           if os.path.exists(man_path) else None)
+    step("  ...and its manifest records the accuracy model and the operator's choices",
+         isinstance(acc, dict) and acc.get("model") == "expected-error-95", f"{acc}")
+    return True
+
+
+# ---- work inside an experiment: one real well image, filed under the well the operator names (2026-10-02) --------
+#
+# Herb, 2026-10-02: the plate did not change after he saved a well in Targeting Setup, and every plate well
+# opened A1's data. He was working with NO experiment open, where the plate is a derived read-out and a well
+# click silently showed the image on screen; and inside an experiment a one-well image's circle was named A1
+# by its grid position, so its exported points were tagged A1__ whichever well it was filed under. His
+# decisions: work INSIDE an experiment (offer to create one on the first well click or one-well save), ALWAYS
+# ask which well the image on screen is (no preset), and name the well's circle after the well it is FILED
+# under. This flow is his sequence, on his real Well A1 pair, filed deliberately under B3 so that nothing
+# positional can pass for the right answer.
+
+WELLTRACK_FILED, WELLTRACK_OTHER, WELLTRACK_DECLINED = "B3", "C3", "B2"
+#: The scaffold landmark fit the A–G QC used (0.1887 µm/px, turned 1.7°, Y mirrored, offset): stage numbers that
+#: exercise the export's coordinate path, NOT a registration of this sample.
+_SCAFFOLD_UM_PER_PX, _SCAFFOLD_ROT_DEG = 0.1887, 1.7
+
+
+def menu_switch(objs, name):
+    """Press the menubar's own mode entry, the way an operator changes tab. Its ``QAction`` dispatches through
+    ``_safe_switch_mode`` → ``ModeRouter.switch``, so the pre-switch hook (``follow_selection``) runs exactly as
+    it does for a click. Returns the mode the router reports as current afterwards."""
+    from raman.app import gui_probe
+    win = objs["viewer"].window._qt_window
+    # The active mode's entry carries the styler's bullet ("● &Experiment"), so it is read without it.
+    hits = [a for a in win.menuBar().actions()
+            if a.text().replace("&", "").replace("●", "").strip() == name]
+    if len(hits) != 1:
+        raise AssertionError(f"expected one menubar entry {name!r}, found {len(hits)}")
+    hits[0].trigger()
+    gui_probe.settle(500)
+    return getattr(objs["mode_router"], "current", None)
+
+
+def shown_plate(objs):
+    """The Experiment page's plate AS SHOWN — the live panel the menubar's Experiment entry built — never a
+    second one built for the flow (``the_plate`` builds its own, which no operator ever clicks)."""
+    from qtpy.QtWidgets import QWidget
+    menu_switch(objs, "Experiment")
+    win = objs["viewer"].window._qt_window
+    roots = [w for w in win.findChildren(QWidget, "exp_root") if w.isVisibleTo(win)]
+    return getattr(roots[-1], "_experiment_panel", None) if roots else None
+
+
+def plate_click(panel, well, double=False):
+    """A real mouse click (or double-click) on ``well``'s disc of the plate widget, through Qt's own event."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from raman.app import gui_probe
+    plate = panel._plate
+    act = QTest.mouseDClick if double else QTest.mouseClick
+    act(plate, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, plate._well_center(well))
+    gui_probe.settle(300)
+
+
+def answer_which_well(well, seen):
+    """A ``ModalDriver`` interaction for the image-layout question that RECORDS what the operator was shown
+    before touching it — the well picker's starting selection and whether OK could already be pressed — then
+    answers One Already-Cropped Well under ``well``. ``seen`` receives the observations, so the flow can assert
+    "no preset" as a measured fact and not as an assumption about the dialog."""
+    from qtpy.QtWidgets import QComboBox, QRadioButton
+
+    def _interact(dlg):
+        combo = named(dlg, QComboBox, "image_layout_well_combo")
+        ok = getattr(dlg, "_ok", None)
+        seen["start_index"], seen["start_text"] = combo.currentIndex(), combo.currentText()
+        seen["ok_before"] = bool(ok is not None and ok.isEnabled())
+        rb = named(dlg, QRadioButton, "image_layout_one_well")
+        seen["preset_one_well"] = rb.isChecked()
+        rb.setChecked(True)
+        seen["ok_answer_no_well"] = bool(ok is not None and ok.isEnabled())
+        if not combo.isEnabled():
+            raise AssertionError("the well picker is DISABLED while One Already-Cropped Well is ticked")
+        select_combo(combo, str(well))
+        seen["ok_after"] = bool(ok is not None and ok.isEnabled())
+        seen["prompt"] = " ".join(lbl.text() for lbl in dlg.findChildren(_qlabel_class()))
+    return _interact
+
+
+def _qlabel_class():
+    from qtpy.QtWidgets import QLabel
+    return QLabel
+
+
+def no_preset(seen):
+    """Whether the well picker was put with NOTHING chosen and OK out of reach until a well was picked."""
+    return (seen.get("start_index") == -1 and not seen.get("start_text")
+            and not seen.get("ok_answer_no_well") and bool(seen.get("ok_after")))
+
+
+def well_rows(tw):
+    """The Well panel as the operator reads it: each row's chosen well (``None`` for "Choose a well") and the
+    name written on its circle on the image."""
+    rows = []
+    for _roi, combo, row in getattr(tw, "_slide_region_rows", []) or []:
+        item = getattr(row, "_well_name_item", None)
+        rows.append((combo.currentData() or None, item.text() if item is not None else None))
+    return rows
+
+
+def _scaffold_stage(x, y):
+    import math
+    th = math.radians(_SCAFFOLD_ROT_DEG)
+    xm, ym = float(x), -float(y)
+    return (_SCAFFOLD_UM_PER_PX * (math.cos(th) * xm - math.sin(th) * ym) + 512.25,
+            _SCAFFOLD_UM_PER_PX * (math.sin(th) * xm + math.cos(th) * ym) + 3071.5)
+
+
+def scaffold_landmarks(h, w):
+    """Four landmarks near the image corners with the A–G QC's scaffold stage positions."""
+    pts = [(300.0, 350.0), (w - 320.0, 290.0), (w - 280.0, h - 330.0), (340.0, h - 300.0)]
+    return [{"label": f"L{i}", "pixel": [x, y], "stage": list(_scaffold_stage(x, y)), "z": None}
+            for i, (x, y) in enumerate(pts)]
+
+
+def exported_names(out_csv):
+    """Every point name the export wrote, read back off disk from each file the manifest lists."""
+    import csv
+    import json
+    paths = [out_csv]
+    man = os.path.splitext(out_csv)[0] + ".manifest.json"
+    if os.path.exists(man):
+        listed = (json.load(open(man, encoding="utf-8")) or {}).get("output_files")
+        if isinstance(listed, list):
+            paths = [os.path.join(os.path.dirname(out_csv), os.path.basename(str(f)))
+                     for f in listed if str(f).endswith(".csv")] or paths
+    names = []
+    for p in paths:
+        if os.path.exists(p):
+            with open(p, encoding="latin-1") as fh:
+                names += [row[0] for row in csv.reader(fh) if row and row[0].strip()]
+    return names
+
+
+def _wt_title(tw):
+    return str((tw._state or {}).get("_title_shown") or "")
+
+
+def _wt_status_box_since(tw, before):
+    return text_added(before, log_text(tw))
+
+
+def flow_well_tracking(objs, workdir, bf=None, fl=None, **_unused):
+    """Herb's sequence, end to end, on his real Well A1 bright field + Hoechst:
+
+        python -m raman.app.gui_flows --flow well_tracking [--workdir <folder>]
+
+    1. No experiment open → Targeting Setup → add the bright field and the Hoechst → This Image Is ▸ One
+       Already-Cropped Well → Segment Cells (the well is placed automatically and, with no well open, ASKED).
+    2. The decline path first, while still no experiment is open: click B2 on the plate and switch tab, and
+       double-click B2 — the offer appears, he declines, and an explicit message says nothing is filed and the
+       image on screen is not B2; B2's data is never shown.
+    3. Press the floppy → the offer → accept → a new experiment folder → asked which well the image is, with
+       NOTHING preset → B3 → saved into ``wells/B3.zip``.
+    4. The Experiment page: B3 reads 'imaged' (blue), every other well 'empty'.
+    5. Back to B3 in Targeting Setup: the Well panel and ``slide_regions`` name the circle B3, and a scaffold
+       landmark fit + export writes point names starting ``B3__``. Saved again.
+    6. Click C3 → an EMPTY C3: no bright field, no circle, no Well row, not "Unsaved changes".
+    7. Click B3 → its image, cells and circle come back.
+
+    Every step reports what the app DID, so the same flow run on the code before the fix is the control. Where
+    the old code never offers an experiment, the flow takes the designed route instead (File ▸ Save As, then
+    the This Image Is control) and says so in a FAILED step, so steps 4–7 are still measured on it."""
+    import time
+    from types import SimpleNamespace
+    from raman.app import gui_probe
+    from raman.app import image_layout_dialog as _ild
+    from raman.core.qt_wait import wait_for
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    bf = A1_BF
+    blue = A1_HOECHST
+    if not step("Herb's real Well A1 bright field and Hoechst exist", os.path.exists(bf) and os.path.exists(blue),
+                f"bf={bf} blue={blue}"):
+        return
+    tw = objs["targeting_window"]
+    ctrl = objs["experiment_controller"]
+    work = Path(workdir)
+    folder = work / f"Herb A1 filed as {WELLTRACK_FILED} {time.strftime('%H%M%S')}.rexp"
+    step("[start] no experiment is open", ctrl.experiment_folder() is None, f"{ctrl.experiment_folder()!r}")
+
+    # --- 1. the image, the answer and the segmentation, with no experiment open -----------------------------
+    ctx = SimpleNamespace(objs=objs, tw=tw, workdir=work, bf=str(bf), rss={}, fl={"blue": str(blue)})
+    menu_switch(objs, "Targeting Setup")
+    ctx.central = objs["open_targeting_setup_window"]()
+    gui_probe.settle(400)
+    if _flc_load_bright_field(ctx) is False:
+        return
+    _flc_add(ctx, "blue", ctx.fl["blue"])
+    root = ctx.central
+    before = log_text(tw)
+    with DialogRecorder() as rec, MessageBoxDriver() as boxes:
+        press_image_layout(tw, _il.ONE_WELL)
+        gui_probe.settle(200)
+    said = _wt_status_box_since(tw, before)
+    step("[1] This Image Is ▸ One Already-Cropped Well is recorded",
+         _il.answer_in(tw._state) == _il.ONE_WELL, f"{_il.answer_in(tw._state)!r}")
+    step("[1]   ...and with no experiment open it does NOT claim to be filing anything",
+         "Filing this image" not in said and "not filed" in said and "experiment" in said.lower(),
+         f"said={said.strip()[-400:]!r} boxes={boxes.texts} warnings={rec.texts}")
+    seen_seg = {}
+    t0 = time.time()
+    with DialogRecorder() as rec2, ModalDriver(_ild.dialog_class(), answer_which_well("A1", seen_seg)) as drv:
+        click(root, "Segment Cells")
+        done = wait_for(lambda: bool(tw._state.get("mosaic_cells")) and not tw._segmentation_in_flight(),
+                        timeout_s=1800)
+    cells = list(tw._state.get("mosaic_cells") or [])
+    step("[1] Segment Cells places the well and segments it", done and len(cells) > 50,
+         f"{time.time() - t0:.0f}s; cells={len(cells)}; messages={rec2.texts}")
+    step("[1]   ...and with no well open it ASKS which well the circle is, rather than naming it by position",
+         len(drv.instances) == 1 and drv.error is None, f"asked {len(drv.instances)} time(s); {drv.error}")
+    step("[1]   ...with NOTHING preset: no well chosen and OK out of reach until one is picked",
+         no_preset(seen_seg), f"{ {k: v for k, v in seen_seg.items() if k != 'prompt'} }")
+    step("[1]   ...and the circle is named after the answer", well_rows(tw) == [("A1", "A1")]
+         and sorted((tw._state.get("slide_regions") or {})) == ["A1"],
+         f"rows={well_rows(tw)} regions={sorted((tw._state.get('slide_regions') or {}))}")
+    n_cells = len(cells)
+    bf_shape = tuple(getattr(tw._state.get("bf_img"), "shape", ()) or ())
+
+    # --- 2. the decline path, while still no experiment is open ---------------------------------------------
+    panel = shown_plate(objs)
+    if not step("[2] the Experiment plate is showing", panel is not None):
+        return
+    plate_click(panel, WELLTRACK_DECLINED)
+    before = log_text(tw)
+    with DialogRecorder() as rec3, MessageBoxDriver(answer_yes=False) as boxes3, \
+            FileDialogAnswer() as picker3:
+        landed = menu_switch(objs, "Targeting Setup")
+    said = _wt_status_box_since(tw, before)
+    step(f"[2] clicking {WELLTRACK_DECLINED} and switching tab OFFERS to create an experiment",
+         any("experiment" in t.lower() for t in boxes3.texts), f"boxes={boxes3.texts}")
+    step("[2]   ...declined, it says plainly that nothing is filed and the image on screen is not "
+         f"{WELLTRACK_DECLINED}",
+         WELLTRACK_DECLINED in said and "not filed" in said.lower() and os.path.basename(bf) in said,
+         f"said={said.strip()[-500:]!r}")
+    step(f"[2]   ...and {WELLTRACK_DECLINED}'s data is never shown: no well opened, the title names none, the "
+         f"image on screen is still the A1 file",
+         ctrl.experiment_folder() is None and getattr(ctrl.get_experiment(), "active_well_id", None) is None
+         and f"Well {WELLTRACK_DECLINED}" not in _wt_title(tw)
+         and os.path.basename(str(tw._state.get("bf_path"))) == os.path.basename(bf),
+         f"landed={landed!r} active={getattr(ctrl.get_experiment(), 'active_well_id', None)!r} "
+         f"title={_wt_title(tw)!r} picker={picker3.calls}")
+    panel = shown_plate(objs)
+    with DialogRecorder() as rec4, MessageBoxDriver(answer_yes=False) as boxes4:
+        plate_click(panel, WELLTRACK_DECLINED, double=True)
+    crumb = panel._breadcrumb.text() if panel is not None else ""
+    step(f"[2] double-clicking {WELLTRACK_DECLINED} offers too, and declined says so on the plate page",
+         any("experiment" in t.lower() for t in boxes4.texts) and WELLTRACK_DECLINED in crumb
+         and "not filed" in crumb.lower(),
+         f"boxes={boxes4.texts} breadcrumb={crumb!r} warnings={rec4.texts}")
+    step("[2]   ...and nothing was created on disk", not any(work.glob("*.rexp")),
+         f"{sorted(p.name for p in work.glob('*'))}")
+
+    # --- 3. the floppy: offer, accept, create, ask which well, file it -------------------------------------
+    menu_switch(objs, "Targeting Setup")
+    seen_file = {}
+    before = log_text(tw)
+    with DialogRecorder() as rec5, MessageBoxDriver(answer_yes=True) as boxes5, \
+            FileDialogAnswer(save_paths=[str(folder)]) as picker5, \
+            ModalDriver(_ild.dialog_class(), answer_which_well(WELLTRACK_FILED, seen_file)) as drv5:
+        press_the_floppy(objs)
+        gui_probe.settle(500)
+        wait_saved(tw, timeout_s=900)
+        gui_probe.settle(500)
+    said = _wt_status_box_since(tw, before)
+    offered = any("experiment" in t.lower() for t in boxes5.texts)
+    step("[3] the floppy, with no experiment open, OFFERS to create one", offered, f"boxes={boxes5.texts}")
+    step("[3]   ...accepted, it asks where, and creates the experiment there",
+         ctrl.experiment_folder() is not None
+         and os.path.normcase(str(ctrl.experiment_folder())) == os.path.normcase(str(folder)),
+         f"folder={ctrl.experiment_folder()!r} picker={[c[:2] for c in picker5.calls]} "
+         f"unexpected={picker5.unexpected}")
+    step("[3]   ...then asks which well the image on screen is",
+         len(drv5.instances) == 1 and drv5.error is None, f"asked {len(drv5.instances)}; {drv5.error}")
+    step("[3]   ...with NOTHING preset (no default, no positional A1, nothing read from the file name)",
+         no_preset(seen_file), f"{ {k: v for k, v in seen_file.items() if k != 'prompt'} }")
+    if ctrl.experiment_folder() is None:
+        # THE CONTROL ROUTE. The code before the fix never offers; this is the designed route it does have —
+        # File ▸ Save As, then the This Image Is control's own well picker — so that steps 4–7 are measured on
+        # it too. Reported as a failed step, because on the fixed code it must never be needed.
+        step("[3] (control) the offer never came, so the designed route is taken instead", False,
+             f"said={said.strip()[-300:]!r}")
+        act = file_save_as_action(objs)
+        via_save_as = folder.with_name(folder.stem + " via Save As.rexp")
+        with DialogRecorder(), MessageBoxDriver(answer_yes=True), FileDialogAnswer(save_paths=[str(via_save_as)]):
+            act.trigger()
+            gui_probe.settle(600)
+            wait_saved(tw, timeout_s=900)
+        with DialogRecorder(), MessageBoxDriver(answer_yes=True), \
+                ModalDriver(_ild.dialog_class(), answer_which_well(WELLTRACK_FILED, {})):
+            press_image_layout(tw, _il.ONE_WELL)
+            gui_probe.settle(300)
+        with DialogRecorder(), MessageBoxDriver(answer_yes=True):
+            press_the_floppy(objs)
+            gui_probe.settle(500)
+            wait_saved(tw, timeout_s=900)
+    exp = ctrl.get_experiment()
+    exp_folder = str(getattr(exp, "folder", "") or "")
+    step(f"[3] the image is saved into wells/{WELLTRACK_FILED}.zip, and as nothing else",
+         exp_folder and files_in(exp_folder, _store.WELLS_DIR) == [f"{WELLTRACK_FILED}.zip"]
+         and not files_in(exp_folder, _store.SLIDES_DIR),
+         f"wells={files_in(exp_folder, _store.WELLS_DIR) if exp_folder else None} "
+         f"slides={files_in(exp_folder, _store.SLIDES_DIR) if exp_folder else None} said={said.strip()[-300:]!r}")
+    step(f"[3]   ...the title names {WELLTRACK_FILED} and reads Saved, and the session is clean",
+         f"Well {WELLTRACK_FILED}" in _wt_title(tw) and _wt_title(tw).endswith("Saved")
+         and tw._state.get("_dirty") is False, f"title={_wt_title(tw)!r} dirty={tw._state.get('_dirty')!r}")
+    step(f"[3]   ...and the circle now carries {WELLTRACK_FILED}, the well it is filed under",
+         well_rows(tw) == [(WELLTRACK_FILED, WELLTRACK_FILED)]
+         and sorted((tw._state.get("slide_regions") or {})) == [WELLTRACK_FILED],
+         f"rows={well_rows(tw)} regions={sorted((tw._state.get('slide_regions') or {}))}")
+    step("[3]   ...under the scratch folder this run was given", exp_folder.lower().startswith(str(work).lower()),
+         exp_folder)
+    if not exp_folder:
+        return
+
+    # --- 4. the plate ------------------------------------------------------------------------------------
+    from raman.app.experiment_panel import _status_color
+    panel = shown_plate(objs)
+    exp = ctrl.get_experiment()
+    statuses = {w: exp.well_status_of(w) for w in _plate_well_ids()}
+    others = {w: s for w, s in statuses.items() if w != WELLTRACK_FILED and s != "empty"}
+    painted = tuple(panel._plate.color_for(WELLTRACK_FILED)) if panel is not None else None
+    step(f"[4] the plate reads {WELLTRACK_FILED} 'imaged', painted in the imaged colour",
+         statuses.get(WELLTRACK_FILED) == "imaged" and painted == tuple(_status_color("imaged")),
+         f"{WELLTRACK_FILED}={statuses.get(WELLTRACK_FILED)!r} painted={painted} "
+         f"imaged colour={tuple(_status_color('imaged'))}")
+    step("[4]   ...and every other well 'empty'", not others, f"not empty: {others}")
+
+    # --- 5. back to B3: its circle is B3, and the export says so ---------------------------------------
+    plate_click(panel, WELLTRACK_FILED)
+    with DialogRecorder() as rec6, MessageBoxDriver(answer_yes=True) as boxes6:
+        landed = menu_switch(objs, "Targeting Setup")
+    step(f"[5] back to {WELLTRACK_FILED} in Targeting Setup, asking nothing",
+         landed == "Targeting Setup" and getattr(exp, "active_well_id", None) == WELLTRACK_FILED
+         and not boxes6.texts and not rec6.texts,
+         f"landed={landed!r} active={getattr(exp, 'active_well_id', None)!r} boxes={boxes6.texts}")
+    regions = sorted((tw._state.get("slide_regions") or {}))
+    step(f"[5]   ...the Well panel and slide_regions name the circle {WELLTRACK_FILED}",
+         well_rows(tw) == [(WELLTRACK_FILED, WELLTRACK_FILED)] and regions == [WELLTRACK_FILED]
+         and sorted((tw._state.get("slide_region_wells") or {})) == [WELLTRACK_FILED],
+         f"rows={well_rows(tw)} regions={regions}")
+    h, w = bf_shape[:2] if len(bf_shape) >= 2 else (0, 0)
+    put_state(tw._state, landmarks=scaffold_landmarks(h, w), band_plan=None, selected_band=None)
+    for refresh in ("_refresh_fit_accuracy", "_redraw_corners"):
+        fn = getattr(tw, refresh, None)
+        if callable(fn):
+            fn()
+    out = str(work / f"{WELLTRACK_FILED} scaffold point list.csv")
+    tw._out_csv_edit.setText(out)
+    tw._refresh_export_preview()
+    t0 = time.time()
+    with MessageBoxDriver(answer_yes=True) as boxes7, DialogRecorder() as rec7:
+        tw._on_export_coords()
+        gui_probe.settle(500)
+    names = exported_names(out)
+    cell_names = [n for n in names if not n.lower().startswith("blank")]
+    wrong = [n for n in cell_names if not n.startswith(f"{WELLTRACK_FILED}__")]
+    step(f"[5] a scaffold landmark fit + export writes every point name starting {WELLTRACK_FILED}__",
+         len(cell_names) > 100 and not wrong,
+         f"{time.time() - t0:.0f}s; {len(cell_names)} names, first {cell_names[:2]}, wrong {wrong[:3]}; "
+         f"asked={[m[1][:100] for m in boxes7.messages]} warnings={rec7.texts}; log={log_text(tw)[-240:]!r}")
+    with DialogRecorder(), MessageBoxDriver(answer_yes=True):
+        press_the_floppy(objs)
+        gui_probe.settle(500)
+        wait_saved(tw, timeout_s=900)
+    step(f"[5]   ...and {WELLTRACK_FILED} is saved again with them", tw._state.get("_dirty") is False,
+         f"title={_wt_title(tw)!r}")
+
+    # --- 6. C3: an EMPTY well, and nothing of B3's on screen --------------------------------------------
+    panel = shown_plate(objs)
+    plate_click(panel, WELLTRACK_OTHER)
+    with DialogRecorder() as rec8, MessageBoxDriver(answer_yes=False) as boxes8:
+        landed = menu_switch(objs, "Targeting Setup")
+        wait_for(lambda: not tw._state.get("_restoring"), timeout_s=600)
+        gui_probe.settle(500)
+    step(f"[6] clicking {WELLTRACK_OTHER} opens {WELLTRACK_OTHER}, asking nothing",
+         landed == "Targeting Setup" and getattr(exp, "active_well_id", None) == WELLTRACK_OTHER
+         and not boxes8.texts, f"landed={landed!r} active={getattr(exp, 'active_well_id', None)!r} "
+                               f"boxes={boxes8.texts} warnings={rec8.texts}")
+    step(f"[6]   ...{WELLTRACK_OTHER} is EMPTY: no bright field, no cells, no circle, no Well row",
+         tw._state.get("bf_img") is None and not tw._state.get("mosaic_cells")
+         and not (tw._state.get("slide_regions") or {}) and not well_rows(tw),
+         f"bf={getattr(tw._state.get('bf_img'), 'shape', None)} cells={len(tw._state.get('mosaic_cells') or [])} "
+         f"regions={sorted((tw._state.get('slide_regions') or {}))} rows={well_rows(tw)}")
+    step(f"[6]   ...and NOT 'Unsaved changes' — nothing was edited",
+         tw._state.get("_dirty") is False and "Unsaved" not in _wt_title(tw)
+         and f"Well {WELLTRACK_OTHER}" in _wt_title(tw),
+         f"title={_wt_title(tw)!r} dirty={tw._state.get('_dirty')!r}")
+
+    # --- 7. B3 again: its image, its cells and its circle ------------------------------------------------
+    panel = shown_plate(objs)
+    plate_click(panel, WELLTRACK_FILED)
+    with DialogRecorder() as rec9, MessageBoxDriver(answer_yes=False) as boxes9:
+        landed = menu_switch(objs, "Targeting Setup")
+        wait_for(lambda: not tw._state.get("_restoring"), timeout_s=900)
+        gui_probe.settle(800)
+    back = tuple(getattr(tw._state.get("bf_img"), "shape", ()) or ())
+    step(f"[7] clicking {WELLTRACK_FILED} brings its image, its cells and its circle back",
+         landed == "Targeting Setup" and back == bf_shape and len(tw._state.get("mosaic_cells") or []) == n_cells
+         and well_rows(tw) == [(WELLTRACK_FILED, WELLTRACK_FILED)]
+         and sorted((tw._state.get("slide_regions") or {})) == [WELLTRACK_FILED] and not boxes9.texts,
+         f"bf={back} vs {bf_shape}; cells={len(tw._state.get('mosaic_cells') or [])} vs {n_cells}; "
+         f"rows={well_rows(tw)} boxes={boxes9.texts} warnings={rec9.texts}")
+    step(f"[7]   ...and it opens clean", tw._state.get("_dirty") is False and "Unsaved" not in _wt_title(tw),
+         f"title={_wt_title(tw)!r}")
+    return True
+
+
+# --- review 2026-10-02: the edges of working inside an experiment, on Herb's real Well A1 --------------------
+#
+# The adversarial review of the build above confirmed nine findings on the real app. Two flows cover the ones a
+# unit test cannot carry on its own, both starting with NO experiment open (the state Herb works in), so both
+# are separate flows: there is no operator gesture that closes an experiment again.
+#
+# ``loose_sessions``: a save with no experiment open, a bundle from before 2026-10-10 read back through the
+# File menu, a new image loaded over it (saved where?), the loose session the plate shows as A1 with another
+# image on screen, a which-well question cancelled inside the offer, and a loose session opened by hand inside
+# the experiment. Reworked 2026-10-10, when Herb's decision removed the standalone save it used to begin with.
+# ``save_as_filed_well``: File ▸ Save As after an export, the rename that filing makes, and the plate Save As
+# lands on — double-clicked before anything re-reads it.
+
+
+def _wl_sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 24), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _wl_mirrored_copy(src, dst):
+    """Herb's real bright field mirrored left to right: ANOTHER image (other pixels, other file name) of the
+    same size and kind, standing in for the next well's tiff."""
+    import numpy as np
+    import tifffile
+    tifffile.imwrite(dst, np.ascontiguousarray(tifffile.imread(src)[:, ::-1]))
+    return dst
+
+
+def _wl_circle(tw):
+    """One circle centred on the image, as Find Well hands it to the Well panel (``_well_record``'s shape)."""
+    h, w = tw._state.get("bf_img").shape[:2]
+    return {"kind": "circle", "cx": w / 2.0, "cy": h / 2.0, "r": 0.44 * min(h, w), "detector": "single_well",
+            "fit": {"rms_px": 1.0, "inlier_frac": 0.95, "ang_coverage": 1.0, "texture_cue_frac": None,
+                    "radius_fixed": False}, "row": 0, "col": 0, "overview_stride": 1}
+
+
+def _wl_place_circle(tw, well):
+    """Hand Find Well's circle to the panel and answer the which-well question it puts (nothing preset)."""
+    from raman.app import image_layout_dialog as _ild
+    seen = {}
+    with DialogRecorder(), MessageBoxDriver(), \
+            ModalDriver(_ild.dialog_class(), answer_which_well(well, seen)) as drv:
+        tw._apply_found_wells([_wl_circle(tw)])
+    return len(drv.instances), seen
+
+
+def _wl_open_session_by_hand(objs, tw, path):
+    """Ctrl+Shift+O, the shortcut route into a loose session file, answered with ``path``. Returns what the
+    status box gained and the boxes that were shown."""
+    menubar = objs["viewer"].window._qt_window.menuBar()
+    return _wl_opened_with(objs, tw, path, lambda: menubar._open_session_shortcut.activated.emit())
+
+
+def _wl_open_through_the_file_menu(objs, tw, path):
+    """File ▸ Open Experiment or Session, answered with ``path`` — the route Herb went looking for on
+    2026-10-10 and did not find, because the entry asked for a FOLDER and his save was a file."""
+    act = file_open_action(objs)
+    if act is None:
+        return "", ["the File menu has no open entry"], None
+    return _wl_opened_with(objs, tw, path, act.trigger)
+
+
+def _wl_opened_with(objs, tw, path, press):
+    """``press`` a route that opens ``path``, wait for the load to land, and report what the status box
+    gained plus the boxes shown."""
+    from raman.app import gui_probe
+    from raman.core.qt_wait import wait_for
+    before = log_text(tw)
+    with FileDialogAnswer(open_paths=[str(path)]) as dlg, DialogRecorder() as rec, MessageBoxDriver() as boxes:
+        press()
+        gui_probe.settle(300)
+        wait_for(lambda: not tw._state.get("_restoring"), timeout_s=900)
+        gui_probe.settle(600)
+    return text_added(before, log_text(tw)), boxes.texts + rec.texts, dlg
+
+
+def _wl_visible_plate(objs):
+    """The Experiment plate ON SCREEN now, WITHOUT re-entering the page (``shown_plate`` presses the menubar
+    entry, which re-reads the folder — the very thing a plate Save As landed on has not done)."""
+    from qtpy.QtWidgets import QWidget
+    win = objs["viewer"].window._qt_window
+    roots = [w for w in win.findChildren(QWidget, "exp_root") if w.isVisibleTo(win)]
+    return getattr(roots[-1], "_experiment_panel", None) if roots else None
+
+
+def _wl_load(ctx, path):
+    ctx.bf = str(path)
+    ctx.central = ctx.objs["open_targeting_setup_window"]()
+    return _flc_load_bright_field(ctx)
+
+
+def flow_loose_sessions(objs, workdir, **_unused):
+    """No experiment open, on Herb's real Well A1 bright field (and a mirrored copy as "the next well"):
+
+        python -m raman.app.gui_flows --flow loose_sessions [--workdir <folder>]
+
+    1. Press Save with no experiment open: the offer has Create and Cancel and NOTHING else (Herb,
+       2026-10-10); declined, no session is written anywhere and the line says what to do instead.
+       (Before: "Save Without an Experiment" wrote the loose bundle he could then not find.)
+    2. A bundle from BEFORE that build — written through the session save, as his real
+       ``Well A1 Bright Field 40x 10_2_26.zip`` was — opens through File ▸ Open Experiment or Session, and
+       the status box says what it is: in no experiment, on no page, under no well. (Before: that entry
+       asked for a FOLDER, so no file could appear in it at all, and Ctrl+Shift+O was the only route.)
+    3. The plate's A1 IS that session — clicking it asks nothing.
+    4. Load the next well's tiff over it: clicking A1 is OFFERED an experiment; declined, the line names the
+       image on screen and says it is not A1. (Before: shown as A1 with no word.)
+    5. Save: offered again, because a session that already has a file is no longer re-saved in silence;
+       declined, ``Well A1 loose.zip`` is byte-for-byte untouched and no new file appears. (Before: the new
+       image was written over A1's file.)
+    6. Click C5, create an experiment, CANCEL "which well": nothing is written (no slide, no well), the image
+       stays on screen, C5 is not opened and that is said; the loose A1 the plate showed is carried by
+       reference and said by file. (Before: filed as a slide, C5 opened, image gone.)
+    7. File the image under C4 (This Image Is) and save: ``wells/C4.zip``.
+    8. Open ``Well A1 loose.zip`` by hand inside the experiment: C4 is let go, said in one line, and C4's
+       comparison record is not rewritten from it. (Before: title still C4; C4's record overwritten.)
+    9. The experiment itself reopens through that same File entry, picked by its ``experiment.json``."""
+    import time
+    from types import SimpleNamespace
+    from raman.app import gui_probe
+    from raman.app import image_layout_dialog as _ild
+    from raman.app.work_in_an_experiment import CREATE_LABEL
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    if not step("Herb's real Well A1 bright field exists", os.path.exists(A1_BF), A1_BF):
+        return
+    tw, ctrl, work = objs["targeting_window"], objs["experiment_controller"], Path(workdir)
+    other = _wl_mirrored_copy(A1_BF, str(work / "Well C4 Bright Field 40x.tif"))
+    loose_a1, loose_c4 = str(work / "Well A1 loose.zip"), str(work / "Well C4 loose.zip")
+    folder = work / f"Herb loose sessions {time.strftime('%H%M%S')}.rexp"
+    step("[start] no experiment is open", ctrl.experiment_folder() is None)
+    ctx = SimpleNamespace(objs=objs, tw=tw, workdir=work, bf=str(A1_BF), rss={}, fl={})
+    menu_switch(objs, "Targeting Setup")
+    if _wl_load(ctx, A1_BF) is False:
+        return
+    with DialogRecorder(), MessageBoxDriver():
+        press_image_layout(tw, _il.ONE_WELL)
+    asked, _seen = _wl_place_circle(tw, "A1")
+    place_the_work(tw, blanks=6)
+    step("[0] A1 on screen: one well, its circle asked and named A1, stand-in cells and six blanks",
+         asked == 1 and sorted(tw._state.get("slide_regions") or {}) == ["A1"]
+         and len(tw._state.get("blank_px") or []) == 6, f"asked={asked} regions={tw._state.get('slide_regions')}")
+
+    # --- 1. the save with no experiment: Create, or decline and nothing is written ------------------------
+    # answer_yes=False answers the offer with a button it no longer has, which ``ask`` reads as DECLINED —
+    # the same thing Cancel and Escape do, which is the point: every way out of this box writes nothing.
+    before = log_text(tw)
+    with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b1, FileDialogAnswer() as f1:
+        press_the_floppy(objs)
+        gui_probe.settle(500)
+    said = text_added(before, log_text(tw))
+    step("[1] pressing Save with no experiment open offers to create one",
+         any("a save goes into an experiment" in t for t in b1.texts), f"boxes={b1.texts}")
+    step("[1]   ...and declining writes no session at all, saying what to do instead",
+         not list(work.glob("*.zip")) and not f1.calls and "Nothing was saved" in said,
+         f"zips={[q.name for q in work.glob('*.zip')]} pickers={f1.calls} said={said.strip()[-300:]!r}")
+
+    # --- 2. a bundle from before that build, opened through the File menu ---------------------------------
+    # The fixture is the session save itself — the route a script still takes, and the one that wrote every
+    # loose bundle now on disk. What is under test is READING one back through the entry Herb looked in.
+    with DialogRecorder(), MessageBoxDriver(), FileDialogAnswer(save_paths=[loose_a1]):
+        tw._save_session(save_as=True)
+        gui_probe.settle(400)
+        wait_saved(tw, timeout_s=900)
+        gui_probe.settle(300)
+    step("[2] a loose bundle from before this build exists to be read back", os.path.isfile(loose_a1),
+         f"{loose_a1}")
+    sha_a1 = _wl_sha(loose_a1) if os.path.isfile(loose_a1) else None
+    said, shown, _dlg = _wl_open_through_the_file_menu(objs, tw, loose_a1)
+    step("[2]   ...File ▸ Open Experiment or Session opens it, and says what it is",
+         os.path.normcase(str(tw._state.get("session_path") or "")) == os.path.normcase(loose_a1)
+         and "standalone session" in said and "Press Save to create an experiment" in said,
+         f"session={tw._state.get('session_path')!r} said={said.strip()[-400:]!r} boxes={shown}")
+    a1 = (getattr(ctrl.get_experiment(), "wells", {}) or {}).get("A1")
+    step("[3] the plate reads that file as its A1",
+         os.path.normcase(str(getattr(a1, "bundle_path", ""))) == os.path.normcase(loose_a1),
+         f"A1={getattr(a1, 'bundle_path', None)!r} shown={shown}")
+    panel = shown_plate(objs)
+    plate_click(panel, "A1")
+    with DialogRecorder() as r2, MessageBoxDriver(answer_yes=False) as b2:
+        landed = menu_switch(objs, "Targeting Setup")
+    step("[3]   ...and clicking A1 — the session on screen — asks nothing (control)",
+         landed == "Targeting Setup" and not b2.texts and not r2.texts, f"boxes={b2.texts}")
+
+    # --- 4. the next well's tiff over it: A1 is not what is on screen -------------------------------------
+    _wl_load(ctx, other)
+    panel = shown_plate(objs)
+    plate_click(panel, "A1")
+    before = log_text(tw)
+    with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b3:
+        menu_switch(objs, "Targeting Setup")
+    said = text_added(before, log_text(tw))
+    step("[4] with another image loaded over it, clicking A1 OFFERS an experiment instead of showing it as A1",
+         any("No experiment is open" in t and "well A1" in t for t in b3.texts), f"boxes={b3.texts}")
+    step("[4]   ...declined, the line names the image on screen and says it is not A1",
+         os.path.basename(other) in said and "is not well A1" in said, f"said={said.strip()[-400:]!r}")
+
+    # --- 5. its save: offered again, and nothing written over A1's file -----------------------------------
+    with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b4, \
+            FileDialogAnswer(save_paths=[loose_c4]) as f4:
+        press_the_floppy(objs)
+        gui_probe.settle(500)
+    step("[5] a Save over a session that already has a file is offered an experiment, not written in silence",
+         any("a save goes into an experiment" in t for t in b4.texts), f"boxes={b4.texts}")
+    step("[5]   ...and declined it asks for no file name and writes none",
+         not f4.calls and not os.path.exists(loose_c4), f"pickers={f4.calls} C4={os.path.exists(loose_c4)}")
+    step("[5]   ...and A1's loose session is byte-for-byte what it was",
+         sha_a1 is not None and _wl_sha(loose_a1) == sha_a1,
+         f"A1 unchanged={sha_a1 is not None and _wl_sha(loose_a1) == sha_a1}")
+
+    # --- 6. a well click → create → CANCEL which well ------------------------------------------------------
+    panel = shown_plate(objs)
+    plate_click(panel, "C5")
+    before = log_text(tw)
+    with DialogRecorder() as r5, MessageBoxDriver(answer_yes=True) as b5, \
+            FileDialogAnswer(save_paths=[str(folder)]), \
+            ModalDriver(_ild.dialog_class(), lambda dlg: None, accept=False) as d5:
+        menu_switch(objs, "Targeting Setup")
+        gui_probe.settle(500)
+        wait_saved(tw, timeout_s=900)
+        gui_probe.settle(300)
+    said = text_added(before, log_text(tw))
+    exp = ctrl.get_experiment()
+    ef = str(getattr(exp, "folder", "") or "")
+    step("[6] clicking C5 → Create an Experiment… creates it, and asks which well the image is",
+         ef and os.path.normcase(ef) == os.path.normcase(str(folder)) and len(d5.instances) == 1,
+         f"folder={ef!r} asked={len(d5.instances)} boxes={[t[:60] for t in b5.texts]}")
+    step("[6]   ...cancelled, NOTHING is written: no slide, no well",
+         ef and not files_in(ef, _store.SLIDES_DIR) and not files_in(ef, _store.WELLS_DIR),
+         f"slides={files_in(ef, _store.SLIDES_DIR) if ef else None} wells={files_in(ef, _store.WELLS_DIR) if ef else None}")
+    step("[6]   ...the image stays on screen and C5 is NOT opened, and that is said",
+         os.path.basename(str(tw._state.get("bf_path"))) == os.path.basename(other)
+         and getattr(exp, "active_well_id", None) is None and "C5 was not opened" in said,
+         f"bf={os.path.basename(str(tw._state.get('bf_path')))} active={getattr(exp, 'active_well_id', None)!r} "
+         f"said={said.strip()[-500:]!r} warnings={r5.texts}")
+    a1 = (getattr(exp, "wells", {}) or {}).get("A1")
+    step("[6]   ...and the loose A1 the plate showed is carried by reference, and said by file",
+         os.path.normcase(str(getattr(a1, "bundle_path", ""))) == os.path.normcase(loose_a1)
+         and os.path.basename(loose_a1) in said, f"A1={getattr(a1, 'bundle_path', None)!r}")
+
+    # --- 7. filed under C4 --------------------------------------------------------------------------------
+    with DialogRecorder(), MessageBoxDriver(answer_yes=True), \
+            ModalDriver(_ild.dialog_class(), answer_the_question(_il.ONE_WELL, "C4")):
+        press_image_layout(tw, _il.ONE_WELL)
+        gui_probe.settle(300)
+    with DialogRecorder(), MessageBoxDriver(answer_yes=True):
+        press_the_floppy(objs)
+        gui_probe.settle(400)
+        wait_saved(tw, timeout_s=900)
+        gui_probe.settle(300)
+    step("[7] filed under C4 through This Image Is and saved into wells/C4.zip",
+         files_in(ef, _store.WELLS_DIR) == ["C4.zip"] and exp.active_well_id == "C4",
+         f"wells={files_in(ef, _store.WELLS_DIR)} active={exp.active_well_id!r}")
+    shown_plate(objs)                                   # leaving C4 writes its comparison record
+    view = _store.view_path_for(exp, "C4")
+    sha_view = _wl_sha(view) if os.path.isfile(view) else None
+    menu_switch(objs, "Targeting Setup")
+
+    # --- 8. a loose session opened by hand inside the experiment ------------------------------------------
+    said, shown, _dlg = _wl_open_session_by_hand(objs, tw, loose_a1)
+    step("[8] opening a session file by hand inside the experiment lets C4 go: no well open, the title names none",
+         exp.active_well_id is None and "Well C4" not in _wt_title(tw), f"active={exp.active_well_id!r} "
+                                                                          f"title={_wt_title(tw)!r}")
+    step("[8]   ...said in plain words", "C4 is no longer open" in said and "not treated as well A1" in said,
+         f"said={said.strip()[-400:]!r} boxes={shown}")
+    shown_plate(objs)
+    step("[8]   ...and C4's comparison record is not rewritten from the loose session",
+         sha_view is not None and os.path.isfile(view) and _wl_sha(view) == sha_view, f"view={view}")
+
+    # --- 9. the same entry, on an experiment -------------------------------------------------------------
+    index = os.path.join(ef, _store.INDEX_NAME)
+    with DialogRecorder() as r9, MessageBoxDriver(answer_yes=True), FileDialogAnswer(open_paths=[index]):
+        act = file_open_action(objs)
+        if act is not None:
+            act.trigger()
+        gui_probe.settle(600)
+    exp = ctrl.get_experiment()
+    step("[9] the one File entry also opens the EXPERIMENT, picked by its experiment.json",
+         act is not None and os.path.normcase(str(getattr(exp, "folder", "") or "")) == os.path.normcase(ef)
+         and files_in(ef, _store.WELLS_DIR) == ["C4.zip"],
+         f"folder={getattr(exp, 'folder', None)!r} wells={files_in(ef, _store.WELLS_DIR)} {r9.texts}")
+    return True
+
+
+def flow_save_as_filed_well(objs, workdir, **_unused):
+    """No experiment open, on Herb's real Well A1 bright field:
+
+        python -m raman.app.gui_flows --flow save_as_filed_well [--workdir <folder>]
+
+    1. One well, its circle asked and named A1, stand-in cells and six blanks; a scaffold landmark fit and an
+       export: every point ``A1__``.
+    2. File ▸ Save As, answered B3: filing renames a circle whose points were already exported, so it asks
+       first, naming both tags; accepted, the status box says only what is true (the cells carry B3, points
+       exported FROM NOW ON are B3__) and, in orange, that the lists already exported carry A1__.
+       (Before: renamed without a word, and "every point exported from them now carry B3".)
+    3. The plate Save As lands on paints B3 'imaged' once the bundle lands — without re-entering the page.
+       (Before: B3 painted empty.)
+    4. Double-click B3 on that plate: the image, the cells and the six blanks stay. (Before: B3 opened EMPTY.)
+    5. Back in Targeting Setup the Well row is held to B3 (the filing names it)."""
+    import time
+    from types import SimpleNamespace
+    from raman.app import gui_probe
+    from raman.app import image_layout_dialog as _ild
+    from raman.app.experiment_panel import _status_color
+    from raman.core.qt_wait import wait_for
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    if not step("Herb's real Well A1 bright field exists", os.path.exists(A1_BF), A1_BF):
+        return
+    tw, ctrl, work = objs["targeting_window"], objs["experiment_controller"], Path(workdir)
+    folder = work / f"Herb A1 Save As B3 {time.strftime('%H%M%S')}.rexp"
+    ctx = SimpleNamespace(objs=objs, tw=tw, workdir=work, bf=str(A1_BF), rss={}, fl={})
+    menu_switch(objs, "Targeting Setup")
+    if _wl_load(ctx, A1_BF) is False:
+        return
+    with DialogRecorder(), MessageBoxDriver():
+        press_image_layout(tw, _il.ONE_WELL)
+    _wl_place_circle(tw, "A1")
+    place_the_work(tw, blanks=6)
+    n_cells, n_blanks = len(tw._state.get("mosaic_cells") or []), len(tw._state.get("blank_px") or [])
+
+    # --- 1. the export, before any experiment ------------------------------------------------------------
+    h, w = tw._state.get("bf_img").shape[:2]
+    put_state(tw._state, landmarks=scaffold_landmarks(h, w), band_plan=None, selected_band=None)
+    for refresh in ("_refresh_fit_accuracy", "_redraw_corners"):
+        fn = getattr(tw, refresh, None)
+        if callable(fn):
+            fn()
+    out = str(work / "A1 scaffold point list.csv")
+    tw._out_csv_edit.setText(out)
+    tw._refresh_export_preview()
+    with MessageBoxDriver(answer_yes=True), DialogRecorder():
+        tw._on_export_coords()
+        gui_probe.settle(500)
+    names = [n for n in exported_names(out) if not n.lower().startswith("blank")]
+    step("[1] exported with no experiment open: every point name starts A1__",
+         names and all(n.startswith("A1__") for n in names), f"{len(names)} names, first {names[:2]}")
+
+    # --- 2. File ▸ Save As, answered B3 ------------------------------------------------------------------
+    act = file_save_as_action(objs)
+    before = log_text(tw)
+    seen = {}
+    with DialogRecorder() as rec, MessageBoxDriver(answer_yes=True) as boxes, \
+            FileDialogAnswer(save_paths=[str(folder)]), \
+            ModalDriver(_ild.dialog_class(), answer_which_well("B3", seen)) as drv:
+        act.trigger()
+        gui_probe.settle(600)
+    said = text_added(before, log_text(tw))
+    step("[2] File ▸ Save As asks which well the image is, with nothing preset",
+         len(drv.instances) == 1 and no_preset(seen), f"asked={len(drv.instances)}")
+    step("[2]   ...and, its points already exported, asks before renaming the circle, naming both tags",
+         any("A1__" in t and "B3" in t and "NOT load" in t for t in boxes.texts), f"boxes={boxes.texts}")
+    step("[2]   ...the status box says only what is true, and in orange what the exported lists carry",
+         "every point exported from now on is tagged B3__" in said
+         and "every point exported from them now carry" not in said and "carry A1__" in said,
+         f"said={said.strip()[-600:]!r}")
+    landed_on = getattr(objs["mode_router"], "current", None)
+    wait_saved(tw, timeout_s=900)
+    gui_probe.settle(800)
+    ef = str(getattr(ctrl.get_experiment(), "folder", "") or "")
+    step("[2]   ...saved into wells/B3.zip, landing on the Experiment page",
+         ef and files_in(ef, _store.WELLS_DIR) == ["B3.zip"] and landed_on == "Experiment",
+         f"wells={files_in(ef, _store.WELLS_DIR) if ef else None} landed={landed_on!r} warnings={rec.texts}")
+
+    # --- 3. the plate Save As landed on ------------------------------------------------------------------
+    imaged = tuple(_status_color("imaged"))
+    painted = {}
+
+    def _imaged_now():
+        panel = _wl_visible_plate(objs)
+        painted["B3"] = tuple(panel._plate.color_for("B3")) if panel is not None else None
+        return painted["B3"] == imaged
+    ok = wait_for(_imaged_now, timeout_s=30)
+    step("[3] the plate Save As landed on paints B3 'imaged' once its bundle lands (no re-entry)",
+         ok, f"painted={painted.get('B3')} imaged={imaged}")
+
+    # --- 4. double-click B3 on that plate ----------------------------------------------------------------
+    panel = _wl_visible_plate(objs)
+    with DialogRecorder() as r4, MessageBoxDriver(answer_yes=False, three_way="cancel") as b4:
+        if panel is not None:
+            plate_click(panel, "B3", double=True)
+        wait_for(lambda: not tw._state.get("_restoring"), timeout_s=900)
+        gui_probe.settle(800)
+    step("[4] double-clicking B3 keeps its image, its cells and its six blanks on screen",
+         tw._state.get("bf_img") is not None and len(tw._state.get("mosaic_cells") or []) == n_cells
+         and len(tw._state.get("blank_px") or []) == n_blanks and not b4.texts,
+         f"bf={'on' if tw._state.get('bf_img') is not None else 'GONE'} "
+         f"cells={len(tw._state.get('mosaic_cells') or [])}/{n_cells} "
+         f"blanks={len(tw._state.get('blank_px') or [])}/{n_blanks} boxes={b4.texts} warnings={r4.texts}")
+    step("[4]   ...in Targeting Setup, titled B3",
+         getattr(objs["mode_router"], "current", None) == "Targeting Setup" and "Well B3" in _wt_title(tw),
+         f"mode={getattr(objs['mode_router'], 'current', None)!r} title={_wt_title(tw)!r}")
+
+    # --- 5. the Well row is held to the filing ----------------------------------------------------------
+    rows = getattr(tw, "_slide_region_rows", []) or []
+    combo = rows[0][1] if len(rows) == 1 else None
+    step("[5] the Well row reads B3 and is held to it (re-filing is This Image Is's job)",
+         combo is not None and combo.currentData() == "B3" and not combo.isEnabled()
+         and "filed under B3" in combo.toolTip(), f"rows={well_rows(tw)} "
+                                                  f"enabled={None if combo is None else combo.isEnabled()}")
+    return True
+
+
+def _plate_well_ids():
+    from raman.session.experiment import plate_well_ids
+    return list(plate_well_ids())
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
-         "one_image_is_one_well": flow_one_image_is_one_well}
+         "one_image_is_one_well": flow_one_image_is_one_well,
+         "nucleus_seeded": flow_nucleus_seeded, "extrapolated_export": flow_extrapolated_export,
+         "well_tracking": flow_well_tracking, "loose_sessions": flow_loose_sessions,
+         "save_as_filed_well": flow_save_as_filed_well}
 
 
 def main(argv=None):
@@ -3713,9 +4971,14 @@ def main(argv=None):
                          "RSS measured when Targeting Setup opened")
     ap.add_argument("--rss-reopen-peak-mb", type=float, default=None,
                     help="fl_channels: fail if the PEAK working set after reopening the session exceeds this")
+    ap.add_argument("--workdir", default=None,
+                    help="make the flow's temporary folder INSIDE this directory instead of the system "
+                         "temp folder (a flow that files real data writes a GB-sized experiment there)")
     args = ap.parse_args(argv)
 
-    workdir = tempfile.mkdtemp(prefix="raman_flow_")
+    if args.workdir:
+        os.makedirs(args.workdir, exist_ok=True)
+    workdir = tempfile.mkdtemp(prefix="raman_flow_", dir=args.workdir or None)
     rc = {"code": 1}
     print(f"\nFLOW: {args.flow}   (workdir {workdir})\n" + "-" * 78, flush=True)
 

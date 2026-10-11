@@ -34,8 +34,12 @@ def _ns(flow=0.4, prob=0.0, cells=0):
     ns.logged = []
     ns._log = lambda msg, color=None: ns.logged.append(msg)
     ns.segmented = []
-    ns._on_segment_mosaic = lambda: ns.segmented.append(
-        (ns._seg_flow_thr.value(), ns._seg_prob_thr.value()))
+    ns._seg_launches = 0
+
+    def _segment():                                  # a run that starts: counted, as the real one is
+        ns.segmented.append((ns._seg_flow_thr.value(), ns._seg_prob_thr.value()))
+        ns._seg_launches += 1
+    ns._on_segment_mosaic = _segment
     ns._seg_running = False
     ns._btn_segment_mosaic = QPushButton()
     ns._refresh_segment_lock = lambda: None
@@ -43,7 +47,8 @@ def _ns(flow=0.4, prob=0.0, cells=0):
     ns._seg_mosaic_diam = QDoubleSpinBox(); ns._seg_mosaic_diam.setRange(0.0, 999.0)
     for name in ("_segmentation_knobs", "_on_find_more_cells", "_refresh_sensitivity_label",
                  "_segmentation_in_flight", "_set_segmentation_running",
-                 "_segmentation_baseline", "_record_segmentation_params"):
+                 "_segmentation_baseline", "_record_segmentation_params",
+                 "_sensitivity_steps_do_not_apply", "_run_step_or_restore"):
         setattr(ns, name, types.MethodType(getattr(SegmentationMixin, name), ns))
     return ns
 

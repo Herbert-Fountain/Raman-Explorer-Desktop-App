@@ -216,15 +216,28 @@ def stop_aiming_at_the_well(state, exp=None):
     return None
 
 
+def well_bundle_on_disk(exp, well_id):
+    """The session file well ``well_id`` of ``exp`` holds, or None: its own ``wells/<id>.zip``, else the
+    bundle its handle refers to — a well carried into a new experiment BY REFERENCE (the standalone session
+    the plate showed as A1 with no experiment open) is held outside the folder, and filing another image
+    under that well must see it (review 2026-10-02) just as it sees a bundle inside the folder."""
+    from raman.session import experiment_store as _store
+    if not well_id or exp is None or getattr(exp, "folder", None) is None:
+        return None
+    own = _store.bundle_path_for(exp, str(well_id))
+    if os.path.isfile(own):
+        return own
+    ref = getattr((getattr(exp, "wells", None) or {}).get(str(well_id)), "bundle_path", None)
+    return ref if ref and os.path.isfile(str(ref)) else None
+
+
 def measured_well_refusal(exp, well_id):
     """Why filing this image under ``well_id`` is REFUSED, or None. A well that holds Raman is never
     overwritten — this build's standing law (``recheck_before_cut``), asked again here because the
     operator's answer bypasses the shape and image tests that would otherwise have caught it."""
     from raman.session import experiment_store as _store
-    if not well_id or exp is None or getattr(exp, "folder", None) is None:
-        return None
-    bundle = _store.bundle_path_for(exp, str(well_id))
-    if not os.path.isfile(bundle) or _store.bundle_has_spectra(bundle) is not True:
+    bundle = well_bundle_on_disk(exp, well_id)
+    if not bundle or _store.bundle_has_spectra(bundle) is not True:
         return None
     return (f"Well {well_id} already holds Raman measurements, so this image was not filed under it — "
             f"saving would replace that well's spectra and the cells they belong to. Open {well_id} "
@@ -235,11 +248,8 @@ def replacing_image_question(exp, well_id):
     """The one confirmation filing this image under ``well_id`` needs, or None: the well already holds
     a session of its own, and this save replaces the image in it. Named by file, so the operator is
     not asked to confirm an abstraction."""
-    from raman.session import experiment_store as _store
-    if not well_id or exp is None or getattr(exp, "folder", None) is None:
-        return None
-    bundle = _store.bundle_path_for(exp, str(well_id))
-    if not os.path.isfile(bundle):
+    bundle = well_bundle_on_disk(exp, well_id)
+    if not bundle:
         return None
     return (f"Well {well_id} already holds a saved session ({os.path.basename(bundle)}). Filing this "
             f"image under {well_id} replaces that session's image, cells and blanks with what is on "
@@ -261,3 +271,22 @@ def applied_line(answer, well_id=None) -> str:
     return ("  This image is not filed yet: the app does not know whether it is one already-cropped "
             "well or a slide holding several coverslips, and it will not guess. Choose in Load Bright "
             "Field Image ▸ This Image Is.")
+
+
+def no_experiment_line(answer, well_id=None) -> str:
+    """The status line for an answer recorded while NO experiment is open — where nothing can be filed.
+
+    :func:`applied_line` says "Filing this image as one already-cropped well", which is a claim about an
+    experiment. Logged with none open (measured 2026-10-02, Herb's own session) it read as progress: the
+    Well panel then named the circle A1, the title read Saved after a standalone save, and he expected the
+    plate to show A1. Nothing had been filed anywhere. So with no experiment the answer is recorded and the
+    line says what it does NOT do, and what will: the save offers to create an experiment and asks which
+    well (``raman.app.work_in_an_experiment``)."""
+    if answer == SLIDE:
+        return ("  This image is a slide holding several coverslips, but no experiment is open, so it is not "
+                "filed anywhere. Pressing Save offers to create an experiment and keeps the slide in it; "
+                "File ▸ Save As does the same.")
+    named = f" Its circle is named {well_id}." if well_id else ""
+    return (f"  This image is one already-cropped well, but no experiment is open, so it is not filed under "
+            f"any well.{named} Pressing Save offers to create an experiment and asks which well it is; File "
+            f"▸ Save As does the same.")

@@ -67,6 +67,10 @@ def _window(mode, cid):
     tw.open()
     tw._apply_bf_loaded(_bf())
     _load(tw)
+    # These tests are about what CELLPOSE was handed; the default model is nucleus-seeded since 2026-10-01.
+    tw._seg_model_combo.blockSignals(True)
+    tw._seg_model_combo.setCurrentIndex(tw._seg_model_combo.findData("cpsam"))
+    tw._seg_model_combo.blockSignals(False)
     tw._seg_input_combo.setCurrentIndex(tw._seg_input_combo.findData(mode))
     tw._seg_fl_channel_combo.setCurrentIndex(tw._seg_fl_channel_combo.findData(cid))
     return tw

@@ -72,10 +72,51 @@ def _never_put_the_image_layout_question():
     refuses to file rather than guessing, which is the behaviour the build specifies for a headless run.
     A test that wants the dialog drives it through ``gui_flows.ModalDriver`` (which replaces the class's
     blocking ``exec`` and never consults this flag) or sets the flag False for itself.
+
+    The same holds for the OFFER to create an experiment (2026-10-02, ``raman.app.work_in_an_experiment``),
+    put on a well click or the first save of an image with no experiment open: disabled, it answers the way
+    the app behaved before it existed (a well click is declined, a save goes standalone), so no test that
+    presses the floppy with no experiment open sits on a modal.
     """
     from raman.app import image_layout_dialog
+    from raman.app import work_in_an_experiment
     mp = pytest.MonkeyPatch()
     mp.setattr(image_layout_dialog, "ASK_DISABLED", True)
+    mp.setattr(work_in_an_experiment, "ASK_DISABLED", True)
+    try:
+        yield
+    finally:
+        mp.undo()
+
+
+class UnexpectedFileDialog(AssertionError):
+    """A test reached a REAL file dialog — see :func:`_never_block_on_a_file_dialog`."""
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _never_block_on_a_file_dialog():
+    """No test ever sits on a real file dialog: reaching one FAILS the test at once, naming it.
+
+    ``QFileDialog.getSaveFileName`` and friends are modal and run a nested event loop, so a test that reached
+    one with nobody to answer never returned — and a hang reads as progress. On 2026-10-02 the full suite ran
+    past its 60-minute limit twice: ``_save_session`` (correctly) asks for a new name when the session's file
+    holds ANOTHER image, and tests that set ``session_path`` by hand without ``_session_bf_path`` (which a real
+    open or save always sets with it) looked exactly like that case. A test that means to answer a file
+    dialog monkeypatches ``dialogs.get_save_file`` / ``get_open_file`` (or the QFileDialog method itself), which
+    overrides this for that test only.
+    """
+    from qtpy.QtWidgets import QFileDialog
+
+    def _refuse(name):
+        def _raise(*_a, **_k):
+            raise UnexpectedFileDialog(
+                f"QFileDialog.{name} was opened in a test with nobody to answer it (it would hang the suite). "
+                f"Monkeypatch raman.app.dialogs.get_save_file / get_open_file for this test, or set up the "
+                f"state a real run has (e.g. _session_bf_path with session_path).")
+        return _raise
+    mp = pytest.MonkeyPatch()
+    for name in ("getSaveFileName", "getOpenFileName", "getOpenFileNames", "getExistingDirectory"):
+        mp.setattr(QFileDialog, name, staticmethod(_refuse(name)))
     try:
         yield
     finally:

@@ -10,6 +10,7 @@ from raman.targeting.targeting_common import (
     _logger,
     _SESSION_SCHEMA_VERSION,
     _exclusions_log_path,
+    SPREAD_MAX_POINTS_PER_CELL,
 )
 
 
@@ -113,7 +114,17 @@ class SessionMixin(_Base):
         over an experiment folder holding nothing but its index while 25 cells and 3 blanks sat in
         memory (measured 2026-09-28). ``_update_window_title`` only touches the viewer when the text
         actually changes, so the unconditional call costs a few dict reads.
+
+        **Not while dirty-marking is SUSPENDED** (``AppState.suspend_dirty``). The state's own hook has
+        always honoured the suspension; this did not, so a widget's signal fired while a well was being
+        PREPARED marked it dirty — measured 2026-10-02: opening an untouched well whose images were
+        attached set the pixel-size spin box, its ``valueChanged`` reached here, and the well opened reading
+        "Unsaved changes", so the next well click asked to save work nobody had done. Only the well swap's
+        materialisation and the well reset suspend it, and the operator cannot edit during either.
         """
+        _depth = getattr(self._state, "_dirty_depth", 0)
+        if isinstance(_depth, int) and _depth > 0:
+            return
         _note = getattr(self._state, "note_savable_edit", None)
         if callable(_note):                  # a plain-dict state stand-in has no counter
             _note()
@@ -270,6 +281,18 @@ class SessionMixin(_Base):
             # survives a new bright field. Only the floppy writes there (named from the image, images by
             # reference, never over work not on screen), so this save asks for a place of its own.
             _existing = None
+        from raman.app.work_in_an_experiment import holds_its_own_image as _its_own_image
+        if (into is None and _existing and self._experiment_on_the_bus() is None
+                and not _its_own_image(self._state)):
+            # NOT ANOTHER IMAGE'S FILE (review 2026-10-02). The session's file name survives a new bright
+            # field, so with no experiment open the next well's tiff loaded over a loose "Well A1
+            # loose.zip" was written over it on the next Save — no question, A1's saved session gone, and
+            # the only line "Saved session → Well A1 loose.zip". The file holds another image, so this
+            # save asks for a name of its own, defaulting to THIS image's. Inside an experiment the save is
+            # aimed at the open well's bundle on purpose, and the floppy decides that case.
+            self._log(f"{_os.path.basename(str(_existing))} holds another image, so this image is saved "
+                      f"as a new file — choose its name.", color="orange")
+            _existing = None
         if into is not None:
             path = None                     # named on the worker, from the image's content (prepare)
         elif save_as or not _existing:
@@ -322,10 +345,10 @@ class SessionMixin(_Base):
             self._log(f"⚠ {_flw}", color="orange")
 
         from raman.core import sample_pts_cache as _spc_s
-        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig + scale variant
+        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig + layout variant
             self._state.get("sample_pts_cache") or {},
             int(self._pts_per_cell_spin.value()), self._state.get("mosaic_cells"),
-            variant=self._measurement_um_per_px())
+            variant=self._sample_points_variant())
         from raman.core import app_state as _app_state
         # The display orientation + bg-subtract flags round-trip through the typed
         # DisplayState (one place for the view_rot % 360 + bool normalization).
@@ -404,6 +427,13 @@ class SessionMixin(_Base):
             "exported_point_px": {str(k): [float(v[0]), float(v[1])] for k, v in
                                   (self._state.get("exported_point_px") or {}).items()},
             "exported_point_seg": self._state.get("exported_point_seg"),
+            # ...and HOW each exported cell's points were placed (2026-10-02): the layout per cell (the A–G
+            # rules, or the older spread layout) with its parameters, the QC choice and the nucleus layer's
+            # signature. Reopening stamps the A–G cells from it, so no replay ever re-places them with the
+            # old sampler (raman.targeting.point_layout). JSON-native.
+            "exported_point_layout": dict(self._state.get("exported_point_layout") or {}),
+            # "Include Points That Fail QC" (default off), so a reopened session plans what it planned.
+            "points_include_failed": bool(self._include_failed_points()),
             "band_timestamps": {
                 str(k): v for k, v in
                 (self._state.get("band_timestamps") or {}).items()},
@@ -561,6 +591,7 @@ class SessionMixin(_Base):
             # the debris metrics and policy could be added to a cell and reach neither writer.
             from raman.session.slide_bundle import CELL_COLUMNS as _CELL_COLUMNS
             from raman.session.slide_bundle import debris_columns as _debris_columns
+            from raman.session.slide_bundle import nucleus_column as _nucleus_column
             _mcb = _io.StringIO()
             _wm = _csv_mc.writer(_mcb)
             _wm.writerow(list(_CELL_COLUMNS))
@@ -580,7 +611,10 @@ class SessionMixin(_Base):
                               _c.get("excl_reason", ""),
                               _fl_s, _flr_s,
                               _c.get("provenance", "auto"),
-                              *_debris_columns(_c)])
+                              *_debris_columns(_c),
+                              _c.get("flag", ""),
+                              # the cell's own nucleus (nucleus_link), so the link survives a reopen
+                              _nucleus_column(_c)])
             mosaic_cells_csv = _mcb.getvalue()
 
         # Results snapshot (small arrays; computed on the main thread).
@@ -697,6 +731,14 @@ class SessionMixin(_Base):
             if into is not None:
                 into.done(res)                  # the title waits for everything the floppy saved
                 return
+            # Tell the experiment a file LANDED (``session_saved``): a well bundle is adopted onto its
+            # handle now, not at the next visit to the plate (raman.app.work_in_an_experiment).
+            _landed = (self._targeting_shared or {}).get("session_saved")
+            if callable(_landed):
+                try:
+                    _landed(path)
+                except Exception:
+                    _logger.exception("the experiment could not adopt the session just saved")
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
             if not self._mark_clean_if_unedited(_gathered_revision):
@@ -1010,14 +1052,22 @@ class SessionMixin(_Base):
         # never wrong points). mosaic_cells was set + the cache cleared in step 10.
         try:
             from raman.core import sample_pts_cache as _spc_r
+            # "Include Points That Fail QC" first: it is part of the A–G cache variant below.
+            # UNCONDITIONAL (absent = off) so the previously-open session's tick never carries over.
+            _chk_if = getattr(self, "_chk_include_failed_pts", None)
+            if _chk_if is not None:
+                _chk_if.blockSignals(True)
+                _chk_if.setChecked(bool(_disp.get("points_include_failed", False)))
+                _chk_if.blockSignals(False)
             # ...and the SCALE it was computed at, alongside the segmentation signature: the
             # sampler converts its optical floor and its spot-sized edge margin with the µm/px in
             # force, so a session reopened at a different pixel size must recompute rather than
             # reuse. A committed well reopened has its registration withdrawn, which is exactly
-            # when this differs.
-            self._state["sample_pts_cache"] = _spc_r.deserialize(
+            # when this differs. With a nucleus layer the variant names the A–G layout, the nucleus
+            # layer's signature, the parameters and the QC choice instead (_sample_points_variant).
+            self._state.update(sample_pts_cache=_spc_r.deserialize(
                 _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"),
-                variant=self._measurement_um_per_px())
+                variant=self._sample_points_variant()))
         except Exception as _spce:
             _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
@@ -1071,6 +1121,13 @@ class SessionMixin(_Base):
                 str(k): (float(v[0]), float(v[1])) for k, v in
                 (_disp.get("exported_point_px") or {}).items()}
             self._state["exported_point_seg"] = _disp.get("exported_point_seg") or None
+            # The layout record, and its projection onto the live cells: every cell an A–G export placed
+            # carries the stamp that makes the position replays refuse it (point_layout.stamp_cells). An
+            # older session has no record — its cells stay unstamped and replay exactly as before.
+            from raman.targeting import point_layout as _pl_r
+            self._state.update(exported_point_layout=dict(_disp.get("exported_point_layout") or {}))
+            _pl_r.stamp_cells(self._state.get("mosaic_cells") or [],
+                              self._state.get("exported_point_layout"))
             self._state["band_timestamps"] = {
                 int(k): v for k, v in
                 (_disp.get("band_timestamps") or {}).items()}
@@ -1097,6 +1154,16 @@ class SessionMixin(_Base):
             self._refresh_band_overlay()
         except Exception as _fbe:
             _logger.warning(f"[session] focal-band restore skipped: {_fbe}")
+        # The measured-point overlay drawn near the top of this restore (to wipe the previous session's
+        # dots) was reconstructed BEFORE this session's band plan, band_npts and A–G stamps existed, and
+        # was cached: the replay then read none of them, and the first unrelated cache clear (an exclusion,
+        # a nucleus edit) made ~44 % of Well A5's measured dots jump, a median 12 px (review 2026-10-02).
+        # Rebuilt now that they are in. The early refresh stays: it is what removes the previous dots.
+        self._state.update(acquired_points_disp=None)
+        try:
+            self._refresh_nucleus_points()
+        except Exception:
+            _logger.debug("rebuilding the measured-point overlay after the band restore failed", exc_info=True)
 
         # Re-render the GREEN coverage fill for measured cells. measured_ids is
         # restored above, but the coverage overlay is only drawn live by
@@ -1154,6 +1221,7 @@ class SessionMixin(_Base):
             # migrate_fl_identity on a v4 key set drops or MERGES non-contiguous ids — a lone Red
             # readout "2" would land on Blue's "0" — putting one stain's values on another.
             self._log(f"  restored {len(bundle['cells'])} segmented cells")
+            self._link_nuclei_of_older_session(bundle)
         # UNCONDITIONAL: clear the in-memory preview cache the instant the
         # cell list is replaced, independent of whether a display manifest
         # exists — otherwise a session with no "display" block would reuse
@@ -1175,6 +1243,28 @@ class SessionMixin(_Base):
             self._show_mosaic_cells()
         except Exception:
             _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
+
+    def _link_nuclei_of_older_session(self, bundle):
+        """The restored cells' own-nucleus records (``cell["nucleus"]``, nucleus_link) when the session's
+        cells table predates the ``nucleus`` column (2026-10-02). ``session_io`` normally derives them ONCE
+        from the session's own nucleus mask while reading (on the reading thread: a worker for an interactive
+        open, the calling thread for the synchronous well-swap load) and says so with
+        ``cells_nucleus_derived``; this says it in the log, and derives them here only if that did not
+        happen. A table with the column is taken as saved — its exact seeded records stay exact — and a
+        session with no nucleus mask has nothing to derive from. A failure costs the link, never the load."""
+        nm = self._state.get("nucleus_mask")
+        cells = self._state.get("mosaic_cells") or []
+        if bundle.get("cells_nucleus_column") or nm is None or not cells:
+            return
+        try:
+            if not bundle.get("cells_nucleus_derived"):
+                from raman.imaging.nucleus_link import link_nuclei
+                link_nuclei(cells, nm)
+            n_with = sum(1 for c in cells if isinstance(c.get("nucleus"), dict))
+            self._log(f"  linked each cell to its own nucleus from the saved nucleus mask (a session saved "
+                      f"before the link was stored): {n_with} of {len(cells)} cells have one")
+        except Exception:
+            _logger.warning("deriving the cell-nucleus link of an older session failed", exc_info=True)
 
     def _restore_gates_and_overlays(self, bundle, manifest, names, path):
         # 11/12/13. Gates / region polys / blanks
@@ -1593,6 +1683,13 @@ class SessionMixin(_Base):
         if manifest.get("blanks") is not None:
             self._blank_spin.setValue(int(manifest["blanks"]))
         if manifest.get("points_per_cell") is not None:
+            # Points per Cell's limit follows the point layout (1–7 with the A–G rules, 1–50 with the older
+            # spread layout), and this runs BEFORE this session's nucleus layer is in: restore the saved
+            # value under the wider limit, so a spread session opened after an A–G one keeps its 10 rather
+            # than the previous session's limit clamping it to 7; the layout sync brings it down — and says
+            # so — if this session turns out to have a nucleus layer.
+            if callable(getattr(self._pts_per_cell_spin, "setMaximum", None)):
+                self._pts_per_cell_spin.setMaximum(SPREAD_MAX_POINTS_PER_CELL)
             self._pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
         # UNCONDITIONAL, for the reason spelled out at the Output CSV restore below: one window serves
         # the whole run, so "assign only if the bundle names one" reads as "keep the PREVIOUSLY-OPEN
@@ -2249,6 +2346,10 @@ class SessionMixin(_Base):
         self._apply_bf_loaded(bundle["bf"])
         # The image this session's file holds — how the floppy tells it from one loaded over it later.
         self._state["_session_bf_path"] = self._state.get("bf_path")
+        # ...and the FILE it was opened from, with that image, kept apart from the save target: a session
+        # opened from X and saved again as Y is still X's image (work_in_an_experiment.holds_the_session_on_
+        # screen — the plate with no experiment open reads X as its A1).
+        self._state.update(_opened_session=(str(path) if path else None, self._state.get("bf_path")))
         _bf_stored = manifest["bright_field"]["stored_as"]
         _orig = manifest["bright_field"].get("filename", _bf_stored)
         self._state["bf_orig_name"] = _orig
@@ -2331,12 +2432,17 @@ class SessionMixin(_Base):
         # the loaded file's name + "Saved" (session_path was set in _read_session).
         self._mark_clean()
 
-    def _load_session(self):
+    def _load_session(self, path=""):
         """Interactive session open: read + decode on a worker thread behind
-        the busy dialog, then apply on the main thread when ready."""
+        the busy dialog, then apply on the main thread when ready.
+
+        ``path`` is the bundle to open; without one the file picker asks (Ctrl+Shift+O). It is passed by
+        File ▸ Open Experiment or Session (2026-10-10), which has already asked — one picker there offers
+        both an experiment and a bundle — and must not ask a second time. Everything after the question is
+        shared, because a 1.03 GB bundle read on the UI thread would freeze the window either way."""
         from raman.app import dialogs
         import os as _os
-        path = dialogs.get_open_file(
+        path = str(path or "") or dialogs.get_open_file(
             self, "Open session", start_dir=self._sessions_dir(),
             filt="Session bundle (*.zip)")
         if not path:
@@ -2359,6 +2465,14 @@ class SessionMixin(_Base):
                 self._state["_suppress_busy"] = True
                 self._set_load_progress(48, "Restoring session")
                 self._apply_session(res)
+                # A session FILE opened by hand is not the open well's unless it is that well's own
+                # bundle: the experiment decides, and lets the well go if not (``session_opened``).
+                _opened = (self._targeting_shared or {}).get("session_opened")
+                if callable(_opened):
+                    try:
+                        _opened(path)
+                    except Exception:
+                        _logger.exception("the experiment could not be told a session file was opened")
                 # Eager-build EVERY mode now so the first click into Explore/Results/Help is instant
                 # (the operator asked to wait longer up front rather than pay a per-tab delay). This is
                 # the INTERACTIVE path only; the headless _load_session_path skips warm, so scripts and

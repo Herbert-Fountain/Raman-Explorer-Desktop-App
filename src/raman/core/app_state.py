@@ -39,6 +39,10 @@ SAVABLE_KEYS = frozenset({
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its
                                                  # segmentation identity (see targeting_session)
+    "exported_point_layout",   # HOW each exported cell's points were placed: the A-G rules or the older
+                               # spread layout, with parameters + nucleus-layer signature (2026-10-02,
+                               # targeting.point_layout). Savable so it round-trips, marks the session
+                               # dirty and is cleared with the well it belongs to (well_scoped_keys).
     "group_stats_result", "field_reconstruction_result", "ask_results", "ml_runs", "subtract_background",
     "fit_um_per_px",   # the landmark fit's SCALE (never its registration) — the one number that made
                        # every area in Herb's well A5 4.04x too small by not being saved at all
@@ -507,6 +511,8 @@ class RuntimeFlags:
     _fl_load_sig: object = None
     _fl_rotating: object = None
     _fl_rot_sig: object = None
+    _fl_aligning: object = None
+    _fl_align_sig: object = None
     _nuc_seg_running: object = None
     _readouts_running: object = None
     _saving: object = None
@@ -741,7 +747,7 @@ class AppState(MutableMapping):
         # RuntimeFlags has NO to_dict, so these (incl. live Qt worker/dialog refs) can never be persisted.
         **{k: "flags" for k in (
             "_bf_loading", "_bf_load_sig", "_fl_loading", "_fl_load_sig", "_fl_rotating", "_fl_rot_sig",
-            "_nuc_seg_running", "_readouts_running", "_saving", "_save_sig", "_restoring",
+            "_fl_aligning", "_fl_align_sig", "_nuc_seg_running", "_readouts_running", "_saving", "_save_sig", "_restoring",
             "_restore_sig", "_load_dlg", "_update_acq_estimate", "band_click_mode")},
         # E11 RegistrationState (2026-07-12, A2b): `landmarks` (PERSISTED — sanitize_landmarks to_dict) + the
         # runtime `_fit_worst_px` (no to_dict). Route-safe: landmarks is subscript-read / appended / element-
@@ -913,7 +919,20 @@ def reset_well_state(state) -> None:
         _reset_keys(state, fresh)
 
 
+#: Facts about the previous well's FILE rather than its data, cleared with it. ``_session_bf_path`` is the
+#: image that well's bundle holds (written by the session open and save): left behind, an emptied well
+#: whose own bundle is on disk read the reload of an image as "the image this well's file holds", so the
+#: confirmation that protects that bundle (``image_layout.replacing_image_question``) was skipped and the
+#: next Save replaced the well's saved cells and blanks unasked (review 2026-10-02).
+_WELL_FILE_FACTS = ("_session_bf_path", "_opened_session")
+
+
 def _reset_keys(state, fresh: "AppState") -> None:
+    for key in _WELL_FILE_FACTS:
+        try:
+            del state[key]
+        except KeyError:
+            pass
     for key in well_scoped_keys():
         if key in AppState._ROUTED:
             state[key] = fresh[key]           # routed keys are always present → the field default

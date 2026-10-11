@@ -239,13 +239,16 @@ def _picker(rig, monkeypatch, answer=_il.ONE_WELL, well=None):
     from raman.app import image_layout_dialog as _ild
     seen = {}
 
-    def _capture(owner, *, exp, active_well=None, selected_well=None, preset=None):
-        seen.update(exp=exp, active_well=active_well, selected_well=selected_well)
+    def _capture(owner, *, exp, active_well=None, preset=None, **handed):
+        seen.update(exp=exp, active_well=active_well, handed=handed)
         return answer, well
     monkeypatch.setattr(_ild, "ask_layout", _capture)
     rig.tw._ask_image_layout()
     assert seen, "the app never put the question, so there is nothing to check"
-    return _ild._wells_to_offer(seen["exp"], seen["active_well"], seen["selected_well"])
+    # Herb, 2026-10-02: ALWAYS ASK, NO PRESET. The app no longer hands the dialog a well to pre-pick
+    # (it used to hand it the plate's selected well), so there is no second value to return.
+    assert "selected_well" not in seen["handed"], f"a well was handed in to pre-pick: {seen['handed']}"
+    return _ild._wells_to_offer(seen["exp"], seen["active_well"]), None
 
 
 def test_a_well_selected_but_not_aimed_is_offered_the_picker_so_the_answer_has_an_exit(
@@ -262,10 +265,11 @@ def test_a_well_selected_but_not_aimed_is_offered_the_picker_so_the_answer_has_a
     rig.tw._apply_bf_loaded(rig.tw._read_bf_arrays(_cropped_well(tmp_path / "unaimed.tif")))
     _il.record_answer(rig.st, _il.ONE_WELL)
     assert floppy_save.classify(rig.st, rig.exp) == floppy_save.UNFILED_NO_WELL
-    # ...and it IS offered, pre-picked to the well the plate has selected.
+    # ...and it IS offered — with NOTHING pre-picked, not even the well the plate has selected (Herb,
+    # 2026-10-02: always ask, no preset; the dialog's own test pins that the picker opens unchosen).
     wells, pre = _picker(rig, monkeypatch)
     assert wells, "the dialog withheld the well picker in the one state that needs it"
-    assert "B5" in wells and pre == "B5", f"the plate's selected well is not pre-picked: {pre!r}"
+    assert "B5" in wells and pre is None, f"a well was pre-picked: {pre!r}"
 
 
 def test_the_picker_is_withheld_only_when_the_floppy_can_already_file_it(rig, tmp_path, monkeypatch):

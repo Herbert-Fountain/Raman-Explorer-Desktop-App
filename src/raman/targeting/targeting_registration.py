@@ -132,15 +132,17 @@ class RegistrationMixin(_Base):
                                   [p[1] for p in allpx])
         else:
             self._corners_item.setData([], [])
-        # Outline = convex hull of the COMPLETE landmarks — the export
-        # boundary: targets outside it are dropped (no extrapolation past the
-        # outer fiducials).
+        # Outline = where the expected targeting error is within the limit (a disc around the landmarks'
+        # centroid, core.landmarks.AccuracyRegion) — the export boundary since 2026-10-02, replacing the
+        # landmark hull: the fit extrapolates, so cells beyond the landmarks are targeted unless too far.
         if self._polygon_item is not None:
             try:
-                hull = _lmk.convex_hull_polygon(self._corner_pts())
-                if hull is not None and len(hull) >= 3:
-                    hx = _np.array([v[0] for v in hull] + [hull[0][0]], float)
-                    hy = _np.array([v[1] for v in hull] + [hull[0][1]], float)
+                region = self._accuracy_region()
+                r = region.radius_px() if region is not None else 0.0
+                if r > 0:
+                    t = _np.linspace(0, 2 * _np.pi, 181)
+                    hx = region.centroid[0] + r * _np.cos(t)
+                    hy = region.centroid[1] + r * _np.sin(t)
                     self._polygon_item.setData(hx, hy)
                 else:
                     self._polygon_item.setData(_np.array([], float),

@@ -207,7 +207,19 @@ MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level m
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 448       # measured after the merge, not inferred by adding the two claims
+MAX_SUBSCRIPTS = 449       # measured after the merge, not inferred by adding the two claims
+                           # 448→449 on 2026-10-01, merging fix/cut-wells-after-raman: ONE line,
+                           # gui_flows.py's `tw._state["measured_ids"]` in the flow that proves a
+                           # slide is not cut into wells before Raman. Raised rather than migrated
+                           # ON PURPOSE: there is no accessor for `measured_ids` — five production
+                           # sites write the raw key (targeting_acquisition x2, targeting_display,
+                           # targeting_session, app_state) — so migrating this ONE harness line
+                           # would mean inventing an accessor and converting acquisition code in
+                           # the middle of a merge. The sibling harness gui_capture.py:1012 writes
+                           # the same key and escapes this count only because its local is named
+                           # `state`, not `_state`, which is a fact about the regex and not about
+                           # the code. THE REAL MIGRATION — one `measured_ids` accessor, six call
+                           # sites — is owed and is the way to get this number back down.
                            # 441→448 on 2026-09-23, two builds merged and MEASURED together rather
                            #   than by adding their two claims:
                            #   (a) the within-cell gradient needs the export to RECORD where each point

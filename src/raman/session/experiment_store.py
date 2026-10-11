@@ -287,6 +287,54 @@ def bundle_has_spectra(bundle_path: str):
                 or any(m in names for m in _SPECTRA_MEMBERS))
 
 
+#: The state key whose presence means Raman came back FOR THE IMAGE ON SCREEN. A sibling of
+#: :data:`_SPECTRA_KEYS` — the same question asked of the live session instead of a saved bundle — and
+#: deliberately the same name, so the two predicates stay recognisable as a pair.
+_STATE_RAMAN_KEY = "measured_ids"
+
+
+def slide_has_raman(state) -> bool:
+    """Has Raman been collected ON THE IMAGE ON SCREEN (the whole slide, not a well's bundle)?
+
+    Herb, 2026-09-22, after a floppy press filed a not-yet-calibrated culture array as 15 separate
+    wells: "we dont split into wells until after the Raman data has been collected … so that I can do
+    calibration on a single image rather than individual wells." The stage calibration is one landmark
+    fit over the whole slide; a cut well is its own session with its own calibration, so cutting before
+    acquisition turns one registration into fifteen. This is the one predicate that decides it, read by
+    the floppy (:mod:`raman.app.floppy_save`) and by the Save Slide Wells question
+    (``targeting_slide_regions._on_save_slide_wells``).
+
+    **The safety direction is the opposite of** :func:`bundle_has_spectra`'s. There, "cannot tell" must
+    read as "holds Raman" so a protected bundle is never overwritten. Here "has Raman" is what PERMITS
+    the cut, so the conservative answer is ``False``: a false positive cuts a slide the operator did not
+    want cut, while a false negative only means they press Save Slide Wells themselves — the designed
+    escape hatch. So this asks for POSITIVE evidence, and for evidence about THIS IMAGE.
+
+    Which is why it counts ``measured_ids`` — the record of which cells were measured — and nothing
+    else. A session holds four records of a collection, and the first version of this predicate counted
+    all four. But only ``measured_ids`` is cleared when a new bright field is loaded
+    (``targeting_display._apply_bf_loaded``): ``bands_collected``, ``band_results`` and
+    ``acquisition_sessions`` survive it deliberately, because an appended acquisition round keeps them
+    across the re-mounted sample's NEW bright field and they are the audit trail of the round before.
+    Counting them therefore reproduced Herb's own bug one image later: after any well or slide that held
+    Raman, the next culture array loaded in the same app run read as "measured", and one floppy press
+    filed it as separate wells with empty landmark rows, asking nothing. Clearing them on a bright-field
+    load instead would destroy a multi-round session's record, so the predicate is narrowed rather than
+    the state widened. Pinned by ``raman.app.test_wells_are_cut_after_raman`` section 2b.
+
+    Nothing honest is lost by reading one record: every path that brings spectra back writes
+    ``measured_ids`` — the per-band import unions it for every point it reads (and only then adds
+    ``bands_collected``), the area-scan coverage load sets it, an appended round clears
+    ``bands_collected`` but keeps it, and a reopened session restores it from
+    ``manifest["display"]["measured_ids"]``. Tested for TRUTH, so the ``None`` and the empty set that
+    every unmeasured slide holds both read ``False``.
+
+    NOT counted for a second reason, because they mean "targets went out" rather than "spectra came
+    back": ``bands_exported``, ``point_list_path``, ``band_plan``, ``blank_px``.
+    """
+    return bool((state or {}).get(_STATE_RAMAN_KEY))
+
+
 def recheck_spectra(exp: "Experiment", well_ids) -> dict:
     """Re-probe each named well's bundle ON DISK, ignoring every cached fact, and return
     ``{well_id: reason}`` for the wells that must not be overwritten.

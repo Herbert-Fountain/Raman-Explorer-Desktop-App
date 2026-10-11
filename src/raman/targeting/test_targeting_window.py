@@ -1191,8 +1191,9 @@ def test_read_bf_arrays_makes_float32_grayscale_and_percentile_contrast(_app, mo
     out = targeting_window.TargetingWindow._read_bf_arrays(ns, "fake.tif")
     assert out["img"].dtype == np.float32, "grayscale is accumulated in float32, not float64"
     assert np.allclose(out["img"], 60.0), "RGB is reduced by channel mean"
-    assert out["lo"] == float(np.percentile(ov, 2.0)), "low contrast = 2nd percentile of the overview"
-    assert out["hi"] == float(np.percentile(ov, 98.0)), "high contrast = 98th percentile of the overview"
+    # Since 2026-10-02 the 2/98 window is slid so the floor sits at 45% grey (rgba_overlay.bf_display_window).
+    from raman.core.rgba_overlay import bf_display_window
+    assert (out["lo"], out["hi"]) == bf_display_window(ov), "contrast = the shared bright-field window"
     assert out["H"] == 4 and out["W"] == 4 and out["ds"] == 2 and out["path"] == "fake.tif"
 
 
@@ -2277,12 +2278,12 @@ def test_the_objective_picker_sets_a_measurement_scale_and_not_a_registration(_a
     tw.open()
     tw._apply_bf_loaded(_bf_apply_res("/B.tif"))          # no embedded scale -> nothing known yet
     assert measurement_scale(tw._state) == (None, None)   # control
-    tw._on_imaging_scale_changed()                        # combo defaults to 20x (0.45)
+    tw._on_imaging_scale_changed()                        # combo defaults to 40x (0.6) since 2026-10-02
     assert tw._state.get("um_per_px") is None, (
-        "the objective picker wrote the REGISTRATION scale; picking '20x' from a combo box would "
+        "the objective picker wrote the REGISTRATION scale; picking '40x' from a combo box would "
         "then re-arm the coordinate export on a re-mounted committed well")
     value, source = measurement_scale(tw._state)
-    assert value == pytest.approx(0.37744, abs=1e-4) and source == "objective"
+    assert value == pytest.approx(0.18872, abs=1e-4) and source == "objective"
 
 
 # --- _render_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------
@@ -4892,6 +4893,10 @@ def _slide_regions_panel(state=None):
 
     f = _tw.TargetingWindow.__new__(_tw.TargetingWindow)
     f._state = dict(state or {})
+    # The SLIDE panel (an image not answered as a slide gets the compact one-well panel, 2026-10-02).
+    from raman.session import image_layout as _il
+    if _il.answer_in(f._state) is None:
+        _il.record_answer(f._state, _il.SLIDE)
     f._on_draw_slide_regions = lambda *a: None
     f._on_save_slide_wells = lambda *a: None
 

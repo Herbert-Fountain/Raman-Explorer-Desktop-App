@@ -159,7 +159,7 @@ _QUANTITY_LABEL = {"fl": "Corrected Fluorescence", "fl_raw": "Raw Fluorescence"}
 _NO_FL_TEXT = "No fluorescence recorded for this well."
 _NO_BF_TEXT = "No bright field recorded for this well."
 
-#: Why this does not offer "re-open the experiment": File ▸ Open Experiment is precisely what runs
+#: Why this does not offer "re-open the experiment": File ▸ Open Experiment or Session is precisely what runs
 #: :func:`raman.session.view_repair.repair_experiment_views`, so an operator reading this sentence has
 #: already done the thing the old wording told them to do — following it provably changes nothing.
 #: Either the rebuild ran and could not fix this record (the bundle cannot redraw a thumbnail the
@@ -174,7 +174,7 @@ _NO_BF_TEXT = "No bright field recorded for this well."
 #: back. The closing sentence matters because the repair fixes the per-cell table independently of the
 #: picture: a missing thumbnail is not a reason to distrust the numbers printed under it.
 _REPAIR_TEXT = ("The stored image cannot be read as this well's fluorescence. The automatic rebuild "
-                "that runs on File ▸ Open Experiment could not repair it. Open the well from the "
+                "that runs on File ▸ Open Experiment or Session could not repair it. Open the well from the "
                 "plate and return to the plate to write its record again from the live images. The "
                 "numbers below come from the per-cell table, not from this picture.")
 
@@ -396,7 +396,7 @@ def _frame_agrees(shape, bf_shape):
     guarantees it (``well_view._fl_plane_thumbnail`` decimates each colour's plane with the bright
     field's own stride and leaves out a colour that does not land), and
     :func:`raman.session.view_repair._fl_image_is_malformed` — the check that decides whether a record
-    gets rebuilt on File ▸ Open Experiment — tests ``fl_shape[1:] != bf_shape[:2]``, exact equality.
+    gets rebuilt on File ▸ Open Experiment or Session — tests ``fl_shape[1:] != bf_shape[:2]``, exact equality.
 
     This used to allow ±15% of aspect drift, which is a THIRD contract for one property: it would
     render, without comment, a thumbnail the repair calls broken and will silently rewrite underneath

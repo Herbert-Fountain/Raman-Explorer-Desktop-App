@@ -40,7 +40,18 @@ _SCHEMA_VERSION = 4
 #: ``analysis.calibration.session_probe._cells_from_csv``), so appending a column here does not need a
 #: session schema bump: an older build reads the columns it knows by name and ignores the rest.
 CELL_COLUMNS = ("id", "x_px", "y_px", "area_px", "outline", "excluded", "excl_reason",
-                "fl", "fl_raw", "provenance", "debris_metrics", "debris_policy")
+                "fl", "fl_raw", "provenance", "debris_metrics", "debris_policy", "flag", "nucleus")
+
+
+def nucleus_column(cell) -> str:
+    """The ``nucleus`` field the cells table stores for ``cell``: its own nucleus record
+    (``raman.imaging.nucleus_link`` — centroid, area, outline, how many nuclei, and whether it is the
+    segmenter's exact seed or derived from the nucleus mask) as compact JSON, or ``""`` for a cell with no
+    nucleus. Added 2026-10-02 so a reopened session keeps which nucleus belongs to which cell; a table
+    written before then has no such column, and the session load derives the link once from the saved
+    nucleus mask instead."""
+    from raman.imaging.nucleus_link import encode
+    return encode(cell.get("nucleus"))
 
 
 def debris_columns(cell) -> list:
@@ -77,7 +88,8 @@ def _cells_csv(cells) -> str:
         w.writerow([c.get("id"), f"{float(c['x']):.1f}", f"{float(c['y']):.1f}",
                     int(c.get("area_px") or 0), ol,
                     "true" if c.get("excluded") else "false", c.get("excl_reason", ""),
-                    fl, fl_raw, c.get("provenance", "auto"), *debris_columns(c)])
+                    fl, fl_raw, c.get("provenance", "auto"), *debris_columns(c), c.get("flag", ""),
+                    nucleus_column(c)])
     return buf.getvalue()
 
 
