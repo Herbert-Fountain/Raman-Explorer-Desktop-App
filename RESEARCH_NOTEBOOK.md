@@ -585,6 +585,24 @@ nothing consumed the report (printed into the log, never uploaded, never gated o
 cost roughly a third of the runtime of a suite that had stopped finishing. `pytest --cov=src` still works
 for anyone who wants it locally.
 
+**What the first readable run then showed (same day).** With the limit at 60 and coverage gone, the jobs
+finished and disagreed with each other, which is the first useful CI signal since July:
+
+- *Both Linux jobs failed on one thing*, and it was neither the app nor a platform bug:
+  `src/test_targeting_surface.py` runs **mypy over a whole package in a subprocess**. On this machine the
+  `.mypy_cache` is warm and that takes 2.5 s; on a runner the cache starts empty and it takes longer than
+  the suite's `--timeout=120`, so pytest-timeout killed it and the failure read like a surface gap. The two
+  tests now declare their own budget (`@pytest.mark.timeout(600)`, registered in `pyproject.toml`); the
+  subprocess keeps its own 400 s ceiling, so a real hang is still caught.
+- *The Windows job PASSED its tests* — "6752 passed, 37 skipped in 43:59" — and then sat for another
+  eleven minutes without exiting, until the job limit cancelled it. The same suite exits cleanly on Herb's
+  own Windows machine (6,775 passed, 30m46s), so something about the runner keeps the interpreter alive
+  after the report: a non-daemon thread or a live Qt object. Until that is found, the Windows job is
+  **advisory** (`continue-on-error`, the way the lint and type-check steps already are): its counts stay
+  visible in the log, but a result nobody can read does not get to turn the whole run red, because a
+  permanently red check is how CI stops being believed. The limit is now 75 minutes, which is the measured
+  48-minute Linux worst case plus a margin.
+
 **Verification.** Both repaired tests pass locally (85 and 70 in their files), and the full suite was green
 on the merged tree before `main` moved (6,775 passed, 0 failed, 30 min 46 s). The true test is CI's own run
 on `main` after this push, which is the first one since 2026-07-23 that can both finish and be believed.

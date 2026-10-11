@@ -34,6 +34,15 @@ def _mypy_targeting():
         cwd=_REPO, env=env, capture_output=True, text=True, timeout=400).stdout
 
 
+#: These two tests run mypy over a whole package in a SUBPROCESS. On a warm ``.mypy_cache`` that is a
+#: couple of seconds; on a CI runner, where the cache starts empty, it is minutes — longer than the
+#: suite's ``--timeout=120``, which killed them and reported a failure that looked like a surface gap.
+#: They declare their own budget instead (the subprocess has its own 400 s ceiling, so a real hang is
+#: still caught); the marker is registered in pyproject.toml.
+_COLD_MYPY_BUDGET_S = 600
+
+
+@pytest.mark.timeout(_COLD_MYPY_BUDGET_S)
 def test_targeting_mixin_self_surface_is_fully_declared():
     out = _mypy_targeting()
     # a self-surface gap looks like:  ..."AcquisitionMixin" has no attribute "_x"  [attr-defined]
@@ -55,6 +64,7 @@ def _mypy_explore():
         cwd=_REPO, env=env, capture_output=True, text=True, timeout=400).stdout
 
 
+@pytest.mark.timeout(_COLD_MYPY_BUDGET_S)
 def test_explore_window_self_surface_is_fully_declared():
     """ExploreWindow is a single class, so mypy already resolves its self-surface;
     this pins that it STAYS resolvable (0 'ExploreWindow has no attribute') as the

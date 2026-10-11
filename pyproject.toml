@@ -113,6 +113,10 @@ testpaths = ["src"]
 # kept fast enough to run by default; opt out explicitly with `-m "not calibration"` when you want.
 markers = [
     "calibration: measures a test's ACHIEVED error rate by simulation (src/raman/analysis/calibration)",
+    # Registered so the two mypy-in-a-subprocess tests can declare a budget the suite's own --timeout
+    # cannot give them (see src/test_targeting_surface.py). Honoured by pytest-timeout, which CI
+    # installs; harmless where it is not installed.
+    "timeout: this test's own wall-clock ceiling, in seconds (pytest-timeout)",
 ]
 
 [tool.ruff]
