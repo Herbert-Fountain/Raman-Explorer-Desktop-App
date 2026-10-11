@@ -34,15 +34,22 @@ def _mypy_targeting():
         cwd=_REPO, env=env, capture_output=True, text=True, timeout=400).stdout
 
 
-#: These two tests run mypy over a whole package in a SUBPROCESS. On a warm ``.mypy_cache`` that is a
-#: couple of seconds; on a CI runner, where the cache starts empty, it is minutes — longer than the
-#: suite's ``--timeout=120``, which killed them and reported a failure that looked like a surface gap.
-#: They declare their own budget instead (the subprocess has its own 400 s ceiling, so a real hang is
-#: still caught); the marker is registered in pyproject.toml.
+#: These two tests run mypy over a whole package in a SUBPROCESS, and they are DEVELOPER-MACHINE tests.
+#: Here the ``.mypy_cache`` is warm and each takes about two seconds. On a CI runner the cache starts
+#: empty and the two of them took nearly eight minutes and enough memory that the job was killed outright
+#: (exit 143 at 99% of the suite, twice, on 2026-10-11) — after first being killed by the suite's own
+#: ``--timeout=120``. The workflow already runs mypy itself as an advisory step, so re-running it inside
+#: the suite buys CI nothing it does not already have. They are skipped there and run here, where the
+#: whole suite runs before anything is merged, which is the machine this guard was written for.
+_IN_CI = os.environ.get("CI", "").lower() == "true"
+#: Generous even for a cold cache, for any environment that still runs them (the subprocess keeps its own
+#: 400 s ceiling, so a real hang is caught either way). Registered in pyproject.toml.
 _COLD_MYPY_BUDGET_S = 600
 
 
 @pytest.mark.timeout(_COLD_MYPY_BUDGET_S)
+@pytest.mark.skipif(_IN_CI, reason="runs mypy over a package from a cold cache: minutes and GBs on a "
+                                   "runner, and the workflow type-checks separately")
 def test_targeting_mixin_self_surface_is_fully_declared():
     out = _mypy_targeting()
     # a self-surface gap looks like:  ..."AcquisitionMixin" has no attribute "_x"  [attr-defined]
@@ -65,6 +72,8 @@ def _mypy_explore():
 
 
 @pytest.mark.timeout(_COLD_MYPY_BUDGET_S)
+@pytest.mark.skipif(_IN_CI, reason="runs mypy over a package from a cold cache: minutes and GBs on a "
+                                   "runner, and the workflow type-checks separately")
 def test_explore_window_self_surface_is_fully_declared():
     """ExploreWindow is a single class, so mypy already resolves its self-surface;
     this pins that it STAYS resolvable (0 'ExploreWindow has no attribute') as the
