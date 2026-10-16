@@ -154,7 +154,7 @@ def _distinct_slide_state(rig):
         x, y = int(c["x"]), int(c["y"])
         labels[y - 5:y + 5, x - 5:x + 5] = c["id"]
     st["labels"] = labels
-    rig.tw._chk_lock_wells.setChecked(True)
+    rig.tw._chk_unlock_wells.setChecked(False)          # locked (the default since 2026-10-16)
     rig.tw._chk_seg_by_region.setChecked(False)
 
 
@@ -203,8 +203,11 @@ def test_open_slide_restores_every_slide_level_record_exactly(rig):
     rig.st["blank_seq"] = 1
     rig.tw._chk_seg_by_region.setChecked(True)        # a well bundle states no tick: flip it here
     dropped = _slide_snapshot(rig)
-    for key in [k for k in saved if k not in ("bf_name", "blue")]:
+    # "locked" is NOT a slide-level record any more (2026-10-16): every image's outlines are locked, so a
+    # new image cannot drop it and a reopen has nothing to put back. It is pinned as locked throughout.
+    for key in [k for k in saved if k not in ("bf_name", "blue", "locked")]:
         assert dropped[key] != saved[key], f"control: {key} was not dropped by the new image"
+    assert dropped["locked"] is True, "a new image's outline arrived unlocked"
     cap = _cap(rig.bf_path)
     _yes(rig.ctrl.open_slide, cap)
     reopened = _slide_snapshot(rig)

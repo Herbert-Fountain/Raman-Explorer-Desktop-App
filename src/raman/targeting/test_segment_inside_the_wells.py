@@ -523,42 +523,61 @@ def _outline_state(tw):
             for roi, _c, _r in tw._slide_region_rows]
 
 
-def test_the_well_outlines_lock_when_segmentation_starts_and_a_new_image_unlocks_them(
+def test_well_outlines_are_locked_when_found_and_unlocking_is_the_deliberate_act(
         _app, tmp_path, monkeypatch):
-    """Herb, 2026-09-21: a click-and-drag inside a well moved its outline, unintentionally. Once
-    segmentation has started the outlines must stay put — a drag inside a well pans the image instead
-    (pyqtgraph ignores a drag on an ROI that is not ``translatable``, and the view takes it) — while an
-    operator who MEANS to adjust one can still unlock them. A new image starts unlocked: a lock carried
-    over from the previous slide would freeze circles nobody has segmented under.
+    """Herb, 2026-09-21: a click-and-drag inside a well moved its outline, unintentionally — so a locked
+    outline pans the image instead (pyqtgraph ignores a drag on an ROI that is not ``translatable``, and
+    the view takes it). Herb, 2026-10-16: LOCKED BY DEFAULT — "the well outline is locked as soon as it is
+    generated and the user must click Unlock Well Outline to move it".
+
+    So the contract, in the order an operator meets it: an outline arrives locked; ticking Unlock is the
+    one way to move it; generating outlines again locks them again, whatever was ticked; Segment Cells
+    starting locks an outline left unlocked, and says so; a new image starts locked.
     """
     from raman.app import gui_flows
     tw, logged = _well_slide_window(tmp_path, monkeypatch)
-    lock = tw._chk_lock_wells
-    assert lock.text() == "Lock Well Outlines", lock.text()
-    # the control: freshly found, every outline can be moved and resized
-    assert not lock.isChecked()
-    assert _outline_state(tw) == [(True, True)] * 6, _outline_state(tw)
+    unlock = tw._chk_unlock_wells
+    assert not hasattr(tw, "_chk_lock_wells"), "the old LOCK control would now mean the opposite"
+    # freshly found: locked, and the control says how to change that
+    assert not unlock.isChecked()
+    assert tw._well_outlines_locked()
+    assert _outline_state(tw) == [(False, False)] * 6, \
+        f"a freshly found outline can be dragged or resized: {_outline_state(tw)}"
 
+    # the operator MEANS to adjust one: ticking Unlock frees every outline
+    unlock.setChecked(True)
+    assert _outline_state(tw) == [(True, True)] * 6, _outline_state(tw)
+    # ...and an outline added while unlocked comes in unlocked, following the control
+    tw._add_region_box(circle={"cx": 50.0, "cy": 50.0, "r": 20.0})
+    assert _outline_state(tw)[-1] == (True, True), "a new outline ignored the Unlock"
+
+    # Segment Cells over an outline left unlocked locks it, and says so
     _record_engines(monkeypatch)
     tw._on_segment_mosaic()
-    assert lock.isChecked(), "segmentation has started: the outlines must lock"
-    assert _outline_state(tw) == [(False, False)] * 6, \
+    assert not unlock.isChecked(), "segmentation has started: the outlines must lock"
+    assert all(s == (False, False) for s in _outline_state(tw)), \
         f"a locked outline can still be dragged or resized: {_outline_state(tw)}"
     assert any("locked" in m.lower() for m in logged), "the operator is told the outlines locked"
 
-    # an outline added while locked comes in locked
-    tw._add_region_box(circle={"cx": 50.0, "cy": 50.0, "r": 20.0})
-    assert _outline_state(tw)[-1] == (False, False), "a new outline ignored the lock"
-
-    # the operator MEANS to adjust one: unticking unlocks every outline
-    lock.setChecked(False)
-    assert all(s == (True, True) for s in _outline_state(tw)), _outline_state(tw)
-
-    # lock again, then load a NEW image: it starts unlocked
-    lock.setChecked(True)
+    # unlock again, then load a NEW image: it starts locked
+    unlock.setChecked(True)
     path = gui_flows.make_well_slide(tmp_path / "second.tif", rows=2, cols=3, r=60)
     tw._apply_bf_loaded(tw._read_bf_arrays(str(path)))
-    assert not lock.isChecked(), "the previous slide's lock reached a new image"
+    assert not unlock.isChecked(), "an Unlock reached a new image"
+    assert tw._well_outlines_locked()
+
+
+def test_finding_the_outlines_again_locks_them_whatever_was_ticked(_app, tmp_path, monkeypatch):
+    """"Locked as soon as it is generated": an Unlock left ticked from adjusting the LAST outline must not
+    leave the next one loose. Driven through the real Find Wells press (the detector stubbed, the worker
+    inline), so this is the outline the operator actually gets."""
+    tw, _logged = _well_slide_window(tmp_path, monkeypatch)
+    tw._chk_unlock_wells.setChecked(True)
+    assert _outline_state(tw) == [(True, True)] * 6, "control: Unlock frees the outlines"
+    tw._on_find_wells()                          # the real detector again, the worker inline
+    assert not tw._chk_unlock_wells.isChecked(), "Find Wells left the Unlock ticked"
+    assert tw._slide_region_rows and all(s == (False, False) for s in _outline_state(tw)), \
+        f"a freshly generated outline arrived unlocked: {_outline_state(tw)}"
 
 
 def test_a_drag_on_a_locked_outline_goes_to_the_image_not_the_outline(_app, tmp_path, monkeypatch):
@@ -584,10 +603,53 @@ def test_a_drag_on_a_locked_outline_goes_to_the_image_not_the_outline(_app, tmp_
         def pos(self): return QPointF(0.0, 0.0)
         def buttonDownPos(self, *_a): return QPointF(0.0, 0.0)
 
+    tw._chk_unlock_wells.setChecked(True)        # locked by default (2026-10-16): unlock it first
     free = _Drag()
     roi.mouseDragHandler.mouseDragEvent(free)
     assert not free.ignored, "control: an unlocked outline takes a drag"
-    tw._chk_lock_wells.setChecked(True)
+    tw._chk_unlock_wells.setChecked(False)
     held = _Drag()
     roi.mouseDragHandler.mouseDragEvent(held)
     assert held.ignored and not held.accepted, "a locked outline took the drag instead of passing it on"
+
+
+def test_a_one_well_panel_prints_none_of_the_slides_summary(_app, tmp_path, monkeypatch):
+    """Herb, 2026-10-16: "a lot of unnecessary text in this Well panel". The slide's summary — "N well(s)
+    measured — … across", "one radius for every well — the detector sizes the slide", "N coverslip(s)
+    drawn" and the routine "Pixel size in force" line — describes a slide, not a single cropped well, so a
+    one-well panel prints none of it. The SAME window answered as a slide prints it, which is the control:
+    without it, a summary that simply never rendered would pass this test."""
+    from raman.session import image_layout as _il
+    tw, _logged = _well_slide_window(tmp_path, monkeypatch)
+    lbl = tw._slide_regions_summary_lbl
+
+    _il.record_answer(tw._state, _il.SLIDE)                    # control: a slide says it all
+    tw._refresh_slide_regions_summary()
+    assert "measured" in lbl.text() and not lbl.isHidden(), f"control: the slide summary is gone: {lbl.text()!r}"
+
+    _il.record_answer(tw._state, _il.ONE_WELL)
+    tw._refresh_slide_regions_summary()
+    for slide_words in ("measured", "coverslip", "one radius", "Pixel size in force", "No pixel size"):
+        assert slide_words not in lbl.text(), f"a one-well panel says {slide_words!r}: {lbl.text()!r}"
+    assert lbl.isHidden() or not lbl.text().strip(), "an empty summary line is left in the panel"
+
+
+def test_a_one_well_panel_shows_no_slide_landmark_warning(_app, tmp_path, monkeypatch):
+    """"No landmark inside: A1. Place at least one landmark on each coverslip so its scale is measured, not
+    extrapolated across the slide" — slide wording, and on a fresh single well it showed in RED before
+    anything was segmented, when landmarks come later in Herb's sequence (2026-10-16). A one-well image's
+    extrapolation is limited at the export instead. The same window answered as a slide, with no landmarks
+    placed, still warns: that is the control, so a warning that simply never fired would fail here."""
+    from raman.session import image_layout as _il
+    tw, _logged = _well_slide_window(tmp_path, monkeypatch)
+    cov = tw._slide_regions_coverage_lbl
+    # The table always holds its empty rows (L1-L4, no pixel); "placed" means a row with a pixel.
+    assert not any(lm.get("pixel") for lm in (tw._state.get("landmarks") or [])),         "control: no landmark is placed"
+
+    _il.record_answer(tw._state, _il.SLIDE)
+    tw._refresh_slide_regions_summary()
+    assert not cov.isHidden() and "No landmark inside" in cov.text(), f"control: {cov.text()!r}"
+
+    _il.record_answer(tw._state, _il.ONE_WELL)
+    tw._refresh_slide_regions_summary()
+    assert cov.isHidden(), f"a one-well panel shows the slide's landmark warning: {cov.text()!r}"

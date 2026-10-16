@@ -53,6 +53,21 @@ MAX_WELL_ROWS, MAX_WELL_COLS = len(_PLATE_ROWS), len(_PLATE_COL_NUMBERS)
 _FIND_WELLS_GROUP = "find_wells"
 
 
+
+def _panel_is_slide(state):
+    """Is the Well panel showing a SLIDE (the full Slide Wells panel) rather than one well? The same test
+    ``_sync_slide_wells_mode`` switches the panel on, so the two cannot disagree. A function of the state,
+    not a method: the summary refresher runs on bare stand-ins too, and must not grow a self-surface."""
+    from raman.session import image_layout as _il
+    return _il.answer_in(state or {}) == _il.SLIDE
+
+
+def _scale_warns(state):
+    """Does the scale line WARN — a landmark fit disagreeing with the image's own scale beyond the
+    tolerance? The one scale sentence a one-well panel still shows (the A5 failure mode, areas 4.04x)."""
+    from raman.imaging.image_scale import scale_disagreement_sentence
+    return scale_disagreement_sentence(state or {}) is not None
+
 def slide_wells_report_lines(report) -> list:
     """The status-box lines for one Save Slide Wells report, as ``[(message, colour or None), ...]``.
 
@@ -359,8 +374,8 @@ def misnamed_one_well_reason(win):
         return None
     return (f"This image is filed under well {filed}, but its circle is named {named}, so every point would "
             f"be tagged {named}__ and none of its results would load into {filed}. Name the circle {filed} in "
-            f"the Well panel (Find Well names it after the well it is filed under), or file the image as "
-            f"{named} in Load Bright Field Image ▸ This Image Is; then export.")
+            f"the Well panel: press Find Well Outline, which names it after the well the image is filed "
+            f"under. Then export.")
 
 
 def grid_well_ids(found, carried, offered):
@@ -899,23 +914,28 @@ class SlideRegionsMixin(_Base):
         outer.addLayout(form)
 
         # Herb, 2026-09-21: a click-and-drag inside a well moved its outline by accident. Locked, an
-        # outline can be neither dragged nor resized, and the drag pans the image instead. Ticked
-        # automatically when Segment Cells starts; unticking is the deliberate way to adjust one.
+        # outline can be neither dragged nor resized, and the drag pans the image instead.
+        # LOCKED BY DEFAULT since 2026-10-16 (Herb: "the well outline is locked as soon as it is generated
+        # and the user must click Unlock Well Outline to move it"). So the control is the UNLOCK and its
+        # untouched state is the safe one. A NEW attribute on purpose, not the old `_chk_lock_wells` with
+        # its meaning turned round: every old `setChecked(True)` meant LOCK, and under the same name it
+        # would silently mean the opposite instead of failing where it is used.
         from qtpy.QtWidgets import QCheckBox
-        lock = QCheckBox("Lock Well Outlines")
-        lock.setToolTip("Locked: the well outlines cannot be dragged or resized, so a click-and-drag "
-                        "inside a well pans the image instead. Ticked automatically when Segment Cells "
-                        "starts. Untick it to adjust an outline on purpose — moving one re-files the "
-                        "cells between wells, and that is reported and recorded.")
-        lock.toggled.connect(self._on_lock_wells_toggled)
-        self._chk_lock_wells = lock
-        outer.addWidget(lock)
+        unlock = QCheckBox("Unlock Well Outline")
+        unlock.setToolTip("The well outline is locked as soon as it is found, so a click-and-drag inside "
+                          "the well pans the image instead of moving it. Tick this to drag or resize the "
+                          "outline; it locks again the next time an outline is found.")
+        unlock.toggled.connect(self._on_unlock_wells_toggled)
+        self._chk_unlock_wells = unlock
+        outer.addWidget(unlock)
         return box
 
     #: The panel for ONE well per image (Herb, 2026-10-02: "I will only be doing one well upload at a time").
-    _ONE_WELL_INTRO = ("Find Well places this image's round well; Segment Cells also places it if none is "
-                       "placed yet. Cells are found inside it. If the circle is off the well's wall, drag "
-                       "it, or draw one circle on the well and press Find Well again.")
+    #: Shortened 2026-10-16 at Herb's request ("a lot of unnecessary text in this Well panel"). The rest
+    #: is said where it is needed: a detector refusal says to draw one circle and press again, and the
+    #: Unlock control's tooltip says how a locked outline behaves.
+    _ONE_WELL_INTRO = ("Finds the well's round outline; cells are segmented only inside it. If it misses "
+                       "the wall, tick Unlock Well Outline and drag it.")
 
     def _sync_slide_wells_mode(self):
         """The Slide Wells panel in full only for an image answered "A Slide Holding Several Coverslips";
@@ -932,7 +952,10 @@ class SlideRegionsMixin(_Base):
             intro.setText(self._slide_wells_intro_slide_text if slide else self._ONE_WELL_INTRO)
         find = getattr(self, "_slide_wells_find_btn", None)
         if find is not None:
-            find.setText("Find Wells" if slide else "Find Well")
+            find.setText("Find Wells" if slide else "Find Well Outline")
+        unlock = getattr(self, "_chk_unlock_wells", None)
+        if unlock is not None:
+            unlock.setText("Unlock Well Outlines" if slide else "Unlock Well Outline")
         for name in ("_slide_regions_count_row", "_slide_regions_btn", "_slide_regions_add_btn",
                      "_slide_regions_save_btn"):
             w = getattr(self, name, None)
@@ -952,8 +975,10 @@ class SlideRegionsMixin(_Base):
             _lock()
 
     def _well_outlines_locked(self):
-        chk = getattr(self, "_chk_lock_wells", None)
-        return bool(chk is not None and chk.isChecked())
+        """Locked unless the operator ticked Unlock Well Outline. With no control at all, locked: that is
+        the default the control exists to depart from."""
+        chk = getattr(self, "_chk_unlock_wells", None)
+        return chk is None or not chk.isChecked()
 
     def _apply_well_lock(self, roi=None):
         """Make one outline — or every outline — follow the lock. A locked outline is not
@@ -966,30 +991,37 @@ class SlideRegionsMixin(_Base):
             for h in r.getHandles():
                 h.setVisible(not locked)
 
-    def _on_lock_wells_toggled(self, checked):
+    def _on_unlock_wells_toggled(self, checked):
         self._apply_well_lock()
         if checked:
-            self._log("Well outlines locked: a click-and-drag inside a well now pans the image. Untick "
-                      "“Lock Well Outlines” to adjust one.")
+            self._log("Well outline unlocked: it can be dragged and resized. Moving it re-files the cells, "
+                      "and that is reported.", color="orange")
         else:
-            self._log("Well outlines unlocked: they can be dragged and resized. Moving one re-files the "
-                      "cells between wells, and that is reported.", color="orange")
+            self._log("Well outline locked: a click-and-drag inside the well now pans the image.")
 
     def _lock_well_outlines_for_segmentation(self):
-        """Segment Cells has started on a slide with outlines: lock them, once, and say so."""
+        """Segment Cells has started on outlines the operator unlocked: lock them again, and say so."""
         if getattr(self, "_slide_region_rows", None) and not self._well_outlines_locked():
-            self._chk_lock_wells.setChecked(True)          # the toggle applies the lock and logs it
+            self._chk_unlock_wells.setChecked(False)       # the toggle applies the lock and logs it
 
-    def _reset_well_lock(self):
-        """A new image starts unlocked: a lock carried over would freeze circles nobody has segmented."""
-        chk = getattr(self, "_chk_lock_wells", None)
+    def _relock_well_outlines(self):
+        """Lock, quietly. Called when outlines are GENERATED (Find Well Outline, Segment Cells' own
+        placement) and when a new image lands — the moments Herb's rule names: an outline is locked as
+        soon as it exists. Quietly, because a log line on every Find Well would say nothing the control
+        does not already show."""
+        chk = getattr(self, "_chk_unlock_wells", None)
         if chk is not None and chk.isChecked():
             chk.blockSignals(True)
             try:
                 chk.setChecked(False)
             finally:
                 chk.blockSignals(False)
-            self._apply_well_lock()
+        self._apply_well_lock()
+
+    def _reset_well_lock(self):
+        """A new image starts LOCKED (2026-10-16; before that it started unlocked, when locking was the
+        act). Nothing is lost by it: there are no outlines yet, and the first one found comes in locked."""
+        self._relock_well_outlines()
 
     def _on_well_diameter_changed(self, *_a):
         """The operator stated the well size — the one act that may make the wells the slide's ruler.
@@ -1441,6 +1473,10 @@ class SlideRegionsMixin(_Base):
             # under no well at all, and the operator can only fix that here.
             dialogs.warn(self, refusal)
             return
+        # LOCKED AS SOON AS IT IS GENERATED (Herb, 2026-10-16). Before any circle is placed, so each one
+        # arrives locked through _apply_well_lock(roi): an Unlock left ticked from adjusting the LAST
+        # outline must not leave the new one loose.
+        self._relock_well_outlines()
         # Every row below is about to be destroyed, so the wells they name are carried onto whichever
         # new circle stands where each was chosen. Without this a second press cleared the lot and the
         # sync wrote an empty split into the session, silently (:func:`carry_well_ids`). A well Find Wells
@@ -1547,7 +1583,12 @@ class SlideRegionsMixin(_Base):
             return ({0: filed}, [], {0: filed},
                     f" One well, so its circle is named {filed}, the well this image is filed under — not "
                     f"by where it sits on the image.")
-        if 0 in carried:
+        # A carried name is kept WITHOUT asking only when there is nothing to file: with an experiment open
+        # an unfiled image is one its Save will refuse, so the question is put again. That makes Find Well
+        # Outline the one dependable way to give an image its well — the job the "This Image Is" row did
+        # until 2026-10-16 (pressing it re-asked the well exactly when none was filed), and the control
+        # every "choose its well" message now names.
+        if 0 in carried and exp is None:
             return {0: carried[0]}, [], {}, f" One well; its circle keeps the well you chose, {carried[0]}."
         answer, well = self._ask_which_well_this_image_is()
         if answer == _il.SLIDE:
@@ -1556,11 +1597,19 @@ class SlideRegionsMixin(_Base):
             where = ("the well this image is filed under" if exp is not None
                      else "the well you said this image is — no experiment is open, so it is not filed yet")
             return {0: well}, [], {}, f" One well, so its circle is named {well}, {where}."
+        if 0 in carried:
+            # Re-asked because the image is unfiled (above), and NOT answered or not filed: the name the
+            # operator gave the circle before stands. The question was put to FILE the image, not to take
+            # the name away — an unfiled image still exports under its circle's name, and dropping it on a
+            # Cancel would turn a question that was declined into work that was undone.
+            return ({0: carried[0]}, [], {},
+                    f" One well; its circle keeps the well you chose, {carried[0]} — the image is not filed "
+                    f"under it yet.")
         if answer == FILING_REFUSED:
             # ANSWERED, and the filing was refused or not confirmed (said in orange just above): "it was not
             # answered" would be untrue (review 2026-10-02).
             return ({}, [(0, "the well you chose was not filed (see above), so its circle is left without a "
-                             "well — choose another well in Load Bright Field Image ▸ This Image Is")], {}, "")
+                             "well — press Find Well Outline again to choose another")], {}, "")
         return ({}, [(0, "this image is one well and no well is open to name it after, so its well is asked "
                          "rather than taken from where the circle sits — and it was not answered")], {}, "")
 
@@ -1632,8 +1681,9 @@ class SlideRegionsMixin(_Base):
         for _roi, combo, _row in rows:
             held = bool(filed and len(rows) == 1 and combo.currentData() == filed)
             combo.setEnabled(not held)
-            combo.setToolTip(f"This image is filed under {filed}, so its well is {filed}. To file it as "
-                             f"another well, use Load Bright Field Image ▸ This Image Is." if held else "")
+            # "To file it as another well, use Load Bright Field Image ▸ This Image Is" used to follow. That
+            # never worked: the row re-asked the well only when NONE was filed, which is not this case.
+            combo.setToolTip(f"This image is filed under {filed}, so its well is {filed}." if held else "")
 
     def _reset_seg_scope_quietly(self):
         """Put "Apply to" back on All wells WITHOUT the "that well went away" line — the images and wells it
@@ -2527,7 +2577,15 @@ class SlideRegionsMixin(_Base):
             # it, so it is said here too — and with it the fit-vs-image disagreement, which is the line
             # that would have caught A5's 4.04x. Still hidden when there is no scale and nothing to warn
             # about, so an untouched slide shows an untouched panel.
-            _said_alone = self._well_scale_text()
+            # ONE WELL (2026-10-16, Herb: "get rid of 'No pixel size is ... if you know it' entirely"): the
+            # scale is stated by the always-visible green "Scale: ... µm/px" line under the bright field,
+            # which says when it is superseded (_paint_image_scale_label), so this panel stops repeating
+            # it — EXCEPT when it warns. A landmark fit that disagrees with the image scale is the A5
+            # failure (areas 4.04x out), and that one sentence earns its place in the panel; the routine
+            # "Pixel size in force" and "No pixel size is in force" lines do not. A slide keeps it all:
+            # its scale can come from the wells' own diameter, and this is where that is said.
+            _said_alone = (self._well_scale_text()
+                           if _panel_is_slide(self._state) or _scale_warns(self._state) else "")
             summary.setText(_said_alone)
             summary.setVisible(bool(_said_alone))
             coverage.setVisible(False)
@@ -2538,7 +2596,13 @@ class SlideRegionsMixin(_Base):
         # independently fitted wells, so a slide of eighteen good fits carried a permanent warning.
         note = region_size_notice(regions, wells or None)
         parts = []
-        if regions and wells:
+        # ONE WELL: none of the slide's summary — "1 well(s) measured — 1,234 px across, one radius for
+        # every well", "1 coverslip(s) drawn" — describes a single cropped well. Only the scale WARNING
+        # (see the branch above) and the actionable notes after this block are kept.
+        if not _panel_is_slide(self._state):
+            if _scale_warns(self._state):
+                parts.append(self._well_scale_text())
+        elif regions and wells:
             # Fitted circles differ from each other BY CONSTRUCTION (the measured diameter CV of the real
             # slide's eighteen wells is in ``well_detection``'s module docstring, which is the one place
             # that number is kept), so the honest summary of eighteen fits is their spread, as a number
@@ -2586,11 +2650,16 @@ class SlideRegionsMixin(_Base):
                          + " entirely off the bright field, so there is no crop to cut for it and it "
                            "is not committed — drag its circle back onto the image, or remove its row.")
         summary.setText("  ".join(parts))
-        summary.setVisible(True)
+        summary.setVisible(bool(parts))         # one well with nothing to say: no empty line in the panel
         # Shape-aware, like the size rule above: a landmark in the corner of a circular well's BOX is
         # not in the well, so it does not measure that well's scale and must not read as coverage.
-        uncovered = landmark_coverage(regions, (self._state or {}).get("landmarks") or [],
-                                      wells or None)
+        # A SLIDE's warning (2026-10-16). It says "each coverslip" and "extrapolated across the slide", and
+        # on one cropped well it showed in red before anything was segmented, since landmarks come later in
+        # the operator's sequence. A one-well image's extrapolation is limited where it matters — at the
+        # export (the 10 µm expected-error limit) — so the panel does not pre-empt it.
+        uncovered = (landmark_coverage(regions, (self._state or {}).get("landmarks") or [],
+                                       wells or None)
+                     if _panel_is_slide(self._state) else [])
         if uncovered:
             coverage.setText(
                 "No landmark inside: " + ", ".join(uncovered)

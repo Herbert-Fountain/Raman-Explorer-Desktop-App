@@ -198,7 +198,7 @@ def not_filed_line(exp_name, well_id, image) -> str:
     2026-10-02: it used to open anyway, after the save had quietly filed the image as a slide)."""
     return (f"Created {exp_name}. The image on screen, “{image}”, is not filed in it — the line above says "
             f"why — so well {well_id} was not opened: opening it would take that image off the screen "
-            f"unsaved. Choose its well in Load Bright Field Image ▸ This Image Is and press Save, then open "
+            f"unsaved. Press Find Well Outline in the Well panel to choose its well, press Save, then open "
             f"{well_id}.")
 
 

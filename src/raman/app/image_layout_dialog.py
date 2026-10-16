@@ -60,8 +60,11 @@ OPTIONS = (
 )
 
 WELL_LABEL = "File It Under Well:"
-WELL_HINT = ("No well of the experiment is open, so say which well this image is. You can change it "
-             "later in Load Bright Field Image ▸ This Image Is.")
+WELL_HINT = ("No well of the experiment is open, so say which well this image is. If you cancel, press "
+             "Find Well Outline in the Well panel to be asked again.")
+#: The question when only the WELL is asked (``image_layout.SLIDE_IS_OFFERED`` off): every image is one
+#: already-cropped well, so the slide-or-well choice is not put and the box is a well picker.
+WELL_ONLY_PROMPT = "Which well of the experiment is this image?"
 #: What the picker shows until a well is chosen. Not a well: OK is out of reach while it shows.
 WELL_PLACEHOLDER = "Choose a well"
 
@@ -108,20 +111,30 @@ def _build_dialog_class():
             self.setModal(True)
             self._ok = None
             lay = QVBoxLayout(self)
-            prompt_lbl = QLabel(prompt or PROMPT)
+            # With slides no longer offered (Herb, 2026-10-16) the answer is not a choice: it is one
+            # already-cropped well, and the box asks only WHICH well. The one-well option is still built,
+            # ticked, so chosen() and OK keep their one meaning — but it is not shown, because a single
+            # pre-ticked radio button is a question with one answer.
+            offered = OPTIONS if _il.SLIDE_IS_OFFERED else tuple(o for o in OPTIONS if o[0] == _il.ONE_WELL)
+            prompt_lbl = QLabel(prompt or (PROMPT if _il.SLIDE_IS_OFFERED else WELL_ONLY_PROMPT))
             prompt_lbl.setWordWrap(True)
             lay.addWidget(prompt_lbl)
             self._buttons = {}
-            for answer, label, because in OPTIONS:
+            for answer, label, because in offered:
                 rb = QRadioButton(label)
                 rb.setObjectName(f"image_layout_{answer}")
-                rb.setChecked(answer == preset)     # None -> nothing ticked: no answer by default
+                # None -> nothing ticked: no answer by default. Only when the choice is not offered at all
+                # is the one answer ticked, and then it is not on screen to be pressed.
+                rb.setChecked(answer == preset or not _il.SLIDE_IS_OFFERED)
                 lay.addWidget(rb)
                 why = QLabel(because)
                 why.setWordWrap(True)
                 why.setIndent(22)
                 why.setStyleSheet("color: gray; font-size: 11px;")
                 lay.addWidget(why)
+                if not _il.SLIDE_IS_OFFERED:
+                    rb.setVisible(False)
+                    why.setVisible(False)
                 self._buttons[answer] = rb
             self._well_combo = None
             if wells:
@@ -211,12 +224,17 @@ def ask_layout(owner, *, exp, active_well=None, preset=None, wells=None, prompt=
     ``wells`` lists the picker's wells explicitly, for the one caller that needs a well with NO experiment
     open — naming a one-well image's circle (:data:`WHICH_WELL_PROMPT`); ``prompt`` and ``hint`` replace
     the question's and the picker's words for the caller's situation."""
+    offered = _wells_to_offer(exp, active_well) if wells is None else tuple(wells)
+    if not _il.SLIDE_IS_OFFERED and not offered:
+        # One already-cropped well, and its well is already known (a well is open). Nothing is missing,
+        # so nothing is asked — and this comes BEFORE the "cannot ask" refusal below, because a known
+        # well is not a guess: there is no question here for a headless run to be unable to put.
+        return _il.ONE_WELL, None
     from qtpy.QtWidgets import QApplication
     if ASK_DISABLED or QApplication.instance() is None:
         return _il.UNANSWERED, None
     from qtpy.QtWidgets import QDialog
     from raman.app import dialogs
-    offered = _wells_to_offer(exp, active_well) if wells is None else tuple(wells)
     dlg = dialog_class()(dialogs.main_parent(owner), wells=offered, preset=preset, prompt=prompt,
                          hint=hint)
     dialogs.style_dialog(dlg, owner)

@@ -807,14 +807,12 @@ class SessionMixin(_Base):
         _seg = getattr(self, "_chk_seg_by_region", None)
         if _seg is not None and disp.get("segment_each_region_separately") is not None:
             _seg.setChecked(bool(disp["segment_each_region_separately"]))
-        _lock = getattr(self, "_chk_lock_wells", None)
-        if _lock is not None and disp.get("well_outlines_locked") is not None:
-            _lock.blockSignals(True)
-            try:
-                _lock.setChecked(bool(disp["well_outlines_locked"]))
-            finally:
-                _lock.blockSignals(False)
-            self._apply_well_lock()
+        # The saved tick is NOT put back (2026-10-16, Herb: an outline is locked as soon as it exists, and
+        # unlocking is a deliberate act). An outline on a reopened image has just been generated on
+        # screen, so it is locked, whatever the session it came from recorded; an Unlock was a moment's
+        # editing, not a property of the work. The key is still written, as provenance.
+        if getattr(self, "_chk_unlock_wells", None) is not None:
+            self._relock_well_outlines()
 
     def _fl_display_manifest(self):
         """The per-color display part of a save: ``{"fl_channels": {cid: {"visible", "bc", "opacity"}}}``

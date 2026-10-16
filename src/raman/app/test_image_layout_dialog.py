@@ -47,10 +47,43 @@ def test_a_preset_answer_still_waits_for_the_well(_app):
     assert not dlg._ok.isEnabled()
 
 
-def test_a_slide_needs_no_well(_app):
+def test_a_slide_needs_no_well(_app, monkeypatch):
+    """Behind the flag: the slide answer is not offered since 2026-10-16, but the capability is kept for
+    the sessions that recorded one, so it is still pinned with the flag on."""
+    monkeypatch.setattr(_il, "SLIDE_IS_OFFERED", True)
     dlg = _dialog()
     dlg._buttons[_il.SLIDE].setChecked(True)
     assert dlg._ok.isEnabled() and dlg.chosen() == (_il.SLIDE, None)
+
+
+def test_with_slides_not_offered_the_box_asks_only_the_well(_app, monkeypatch):
+    """Herb, 2026-10-16: "Images moving forwards will always be a single cropped well". The box offers
+    no slide answer at all, shows no one-option radio button, and is a well picker — whose well is
+    STILL never pre-picked (2026-10-02), so OK waits for one."""
+    monkeypatch.setattr(_il, "SLIDE_IS_OFFERED", False)
+    dlg = _dialog()
+    assert _il.SLIDE not in dlg._buttons, "a slide answer is still offered"
+    assert dlg._buttons[_il.ONE_WELL].isHidden(), "a radio button with one option is on screen"
+    assert dlg._well_combo.currentIndex() == -1, "a well was pre-picked"
+    assert not dlg._ok.isEnabled(), "OK accepts with no well picked"
+    dlg._well_combo.setCurrentIndex(dlg._well_combo.findText("C3"))
+    assert dlg._ok.isEnabled() and dlg.chosen() == (_il.ONE_WELL, "C3")
+
+
+@pytest.mark.parametrize("ask_disabled", [False, True])
+def test_with_the_well_already_known_nothing_is_asked(_app, monkeypatch, ask_disabled):
+    """A well is open, so nothing is missing: the answer is one well and no box is shown. And with
+    asking DISABLED as well (headless): the known-well return comes first, because a known well is not a
+    guess — there is no question for a headless run to be unable to put. The control runs first."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(_il, "SLIDE_IS_OFFERED", False)
+    monkeypatch.setattr(_ild, "ASK_DISABLED", ask_disabled)
+    shown = []
+    monkeypatch.setattr(_ild, "dialog_class", lambda: shown.append(1) or (_ for _ in ()).throw(
+        AssertionError("a box was built with nothing to ask")))
+    exp = SimpleNamespace(folder="/some/Plate.rexp")
+    assert _ild.ask_layout(None, exp=exp, active_well="B5") == (_il.ONE_WELL, None)
+    assert not shown
 
 
 def test_the_dialog_is_handed_no_well_to_pre_pick(_app):

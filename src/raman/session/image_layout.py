@@ -59,6 +59,13 @@ SLIDE = "slide"
 #: The question was put and could not be answered. NOT the same as no answer ever having been recorded.
 UNANSWERED = "unanswered"
 
+#: Whether a NEW image may be answered "a slide holding several coverslips". Off since 2026-10-16 (Herb:
+#: "Images moving forwards will always be a single cropped well"), so a tiff added to an experiment is
+#: one already-cropped well and the only thing still asked is WHICH well. Nothing already saved changes:
+#: a session recorded as a slide restores as a slide and every slide path still runs for it. This only
+#: stops OFFERING the choice, and the dialog, the load and the status lines all read it from here.
+SLIDE_IS_OFFERED = False
+
 #: The two an operator can choose.
 ANSWERS = (ONE_WELL, SLIDE)
 #: Every value this key may legitimately hold besides ``None``.
@@ -264,13 +271,19 @@ def applied_line(answer, well_id=None) -> str:
     against; applied with a word it is a stated assumption the operator can see and undo."""
     if answer == ONE_WELL:
         where = f"one already-cropped well of {well_id}" if well_id else "one already-cropped well"
-        return f"  Filing this image as {where}. Change it in Load Bright Field Image ▸ This Image Is."
+        return f"  Filing this image as {where}."
     if answer == SLIDE:
         return ("  Keeping this image as a slide of the experiment; find its wells (Find Wells) to cut "
-                "each one into its own well. Change it in Load Bright Field Image ▸ This Image Is.")
+                "each one into its own well.")
+    # "Change it in Load Bright Field Image ▸ This Image Is" used to close all three lines. That control
+    # is gone (2026-10-16), and it never could change a well already filed in any case — pressing it only
+    # re-asked the well when none was filed. Find Well Outline asks in exactly that state, so it is named.
+    if not SLIDE_IS_OFFERED:
+        return ("  This image is not filed yet: no well was chosen for it, and the app will not guess "
+                "one. Press Find Well Outline in the Well panel to choose its well.")
     return ("  This image is not filed yet: the app does not know whether it is one already-cropped "
-            "well or a slide holding several coverslips, and it will not guess. Choose in Load Bright "
-            "Field Image ▸ This Image Is.")
+            "well or a slide holding several coverslips, and it will not guess. Press Find Well "
+            "Outline in the Well panel to file it as one well.")
 
 
 def no_experiment_line(answer, well_id=None) -> str:

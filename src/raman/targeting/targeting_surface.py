@@ -171,6 +171,7 @@ class _TargetingSurface(Protocol):
     _chk_seg_clahe: "QCheckBox"          # CLAHE bright-field enhancement (segmentation only)
     _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
+    _chk_unlock_wells: "QCheckBox"       # Unlock Well Outline; unticked = locked (the default)
     _seg_scope_combo: "QComboBox"        # "Apply to": All wells ("") or one named well's id
     _seg_scope_row: "QWidget"            # the "Apply to" row, shown only on a slide with named wells
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
@@ -457,6 +458,7 @@ class _TargetingSurface(Protocol):
     def _reset_well_lock(self, *args: Any, **kwargs: Any) -> Any: ...                     # SlideRegionsMixin
     def _well_outlines_locked(self, *args: Any, **kwargs: Any) -> Any: ...                # SlideRegionsMixin
     def _apply_well_lock(self, *args: Any, **kwargs: Any) -> Any: ...                     # SlideRegionsMixin
+    def _relock_well_outlines(self, *args: Any, **kwargs: Any) -> Any: ...                # SlideRegionsMixin
     def _slide_has_circles(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
     def _outlines_left_out(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin
     def _on_add_region_box(self, *args: Any, **kwargs: Any) -> Any: ...              # SlideRegionsMixin

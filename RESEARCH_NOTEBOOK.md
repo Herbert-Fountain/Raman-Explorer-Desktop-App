@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-500 entries across 5 months, newest first — the same order as the notebook itself.
+501 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 20 entries
+### 2026-10 — 21 entries
 
+- 2026-10-16 — [The left column in the order the work is done, every image one well, and nuclei from the stain](#2026-10-16--the-left-column-in-the-order-the-work-is-done-every-image-one-well-and-nuclei-from-the-stain)
 - 2026-10-11 — [The official copy becomes the app that is run, and the test runner on GitHub works again](#2026-10-11--the-official-copy-becomes-the-app-that-is-run-and-the-test-runner-on-github-works-again)
 - 2026-10-10 — [A save is an experiment, and one File entry opens either kind of save](#2026-10-10--a-save-is-an-experiment-and-one-file-entry-opens-either-kind-of-save)
 - 2026-10-02 — [A–G rules, version 3: G stays in the cell body](#2026-10-02--ag-rules-version-3-g-stays-in-the-cell-body)
@@ -537,6 +538,139 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-16 — The left column in the order the work is done, every image one well, and nuclei from the stain
+
+### Motivation
+
+Herb's panel review of Targeting Setup, as he now works it — one already-cropped well per image, imaged on
+the Keyence at 40x with a nuclear counterstain:
+
+1. *"Images moving forwards will always be a single cropped well"*, so the **This Image Is** row is unnecessary.
+2. **Segment Cells** before **Pipeline Parameters**; the **Segment Cells button above the Model dropdown**.
+3. **Place blank points** directly under the **Blanks** box; **Auto-Pick Blanks** removed or hidden.
+4. *"How does the Segment Nuclei button work? … we will always have a nuclear counterstain; are we using the
+   best approach for segmentation of the cell nuclei?"*
+5. **Find Well** renamed **Find Well Outline** and placed above Segment Cells; the outline **locked as soon as
+   it is generated**, moved only after pressing **Unlock Well Outline**; the Well panel's text cut down, the
+   *"No pixel size is in force … if you know it"* sentence removed entirely.
+
+### What was implemented
+
+**The left column** (`TargetingWindow._order_left_column`) now reads Load Bright Field Image → fluorescence
+colours → Display → **Well** → **Segment Cells** → Remove Debris → **Pipeline Parameters** → **Nuclei**. The Well
+group was built into the right column (it began as the multi-coverslip panel beside the landmark fit) and is
+moved, not rebuilt, so every reference to it holds. Pipeline Parameters goes after Remove Debris rather than
+straight after Segment Cells, because Remove Debris edits the segmentation and its own spec anchors it under
+Segment Cells; blanks are placed once the cell set is final. The Segment Cells button and its "why it did not
+run" line are now the first two items of their group (the button's tooltip said "the Model chosen above" and
+now says "below"). Pipeline Parameters now holds, directly under **Blanks**, the **Place blank points** mode,
+**Clear Blanks** and the **blanks: n / N** count. **Auto-Pick Blanks** is hidden, not deleted.
+
+**Every image is one well** (`image_layout.SLIDE_IS_OFFERED = False`, read by the dialog, the load and the
+status lines). The **This Image Is** row is built and not shown. The load question no longer offers "a slide";
+it asks only **which well**, and only when no well is open — with one open nothing is missing, so nothing is
+asked (and that comes before the headless "cannot ask" refusal, because a known well is not a guess). With no
+experiment open the load records "one well" itself, which is what operators had been pressing the row to do.
+A session saved as a slide still restores as a slide and every slide path still runs for it.
+
+**The row had a second job, and it moved rather than vanished.** Pressing it re-asked which well an image
+was whenever none was filed — the recovery after a cancelled question — and five operator messages sent
+people there. That job is now **Find Well Outline**'s: in an experiment it re-asks the well whenever the
+image is unfiled, even over a name the circle already carries; a Cancel keeps that name. Every message now
+names Find Well Outline. Two of the five had promised more than the row ever did ("to file it as another
+well, use This Image Is" — the row could not change a well already filed), and those promises were removed
+rather than redirected.
+
+**The Well panel.** "Find Well Outline"; a two-sentence intro; **Unlock Well Outline** in place of Lock Well
+Outlines. Locked is the untouched state: a new image, every newly generated outline (Find Well Outline,
+Segment Cells' own placement) and a reopened session all come in locked, whatever was ticked; ticking Unlock
+is the one way to move one. In one-well mode the panel no longer prints the slide's summary ("1 well(s)
+measured — … one radius for every well", "1 coverslip(s) drawn"), the routine scale sentences, or the red
+landmark-coverage line ("Place at least one landmark on each coverslip … not extrapolated across the
+slide") — slide wording, shown on a fresh single well before anything was segmented, when landmarks come
+later in the operator's sequence; a one-well image's extrapolation is limited at the export instead (the
+10 µm expected-error limit). The well row's own label ("Well 1  10,111 px  wall measured") is unchanged: its
+fit verdict is the one actionable thing on it, and it was not part of the review.
+
+**Nuclei.** The group is retitled **Nuclei** and the brightfield **Segment Nuclei** (aiSEGcell) button is hidden.
+The overlay toggles and Exclude Cells With No Nucleus stay: they act on the nucleus layer, whoever filled it.
+
+### Methodological decisions
+
+**The scale line is kept in one-well mode exactly when it warns.** The panel's "Pixel size in force" sentence
+was added so a well cut from a slide stated its pixel size somewhere — the A5 finding, areas 4.04x out. The
+always-visible green "Scale: … µm/px — superseded by …" line under the bright field now carries that duty,
+so the routine sentence is a duplicate and goes. But a landmark fit disagreeing with the image scale is the
+A5 failure itself, and that one sentence stays in the panel (`scale_disagreement_sentence`). The guard test
+for it was left untouched and passes.
+
+**The lock control is a new attribute, not the old one inverted.** `_chk_lock_wells` (ticked = locked) became
+`_chk_unlock_wells` (ticked = unlocked). Keeping the old name with its meaning turned round would have made
+every existing `setChecked(True)` silently mean the opposite instead of failing where it is used.
+
+**The nucleus question was answered by measurement, on Herb's real A1 well.** Segment Cells with the default
+Nucleus-seeded model already segments the nuclei *from the nuclear stain* and fills the nucleus layer. The
+aiSEGcell button segmented from the brightfield only, was measured worse than a blind disc twice (July, and
+2026-09-29 at 40x), and wrote the layer outright — so pressed after Segment Cells it would have **replaced the
+stain's nuclei with worse ones** (`_on_segment_nuclei` assigns `nucleus_mask` directly). Hence hidden.
+
+Whether the stain-based method is itself the best was tested against one alternative, Cellpose-SAM run on the
+Hoechst channel through the app's own driver, side by side on the real A1 pair, then re-run independently by a
+second, skeptical check that reproduced every headline count. Current method: 375 nuclei, each at its own
+edge, 18 s to the nuclei. Cellpose-SAM: 396 objects, **median 11.3x the nucleus area**, 27 of 375 matched at
+IoU ≥ 0.5 — because **this Hoechst also lights the cytoplasm**, so Cellpose outlines whole cells around the
+nuclei; 23 nucleated cells missed, 46 objects holding no nucleus, ~9x slower. The current method's own errors
+on A1: **3 confirmed misses** in 375 (two dim nuclei near the wall whose cores fall under the 249 px size
+floor, traced in code; one second nucleus inside a bright object holding another) and a handful of specks.
+
+What this does **not** establish, stated because it is the limit of the claim: that the current method is the
+best possible. One untuned alternative was tried, on one well the current method was fitted to. With the
+cytoplasm signal clipped away, Cellpose switches to outlining nuclei (area ratio 1.29x) but then finds only 56
+— so a properly pre-processed or nucleus-specific Cellpose is untested, not ruled out. No nucleus code was
+changed: tuning the wall floor or the second-nucleus rule needs a second Hoechst well, ideally one with dark
+cytoplasm. Report, scripts and panels: `C:/Code/Raman Analysis Archive/2026-10-16 Nuclei from the stain/`.
+
+**The click-through harness was holding a hidden control.** `gui_flows.press_image_layout` called
+`click()` on the row's radio button, and `click()` works on a hidden button — so four flows that should have
+moved to the new route kept passing on a control no operator could reach. It now refuses anything the APP
+hides (`_hidden_from_the_operator`, which stops at the window: flows run headless, and whether the top-level
+window reads as shown is the harness's business, not the app's), and says which widget hides it. The
+in-experiment presses became `press_find_well_outline`; two flows needed a menu switch to Targeting Setup
+first, because the step before ended on the Experiment page, as an operator's would. Two legs of
+`one_image_is_one_well` are no longer driven — one answers "a slide", the other cancels a question that is
+no longer put — and stay defined for slide sessions saved before.
+
+**Flows opened real Explorer windows.** After an export the app opens the point list's folder
+(`targeting_common._reveal_folder` → `os.startfile`). `src/conftest.py` has silenced that for the test suite
+all along, but a flow runs outside pytest, so every exporting flow left an Explorer window on an emptied
+`raman_flow_*` temp folder — Herb came back to a desktop covered in them. `gui_flows.boot` now silences it
+too. Proved on the flow that caused it: `well_tracking` 38/38 with its point list exported, Explorer windows
+0 before and 0 after.
+
+### Verification
+
+**Full suite: 6,792 passed, 43 skipped, 0 failed** (run in two halves, `src/raman/app` 1,293 and the rest
+5,499, because a single run outlasts the background limit). Four new test files and additions to five more,
+every new guard checked against its control first.
+
+**Mutation-proved, one statement reverted at a time — 14 of 14 reddened the test written for them:** the Well
+group left in the right column; the Segment Cells button back below the Model; the blank mode back in Segment
+Cells; Auto-Pick shown; new outlines not re-locked; unlocked by default; the This Image Is row shown; the
+headless refusal put back before the known-well return; the one-well panel printing the slide summary; the
+landmark warning shown on one well; the A5 scale warning dropped; slides offered again; Find Well Outline
+keeping a carried name without re-asking; and a Cancel dropping that name. The re-ask rule was the one a
+first pass found guarded by NO unit test — only by the flows — so it got its own file
+(`test_find_well_outline_gives_an_image_its_well.py`) before the proof was counted.
+
+**Click-through flows, on the real windows:** one_image_is_one_well 81/81 (40/45 before the harness followed
+the change), well_tracking 38/38, loose_sessions 27/27, save_as_filed_well 12/12, nucleus_seeded 32/32,
+cell_spectra_figure 19/19, extrapolated_export 6/6, fl_channels 114/114, new_experiment 18/18, and
+slide_regions 18/18 with the retained slide answer switched on for its own run (said in its first step).
+slide_wells fails 2/3 — "an operator can SEE a 'Find Wells' button — found 0" — **identically on `main`**
+(`d2be44b`, checked out separately), so it predates this work: a slide image has opened in the one-well panel
+since the 2026-10-02 one-well default. A panel screenshot rendered from the real app with Herb's A1 bright field
+is in `C:/Code/Raman Analysis Archive/2026-10-16 Panel feedback/`.
 
 ## 2026-10-11 — The official copy becomes the app that is run, and the test runner on GitHub works again
 

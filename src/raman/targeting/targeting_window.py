@@ -619,10 +619,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         chk_blank_mode.setToolTip(
             "When ON, click empty (cell-free) spots to place background/blank "
             "Raman targets (orange squares); clicking on a cell is rejected. Click "
-            "a square to remove it. Stops at the Blanks count. Or use 'Auto-pick'.")
+            "a square to remove it. Stops at the Blanks count above.")
 
         chk_blank_mode.toggled.connect(self._toggle_blank_mode)
-        grp_seg_layout.addWidget(chk_blank_mode)
+        self._pipeline_params_form.addRow(chk_blank_mode)    # under "Blanks:" (Herb, 2026-10-16)
         _blank_btn_row = QWidget()
         _blank_btn_h = QHBoxLayout(_blank_btn_row)
         _blank_btn_h.setContentsMargins(0, 0, 0, 0)
@@ -632,12 +632,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "cell-free, evenly-spread spots (replaces the current ones).")
         btn_clear_blanks = QPushButton("Clear Blanks")
         _blank_btn_h.addWidget(btn_auto_blanks)
+        btn_auto_blanks.setVisible(False)                    # hidden, not removed: see _order_left_column
         _blank_btn_h.addWidget(btn_clear_blanks)
-        grp_seg_layout.addWidget(_blank_btn_row)
+        self._pipeline_params_form.addRow(_blank_btn_row)
         lbl_blank_count = QLabel("blanks: 0 / 10")
         self._lbl_blank_count = lbl_blank_count   # Phase-B: read by _update_blank_count_label method
         lbl_blank_count.setStyleSheet("color: gray;")
-        grp_seg_layout.addWidget(lbl_blank_count)
+        self._pipeline_params_form.addRow(lbl_blank_count)
         lbl_seg_count = QLabel("(not segmented yet)")
         self._lbl_seg_count = lbl_seg_count   # Phase-B: read by _show_mosaic_cells method
         lbl_seg_count.setStyleSheet("color: gray;")
@@ -647,6 +648,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Spec section 3.3: the debris rule's own group, anchored directly under Segment Cells — which
         # is why grp_seg is handed over, and why this call comes AFTER it is in the column.
         self._build_remove_debris_section(left_layout, grp_seg)
+        self._order_left_column(left_layout, grp_seg)        # Well, Segment Cells, Remove Debris, Blanks
 
         chk_show_nuclei, chk_show_nuc_points = \
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
@@ -1096,6 +1098,37 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _laser_circle.setVisible(False)
         plot.addItem(_laser_circle)
 
+    def _order_left_column(self, left_layout, grp_seg):
+        """Put the left column in the order the work is done (Herb, 2026-10-16): Load Bright Field Image,
+        the fluorescence colours, **Well** (Find Well Outline), **Segment Cells**, Remove Debris, then
+        **Pipeline Parameters** — which now holds the blank points, directly under the Blanks count.
+
+        Run once, after Remove Debris has anchored itself under Segment Cells and BEFORE open() adds the
+        column's trailing stretch, so every insert lands above it (see the Qt panel-placement notes:
+        a bare addWidget after the stretch strands a group at the bottom).
+
+        * The Well group is built into the RIGHT column by ``_build_slide_regions_section`` (it began as the
+          multi-coverslip panel, beside the landmark fit). Herb wants Find Well Outline before Segment
+          Cells, so it moves here; the group is the same object, so every reference to it still holds.
+        * Pipeline Parameters is built before Segment Cells. It goes after Remove Debris rather than
+          straight after Segment Cells, because Remove Debris edits the segmentation and its own spec
+          anchors it directly under Segment Cells; placing blanks comes once the cell set is final.
+        * Auto-Pick Blanks is hidden, not deleted: its handler and tests stay, so it can come back with one
+          line if wanted.
+
+        Every anchor is tested for None first: ``indexOf(None)`` matches the trailing spacer on PyQt5."""
+        well = getattr(self, "_grp_slide_regions", None)
+        if well is not None and left_layout.indexOf(grp_seg) >= 0:
+            holder = well.parentWidget().layout() if well.parentWidget() is not None else None
+            if holder is not None and holder is not left_layout:
+                holder.removeWidget(well)
+            left_layout.insertWidget(left_layout.indexOf(grp_seg), well)
+        params = getattr(self, "_grp_pipeline_params", None)
+        anchor = getattr(self, "_grp_remove_debris", None) or grp_seg
+        if params is not None and left_layout.indexOf(anchor) >= 0:
+            left_layout.removeWidget(params)
+            left_layout.insertWidget(left_layout.indexOf(anchor) + 1, params)
+
     def _build_pipeline_params_section(self, cfg, left_layout):
         """Build 'Section 4: Pipeline parameters' (blanks count, points-per-cell, the hidden pixel-size +
         focal-tile spinners kept only for session save/restore, the output-CSV row, and the load-band-results
@@ -1109,6 +1142,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp4 = QGroupBox("Pipeline Parameters")
         grp4_layout = QFormLayout(grp4)
         grp4_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        # Kept on the window: open() puts the blank controls into this form under "Blanks:", and
+        # _order_left_column moves the group below Remove Debris (Herb, 2026-10-16).
+        self._grp_pipeline_params = grp4
+        self._pipeline_params_form = grp4_layout
 
         # Pixel size is HIDDEN: the spatial scale is taken from the WITec
         # landmark fit (abs(cal.transform.a)), which overrides this value when
@@ -1290,8 +1327,22 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         correctly from the words in front of them. A helper rather than inline in ``open()`` because
         ``open()`` is 29 lines under the codebase-metrics ceiling and this is 40.
         """
-        from qtpy.QtWidgets import QButtonGroup, QLabel, QRadioButton
+        from qtpy.QtWidgets import QButtonGroup, QLabel, QRadioButton, QVBoxLayout, QWidget
         from raman.app import image_layout_dialog as _ild
+        from raman.session import image_layout as _il
+
+        # NOT SHOWN since 2026-10-16 (Herb: "Images moving forwards will always be a single cropped well so
+        # this is unnecessary now"), while slides are not offered (image_layout.SLIDE_IS_OFFERED). Still
+        # BUILT, in one container, because the recorded answer is still synced into it on every load and
+        # restore and two older routes press it programmatically. Its one remaining job — re-asking which
+        # well an unfiled image is — is Find Well Outline's now; see SlideRegionsMixin._one_well_name.
+        _row = QWidget()
+        _row_v = QVBoxLayout(_row)
+        _row_v.setContentsMargins(0, 0, 0, 0)
+        grp1_layout.addWidget(_row)
+        _row.setVisible(_il.SLIDE_IS_OFFERED)
+        self._image_layout_row = _row
+        grp1_layout = _row_v                       # everything below lands inside the container
 
         title = QLabel("This Image Is:")
         title.setToolTip("What the image you loaded IS. It decides where your work is filed when you "
@@ -1636,10 +1687,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
-            "Find the cells, with the Model chosen above (nucleus-seeded by default: one cell per nucleus "
+            "Find the cells, with the Model chosen below (nucleus-seeded by default: one cell per nucleus "
             "of the nuclear stain, inside the well). Places the well first if none is placed. Does NOT "
             "need the stage calibration — do that after, then export targets.")
-        grp_seg_layout.addWidget(btn_segment_mosaic)
+        # FIRST in its group, above the Model dropdown (Herb, 2026-10-16): the press is what the group is
+        # for, and the model has a default that is right for his data. Its reason line goes with it.
+        grp_seg_layout.insertWidget(0, btn_segment_mosaic)
         # Why a press did not start a run, in red under the button (2026-10-02) — hidden until then.
         lbl_seg_reason = QLabel("")
         lbl_seg_reason.setObjectName("lbl_seg_reason")
@@ -1647,7 +1700,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_seg_reason.setStyleSheet("color: #b00; font-size: 11px;")
         lbl_seg_reason.setVisible(False)
         self._lbl_seg_reason = lbl_seg_reason
-        grp_seg_layout.addWidget(lbl_seg_reason)
+        grp_seg_layout.insertWidget(1, lbl_seg_reason)
 
         # The plain-language front door to the two knobs above. "Shape tolerance" and "Detection
         # threshold" are Cellpose's names for real quantities, but nothing about them tells an operator
@@ -1893,9 +1946,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QCheckBox, QLabel
         # ---- Nucleus segmentation (brightfield, aiSEGcell) --------------------
         from raman.imaging import nucleus_seg as _nuc
-        grp_nuc = QGroupBox("Segment Nuclei (Brightfield, aiSEGcell)")
+        # "Nuclei" since 2026-10-16. Segment Cells with the Nucleus-seeded model (the default) segments the
+        # nuclei FROM THE NUCLEAR STAIN and fills this layer itself (_install_seeded_nuclei), and Herb
+        # always has a nuclear counterstain now. The aiSEGcell button segmented from the BRIGHTFIELD only,
+        # was measured worse than a blind disc twice (July, and 2026-09-29 at 40x), and wrote the layer
+        # outright — so pressed after Segment Cells it REPLACED the stain's nuclei with worse ones. It is
+        # built and hidden rather than deleted, so an old session's path through it still runs. The
+        # overlay toggles and Exclude Cells With No Nucleus act on the layer, whoever filled it, and stay.
+        grp_nuc = QGroupBox("Nuclei")
         grp_nuc_layout = QVBoxLayout(grp_nuc)
         btn_segment_nuclei = QPushButton("Segment Nuclei")
+        btn_segment_nuclei.setVisible(False)
         btn_segment_nuclei.setToolTip(
             "Detect cell nuclei from the loaded Bright Field image using the "
             "aiSEGcell nucleus model (no DAPI needed). Runs tiled on a "
@@ -1931,10 +1992,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         # Optional dependency gate: no aiSEGcell -> disabled button + install hint.
         if not _nuc.aisegcell_available():
-            btn_segment_nuclei.setEnabled(False)
-            _nuc_status.setText(
-                "Install aiSEGcell to enable brightfield nucleus segmentation:\n"
-                "pip install aisegcell")
+            btn_segment_nuclei.setEnabled(False)            # hidden anyway; no install hint to show
 
         left_layout.addWidget(grp_nuc)
 

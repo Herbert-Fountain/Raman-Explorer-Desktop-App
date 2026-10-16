@@ -495,6 +495,13 @@ def boot(on_ready):
     """
     os.environ.pop("QT_QPA_PLATFORM", None)
     os.environ.setdefault("QT_API", "pyside6")
+    # NO FILE-MANAGER WINDOWS. After an export the app opens the point list's folder for the operator
+    # (targeting_common._reveal_folder -> os.startfile). The Qt windows stay invisible here, but Explorer
+    # is another program and its windows are real: on 2026-10-16 Herb came back to a desktop covered in
+    # Explorer windows on emptied raman_flow_* temp folders. src/conftest.py has silenced this for the
+    # test suite all along; a flow runs outside pytest, so it is silenced here too.
+    if hasattr(os, "startfile"):
+        os.startfile = lambda *a, **k: None
     import napari
     napari.run = lambda *a, **k: None
     from raman.app import napari_explorer
@@ -788,6 +795,16 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
 
     from qtpy.QtWidgets import QCheckBox, QPushButton
     from raman.app import gui_probe
+    from raman.session import image_layout as _il_offer
+
+    # SINCE 2026-10-16 A NEW IMAGE CANNOT BE ANSWERED "A SLIDE" (Herb: every image is one cropped well),
+    # so an operator can no longer start this workflow. The code still exists and still runs for the
+    # slide sessions saved before, so this flow switches the offer back ON for its own run — stated here,
+    # in the step list and in the notebook — to keep the multi-coverslip path proved end to end, rather
+    # than pretend the choice is still on screen. The process ends with the flow, so nothing else sees it.
+    _il_offer.SLIDE_IS_OFFERED = True
+    step("[retained] the slide answer is switched back ON for this flow — operators are not offered it",
+         _il_offer.SLIDE_IS_OFFERED)
 
     tw = objs["targeting_window"]
     ctrl = objs["experiment_controller"]
@@ -2968,8 +2985,71 @@ def press_image_layout(tw, answer):
                              f"{sorted(buttons)})")
     if not rb.isEnabled():
         raise AssertionError(f"the {rb.text()!r} option is DISABLED — an operator cannot press it")
+    # ...nor HIDDEN. The row is built and not shown since 2026-10-16 (every image is one well), and
+    # rb.click() works on a hidden button — so without this the harness went on "pressing" a control no
+    # operator can see, and flows that should have moved to Find Well Outline kept passing.
+    if _hidden_from_the_operator(rb):
+        raise AssertionError(f"the {rb.text()!r} option is NOT ON SCREEN — an operator cannot press it; "
+                             f"an unfiled image gets its well from Find Well Outline (press_find_well_outline)")
     rb.click()
     return rb
+
+
+def _why_not_pressable(widget):
+    """Name what keeps ``widget`` from the operator: the first hidden widget containing it, and whether it is
+    enabled — so a refusal says WHERE to look instead of only that something is wrong."""
+    if widget is None:
+        return "no such widget"
+    w, chain = widget, []
+    while w is not None and not w.isWindow():
+        if w.isHidden():
+            title = getattr(w, "title", None)
+            name = (title() if callable(title) else "") or w.objectName() or ""
+            chain.append(f"hidden: {type(w).__name__} {name!r}")
+            break
+        w = w.parentWidget()
+    return "; ".join(chain + [f"enabled={widget.isEnabled()}",
+                              f"text={getattr(widget, 'text', lambda: '')()!r}"])
+
+
+def _hidden_from_the_operator(widget):
+    """True when the APP hides ``widget`` — it, or any widget containing it inside its window, is hidden:
+    what an operator cannot click.
+
+    The walk stops at the window. Flows run headless: the main window is flagged ``WA_DontShowOnScreen``
+    (see :func:`boot`), and whether the top-level window reads as shown depends on how a flow booted, not on
+    anything the operator would see — measured 2026-10-16, two flows whose Find Well Outline was enabled and
+    labelled read hidden only at the _QtMainWindow. A hidden row, group or button is the app's own doing,
+    and that is what this has to catch."""
+    w = widget
+    while w is not None and not w.isWindow():
+        if w.isHidden():
+            return True
+        w = w.parentWidget()
+    return False
+
+
+def press_find_well_outline(tw, well, *, yes=False):
+    """Find Well Outline, as the operator presses it to give an image its well — the job the "This Image
+    Is" row did until 2026-10-16 (pressing that re-asked the well exactly when none was filed; Find Well
+    Outline now re-asks in that state, even over a name the circle already carries).
+
+    The detector is stubbed with the image's own centred circle, as ``_wl_place_circle`` does: detection
+    has its own flows, and what is under test here is what the press DOES with a circle — name it after the
+    well the image is filed under, or ask which well and file it there. ``yes`` answers the confirmation a
+    well that already holds a session puts. Returns ``(driver, boxes)``."""
+    from raman.app import image_layout_dialog as _ild
+    btn = getattr(tw, "_slide_wells_find_btn", None)
+    if btn is None or _hidden_from_the_operator(btn) or not btn.isEnabled():
+        raise AssertionError("Find Well Outline is not on screen and enabled — an operator cannot press it "
+                             f"({_why_not_pressable(btn)})")
+    if btn.text() != "Find Well Outline":
+        raise AssertionError(f"the well button reads {btn.text()!r}, not 'Find Well Outline'")
+    seen = {}
+    with DialogRecorder(), MessageBoxDriver(answer_yes=yes) as boxes, \
+            ModalDriver(_ild.dialog_class(), answer_which_well(well, seen)) as drv:
+        tw._apply_found_wells([_wl_circle(tw)])
+    return drv, boxes
 
 
 def step_control_agrees(tw, tag):
@@ -3225,7 +3305,10 @@ def _leg_one_well(objs, workdir, well="B5", well_first=True):
     drv, rec = add_the_tiff(objs["targeting_window"], root, tiff, _il.ONE_WELL,
                             well=None if well_first else well)
     tw = objs["targeting_window"]
-    step(f"[{tag}] adding a tiff ASKS what the image is", len(drv.instances) == 1,
+    # Since 2026-10-16 the image is one well without asking, so the only question left is WHICH well —
+    # put when no well is open, and not at all when one is (nothing is missing).
+    step(f"[{tag}] adding a tiff asks {'nothing: the well is open' if well_first else 'which well it is'}",
+         len(drv.instances) == (0 if well_first else 1),
          f"dialogs opened={len(drv.instances)}; driver error={drv.error}")
     step(f"[{tag}]   ...and the question can actually be SHOWN", not rec.errors and drv.error is None,
          f"{rec.errors} {drv.error}")
@@ -3493,13 +3576,15 @@ def _leg_recovery(objs, workdir, well="B5"):
          f"cells={reopened['cells']} vs {before['cells']}; blanks={reopened['blanks']}")
     step("[recovery]   ...without a refusal", not rec1.texts, f"{rec1.texts}")
 
-    # --- change the answer in the permanent control, with no dialog and no rework ---------------
-    from raman.app import image_layout_dialog as _ild
-    with ModalDriver(_ild.dialog_class(), answer_the_question(_il.ONE_WELL, well)) as drv, \
-            DialogRecorder(), MessageBoxDriver(answer_yes=True):
-        press_image_layout(tw, _il.ONE_WELL)
-        gui_probe.settle(200)
-    step("[recovery] changing the answer asks only WHICH well (the missing fact)",
+    # --- give the image its well with Find Well Outline, with no rework --------------------------
+    # Open Slide leaves the operator on the Experiment page; Find Well Outline is in Targeting Setup, so
+    # they go there first, as an operator does. The old row press needed no such step only because the
+    # harness pressed it whether or not it was on screen.
+    menu_switch(objs, "Targeting Setup")
+    gui_probe.settle(300)
+    drv, _boxes = press_find_well_outline(tw, well, yes=True)
+    gui_probe.settle(200)
+    step("[recovery] Find Well Outline asks only WHICH well (the missing fact)",
          len(drv.instances) == 1 and drv.error is None, f"{len(drv.instances)} {drv.error}")
     step(f"[recovery] the save is aimed at {well}", _il.aimed_at_a_well(tw._state, exp) == well,
          f"aimed={_il.aimed_at_a_well(tw._state, exp)!r} active={exp.active_well_id!r}")
@@ -3721,9 +3806,7 @@ def _leg_not_overwritten(objs, workdir, well="B5", other="C3"):
 
     # --- the same gesture, answered YES: it is a gate, not a wall -------------------------------
     before = work_snapshot(tw)
-    with ModalDriver(dialog_class_for_layout(), answer_the_question(_il.ONE_WELL, well)) as drv2, \
-            DialogRecorder(), MessageBoxDriver(answer_yes=True) as boxes2:
-        press_image_layout(tw, _il.ONE_WELL)
+    drv2, boxes2 = press_find_well_outline(tw, well, yes=True)
     step(f"[{tag}] choosing {well} again asks the same question, and Yes is allowed",
          len(drv2.instances) == 1 and any(f"{well}.zip" in t for t in boxes2.texts)
          and _il.aimed_at_a_well(tw._state, exp) == well,
@@ -3764,13 +3847,16 @@ def flow_one_image_is_one_well(objs, workdir, shot=None, **_unused):
     from raman.app import gui_probe
     _leg_one_well(objs, workdir, well_first=True)
     _leg_one_well(objs, workdir, well_first=False)
-    _leg_slide(objs, workdir)
+    # _leg_slide is not driven since 2026-10-16 (Herb: every image is one cropped well): it answers "a
+    # slide", which is no longer offered. It stays defined — a slide session saved before still restores
+    # as one — but it is not something an operator can do any more.
     _leg_declined(objs, workdir)
     _leg_recovery(objs, workdir)
     # The four legs above are the build; these three are the second operator report on it — the
     # control that could not be pressed, the remembered answer applied with no well to apply it to,
     # and the well whose saved session was replaced without a word. See each for what it measured.
-    _leg_answer_then_cancel(objs, workdir)
+    # _leg_answer_then_cancel is not driven since 2026-10-16 either: it cancels the question with a well
+    # OPEN, and with a well open the question is no longer put — there is nothing missing to ask.
     _leg_next_day(objs, workdir)
     _leg_not_overwritten(objs, workdir)
     if shot:
@@ -3834,7 +3920,7 @@ def flow_nucleus_seeded(objs, workdir, bf=None, fl=None, shot=None, **_unused):
     # the Output CSV row hidden while nucleus-seeded is the model.
     grp_w = getattr(tw, "_grp_slide_regions", None)
     step("the wells panel is the compact one-well panel",
-         grp_w is not None and grp_w.title() == "Well" and tw._slide_wells_find_btn.text() == "Find Well"
+         grp_w is not None and grp_w.title() == "Well" and tw._slide_wells_find_btn.text() == "Find Well Outline"
          and tw._slide_regions_btn.isHidden() and tw._slide_regions_save_btn.isHidden(),
          f"title={grp_w.title() if grp_w else None!r}")
     hidden = [w for w in getattr(tw, "_cellpose_only_widgets", [])]
@@ -3993,14 +4079,14 @@ def _flow_ag_wall_drag(tw, root, dx=60):
     the operator to do when the automatic circle is off the wall. The A–G rules judge each cell against the
     wall, so the layout must re-place at once: the cells the moved band now cuts get no point and the cells
     it frees get theirs — exactly a fresh placement on the circle now on screen — and the RENDERED preview
-    follows. Driven like a user: untick “Lock Well Outlines”, move the circle's outline."""
+    follows. Driven like a user: tick “Unlock Well Outline”, move the circle's outline."""
     import numpy as np
     from raman.app import gui_probe
     from raman.targeting import point_layout as _pl
     cells = tw._state.get("mosaic_cells") or []
     nm = tw._state.get("nucleus_mask")
     lay0 = tw._point_layout()
-    tw._chk_lock_wells.setChecked(False)
+    tw._chk_unlock_wells.setChecked(True)          # unlock, as the operator does
     gui_probe.settle(200)
     roi = tw._slide_region_rows[0][0]
     cx0 = next(iter((tw._state.get("slide_region_wells") or {}).values()))["cx"]
@@ -4029,7 +4115,7 @@ def _flow_ag_wall_drag(tw, root, dx=60):
          f"served {served}; drawn {len(xs)} vs placed {len(want)}")
     roi.setPos((float(p[0]), float(p[1])), finish=True)            # put it back where it was
     gui_probe.settle(800)
-    tw._chk_lock_wells.setChecked(True)
+    tw._chk_unlock_wells.setChecked(False)         # and lock it again
     gui_probe.settle(200)
 
 
@@ -4299,12 +4385,12 @@ def flow_well_tracking(objs, workdir, bf=None, fl=None, **_unused):
         return
     _flc_add(ctx, "blue", ctx.fl["blue"])
     root = ctx.central
-    before = log_text(tw)
+    # Nothing is pressed (2026-10-16): the image is one well without being asked, and the LOAD above
+    # recorded it — so these steps now prove the app does unasked what the hidden row used to be pressed for.
     with DialogRecorder() as rec, MessageBoxDriver() as boxes:
-        press_image_layout(tw, _il.ONE_WELL)
         gui_probe.settle(200)
-    said = _wt_status_box_since(tw, before)
-    step("[1] This Image Is ▸ One Already-Cropped Well is recorded",
+    said = log_text(tw)
+    step("[1] the image is recorded as one already-cropped well, unasked",
          _il.answer_in(tw._state) == _il.ONE_WELL, f"{_il.answer_in(tw._state)!r}")
     step("[1]   ...and with no experiment open it does NOT claim to be filing anything",
          "Filing this image" not in said and "not filed" in said and "experiment" in said.lower(),
@@ -4397,10 +4483,8 @@ def flow_well_tracking(objs, workdir, bf=None, fl=None, **_unused):
             act.trigger()
             gui_probe.settle(600)
             wait_saved(tw, timeout_s=900)
-        with DialogRecorder(), MessageBoxDriver(answer_yes=True), \
-                ModalDriver(_ild.dialog_class(), answer_which_well(WELLTRACK_FILED, {})):
-            press_image_layout(tw, _il.ONE_WELL)
-            gui_probe.settle(300)
+        press_find_well_outline(tw, WELLTRACK_FILED, yes=True)
+        gui_probe.settle(300)
         with DialogRecorder(), MessageBoxDriver(answer_yes=True):
             press_the_floppy(objs)
             gui_probe.settle(500)
@@ -4655,8 +4739,6 @@ def flow_loose_sessions(objs, workdir, **_unused):
     menu_switch(objs, "Targeting Setup")
     if _wl_load(ctx, A1_BF) is False:
         return
-    with DialogRecorder(), MessageBoxDriver():
-        press_image_layout(tw, _il.ONE_WELL)
     asked, _seen = _wl_place_circle(tw, "A1")
     place_the_work(tw, blanks=6)
     step("[0] A1 on screen: one well, its circle asked and named A1, stand-in cells and six blanks",
@@ -4761,10 +4843,12 @@ def flow_loose_sessions(objs, workdir, **_unused):
          and os.path.basename(loose_a1) in said, f"A1={getattr(a1, 'bundle_path', None)!r}")
 
     # --- 7. filed under C4 --------------------------------------------------------------------------------
-    with DialogRecorder(), MessageBoxDriver(answer_yes=True), \
-            ModalDriver(_ild.dialog_class(), answer_the_question(_il.ONE_WELL, "C4")):
-        press_image_layout(tw, _il.ONE_WELL)
-        gui_probe.settle(300)
+    # From the plate click above, to the panel the "C5 was not opened" line names: Targeting Setup's Well
+    # panel, where Find Well Outline asks which well the image on screen is.
+    menu_switch(objs, "Targeting Setup")
+    gui_probe.settle(300)
+    press_find_well_outline(tw, "C4", yes=True)
+    gui_probe.settle(300)
     with DialogRecorder(), MessageBoxDriver(answer_yes=True):
         press_the_floppy(objs)
         gui_probe.settle(400)
@@ -4835,8 +4919,6 @@ def flow_save_as_filed_well(objs, workdir, **_unused):
     menu_switch(objs, "Targeting Setup")
     if _wl_load(ctx, A1_BF) is False:
         return
-    with DialogRecorder(), MessageBoxDriver():
-        press_image_layout(tw, _il.ONE_WELL)
     _wl_place_circle(tw, "A1")
     place_the_work(tw, blanks=6)
     n_cells, n_blanks = len(tw._state.get("mosaic_cells") or []), len(tw._state.get("blank_px") or [])

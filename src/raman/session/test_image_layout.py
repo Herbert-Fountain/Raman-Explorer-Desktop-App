@@ -157,9 +157,22 @@ def test_replacing_a_well_s_own_saved_session_is_confirmed_by_name(exp):
 
 # --- what the operator reads -------------------------------------------------------------------
 
-def test_the_applied_line_names_the_well_and_where_to_change_the_answer():
+def test_the_applied_line_names_the_well_and_points_at_no_removed_control():
+    """The line used to end "Change it in Load Bright Field Image ▸ This Image Is". That row is not shown
+    since 2026-10-16 (every image is one well), and it never could change a well already filed — so no
+    line may send the operator to it."""
     line = _il.applied_line(_il.ONE_WELL, "B5")
-    assert "B5" in line and "This Image Is" in line
+    assert "B5" in line
+    for answer in (_il.ONE_WELL, _il.SLIDE, _il.UNANSWERED):
+        assert "This Image Is" not in _il.applied_line(answer, "B5"), answer
+
+
+def test_an_unfiled_image_is_told_the_control_that_files_it(monkeypatch):
+    """With slides not offered, "not filed" can only mean no WELL was chosen, and Find Well Outline is
+    the control that asks it (it re-asks whenever the image is unfiled in an experiment)."""
+    monkeypatch.setattr(_il, "SLIDE_IS_OFFERED", False)
+    line = _il.applied_line(_il.UNANSWERED)
+    assert "Find Well Outline" in line and "slide" not in line.lower(), line
 
 
 def test_the_unanswered_line_says_the_app_will_not_guess():

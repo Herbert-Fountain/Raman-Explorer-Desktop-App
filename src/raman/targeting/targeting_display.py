@@ -2032,9 +2032,21 @@ class DisplayMixin(_Base):
         from raman.session import image_layout as _il
         exp = self._experiment_on_the_bus()
         if exp is None:
+            if not _il.SLIDE_IS_OFFERED:
+                # One already-cropped well, recorded at once (2026-10-16): there is no choice left to make,
+                # and the "This Image Is" row an operator used to press for it is gone. Through the one
+                # place an answer lands, so the line it logs is the no-experiment one — it says nothing is
+                # filed yet, and that Save offers to create an experiment and asks which well.
+                self._apply_image_layout_answer(_il.ONE_WELL, None, remember=False)
             return
         remembered = _il.default_for(exp)
-        if remembered and not self._remembered_must_be_asked_again(remembered, exp):
+        if not _il.SLIDE_IS_OFFERED:
+            # Every image is one already-cropped well (Herb, 2026-10-16), so an experiment's remembered
+            # answer — a slide, in an experiment that once held one — is not applied to a NEW tiff. What is
+            # left to settle is only WHICH well, and the question below asks it when, and only when, no
+            # well is open: with one open it returns at once and asks nothing.
+            remembered = _il.ONE_WELL
+        elif remembered and not self._remembered_must_be_asked_again(remembered, exp):
             self._apply_image_layout_answer(remembered, None, remember=False)
             return
         from raman.app import image_layout_dialog as _ild
@@ -2131,8 +2143,9 @@ class DisplayMixin(_Base):
         renaming = self._renaming_exported_circle_question(target)
         if renaming and not _dlg.confirm(self, renaming, destructive=True):
             self._log(f"  This image was not filed under {target}: its circle keeps its name, so the point "
-                      f"lists already exported from it still load back into it. File it under the well its "
-                      f"circle is named in Load Bright Field Image ▸ This Image Is.", color="orange")
+                      f"lists already exported from it still load back into it. To file it under the well "
+                      f"its circle is named, press Find Well Outline in the Well panel and choose that "
+                      f"well.", color="orange")
             return _il.stop_aiming_at_the_well(self._state, exp)
         _il.aim_at_well(self._state, exp, target)
         return _il.aimed_at_a_well(self._state, exp)

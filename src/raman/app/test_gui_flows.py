@@ -712,3 +712,21 @@ def test_the_undriven_modal_guard_turns_a_hang_into_a_failed_step():
     assert len(drv.instances) == 1 and guard2.seen == [], (
         "a driven dialog must be answered by its driver and never reach the guard")
     del gui_flows._STEPS[before:]                      # this module's own steps are not a flow's report
+
+
+def test_the_harness_will_not_press_a_control_the_app_hides(_app):
+    """A flow "clicks the app like a user", so it may not click what a user cannot see.
+
+    ``QAbstractButton.click()`` works on a HIDDEN button. The "This Image Is" row has been built and not
+    shown since 2026-10-16, and until this guard the harness went on pressing it — so four flows that
+    should have moved to Find Well Outline kept passing on a control no operator could reach. The check
+    stops at the window: flows run headless, and the top-level window's shown state is the harness's,
+    not the app's (measured: two flows read hidden only at the _QtMainWindow)."""
+    from raman.session import image_layout as _il
+    from raman.targeting.test_opening_a_slide_cut_well import _real_window
+    tw = _real_window()
+    assert not gui_flows._hidden_from_the_operator(tw._slide_wells_find_btn), \
+        "control: Find Well Outline, which IS on screen, reads hidden"
+    assert gui_flows._hidden_from_the_operator(tw._image_layout_buttons[_il.ONE_WELL])
+    with pytest.raises(AssertionError, match="NOT ON SCREEN"):
+        gui_flows.press_image_layout(tw, _il.ONE_WELL)
