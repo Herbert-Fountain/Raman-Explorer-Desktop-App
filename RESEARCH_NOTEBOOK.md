@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-501 entries across 5 months, newest first — the same order as the notebook itself.
+502 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 21 entries
+### 2026-10 — 22 entries
 
+- 2026-10-19 — [Copied experiments: exports stay in the copy, a Save As copy is a new record, and a copy is named by its folder](#2026-10-19--copied-experiments-exports-stay-in-the-copy-a-save-as-copy-is-a-new-record-and-a-copy-is-named-by-its-folder)
 - 2026-10-16 — [The left column in the order the work is done, every image one well, and nuclei from the stain](#2026-10-16--the-left-column-in-the-order-the-work-is-done-every-image-one-well-and-nuclei-from-the-stain)
 - 2026-10-11 — [The official copy becomes the app that is run, and the test runner on GitHub works again](#2026-10-11--the-official-copy-becomes-the-app-that-is-run-and-the-test-runner-on-github-works-again)
 - 2026-10-10 — [A save is an experiment, and one File entry opens either kind of save](#2026-10-10--a-save-is-an-experiment-and-one-file-entry-opens-either-kind-of-save)
@@ -538,6 +539,88 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-19 — Copied experiments: exports stay in the copy, a Save As copy is a new record, and a copy is named by its folder
+
+### Motivation
+
+Experiments are copied to other PCs and shared with labmates, one PC at a time. A review of what a copied
+`.rexp` shares with its original (Herb asked for it while designing one-click Open) found one live harm and
+two latent ones:
+
+1. **Exports from a copy went into the original.** A reopened well put the point-list path saved in its
+   manifest back into the (hidden) Output CSV box, and that path wins at export
+   (`targeting_session._restore_params`, `targeting_acquisition._point_list_out_path`). Two real wells — A5 of
+   `Doxo Experiment 9_22_26` and of `Doxo Aquisition Test Attempt 2 9_22_26` — store an **absolute** path inside
+   their own experiment, so a Save As copy, a copy made in Windows Explorer and a Ctrl+Shift+S fork made in the
+   same sitting all wrote the point list, its `.manifest.json` and the A–G sidecars into the ORIGINAL's `wells/`
+   folder; on a labmate's PC the writer recreated the original's path. 22 more bundles stored the box's
+   placeholder `output/point_list.csv` as if it had been chosen. No overwrite across experiments has happened
+   yet. (The 2026-10-02 entry "Segment Cells always visibly does something…" records that the old fall-back to a
+   bare relative `output/point_list.csv` was removed. That was true of `_point_list_out_path`, but the save stored
+   the placeholder and the restore put it back in the box as a typed path, so those wells still exported there.)
+2. **A Save As copy kept its source's `experiment_id`.** Nothing reads the id today —
+   `build_recipe.recipe_from_explore_state` passes `experiment_id=None`, the zarr export drops it, no export or
+   archive script keys on it, and the app tells experiments apart by folder path — and the 12 real experiments
+   have 12 distinct ids. But the plate design pools cells on `(experiment_id, well_id, cell_id)` and links a
+   Project's experiments by that id (`docs/superpowers/specs/2026-07-14-experiment-plate-architecture-design.md`
+   :67, :209). A scratch run of a simple keyed pool over a fork and its diverged original kept only one of them.
+3. **A copy made in Windows Explorer looked exactly like its original.** The title, the "Saved to" status and
+   the Plate Name field show the name stored in `experiment.json`, which a hand copy keeps; and Save As offered
+   that name as the folder — the ORIGINAL's folder — which was refused beside it ("already contains an
+   experiment").
+
+### What was implemented
+
+- **Exports derive from the session that is open.** `_restore_params` now leaves the Output CSV box EMPTY on
+  every reopen (it was `manifest output_csv or default_point_list_path(bundle)`), and `_save_session` stores only
+  a path the operator chose (`""` otherwise, never the placeholder). `_point_list_out_path` then derives the
+  destination from the LIVE `session_path` at export time — beside the copy, beside the fork. A path picked with
+  Browse during the sitting still wins. The row has been hidden since 2026-10-02, so nothing visible moved.
+- **A Save As copy is a new record that names its source** (Herb's decision). New
+  `experiment_store.fork_experiment(folder, name)`: load the just-copied folder, set `derived_from` = the source's
+  id, mint a new `experiment_id` (through `new_experiment`, still the only place ids are minted), set the typed
+  name, write the index. `Experiment.derived_from` is a new field; `index_dict` writes it only when set (so every
+  existing experiment keeps exactly the index it had) and `load_experiment` reads it. `save_experiment_as`'s
+  four-line copy-adopt step became one `fork_experiment` call. A copy made in Windows Explorer is NOT a fork — it
+  is the same experiment moved or handed over — and keeps its id.
+- **An index with no id gets one when loaded** (assistant's call, part of the same fix): it used to load as `""`
+  and be written back as `""`, so every such experiment shared the empty id. None of the 12 real ones is affected.
+- **A copy is named by its folder.** New `napari_explorer._shown_experiment_name(name, folder)`: the stored name,
+  plus the folder in brackets when the folder is not the one that name would be saved as
+  (`_experiment_folder_name`) — `Doxo (Doxo.rexp - Copy)`. Used by the title (`_publish_title_context`, which every
+  title caller already routes through) and the "Saved to" status. Display only: `experiment.json` keeps the
+  stored name. Save As now offers the open FOLDER's own name (`_folder_stem`), so accepting it on a hand copy no
+  longer aims at the original.
+- `MAX_FN_LINES` ratcheted 803 → 801 (`src/test_codebase_metrics.py`): the controller lost two lines.
+
+### Methodological decisions (these affect data and how it is read)
+
+- **A fork is linked, not independent.** A new id alone would be the opposite mistake to a shared one — two copies
+  of one plate counted as independent replicates in pooled statistics. `derived_from` is the link. It is also
+  not enough on its own: `Doxo Experiment 9_22_26` and `Doxo Aquisition Test Attempt 2 9_22_26` have DIFFERENT ids
+  and hold the SAME 4,021 cells from one capture (`cap_b476eda955e76a96`). **Requirement for the future pooling /
+  Project code:** resolve links by id AND folder; refuse or ask when two folders claim one id (a hand copy); treat a
+  `derived_from` link or a shared `capture_id` as not independent. No id scheme can be the independence check.
+- **Lab rule** (for the labmate note): use File ▸ Save As to make a working copy; copy a `.rexp` in Windows Explorer
+  only to move it or hand it to someone; rename copies, never originals — the A5 archive's scripts hard-code the
+  original folder names.
+- **Older builds** keep a fork's new id but drop `derived_from` on their first index write (opening writes the
+  index). Accepted by Herb: the separate id is kept, and the shared capture still links the two.
+- **A path chosen with Browse is no longer remembered across a reopen.** Accepted (the row is hidden).
+- Point lists from the 22 placeholder bundles that went to `<working folder>/output/` are not found by the
+  bundle-relative lookup; those files carry no well identity anyway.
+
+### How it was verified
+
+Test first, each watched failing for the expected reason before the fix:
+`src/raman/targeting/test_per_well_export.py` (a copy, a same-sitting fork, the placeholder not saved; a Browse path
+still wins as the control), `src/raman/session/test_a_save_as_copy_is_a_new_record.py` (new id + `derived_from`,
+source untouched, fork of a fork, survives a reopen-and-rewrite, no key for a never-forked experiment, hand copy
+keeps its id, id minted on load), `TestSaveAsRoundTrip.test_a_save_as_copy_is_a_new_record_that_names_its_source`
+through the real File ▸ Save As action, and `src/raman/app/test_a_copy_is_named_by_its_folder.py` (the rule, and the
+title and Save As offer through the real controller). Read-only scan of the 12 real experiments: distinct ids,
+names equal to folder stems, no well manifest carries the id.
 
 ## 2026-10-16 — The left column in the order the work is done, every image one well, and nuclei from the stain
 

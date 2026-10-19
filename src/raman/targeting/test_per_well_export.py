@@ -68,22 +68,82 @@ _A2_ZIP = os.path.join("C:", os.sep, "exp", "wells", "A2.zip")
 _A2_CSV = os.path.join("C:", os.sep, "exp", "wells", "A2_point_list.csv")
 
 
+def _effective_out_path(ns, session_path):
+    """Where the export would ACTUALLY write once ``session_path`` is the open session — the real
+    ``_point_list_out_path``, so the assertion is on the destination, not on the box's text."""
+    from raman.targeting.targeting_window import TargetingWindow
+    ns._state["session_path"] = session_path
+    return TargetingWindow._point_list_out_path(ns)
+
+
 def test_a_well_whose_bundle_names_no_point_list_does_not_inherit_the_previous_wells_path(_app):
     ns = _params_ns(_A1_CSV)
     # Exactly what slide_bundle.build_well_bundle_manifest writes for every well it cuts.
     SessionMixin._restore_params(ns, {}, {"output_csv": ""}, [], _A2_ZIP)
-    assert ns._out_csv_edit.text() == _A2_CSV, (
-        "well A2 opened with well A1's Output CSV still in the box — its export would overwrite "
-        f"A1's point list and manifest; box reads {ns._out_csv_edit.text()!r}")
+    assert ns._out_csv_edit.text() == "", (
+        "well A2 opened with a path still in the Output CSV box — A1's would overwrite A1's point "
+        f"list and manifest; box reads {ns._out_csv_edit.text()!r}")
+    assert _effective_out_path(ns, _A2_ZIP) == _A2_CSV
 
 
-def test_a_bundle_that_does_name_a_point_list_still_wins(_app):
-    """The control: the per-well default must not be indiscriminate. An operator who chose a path,
-    and whose session recorded it, gets that path back."""
+# 2026-10-19 (copied experiments). A path SAVED in a bundle is no longer restored. Two real wells
+# (A5 of "Doxo Experiment 9_22_26" and of "Doxo Aquisition Test Attempt 2 9_22_26") store an ABSOLUTE
+# point-list path inside their own experiment, so a Save As copy, a copy made in Windows Explorer and a
+# Ctrl+Shift+S fork all exported back into the ORIGINAL's wells/ folder — overwriting its point list,
+# its .manifest.json and the A-G sidecars — and on a labmate's PC recreated that path. The box now
+# starts empty on every reopen and the destination is derived from the LIVE session path at export.
+
+_ORIG_A5_CSV = os.path.join("C:", os.sep, "orig.rexp", "wells", "A5_point_list.csv")
+_COPY_A5_ZIP = os.path.join("D:", os.sep, "copy.rexp", "wells", "A5.zip")
+_COPY_A5_CSV = os.path.join("D:", os.sep, "copy.rexp", "wells", "A5_point_list.csv")
+
+
+def test_a_copy_does_not_export_into_the_original_experiment(_app):
+    ns = _params_ns("")
+    SessionMixin._restore_params(ns, {}, {"output_csv": _ORIG_A5_CSV}, [], _COPY_A5_ZIP)
+    assert ns._out_csv_edit.text() == "", (
+        f"the copy restored the original's point-list path {ns._out_csv_edit.text()!r}")
+    assert _effective_out_path(ns, _COPY_A5_ZIP) == _COPY_A5_CSV
+
+
+def test_a_fork_made_in_the_same_sitting_exports_beside_the_fork(_app):
+    """Ctrl+Shift+S moves ``session_path`` to the fork and never touches the box, so whatever the
+    reopen put in the box followed the fork. With nothing restored, the fork's own path wins."""
+    orig_zip = os.path.join("C:", os.sep, "orig.rexp", "wells", "A5.zip")
+    fork_zip = os.path.join("C:", os.sep, "orig.rexp", "wells", "A5 fork.zip")
+    ns = _params_ns("")
+    SessionMixin._restore_params(ns, {}, {"output_csv": _ORIG_A5_CSV}, [], orig_zip)
+    assert _effective_out_path(ns, fork_zip) == default_point_list_path(fork_zip)
+
+
+def test_a_path_chosen_with_browse_in_this_sitting_still_wins(_app):
+    """The control: only the RESTORE stops supplying a path. A path the operator picks with Browse
+    (or types) during the sitting is still where the export goes."""
     chosen = os.path.join("D:", os.sep, "runs", "monday.csv")
-    ns = _params_ns(_A1_CSV)
-    SessionMixin._restore_params(ns, {}, {"output_csv": chosen}, [], _A2_ZIP)
-    assert ns._out_csv_edit.text() == chosen
+    ns = _params_ns("")
+    SessionMixin._restore_params(ns, {}, {"output_csv": ""}, [], _A2_ZIP)
+    ns._out_csv_edit.setText(chosen)
+    assert _effective_out_path(ns, _A2_ZIP) == chosen
+
+
+def test_the_save_does_not_record_the_placeholder_as_a_chosen_path(_app, tmp_path, monkeypatch):
+    """22 real bundles store "output/point_list.csv", the box's PLACEHOLDER, as if the operator had
+    chosen it. Asserted on the manifest the REAL _save_session assembles."""
+    from unittest.mock import MagicMock
+    from raman.core import app_state as _app_state, qt_worker as _qw
+    bf = tmp_path / "A1_bright_field.png"
+    bf.write_bytes(b"")
+    ns = MagicMock()
+    ns._state = _app_state.AppState()
+    ns._state["bf_img"] = np.zeros((120, 100), dtype=float)
+    ns._state["bf_path"] = str(bf)
+    ns._state["session_path"] = str(tmp_path / "A1.zip")
+    ns._out_csv_edit = QLineEdit()
+    ns._out_csv_edit.setPlaceholderText("output/point_list.csv")
+    monkeypatch.setattr(_qw, "run_in_thread", lambda fn, done, name=None: done(fn()))
+    SessionMixin._save_session(ns)
+    manifest = ns._write_session_zip.call_args[0][0]["manifest"]
+    assert manifest["output_csv"] == "", manifest["output_csv"]
 
 
 def test_a_session_with_no_path_on_disk_clears_the_box_rather_than_inheriting(_app):

@@ -14,7 +14,12 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 803         # 796→803 (2026-07-22, Machine Learning top-level mode: a deliberate +7 RATCHET.
+MAX_FN_LINES = 801         # 803→801 (2026-10-19, a pure RATCHET: Save As's copy step in
+                           #   napari_explorer._make_experiment_controller became one
+                           #   experiment_store.fork_experiment call (a fork is a new record naming its
+                           #   source). The controller is the global longest at 801; next are
+                           #   targeting_window.open() and main() at 800.
+                           # 796→803 (2026-07-22, Machine Learning top-level mode: a deliberate +7 RATCHET.
                            #   Per the user, "Machine Learning" is its OWN central-swap window mode (right of
                            #   Results), not a Results sub-tab — so main() pays the same irreducible call-site
                            #   cost as the Experiment mode below: one ModeSpec, one ModeStyler tuple, and a

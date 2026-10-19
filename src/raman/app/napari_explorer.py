@@ -1340,7 +1340,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         st = _state()
         if st is None:
             return
-        st["experiment_name"] = exp_name
+        st["experiment_name"] = _shown_experiment_name(exp_name, _holder["folder"])   # + folder if it differs
         st["active_well_id"] = well_id
         _refresh_title()
 
@@ -1351,7 +1351,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         _holder["path"] = None
         # A newly adopted experiment has no open well yet, so the title names the experiment alone.
         _publish_title_context(exp.name, None)
-        _publish_save_state(True, f"Saved to {exp.name}.")
+        _publish_save_state(True, f"Saved to {_shown_experiment_name(exp.name, exp.folder)}.")
         if land:
             router.switch("Experiment")
         return exp
@@ -1482,10 +1482,8 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
             # the operator is the one who stopped it.
             return _publish_save_state(True, f"Save As was cancelled — {_os.path.basename(src)} is "
                                              f"still open, and saved.")
-        copied = _store.sync_wells(_store.load_experiment(dest))
-        copied.name = str(name or copied.name)     # the folder the operator just named IS the name
-        _store.write_index(copied)
-        _adopt(copied)
+        # A NEW record naming its source: own experiment_id, derived_from = the source's (2026-10-19).
+        _adopt(_store.fork_experiment(dest, name=name))
         return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
 
     def open_experiment_folder(folder):
@@ -2207,6 +2205,26 @@ def _experiment_folder_name(name: str) -> str:
     return f"{cleaned or 'Experiment'}{EXPERIMENT_SUFFIX}"
 
 
+def _folder_stem(folder) -> str:
+    """``…/Doxo.rexp`` -> ``Doxo``; a folder without the suffix (``Doxo.rexp - Copy``) stays itself;
+    no folder -> ``""``."""
+    if not folder:
+        return ""
+    base = _os.path.basename(_os.path.normpath(str(folder)))
+    return base[:-len(EXPERIMENT_SUFFIX)] if base.lower().endswith(EXPERIMENT_SUFFIX) else base
+
+
+def _shown_experiment_name(name, folder):
+    """How the title and the save status NAME an experiment: its stored name, plus its folder in
+    brackets when that folder is not the one the name would be saved as (:func:`_experiment_folder_name`)
+    — a copy made in Windows Explorer, a renamed folder, a Plate Name rename. Otherwise such a copy reads
+    exactly like its original (Herb, 2026-10-19). Display only: experiment.json keeps the stored name."""
+    if not name or not folder:
+        return name
+    base = _os.path.basename(_os.path.normpath(str(folder)))
+    return name if base == _experiment_folder_name(name) else f"{name} ({base})"
+
+
 #: The File menu, in order, exactly as the operator decided it on 2026-07-28. Save As acts on the
 #: EXPERIMENT FOLDER; the open entry takes either an experiment folder or a session bundle since
 #: 2026-10-10 — Herb could not find a 1.03 GB session he had saved, because a folder picker cannot show a
@@ -2257,13 +2275,16 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             return ""
 
     def _suggested_name():
-        """The open experiment's name as a folder name, so Save As offers something recognisable.
-        Falls back to ``Experiment.rexp`` — including on a cold start, where there is nothing to
-        suggest and that is the right default."""
+        """The open experiment's FOLDER name (else its name, as a folder name), so Save As offers
+        something recognisable. The folder, not the stored name, since 2026-10-19: a copy made in
+        Windows Explorer keeps the original's name, so offering it offered the ORIGINAL's folder and
+        was refused beside it. Falls back to ``Experiment.rexp`` — including on a cold start, where
+        there is nothing to suggest and that is the right default."""
         try:
             getter = getattr(controller, "get_experiment", None)
             exp = getter() if callable(getter) else None
-            return _experiment_folder_name(getattr(exp, "name", "") or "Experiment")
+            return _experiment_folder_name(_folder_stem(getattr(exp, "folder", None))
+                                           or getattr(exp, "name", "") or "Experiment")
         except Exception:
             _logger.debug("could not resolve the current experiment name", exc_info=True)
             return f"Experiment{EXPERIMENT_SUFFIX}"

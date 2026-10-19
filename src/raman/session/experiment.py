@@ -182,6 +182,11 @@ class Experiment:
     materialized into the shared AppState (M2). Persistence (the on-disk index) is M3 — this is in-memory."""
     experiment_id: str
     name: str = ""
+    # The experiment_id this one was FORKED from by File ▸ Save As, or None for an original (2026-10-19).
+    # A fork is a new record (its own id, so pooling keyed on (experiment_id, well_id, cell_id) cannot
+    # merge it with its source) that is NOT independent of its source; this link is how a reader knows.
+    # A copy made in Windows Explorer is the same experiment moved or handed over, not a fork.
+    derived_from: str | None = None
     wells: dict = field(default_factory=dict)         # well_id -> WellHandle, insertion-ordered
     active_well_id: str | None = None
     plate_meta: dict = field(default_factory=dict)    # plate-default metadata / timeline (later)

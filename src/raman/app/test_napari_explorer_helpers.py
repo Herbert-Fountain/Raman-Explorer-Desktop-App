@@ -1599,6 +1599,31 @@ class TestSaveAsRoundTrip:
         assert _read_index(second)["name"] == "Second"
         assert os.path.abspath(str(ctrl.experiment_folder())) == os.path.abspath(second)
 
+    def test_a_save_as_copy_is_a_new_record_that_names_its_source(self, monkeypatch, tmp_path):
+        """2026-10-19: the copy gets its own experiment_id and records the source's in
+        ``derived_from``, so future pooling can tell the two apart without treating them as
+        independent. The source's index is untouched, and the controller works in the copy."""
+        import os
+        from raman.app import dialogs
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        first = str(tmp_path / "First.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: first)
+        self._menu(monkeypatch, ctrl)["Save As"].handler()
+        source = _read_index(first)
+
+        second = str(tmp_path / "Second.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: second)
+        shown = []
+        self._menu(monkeypatch, ctrl, shown)["Save As"].handler()
+        assert shown == [], shown
+
+        copy = _read_index(second)
+        assert copy["experiment_id"] and copy["experiment_id"] != source["experiment_id"]
+        assert copy["derived_from"] == source["experiment_id"]
+        assert _read_index(first) == source, "Save As changed the source experiment's index"
+        assert ctrl.get_experiment().experiment_id == copy["experiment_id"]
+        assert os.path.abspath(str(ctrl.experiment_folder())) == os.path.abspath(second)
+
     def test_saving_onto_a_folder_that_already_holds_an_experiment_is_refused(self, monkeypatch,
                                                                               tmp_path):
         import os

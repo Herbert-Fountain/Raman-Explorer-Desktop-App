@@ -524,8 +524,10 @@ class SessionMixin(_Base):
             # once for this save and for Save Slide Wells (see acquisition_settings).
             **acquisition_settings(self),
             "focal_tile_um": int(self._focal_tile_spin.value()),
-            "output_csv": self._out_csv_edit.text().strip()
-                          or self._out_csv_edit.placeholderText().strip(),
+            # Only a path the operator chose (Browse or typed); "" otherwise. Provenance only — a reopen
+            # never restores it (_restore_params). Storing the PLACEHOLDER here recorded
+            # "output/point_list.csv" in 22 real bundles as if somebody had picked it.
+            "output_csv": self._out_csv_edit.text().strip(),
             "avg_cell_diam_px": self._state.get("avg_cell_diam_px"),
             # The Cellpose settings that produced mosaic_cells. Saved with the cells because they are
             # part of the method: a well reopened without them shows Cellpose's defaults over cells
@@ -1715,15 +1717,15 @@ class SessionMixin(_Base):
         self._warn_placeholder_acquisition(manifest)
         if manifest.get("focal_tile_um") is not None:
             self._focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
-        # UNCONDITIONAL, and for the reason the sibling _restore_* methods are: one window is reused
-        # for the whole run, so "assign only if the bundle names one" means "keep the PREVIOUSLY-OPEN
-        # session's path". Every well a slide is cut into records output_csv as "" (see
-        # slide_bundle.build_well_bundle_manifest), so opening A2 after exporting A1 left A1's file
-        # name in the box and A2's export overwrote A1's point list AND its manifest, with no warning
-        # — eighteen wells collapsing onto one file. The fallback is derived from the bundle's own
-        # path, so each well gets a distinct CSV beside its own session.
-        from raman.targeting.pointlist_export import default_point_list_path as _dplp
-        self._out_csv_edit.setText(manifest.get("output_csv") or _dplp(path))
+        # UNCONDITIONAL, and EMPTY. One window is reused for the whole run, so "assign only if the bundle
+        # names one" kept the PREVIOUSLY-OPEN session's path: opening A2 after exporting A1 left A1's
+        # file name in the box and A2's export overwrote A1's point list and manifest. And a path the
+        # bundle DOES name is not restored either (2026-10-19): two real wells stored an absolute path
+        # inside their own experiment, so a Save As copy, an Explorer copy and a Ctrl+Shift+S fork all
+        # exported back into the ORIGINAL's wells/ folder. With the box empty, _point_list_out_path
+        # derives the destination from the LIVE session path at export time; a path picked with Browse
+        # in this sitting still wins. The row has been hidden since 2026-10-02, so nothing visible moves.
+        self._out_csv_edit.setText("")
         if manifest.get("avg_cell_diam_px"):
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
         self._restore_seg_params(manifest.get("seg_params"))

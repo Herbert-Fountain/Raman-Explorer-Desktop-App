@@ -149,6 +149,23 @@ def create_experiment(folder: str, name: str = "", experiment_id: str | None = N
     return exp
 
 
+def fork_experiment(folder: str, name: str = "") -> "Experiment":
+    """Make the experiment at ``folder`` — a just-finished COPY of another (File ▸ Save As) — a new
+    record of its own: a fresh ``experiment_id``, ``derived_from`` = the source's id, and the name the
+    operator typed (the folder they just named IS the name). Written to disk and returned.
+
+    A new id alone would be the opposite mistake to a shared one: two copies of one plate counted as
+    independent replicates. The link is what lets a pooled analysis treat them as one. A copy made in
+    Windows Explorer never comes through here; it is the same experiment, moved or handed over.
+    """
+    exp = sync_wells(load_experiment(folder))
+    exp.derived_from = exp.experiment_id or None
+    exp.experiment_id = new_experiment().experiment_id
+    exp.name = str(name or exp.name)
+    write_index(exp)
+    return exp
+
+
 # ---- write ----------------------------------------------------------------------------------------
 
 def _relativize(folder: str, path: str | None) -> str | None:
@@ -212,6 +229,9 @@ def index_dict(exp: "Experiment") -> dict:
     # state every experiment starts in; presence means somebody set it (Experiment.gate_is_set).
     if exp.gate_is_set():
         out["gate"] = exp.gate_settings()
+    # Only a Save As fork has one, so every other experiment keeps exactly the index it always had.
+    if exp.derived_from:
+        out["derived_from"] = str(exp.derived_from)
     return out
 
 
@@ -536,8 +556,11 @@ def load_experiment(folder: str) -> "Experiment":
             f"{path!r} has schema {schema}, newer than this build understands ({SCHEMA_VERSION}) — "
             f"refusing to guess at it")
 
-    exp = Experiment(experiment_id=str(raw.get("experiment_id") or ""),
-                     name=str(raw.get("name") or ""))
+    # An index with no id used to load as "" and be written back as "", so every such experiment shared
+    # the empty id. It gets a fresh one here, kept by the next index write (2026-10-19).
+    exp = Experiment(experiment_id=str(raw.get("experiment_id") or "") or new_experiment().experiment_id,
+                     name=str(raw.get("name") or ""),
+                     derived_from=str(raw["derived_from"]) if raw.get("derived_from") else None)
     exp.folder = folder
     exp.plate_meta = dict(raw.get("plate_meta") or {})
     # Assigned on BOTH branches, and it falls back per field: an index with no "gate" at all (written
