@@ -724,9 +724,8 @@ class TestBuildFileMenu:
     """``_build_file_menu`` — the frame styling plus the prune that hides napari's own File actions
     (hidden, not removed, so napari's internals and shortcuts stay intact).
 
-    It adds NO entries of its own from 2026-07-28: the File menu is two entries, both acting on the
-    experiment folder, and both are added later by ``_wire_experiment_file_actions`` once the
-    controller they need exists.
+    It adds NO entries of its own from 2026-07-28: the File menu's entries are all added later by
+    ``_wire_experiment_file_actions`` once the controller they need exists.
     """
 
     def test_it_adds_no_entries_of_its_own(self, monkeypatch):
@@ -792,7 +791,7 @@ class TestWireExperimentFileActions:
         assert all(a.visible for a in menu.added)
 
     def test_the_menubar_fallback_adds_both_actions(self):
-        """No File menu to hang a submenu on: the two entries alone, no Open Recent."""
+        """No File menu to hang a submenu on: the entries alone, no Open Recent."""
         bar = _FakeMenu()
         ne._wire_experiment_file_actions(None, bar, None, self._controller())
         assert [a.text for a in bar.added] == list(ne.FILE_MENU_ENTRIES)
@@ -967,11 +966,12 @@ class TestFileMenuContents:
     ``_wire_experiment_file_actions`` once the experiment controller exists.
 
     **Two entries, decided by the operator on 2026-07-28**, both acting on the EXPERIMENT FOLDER, and
-    from 2026-10-19 the Open Recent submenu after them (not a third entry: ``FILE_MENU_ENTRIES`` is zipped
-    with one handler each). A session ``.zip`` is saved by the menubar's floppy (``TestSessionToolbar``)
+    from 2026-10-19 the Open Recent submenu after them (not an entry: ``FILE_MENU_ENTRIES`` is zipped with
+    one handler each). **Three from 2026-10-20**: New Experiment first, because once an experiment is open
+    Save As copies it and there was no way to start afresh (Herb). A session ``.zip`` is saved by the menubar's floppy (``TestSessionToolbar``)
     and opened by the open entry, which lists bundles beside experiments.
 
-    This class is the guard that nothing else creeps in from either helper. What the two
+    This class is the guard that nothing else creeps in from either helper. What the
     entries DO is asserted by effect in ``TestWireExperimentFileActions`` and, on real disk, in
     ``TestSaveAsRoundTrip``: a menu that lists a save entry but saves nothing is the same dead end with a
     label on it.
@@ -988,8 +988,8 @@ class TestFileMenuContents:
                                                 open_experiment=lambda *a, **k: None))
         return menu
 
-    _EXPECTED = ["Save As", "Open Experiment"]
-    #: What the operator sees: the two entries, then the Open Recent submenu (2026-10-19).
+    _EXPECTED = ["New Experiment", "Save As", "Open Experiment"]
+    #: What the operator sees: the three entries, then the Open Recent submenu (2026-10-19).
     _VISIBLE = _EXPECTED + ["Open Recent"]
 
     def test_the_file_menu_is_these_entries_and_open_recent(self, monkeypatch):
@@ -1020,6 +1020,7 @@ class TestFileMenuContents:
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: str(tmp_path / "P.rexp"))
         monkeypatch.setattr(dialogs, "get_experiment_or_session", lambda *a, **k: str(folder))
         fired = []
+        monkeypatch.setattr(ne, "_start_new_experiment", lambda **k: fired.append("new"))
         ctl = types.SimpleNamespace(
             save_experiment_as=lambda *a, **k: fired.append("save_as"),
             open_experiment=lambda *a, **k: fired.append("open"),
@@ -1027,19 +1028,33 @@ class TestFileMenuContents:
         menu = self._build(monkeypatch, controller=ctl)
         by_text = {a.text: a for a in menu.added if a.text in self._EXPECTED}
         assert sorted(by_text) == sorted(self._EXPECTED), sorted(by_text)
+        by_text[ne.NEW_ENTRY].handler()
         by_text["Save As"].handler()
         by_text[ne.OPEN_ENTRY].handler()
-        assert fired == ["save_as", "open"]
-        assert len({id(by_text[t].handler) for t in self._EXPECTED}) == 2, (
+        assert fired == ["new", "save_as", "open"]
+        assert len({id(by_text[t].handler) for t in self._EXPECTED}) == 3, (
             "two File-menu entries share one handler")
 
     def test_the_removed_entries_stay_removed(self, monkeypatch):
-        """"Save Experiment" was redundant (the index is rewritten on every Experiment-tab edit) and
-        "New Experiment" was absorbed by Save As, which creates when nothing is open."""
+        """"Save Experiment" was redundant (the index is rewritten on every Experiment-tab edit), and
+        sessions are saved by the floppy and opened by the open entry. "New Experiment" was absorbed by Save
+        As on 2026-07-28 and is back from 2026-10-20, as its own route."""
         menu = self._build(monkeypatch)
         texts = [a.text for a in menu.added]
-        for gone in ("Save Experiment", "New Experiment", "Open Session", "Save Session"):
+        for gone in ("Save Experiment", "Open Session", "Save Session"):
             assert gone not in texts, texts
+        assert ne.NEW_ENTRY in texts, texts
+
+    def test_the_new_entry_reaches_the_route_with_the_menus_owner_and_router(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(ne, "_start_new_experiment", lambda **k: seen.append(k))
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        ctl = types.SimpleNamespace(save_experiment_as=lambda *a, **k: None, open_experiment=lambda *a, **k: None)
+        owner, router = object(), object()
+        menu = _FakeMenu()
+        ne._wire_experiment_file_actions(menu, None, ne._build_file_menu(menu), ctl, owner=owner, router=router)
+        next(a for a in menu.added if a.text == ne.NEW_ENTRY).handler()
+        assert seen == [{"controller": ctl, "owner": owner, "router": router}]
 
     def test_the_open_entry_is_found_by_name(self):
         """By NAME, not by position: an entry added in front must not silently repoint the open entry."""
@@ -2608,9 +2623,16 @@ class TestOpenRecentMenu:
     def test_open_recent_is_a_submenu_after_open(self, monkeypatch):
         menu, recent = self._menus(monkeypatch)
         texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-        assert texts == list(ne.FILE_MENU_ENTRIES) + [ne.OPEN_RECENT_MENU] == ["Save As", "Open Experiment",
-                                                                              "Open Recent"], texts
+        assert texts == list(ne.FILE_MENU_ENTRIES) + [ne.OPEN_RECENT_MENU] == [
+            "New Experiment", "Save As", "Open Experiment", "Open Recent"], texts
         assert recent is not None
+
+    def test_new_experiment_has_no_shortcut(self, monkeypatch):
+        """napari 0.7 binds Ctrl+N to its own New Image from Clipboard, so New Experiment ships without one
+        (spec 2026-10-20 §3.1: if it collides, ship without)."""
+        menu, _recent = self._menus(monkeypatch)
+        act = next(a for a in menu.actions() if a.text() == ne.NEW_ENTRY)
+        assert act.shortcut().isEmpty(), act.shortcut().toString()
 
     def test_it_survives_a_napari_repopulate_and_show(self, monkeypatch):
         menu, _recent = self._menus(monkeypatch)

@@ -2428,8 +2428,8 @@ def _build_file_menu(file_menu):
     intact, and the prune re-runs on ``aboutToShow`` in case napari repopulates the menu.
 
     **The File menu is two entries from 2026-07-28 (operator decision) — "Save As" and "Open
-    Experiment", both acting on the EXPERIMENT FOLDER — and, from 2026-10-19, the Open Recent submenu.**
-    All three are added by :func:`_wire_experiment_file_actions`, which runs later in ``main()`` once the
+    Experiment", both acting on the EXPERIMENT FOLDER — and, from 2026-10-19, the Open Recent submenu; from
+    2026-10-20 "New Experiment" comes first.** All of them are added by :func:`_wire_experiment_file_actions`, which runs later in ``main()`` once the
     experiment controller exists — this function is called before that and so has nothing left to add. It still
     runs first because the prune and the frame styling must be installed on the menu regardless, and
     the visible-action set it returns is what the later entries register into.
@@ -2576,7 +2576,11 @@ def _shown_experiment_name(name, folder):
 #: not silently repoint it. Herb, 2026-10-20: experiments and sessions are both called experiments, so the
 #: entry that opens either kind is "Open Experiment".
 OPEN_ENTRY = "Open Experiment"
-FILE_MENU_ENTRIES = ("Save As", OPEN_ENTRY)
+#: File ▸ New Experiment (Herb, 2026-10-20): first, because once an experiment is open Save As copies it, and
+#: there was no other way to start afresh. No shortcut: napari 0.7 binds Ctrl+N to its own New Image from
+#: Clipboard, and the design says to ship without one rather than collide.
+NEW_ENTRY = "New Experiment"
+FILE_MENU_ENTRIES = (NEW_ENTRY, "Save As", OPEN_ENTRY)
 #: File ▸ Open Recent: a SUBMENU after the entries above (2026-10-19), deliberately not in
 #: FILE_MENU_ENTRIES, which is zipped with one handler per entry and asserted at boot.
 OPEN_RECENT_MENU = "Open Recent"
@@ -2585,26 +2589,32 @@ FILE_MENU_ROUTES = FILE_MENU_ENTRIES + (OPEN_RECENT_MENU,)
 
 
 def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None, router=None):
-    """Add the whole File menu: ▸ Save As, ▸ Open Experiment, and the ▸ Open Recent submenu.
-    Nothing else goes on it.
+    """Add the whole File menu: ▸ New Experiment, ▸ Save As, ▸ Open Experiment, and the ▸ Open Recent
+    submenu. Nothing else goes on it.
 
-    Called AFTER the experiment controller is built, because both entries need it and it cannot exist
+    Called AFTER the experiment controller is built, because the entries need it and it cannot exist
     when ``_build_file_menu`` runs. The actions are appended then registered with the prune set, which
     the menu's ``aboutToShow`` handler re-reads, so they survive napari repopulating the menu.
 
     **One-click Open and Open Recent, decided 2026-10-19.** Herb: "I want to be able to select one folder
     and the data is loaded." Open is the app's own window (:mod:`raman.app.open_picker`), where an
     experiment is one item; everything after the pick is :func:`_open_resolved`, which Open Recent shares.
-    Open Recent is a submenu, not a third entry, so FILE_MENU_ENTRIES stays two (it is zipped with one
+    Open Recent is a submenu, not an entry, so it is not in FILE_MENU_ENTRIES (which is zipped with one
     handler each); Ctrl+Shift+O, the shortcut that opened a bundle, was removed the same day.
 
     **Two entries, decided 2026-07-28.** "Save Experiment" is gone and stays gone — every
     Experiment-tab edit calls the controller's ``on_dirty``, which rewrites the index immediately, so
-    the entry only ever confirmed a write that had already happened. "New Experiment" is gone too, but
-    only because **Save As absorbed it**: creating an experiment is what Save As does when none is
-    open. That is not a detail — ``experiment_store.create_experiment`` is the only writer of an
-    ``experiment.json``, and this is now its only caller, so if Save As did not create, the app could
-    open an experiment folder and never make one, on the very page it launches onto.
+    the entry only ever confirmed a write that had already happened. "New Experiment" went too, because
+    **Save As absorbed it**: creating an experiment is what Save As does when none is open. That is not a
+    detail — if Save As did not create, the app could open an experiment folder and never make one, on the
+    very page it launches onto.
+
+    **New Experiment is back, 2026-10-20 (Herb), as its own route** (:func:`_start_new_experiment`): once an
+    experiment is open Save As copies it, and there was no way to start a fresh one short of restarting the
+    app. It settles the open work, names the new experiment, then closes the old one and shows the new
+    plate. It is the first entry; its handler is looked up as a module global when pressed, so a test can
+    replace the route. The return value stays the two handlers it always was (Save As, open): seventeen
+    callers unpack exactly two.
 
     An experiment is a FOLDER (index + per-well bundles), so Save As asks ONE save-file question — the
     typed name IS the folder — starting in the directory where session bundles already live, which is
@@ -2753,7 +2763,11 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
 
     # Zipped against FILE_MENU_ENTRIES rather than keyed by label, so renaming an entry cannot leave a
     # handler dict keyed on the old string and raise KeyError at wiring time. Order is the contract.
-    handlers = (_save_as, _open_experiment_or_session)
+    def _new_experiment_entry():
+        """File ▸ New Experiment — the route at module scope (:func:`_start_new_experiment`)."""
+        _start_new_experiment(controller=controller, owner=owner, router=router)
+
+    handlers = (_new_experiment_entry, _save_as, _open_experiment_or_session)
     assert len(handlers) == len(FILE_MENU_ENTRIES), "a File entry has no handler"
     target = file_menu if file_menu is not None else menubar
     if target is not None:
@@ -2762,7 +2776,7 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
         if file_menu is not None and session_acts is not None:
             session_acts.update(acts)             # so the prune-on-show keeps them visible
     if file_menu is not None:
-        # File ▸ Open Recent (2026-10-19): its own submenu, after the two entries; skipped in the menubar
+        # File ▸ Open Recent (2026-10-19): its own submenu, after the entries; skipped in the menubar
         # fallback, which has no menu to hang it on. Its menuAction joins the prune set or the File menu's
         # show-time cleanup would hide it.
         recent = file_menu.addMenu(OPEN_RECENT_MENU)
@@ -3550,7 +3564,7 @@ def main():
         cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
         open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
-    # The File menu's two entries (``FILE_MENU_ENTRIES``) + Open Recent. Wired HERE, not with the rest
+    # The File menu's entries (``FILE_MENU_ENTRIES``) + Open Recent. Wired HERE, not with the rest
     # above, because the actions need the controller, which cannot be built until the two windows exist.
     _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller, owner=_targeting_window_obj, router=_mode_router)
     # Switching to a well-bound tab activates the well selected on the plate.

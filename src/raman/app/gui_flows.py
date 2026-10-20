@@ -2711,6 +2711,12 @@ def file_save_as_action(objs):
     return file_menu_action(objs, "Save As")
 
 
+def file_new_action(objs):
+    """The real File ▸ New Experiment ``QAction``, or ``None`` — named off ``NEW_ENTRY``."""
+    from raman.app.napari_explorer import NEW_ENTRY
+    return file_menu_action(objs, NEW_ENTRY)
+
+
 def file_open_action(objs):
     """The real File ▸ Open Experiment ``QAction``, or ``None``. Named off
     ``FILE_MENU_ENTRIES`` so a renamed entry moves the flow with it rather than quietly finding nothing."""
