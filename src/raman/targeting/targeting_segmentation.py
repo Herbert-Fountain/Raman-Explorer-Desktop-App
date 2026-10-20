@@ -159,9 +159,9 @@ def _link_run_cells(cells, nucleus_mask):
 #: Segment Cells could not place the one well and put the operator's red circle there instead (Herb,
 #: 2026-10-20). It is shown under the button as the reason this press did not segment.
 HAND_CIRCLE_SEGMENT_SAID = ("Nucleus-seeded segmentation works inside the well, and the well could not be placed "
-                            "automatically on this image, so a red circle was put on it for you to place. Drag it "
-                            "onto the well's wall and drag its edge to resize it — it stays a circle — then press "
-                            "Segment Cells again.")
+                            "automatically on this image, so a red circle was put on it for you to place. Drag "
+                            "inside it to move it onto the well's wall, and drag the small square on its rim to "
+                            "resize it — it stays a circle — then press Segment Cells again.")
 
 
 def _fls_loaded(state):
@@ -1761,19 +1761,31 @@ class SegmentationMixin(_Base):
                         # as Find Wells would, rather than stopping the operator at the microscope.
                         _regions = self._state.get("slide_regions") or None
                         _shapes = self._state.get("slide_region_wells") or None
+                    from raman.session import image_layout as _ilay
+                    from raman.targeting import targeting_slide_regions as _tsr
                     if _regions:
                         _by_region = True
-                    elif _had_outline:
-                        # The circle IS on the image; what is missing is its well, which is asked rather
-                        # than taken from its position (2026-10-02) — and was not answered.
+                    elif getattr(self, "_slide_region_rows", None) and (
+                            _had_outline or not _tsr.has_hand_circle(self)):
+                        # The circle IS on the image — the operator's, or one just FOUND — and what is missing
+                        # is its well, which is asked rather than taken from its position (2026-10-02) — and
+                        # was not answered.
                         self._log("The well's circle is on the image, but no well is chosen for it, so "
                                   "nothing was segmented: its well names every point exported from it. "
                                   "Choose its well in the Well panel, then press Segment Cells.", color="red")
                         return
                     elif getattr(self, "_slide_region_rows", None):
                         # _place_single_well_now just put the red circle there: it is placed by the operator
-                        # first, and this press stops (Herb, 2026-10-20).
-                        self._log(HAND_CIRCLE_SEGMENT_SAID, color="red")
+                        # first, and this press stops (Herb, 2026-10-20). One line: the reason under the
+                        # button is the last line logged.
+                        unnamed = "" if self._state.get("slide_regions") else " " + _tsr.HAND_CIRCLE_UNNAMED_SAID
+                        self._log(HAND_CIRCLE_SEGMENT_SAID + unnamed, color="red")
+                        return
+                    elif _ilay.is_slide(self._state):
+                        self._log("Nucleus-seeded segmentation works inside the wells, and they could not be "
+                                  "placed automatically on this image. Press Find Wells, or place the outlines "
+                                  "with Place Boxes or Add One More Well, then press Segment Cells again.",
+                                  color="red")
                         return
                     else:
                         self._log("Nucleus-seeded segmentation works inside the well, and the well could "
