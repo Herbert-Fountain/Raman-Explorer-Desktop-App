@@ -66,30 +66,85 @@ def keep_unsaved_work_before(window, opening="", *, choose=None, confirm=None) -
     failed save CANCELS the open rather than carrying on to discard the work the operator just asked to
     keep. They are told so, and Discard is still there if they meant it.
     """
+    what = os.path.basename(str(opening or "")) or "another session"
+    return _keep_unsaved_work(
+        window, question=f"{UNSAVED} Save them before opening “{what}”?",
+        save_label="Save It First, Then Open", discard_label="Discard It And Open",
+        two_way_question=f"{UNSAVED} Switch wells and discard them?",
+        not_saved_line=(f"The save did not finish, so “{what}” was not opened and nothing was discarded — "
+                        f"see above. Open it again to choose Discard if you meant to lose the work."),
+        cancel_is_silent=False, wait=lambda w: _wait_for_save(w, SAVE_BEFORE_SWAP_TIMEOUT_S),
+        choose=choose, confirm=confirm)
+
+
+def keep_unsaved_work_before_a_new_experiment(window, *, waiting_label: str, owner=None, choose=None,
+                                              confirm=None) -> bool:
+    """New Experiment's unsaved-work question (spec 2026-10-20 §3.2 step 3, "Modified"). True = go ahead.
+
+    Herb, 2026-10-20: "If the file has been modified and needs to be saved ask the user if they would like
+    to save before closing." The same answer set as Open's question, in New Experiment's words, with two
+    differences that are the point of it:
+
+    * **The wait has no time limit** (:func:`wait_until_saved`). Herb, asked what to do while a large well
+      saves: "Wait until it's done". Its Cancel stops New Experiment and says nothing — the operator pressed
+      it — while the save goes on and lands in the experiment that is open.
+    * **A failed save is said in a box**, not in the Targeting status box: New Experiment can be chosen from
+      the Experiment page, where that box is not on screen.
+
+    ``waiting_label`` is the sentence the wait shows, e.g. "Saving A5 before starting the new experiment…".
+    """
+    def _say(_window, line):
+        from raman.app import dialogs
+        dialogs.warn(owner, line)
+    return _keep_unsaved_work(
+        window, question=f"{UNSAVED} Save them before starting a new experiment?",
+        save_label="Save It First, Then Start the New One", discard_label="Discard It and Start the New One",
+        two_way_question=f"{UNSAVED} Start a new experiment and discard them?",
+        not_saved_line=("The save did not finish, so no new experiment was started and nothing was discarded. "
+                        "The log on the Targeting Setup page says why."),
+        cancel_is_silent=True, wait=lambda w: wait_until_saved(w, waiting_label, owner=owner),
+        say=_say, choose=choose, confirm=confirm)
+
+
+def _keep_unsaved_work(window, *, question, save_label, discard_label, two_way_question, not_saved_line,
+                       cancel_is_silent, wait, say=None, choose=None, confirm=None) -> bool:
+    """The body both unsaved-work questions share, with every sentence, the wait and the way of saying a
+    failure passed in. True = go ahead.
+
+    Nothing unsaved → True, nothing asked. No save reachable → the two-way destructive confirm. Otherwise
+    Save / Discard / Cancel, Cancel the default: Discard → True and the flag left set (whatever replaces the
+    work clears it); Save → press the save, then ``wait(window)``:
+
+    * not ``ok`` and ``cancel_is_silent`` → False and nothing said: for New Experiment's wait, not ok means
+      the operator pressed Cancel. ``_saving`` is deliberately not consulted — a Cancel and a landing handled
+      in the same event-loop pass would then read as a failure;
+    * ``ok`` and the state clean → True;
+    * otherwise ``say(window, not_saved_line)`` → False: the write is asynchronous, so a refused or failed
+      save CANCELS rather than carrying on to discard the work the operator just asked to keep.
+    """
     from raman.app import new_experiment as _new_exp
     state = getattr(window, "_state", None) or {}
     if not state.get("_dirty"):
         return True
-    what = os.path.basename(str(opening or "")) or "another session"
     save = _new_exp.session_saver(window)
     if save is None:
         if confirm is None:
             from raman.app import dialogs
             confirm = dialogs.confirm
-        return bool(confirm(window, f"{UNSAVED} Switch wells and discard them?", destructive=True))
+        return bool(confirm(window, two_way_question, destructive=True))
     if choose is None:
         from raman.app import dialogs
         choose = dialogs.save_discard_cancel
-    answer = choose(window, f"{UNSAVED} Save them before opening “{what}”?",
-                    save_label="Save It First, Then Open", discard_label="Discard It And Open")
+    answer = choose(window, question, save_label=save_label, discard_label=discard_label)
     if answer != "save":
         return answer == "discard"
     save()
-    if _wait_for_save(window, SAVE_BEFORE_SWAP_TIMEOUT_S) and not (getattr(window, "_state", None)
-                                                                   or {}).get("_dirty"):
+    ok = wait(window)
+    if not ok and cancel_is_silent:
+        return False
+    if ok and not (getattr(window, "_state", None) or {}).get("_dirty"):
         return True
-    _say_on(window, f"The save did not finish, so “{what}” was not opened and nothing was discarded — "
-                    f"see above. Open it again to choose Discard if you meant to lose the work.")
+    (say or _say_on)(window, not_saved_line)
     return False
 
 

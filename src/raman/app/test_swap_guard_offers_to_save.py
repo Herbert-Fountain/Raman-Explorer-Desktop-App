@@ -369,3 +369,82 @@ def test_with_no_file_chosen_yet_the_question_names_another_session():
     assert _ws.keep_unsaved_work_before(
         tw, choose=lambda owner, text, **k: (asked.append(text), "cancel")[1]) is False
     assert asked and "another session" in asked[0], asked
+
+
+# --------------------------------------------------------------------------------------------------
+# The same question before NEW EXPERIMENT closes what is open (spec 2026-10-20 §3.2 step 3, "Modified").
+# Its own words, a wait with no time limit (Herb: "wait until it's done"), and what it says goes in a box:
+# New Experiment can be chosen from the Experiment page, where the Targeting status box is not shown.
+# --------------------------------------------------------------------------------------------------
+_NEW_LABEL = "Saving A5 before starting the new experiment…"
+
+
+def _warned(monkeypatch):
+    from raman.app import dialogs
+    said = []
+    monkeypatch.setattr(dialogs, "warn", lambda _o, msg: said.append(str(msg)))
+    return said
+
+
+def test_new_experiment_question_uses_its_own_words(monkeypatch):
+    _warned(monkeypatch)
+    asked = []
+    tw = _BusTW({"_dirty": True}, saver=lambda: "well")
+    kept = _ws.keep_unsaved_work_before_a_new_experiment(
+        tw, waiting_label=_NEW_LABEL, choose=lambda owner, text, **k: (asked.append((text, k)), "cancel")[1])
+    assert kept is False
+    text, kw = asked[0]
+    assert _ws.UNSAVED in text and "starting a new experiment" in text, text
+    assert kw == {"save_label": "Save It First, Then Start the New One",
+                  "discard_label": "Discard It and Start the New One"}, kw
+
+
+def test_new_experiment_save_waits_with_no_limit(monkeypatch):
+    _warned(monkeypatch)
+    waited = []
+    monkeypatch.setattr(_ws, "_wait_for_save", lambda *a, **k: pytest.fail("used Open's 30 s wait"))
+    monkeypatch.setattr(_ws, "wait_until_saved",
+                        lambda w, label, **k: (waited.append(label), True)[1])
+
+    def _saver():
+        tw._state["_dirty"] = False
+    tw = _BusTW({"_dirty": True}, saver=_saver)
+    assert _ws.keep_unsaved_work_before_a_new_experiment(
+        tw, waiting_label=_NEW_LABEL, choose=lambda *a, **k: "save") is True
+    assert waited == [_NEW_LABEL]
+
+
+def test_a_cancelled_wait_stops_and_says_nothing(monkeypatch):
+    said = _warned(monkeypatch)
+    monkeypatch.setattr(_ws, "wait_until_saved", lambda *a, **k: False)       # the operator pressed Cancel
+    tw = _BusTW({"_dirty": True}, saver=lambda: tw._state.__setitem__("_saving", True))
+    assert _ws.keep_unsaved_work_before_a_new_experiment(
+        tw, waiting_label=_NEW_LABEL, choose=lambda *a, **k: "save") is False
+    assert said == [] and tw.lines == [], (said, tw.lines)
+
+
+def test_a_save_that_leaves_work_unsaved_stops_new_experiment(monkeypatch):
+    said = _warned(monkeypatch)
+    tw = _BusTW({"_dirty": True}, saver=lambda: None)                         # pressed, nothing saved
+    assert _ws.keep_unsaved_work_before_a_new_experiment(
+        tw, waiting_label=_NEW_LABEL, choose=lambda *a, **k: "save") is False
+    assert len(said) == 1 and "no new experiment was started" in said[0], said
+    assert tw.lines == [], "said in a box, not in the status box the Experiment page does not show"
+
+
+def test_discard_goes_ahead_and_leaves_the_flag(monkeypatch):
+    _warned(monkeypatch)
+    tw = _BusTW({"_dirty": True}, saver=lambda: pytest.fail("Discard saves nothing"))
+    assert _ws.keep_unsaved_work_before_a_new_experiment(
+        tw, waiting_label=_NEW_LABEL, choose=lambda *a, **k: "discard") is True
+    assert tw._state["_dirty"] is True, "the close discards it, not the question"
+
+
+def test_with_no_saver_the_new_experiment_question_is_two_way():
+    seen = []
+    tw = _FakeTW({"_dirty": True})
+    assert _ws.keep_unsaved_work_before_a_new_experiment(
+        tw, waiting_label=_NEW_LABEL,
+        confirm=lambda owner, text, **k: (seen.append((text, k)), True)[1]) is True
+    assert seen[0][0].endswith("Start a new experiment and discard them?"), seen
+    assert seen[0][1] == {"destructive": True}, seen
