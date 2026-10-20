@@ -126,6 +126,74 @@ def wait_for_save(window, timeout_s: float) -> bool:
     return _wait_for_save(window, timeout_s)
 
 
+def wait_until_saved(window, label: str, *, owner=None, poll_ms: int = 100) -> bool:
+    """Wait as long as the save ``window`` is writing takes, with a Cancel button — New Experiment's wait
+    (spec 2026-10-20 §3.2 steps 2-3). True once it has landed; False ONLY when the operator pressed Cancel,
+    and the save then goes on and lands as usual. True at once, building nothing, when nothing is being
+    written (always the case under ``RAMAN_SYNC_COMPUTE=1``).
+
+    **No time limit, deliberately.** Herb, 2026-10-20, asked what New Experiment should do while a large well
+    saves: "Wait until it's done". The code notes record minutes for real bundles (``savable_revision``:
+    "~1.5 GB sessions … takes minutes"), so Open's 30 s budget (:data:`SAVE_BEFORE_SWAP_TIMEOUT_S`) would cancel
+    nearly every real Save It First. Because there is no limit, there is always a Cancel on screen: a dialog
+    that cannot be built or shown means no wait at all (False), never an endless one.
+
+    ``_saving`` is cleared on the FIRST line of the save's ``_on_done``, but that is one main-thread call, so
+    once this loop sees it clear the whole landing has run — slide record, index flush and all.
+
+    Its OWN dialog, stacked over the save's Busy (which the save showed before this wait starts, so this one is
+    the modal one and its Cancel can be clicked). It never calls ``window._hide_loading()``: that Busy belongs
+    to the save. It is shown and spun with a ``QEventLoop``, never ``exec()``, which gui_flows'
+    ``UndrivenModalGuard`` rejects. ``label`` keeps its "…": it is a sentence, not the operation title that
+    ``dialogs.make_progress`` title-cases and strips, so it is set again with ``setLabelText``."""
+    state = getattr(window, "_state", None) or {}
+    if not state.get("_saving"):
+        return True
+    from qtpy.QtCore import QEventLoop, Qt, QTimer
+    from raman.app import dialogs
+    try:
+        dlg = dialogs.make_progress(owner if owner is not None else window, label, title="Saving",
+                                    cancel_label="Cancel")
+        dlg.setLabelText(label)
+        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+    except Exception:
+        _logger.exception("could not show the save wait — nothing is waited for, so nothing goes on")
+        return False
+    loop = QEventLoop()
+    outcome = {}
+
+    def _settle(key):
+        outcome.setdefault(key, True)
+        loop.quit()
+
+    def _poll():
+        if not state.get("_saving"):
+            _settle("landed")
+
+    poll = QTimer()
+    poll.setInterval(max(1, int(poll_ms)))
+    poll.timeout.connect(_poll)
+    dlg.canceled.connect(lambda: _settle("cancelled"))
+    try:
+        dlg.show()
+        poll.start()
+        _poll()                       # re-check before exec: a quit() that came before exec() is a no-op
+        if not outcome:
+            loop.exec()
+    finally:
+        poll.stop()
+        try:
+            dlg.canceled.disconnect()           # close() EMITS canceled — a landing must not read as Cancel
+        except (RuntimeError, TypeError):
+            pass
+        dlg.reset()
+        dlg.close()
+        dlg.deleteLater()
+    return "landed" in outcome
+
+
 def clear_workspace(window) -> None:
     """Leave Targeting Setup empty and clean, before ANOTHER experiment is opened (2026-10-19).
 
