@@ -499,6 +499,17 @@ def swap_active(exp: "Experiment", well_id: str, driver, *,
     # well, switching to Targeting Setup, and seeing the PREVIOUS well's images with no way to build the
     # new one. The driver decides what "materialize" means for each case (bundle / images / clean).
 
+    # 0. A destination whose file is not on this PC (a partly copied experiment, an unplugged drive) is
+    #    refused BEFORE anything is asked, quiesced or captured, so the open well stays exactly as it was.
+    #    Optional in the protocol: a driver that cannot tell swaps as it always did.
+    missing = getattr(driver, "missing_input", None)
+    gone = missing(dest) if callable(missing) else None
+    if gone:
+        from raman.session.shared_capture import MissingInputError
+        raise MissingInputError(
+            f"Its file {gone} is not on this PC. If this experiment was copied, copy that file back into "
+            f"the experiment folder and open the well again.")
+
     # 1. Block on an in-flight save (pumped, non-blocking); a timeout aborts the swap. FIRST, because
     #    the dirty flag is only cleared when that save's own callback lands: asked before the wait, it
     #    reports work the app is at that moment writing to disk as unsaved, and the operator is warned

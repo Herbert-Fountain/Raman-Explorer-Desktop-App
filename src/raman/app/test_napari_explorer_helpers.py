@@ -926,10 +926,10 @@ def test_no_app_string_sends_the_operator_to_a_file_menu_entry_that_is_gone():
     named = _menu_routes_named_in_source()
     assert named, "the scanner found no 'File ▸ …' strings at all — it is broken, not clean"
     unreachable = {entry: where for entry, where in named.items()
-                   if entry not in ne.FILE_MENU_ENTRIES}
+                   if entry not in ne.FILE_MENU_ROUTES}
     assert not unreachable, (
         f"app strings name File-menu entries that do not exist: {unreachable}; "
-        f"the menu is {list(ne.FILE_MENU_ENTRIES)}")
+        f"the menu is {list(ne.FILE_MENU_ROUTES)}")
 
 
 class TestFileMenuContents:

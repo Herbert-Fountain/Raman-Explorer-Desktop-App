@@ -220,3 +220,22 @@ def apply_roi(arr, roi):
         raise ValueError(
             f"roi (x={x}, y={y}, w={w}, h={h}) falls outside the {width}x{height} image")
     return arr[y:y + h, x:x + w]
+
+
+def kept_copy_paths(capture: dict, folder: str) -> dict:
+    """Where a capture's KEPT copy (``captures/<id>/…`` inside the experiment, written by Save Slide Wells)
+    is, with the size recorded for each file: ``{"bf": {"path", "size"} | None, "fl_channels": {cid: {"path",
+    "size"}}}``. Pure path arithmetic — whether the files are there is the caller's question.
+
+    A never-saved crop well is built from the capture's ORIGINAL paths, which point at the drive the slide
+    was imaged to; on a copied experiment the kept copy is what is there (2026-10-19)."""
+    import os
+
+    def _one(ref):
+        if not isinstance(ref, dict) or not ref.get("path"):
+            return None
+        return {"path": os.path.join(str(folder), *str(ref["path"]).split("/")), "size": ref.get("size")}
+
+    copy = (capture or {}).get("copy") or {}
+    chans = {str(cid): _one(ref) for cid, ref in (copy.get("fl_channels") or {}).items()}
+    return {"bf": _one(copy.get("bf")), "fl_channels": {c: v for c, v in chans.items() if v}}

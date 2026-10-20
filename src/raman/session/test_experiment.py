@@ -665,3 +665,35 @@ def test_a_gate_that_names_a_well_this_plate_does_not_have_says_so_and_drops_it(
     said = _warnings_from(lambda: e.set_gate_settings(selected_only=True, wells=["A3", "Z9"]))
     assert e.gate_settings()["wells"] == ["A3"], e.gate_settings()
     assert "Z9" in said, said
+
+
+# --- a destination whose file is not on this PC (2026-10-19) ---------------------------------------
+
+def test_a_missing_bundle_is_refused_before_anything_is_asked():
+    """A copied or partly copied experiment: the well's bundle is not here. The swap must refuse before
+    it asks about unsaved work, quiesces anything or captures the outgoing well, so the screen keeps the
+    open well exactly as it was. SharedCaptureError is what the controller already reports by name."""
+    from raman.session.shared_capture import MissingInputError, SharedCaptureError
+
+    class _Missing(_FakeDriver):
+        def missing_input(self, handle):
+            self.calls.append(("missing_input", handle.well_id))
+            return handle.bundle_path
+
+    e = _AB_experiment()
+    d = _Missing(dirty=True)
+    with pytest.raises(MissingInputError) as exc:
+        swap_active(e, "B1", d)
+    assert isinstance(exc.value, SharedCaptureError)
+    assert "/b.zip" in str(exc.value) and "not on this PC" in str(exc.value), str(exc.value)
+    assert _names(d) == ["missing_input"], d.calls
+    assert e.active_well_id == "A1"
+
+
+def test_a_driver_without_missing_input_behaves_as_before():
+    """The protocol step is optional: a driver that cannot say (the fakes, an older adapter) swaps as
+    it always did."""
+    e = _AB_experiment()
+    d = _FakeDriver()
+    swap_active(e, "B1", d)
+    assert _names(d)[0] == "is_saving" and e.active_well_id == "B1"

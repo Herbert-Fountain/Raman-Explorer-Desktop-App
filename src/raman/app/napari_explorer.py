@@ -2231,6 +2231,11 @@ def _shown_experiment_name(name, folder):
 #: 2026-10-10 — Herb could not find a 1.03 GB session he had saved, because a folder picker cannot show a
 #: file (:mod:`raman.app.open_target`). Session SAVING lives on the toolbar (``_install_save_button``).
 FILE_MENU_ENTRIES = ("Save As", "Open Experiment or Session")
+#: File ▸ Open Recent: a SUBMENU after the entries above (2026-10-19), deliberately not in
+#: FILE_MENU_ENTRIES, which is zipped with one handler per entry and asserted at boot.
+OPEN_RECENT_MENU = "Open Recent"
+#: Every File-menu route an app sentence may send the operator to.
+FILE_MENU_ROUTES = FILE_MENU_ENTRIES + (OPEN_RECENT_MENU,)
 
 
 def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None):

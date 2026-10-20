@@ -70,6 +70,13 @@ class SharedCaptureError(ValueError):
     expected, where it was looked for, and what to do."""
 
 
+class MissingInputError(SharedCaptureError):
+    """A file a well needs is not on this PC — its bundle, or the image a never-saved well is built from
+    (a partly copied experiment, an unplugged drive; 2026-10-19). Raised BEFORE anything on screen is
+    touched, and a SharedCaptureError so the open-well route reports it by name, as it already does for a
+    kept capture file."""
+
+
 def capture_id_for(bf_sha256: str) -> str:
     """The capture id for a slide whose bright field has this SHA-256: ``cap_`` + its first 16 hex
     digits. Deterministic, so a second Save Slide Wells over the same slide reuses its folder."""

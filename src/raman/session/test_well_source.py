@@ -186,3 +186,20 @@ def test_a_colour_left_as_none_is_simply_absent():
     r = resolve_source({"kind": "file", "bf": "/img/A3_BF.tif",
                         "fl_channels": {"0": _BLUE, "1": None}}, _CAPTURES)
     assert r.fl_channels == (("0", _BLUE),)
+
+
+def test_kept_copy_paths_resolve_inside_the_experiment(tmp_path):
+    """A capture's kept copy (``captures/<id>/…``, written by Save Slide Wells) resolved against the
+    experiment folder it sits in, with the size recorded for it. Pure path arithmetic."""
+    import os
+    from raman.session.well_source import kept_copy_paths
+    cap = {"bf": "E:/Keyence/slide.tif",
+           "copy": {"bf": {"path": "captures/cap_x/bright_field-0123.tif", "sha256": "0" * 64, "size": 7},
+                    "fl_channels": {"0": {"path": "captures/cap_x/fluorescence_blue-4567.tif",
+                                          "sha256": "1" * 64, "size": 9}}}}
+    got = kept_copy_paths(cap, str(tmp_path))
+    assert got["bf"] == {"path": os.path.join(str(tmp_path), "captures", "cap_x", "bright_field-0123.tif"),
+                         "size": 7}
+    assert got["fl_channels"] == {"0": {"path": os.path.join(str(tmp_path), "captures", "cap_x",
+                                                             "fluorescence_blue-4567.tif"), "size": 9}}
+    assert kept_copy_paths({"bf": "x.tif"}, str(tmp_path)) == {"bf": None, "fl_channels": {}}

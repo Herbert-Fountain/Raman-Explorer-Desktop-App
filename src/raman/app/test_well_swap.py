@@ -195,6 +195,11 @@ class _FreshTW:
         self._log_list = [] if log is None else log
         self.capture_fields = {}          # path -> the model the fake reader returns for that file
         self.fail_paths = {}              # path -> the message the fake reader raises for that file
+        self.missing = set()              # paths that are "not on this PC" (the driver's existence check)
+
+    def _file_exists(self, path):
+        """The driver asks the window before it resets anything; these fakes read no real files."""
+        return str(path) not in self.missing
 
     def _read_bf_arrays(self, path, roi=None):
         self._log_list.append(("read_bf", path, roi))
@@ -715,6 +720,10 @@ class _SwapTW:
         self._ew = ew
         self._state = shared            # the SAME dict the ExploreWindow bridge wraps
         self._map = path_map            # {bundle_path: independent state dict}
+
+    def _file_exists(self, path):
+        """Its bundles are the keys of the map, not files on disk."""
+        return path in self._map
 
     def _load_session_path(self, path):
         self._state.clear()
@@ -1407,3 +1416,96 @@ def test_every_named_refresher_exists_on_the_real_targeting_window():
     from raman.targeting.targeting_window import TargetingWindow
     missing = [n for n in WellSwapDriver.OVERLAY_REFRESHERS if not hasattr(TargetingWindow, n)]
     assert not missing, f"OVERLAY_REFRESHERS names no longer on TargetingWindow: {missing}"
+
+
+# --------------------------------------------------------------------------------------------------
+# a well whose file is not on this PC (copied experiments, 2026-10-19)
+# --------------------------------------------------------------------------------------------------
+
+def test_missing_input_names_a_bundle_that_is_not_here(tmp_path):
+    import types as _types
+    d = WellSwapDriver(_types.SimpleNamespace(), _FakeEW())     # no hook: the disk is asked
+    here = tmp_path / "A1.zip"
+    here.write_bytes(b"PK\x03\x04")
+    assert d.missing_input(WellHandle("A1", bundle_path=str(here))) is None
+    gone = str(tmp_path / "A2.zip")
+    assert d.missing_input(WellHandle("A2", bundle_path=gone)) == gone
+    assert d.missing_input(WellHandle("A3", source={"kind": "file", "bf": "/img/A3_BF.tif"})) is None
+
+
+def test_a_fresh_well_whose_image_is_missing_leaves_the_previous_well_on_screen():
+    from raman.session.shared_capture import MissingInputError
+    log = []
+    tw = _FreshTW(log=log)
+    previous = np.ones(_BF_HW, dtype=np.float32)
+    tw._state["bf_img"] = previous
+    tw._state["mosaic_cells"] = [{"id": 1}]
+    tw.missing = {"/img/A3_BF.tif"}
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    with pytest.raises(MissingInputError) as exc:
+        d.materialize(_images_only("A3"))
+    assert "/img/A3_BF.tif" in str(exc.value) and "not on this PC" in str(exc.value), str(exc.value)
+    assert tw._state["bf_img"] is previous and tw._state["mosaic_cells"] == [{"id": 1}]
+    assert not any(c[0] in ("read_bf", "apply_bf", "overlay", "read_fl", "apply_fl") for c in log), log
+
+
+def test_a_missing_colour_file_is_refused_before_the_reset():
+    from raman.session.shared_capture import MissingInputError
+    log = []
+    tw = _FreshTW(log=log)
+    previous = np.ones(_BF_HW, dtype=np.float32)
+    tw._state["bf_img"] = previous
+    tw.missing = {"/img/A3_Green.tif"}
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True)
+    with pytest.raises(MissingInputError, match="A3_Green"):
+        d.materialize(_images_only("A3", fl_channels={"0": "/img/A3_Blue.tif", "1": "/img/A3_Green.tif"}))
+    assert tw._state["bf_img"] is previous
+
+
+def test_a_never_saved_crop_well_opens_from_its_kept_copy_when_the_original_is_gone(tmp_path):
+    """Save Slide Wells keeps a copy of the slide's images in ``captures/<id>/`` before it writes the
+    wells. A well whose bundle write then failed is rebuilt from the capture's ORIGINAL paths — which are
+    on Herb's E: drive and not on a labmate's PC. With the original gone and the kept copy present at its
+    recorded size, the well is built from the copy."""
+    import types as _types
+    cap = "cap_0123456789abcdef"
+    kept = tmp_path / "Slide.rexp" / "captures" / cap
+    kept.mkdir(parents=True)
+    (kept / "bright_field-0123.tif").write_bytes(b"x" * 11)
+    (kept / "fluorescence_blue-4567.tif").write_bytes(b"y" * 13)
+    captures = {cap: {"bf": "/E_drive/slide.tif", "fl_channels": {"0": "/E_drive/blue.tif"},
+                      "copy": {"bf": {"path": f"captures/{cap}/bright_field-0123.tif", "size": 11},
+                               "fl_channels": {"0": {"path": f"captures/{cap}/fluorescence_blue-4567.tif",
+                                                     "size": 13}}}}}
+    exp = _types.SimpleNamespace(folder=str(tmp_path / "Slide.rexp"), captures=captures)
+    log = []
+    tw = _FreshTW(log=log)
+    tw.missing = {"/E_drive/slide.tif", "/E_drive/blue.tif"}
+    d = WellSwapDriver(tw, _FakeEW(log=log), confirm=lambda *a, **k: True,
+                       get_captures=lambda: captures, get_experiment=lambda: exp)
+    d._parent_hw = lambda _src: (400, 1600)
+    d.materialize(WellHandle("A1", source={"kind": "crop", "capture": cap, "roi": [0, 0, 100, 100]}))
+    read_bf = [c for c in log if c[0] == "read_bf"]
+    read_fl = [c for c in log if c[0] in ("read_fl", "read_fl_legacy")]
+    assert read_bf and read_bf[0][1] == str(kept / "bright_field-0123.tif"), read_bf
+    assert read_fl and read_fl[0][1] == str(kept / "fluorescence_blue-4567.tif"), read_fl
+
+
+def test_a_kept_copy_of_the_wrong_size_is_not_used(tmp_path):
+    """The control: a kept file that does not match its recorded size is not the capture's image."""
+    import types as _types
+    from raman.session.shared_capture import MissingInputError
+    cap = "cap_0123456789abcdef"
+    kept = tmp_path / "Slide.rexp" / "captures" / cap
+    kept.mkdir(parents=True)
+    (kept / "bright_field-0123.tif").write_bytes(b"x" * 5)                 # recorded as 11
+    captures = {cap: {"bf": "/E_drive/slide.tif",
+                      "copy": {"bf": {"path": f"captures/{cap}/bright_field-0123.tif", "size": 11}}}}
+    exp = _types.SimpleNamespace(folder=str(tmp_path / "Slide.rexp"), captures=captures)
+    tw = _FreshTW()
+    tw.missing = {"/E_drive/slide.tif"}
+    d = WellSwapDriver(tw, _FakeEW(), confirm=lambda *a, **k: True,
+                       get_captures=lambda: captures, get_experiment=lambda: exp)
+    d._parent_hw = lambda _src: (400, 1600)
+    with pytest.raises(MissingInputError, match="slide.tif"):
+        d.materialize(WellHandle("A1", source={"kind": "crop", "capture": cap, "roi": [0, 0, 100, 100]}))

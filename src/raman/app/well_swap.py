@@ -425,7 +425,7 @@ class WellSwapDriver:
             self._reset_only(state)
             self._force_sync_rebuild()
             return
-        src = resolve_source(handle.source, self._captures())
+        src = self._from_kept_copy(resolve_source(handle.source, self._captures()))
         suspend = getattr(state, "suspend_dirty", None)
         if suspend is None:
             self._build_fresh(state, src)
@@ -525,6 +525,9 @@ class WellSwapDriver:
         from raman.core import app_state as _as
         from raman.imaging import fl_slots as _fls
 
+        # Every input file is asked for BEFORE the reset: one that is not on this PC (an unplugged drive,
+        # a partly copied experiment) refuses the well with the previous one still on screen (2026-10-19).
+        self._refuse_missing_inputs(src)
         _as.reset_well_state(state)
         # The reset restores the PRISTINE state, in which the legacy "fl" glue dict is simply absent —
         # so re-seed the default the window seeds at build time. (Re-seeding here rather than inside
@@ -562,6 +565,66 @@ class WellSwapDriver:
                 raise RuntimeError(
                     f"the {_fls.SLOT_BY_CID[cid].label} fluorescence of this well was read but not "
                     f"applied ({path}), so the well was not opened with it")
+
+    def missing_input(self, handle) -> "str | None":
+        """The well's bundle when it has one that is not on this PC, else None. Step 0 of
+        :func:`raman.session.experiment.swap_active`: asked before anything is touched."""
+        path = getattr(handle, "bundle_path", None)
+        return str(path) if path and not self._file_exists(path) else None
+
+    def _file_exists(self, path) -> bool:
+        """Whether ``path`` is a file here. Asks the window's ``_file_exists`` when it has one (the test
+        windows read no real files), else the disk."""
+        import os
+        probe = getattr(self._tw, "_file_exists", None)
+        return bool(probe(path)) if callable(probe) else os.path.isfile(str(path))
+
+    def _refuse_missing_inputs(self, src) -> None:
+        """Raise :class:`MissingInputError` naming the first image of ``src`` that is not on this PC."""
+        from raman.session.shared_capture import MissingInputError
+        colours = [p for _cid, p in (src.fl_channels or ())] or ([src.fl_path] if src.fl_path else [])
+        for path in [src.bf_path] + colours:
+            if path and not self._file_exists(path):
+                raise MissingInputError(
+                    f"Its image {path} is not on this PC, so the well cannot be built from it. Connect the "
+                    f"drive it is on, or copy it back to that place, and open the well again.")
+
+    def _from_kept_copy(self, src):
+        """``src`` with any capture image that is not here replaced by the experiment's KEPT copy of it
+        (``captures/<id>/…``), when that copy is present at its recorded size. A crop well that was never
+        saved reads the capture's ORIGINAL paths, which are on the drive the slide was imaged to; on a
+        copied experiment the kept copy is what is there. Size, not a full hash, keeps opening a well cheap
+        (a kept bright field is ~1.8 GB); an altered copy of the same size is not caught here."""
+        import dataclasses
+        import os
+        from raman.session.well_source import kept_copy_paths
+        if not src.capture_id:
+            return src
+        getter = getattr(self, "_get_experiment", None)
+        exp = getter() if callable(getter) else None
+        folder = getattr(exp, "folder", None)
+        capture = (self._captures() or {}).get(src.capture_id) or {}
+        if not folder or not capture.get("copy"):
+            return src
+        kept = kept_copy_paths(capture, folder)
+
+        def _usable(ref):
+            if not ref or not self._file_exists(ref["path"]):
+                return False
+            try:
+                return ref.get("size") is None or os.path.getsize(ref["path"]) == int(ref["size"])
+            except OSError:
+                return False
+
+        changes = {}
+        if src.bf_path and not self._file_exists(src.bf_path) and _usable(kept["bf"]):
+            changes["bf_path"] = kept["bf"]["path"]
+        chans = tuple((cid, kept["fl_channels"][str(cid)]["path"]
+                       if not self._file_exists(path) and _usable(kept["fl_channels"].get(str(cid)))
+                       else path) for cid, path in (src.fl_channels or ()))
+        if chans != tuple(src.fl_channels or ()):
+            changes["fl_channels"] = chans
+        return dataclasses.replace(src, **changes) if changes else src
 
     def _read_fl_colours(self, state, src, bf_hw) -> list:
         """``[(cid, path, read result), ...]`` for this well's fluorescence colours in slot order: all
