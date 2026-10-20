@@ -156,6 +156,14 @@ def _link_run_cells(cells, nucleus_mask):
         return None
 
 
+#: Segment Cells could not place the one well and put the operator's red circle there instead (Herb,
+#: 2026-10-20). It is shown under the button as the reason this press did not segment.
+HAND_CIRCLE_SEGMENT_SAID = ("Nucleus-seeded segmentation works inside the well, and the well could not be placed "
+                            "automatically on this image, so a red circle was put on it for you to place. Drag it "
+                            "onto the well's wall and drag its edge to resize it — it stays a circle — then press "
+                            "Segment Cells again.")
+
+
 def _fls_loaded(state):
     """True when at least one fluorescence colour has a plane loaded."""
     from raman.imaging import fl_slots as _fls
@@ -613,16 +621,23 @@ class SegmentationMixin(_Base):
         if bf is None:
             return False
         from raman.imaging import well_detection
-        notes = []
+        from raman.session import image_layout as _il
+        from raman.targeting.targeting_slide_regions import one_well_facts
+        notes, best = [], []
         try:
             ov = well_detection.overview_from_array(bf)
-            well = well_detection.find_single_well(ov.image, stride=ov.stride, notes=notes)
+            well = well_detection.find_single_well(ov.image, stride=ov.stride, notes=notes, best=best)
         except Exception as exc:
             self._log(f"The well could not be found automatically: {exc}", color="orange")
-            return False
+            well = None
         if well is None:
-            for one in notes:
+            for one in one_well_facts(notes):
                 self._log(one, color="orange")
+            # Herb, 2026-10-20: a red circle for the operator to place — never over an outline already on the
+            # image, which is theirs.
+            if not getattr(self, "_slide_region_rows", None) and not _il.is_slide(self._state):
+                self._put_hand_circle(best[0] if best else None,
+                                      for_well=self._state.get("active_well_id"), plane=bf)
             return False
         self._log("No well was placed yet — placed this image's round well automatically (as Find Wells "
                   "does). Check that its circle sits on the wall; drag it if not.")
@@ -1740,6 +1755,7 @@ class SegmentationMixin(_Base):
                 # With wells on the image it segments inside them even when "Segment each well
                 # separately" is unticked; with none it stops and says what to do.
                 if not _by_region:
+                    _had_outline = bool(getattr(self, "_slide_region_rows", None))
                     if not _regions and self._place_single_well_now():
                         # One well per image (2026-10-02): no well placed yet, so place it now, exactly
                         # as Find Wells would, rather than stopping the operator at the microscope.
@@ -1747,17 +1763,23 @@ class SegmentationMixin(_Base):
                         _shapes = self._state.get("slide_region_wells") or None
                     if _regions:
                         _by_region = True
-                    elif getattr(self, "_slide_region_rows", None):
+                    elif _had_outline:
                         # The circle IS on the image; what is missing is its well, which is asked rather
                         # than taken from its position (2026-10-02) — and was not answered.
                         self._log("The well's circle is on the image, but no well is chosen for it, so "
                                   "nothing was segmented: its well names every point exported from it. "
                                   "Choose its well in the Well panel, then press Segment Cells.", color="red")
                         return
+                    elif getattr(self, "_slide_region_rows", None):
+                        # _place_single_well_now just put the red circle there: it is placed by the operator
+                        # first, and this press stops (Herb, 2026-10-20).
+                        self._log(HAND_CIRCLE_SEGMENT_SAID, color="red")
+                        return
                     else:
                         self._log("Nucleus-seeded segmentation works inside the well, and the well could "
-                                  "not be placed automatically on this image. Draw one circle on the well "
-                                  "and press Find Wells, then press Segment Cells.", color="red")
+                                  "not be placed automatically on this image. Press Place Circle by Hand, "
+                                  "drag the circle onto the well's wall, then press Segment Cells again.",
+                                  color="red")
                         return
                 _nuc_plane = self._segmentation_fl_plane()     # the chosen colour, aligned to the BF
                 if _nuc_plane is None:

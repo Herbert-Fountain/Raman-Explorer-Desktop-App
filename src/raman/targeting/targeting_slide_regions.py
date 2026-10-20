@@ -21,6 +21,7 @@ keep working, and the operator frames each coverslip against the real image at r
 """
 from __future__ import annotations
 
+import re
 from collections import namedtuple
 from typing import TYPE_CHECKING as _TC
 
@@ -674,6 +675,63 @@ def outline_colour(n):
     return palette[n % len(palette)]
 
 
+# HERB, 2026-10-20, at the microscope: "the well finder failed in this case and the user is told to draw/place
+# the well outline circle but they have no tools to do this. This also prevents cell segmentation from moving
+# forward. When finding a well fails we need the ability to spawn a red circle outline on the image that the
+# user can resize (stays a circle though) and move around the image themselves." His decisions the same day:
+# the circle appears by itself when finding fails AND from a "Place Circle by Hand" button; it starts on the
+# finder's best guess, else centred; Segment Cells uses it as placed.
+
+#: The detector id a circle the operator placed by hand carries in its saved record. It is what makes the
+#: circle red again after a save and a reload (:meth:`SlideRegionsMixin._add_region_box`).
+HAND_CIRCLE_DETECTOR = "placed by hand"
+#: Red, as asked: the circle the operator must place is the one thing on the image that is not measured.
+HAND_CIRCLE_COLOUR = (230, 25, 25)
+#: The hand circle's diameter with no guess, as a fraction of the image's shorter side.
+HAND_CIRCLE_DIAMETER_FRAC = 0.8
+PLACE_BY_HAND_LABEL = "Place Circle by Hand"
+#: What the operator is told once the red circle is on the image.
+HAND_CIRCLE_SAID = ("A red circle is on the image for you to place: drag it onto the well's wall and drag its "
+                    "edge to resize it — it stays a circle. Then press Segment Cells.")
+#: The detector's own next step, which the one-well panel has no tool for: it puts the circle there itself.
+_DRAW_INSTRUCTION = re.compile(r"\s*Draw one circle\b[^.]*\.\s*$")
+
+
+def hand_circle(extent, guess=None):
+    """The record of a circle for the operator to place: on ``guess`` (``{"cx", "cy", "r"}``, parent pixels —
+    the floor :func:`well_detection.find_single_well` nearly accepted) when it is usable, else centred on
+    ``extent = (W, H)`` at :data:`HAND_CIRCLE_DIAMETER_FRAC` of the shorter side.
+
+    Usable means a positive radius and a centre on the image: a guess off the frame would put the circle
+    somewhere the operator cannot see it. It is ``operator_edited`` from the start, so it carries no fit and
+    its row says "placed by hand" (:func:`fit_verdict`) — nothing measured it."""
+    w, h = float(extent[0]), float(extent[1])
+    g = guess or {}
+    try:
+        cx, cy, r = float(g["cx"]), float(g["cy"]), float(g["r"])
+        usable = r > 0 and 0.0 <= cx <= w and 0.0 <= cy <= h
+    except (KeyError, TypeError, ValueError):
+        usable = False
+    if not usable:
+        cx, cy, r = w / 2.0, h / 2.0, HAND_CIRCLE_DIAMETER_FRAC * min(w, h) / 2.0
+    return {"kind": "circle", "cx": cx, "cy": cy, "r": r,
+            "fit": {"rms_px": None, "inlier_frac": None, "ang_coverage": None, "texture_cue_frac": None,
+                    "radius_fixed": False},
+            "detector": HAND_CIRCLE_DETECTOR, "operator_edited": True, "row": 0, "col": 0,
+            "overview_stride": 1}
+
+
+def one_well_facts(notes):
+    """The detector's sentences as a one-well image's panel says them: what it saw, without its "Draw one
+    circle … press Find Wells again", because that panel puts the red circle on the image itself."""
+    out = []
+    for note in notes or []:
+        fact = _DRAW_INSTRUCTION.sub("", str(note)).strip()
+        if fact:
+            out.append(fact)
+    return out
+
+
 def well_dot_brushes(win, cells):
     """One brush per cell in ``cells``, in the colour of the well its centre is in, or ``None``.
 
@@ -851,6 +909,15 @@ class SlideRegionsMixin(_Base):
         find.clicked.connect(self._on_find_wells)
         self._slide_wells_find_btn = find
         outer.addWidget(find)
+        # One well per image only (_sync_slide_wells_mode): a slide places its outlines with Place Boxes and
+        # Add One More Well. Herb, 2026-10-20: a failed find left him told to draw a circle with no tool to.
+        hand = QPushButton(PLACE_BY_HAND_LABEL)
+        hand.setToolTip("Put a red circle on the image to drag onto the well's wall and resize by its edge — it "
+                        "stays a circle. Segment Cells then segments inside it. It replaces the outline already "
+                        "on the image, starting where that one is.")
+        hand.clicked.connect(lambda _checked=False: self._on_place_circle_by_hand())
+        self._place_by_hand_btn = hand
+        outer.addWidget(hand)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -956,6 +1023,9 @@ class SlideRegionsMixin(_Base):
         unlock = getattr(self, "_chk_unlock_wells", None)
         if unlock is not None:
             unlock.setText("Unlock Well Outlines" if slide else "Unlock Well Outline")
+        hand = getattr(self, "_place_by_hand_btn", None)
+        if hand is not None:
+            hand.setVisible(not slide)
         for name in ("_slide_regions_count_row", "_slide_regions_btn", "_slide_regions_add_btn",
                      "_slide_regions_save_btn"):
             w = getattr(self, name, None)
@@ -1313,24 +1383,26 @@ class SlideRegionsMixin(_Base):
                 ov.image, stride=ov.stride, expected=(want or None), notes=notes,
                 radius_px=radius_px,
                 progress=(task.report if task is not None else None))
+            guess = []
             if not found and radius_px is None:
                 # A single-well crop: the slide detector refuses it and asks for one drawn circle. Try
                 # the well's dark floor first (2026-10-01); a floor that is not a clean disc is refused
-                # too, and then the drawn circle is still the way on. Whatever "Expected wells" says:
-                # it defaults to 18, and on 2026-10-02 the operator uploads one well per image.
+                # too, and then the operator's red circle starts on it (``guess``). Whatever "Expected
+                # wells" says: it defaults to 18, and on 2026-10-02 the operator uploads one well per image.
                 _single_notes = []
-                one = well_detection.find_single_well(ov.image, stride=ov.stride, notes=_single_notes)
+                one = well_detection.find_single_well(ov.image, stride=ov.stride, notes=_single_notes,
+                                                      best=guess)
                 if one is not None:
                     found = [one]
                     notes = ["Found one round well from its dark floor. Check that the circle sits on the "
                              "well's wall; drag it if not."]
                 else:
                     notes = notes + _single_notes
-            return [self._well_record(w, ov.stride) for w in found], notes
+            return [self._well_record(w, ov.stride) for w in found], notes, (guess[0] if guess else None)
 
         def _done(result):
-            records, notes = result
-            self._apply_found_wells(records, for_well=for_well, plane=plane, notes=notes)
+            records, notes, guess = result
+            self._apply_found_wells(records, for_well=for_well, plane=plane, notes=notes, guess=guess)
 
         self._slide_wells_told = 0
 
@@ -1443,15 +1515,31 @@ class SlideRegionsMixin(_Base):
             return True
         return False
 
-    def _apply_found_wells(self, found, for_well=None, plane=None, notes=None):
+    def _apply_found_wells(self, found, for_well=None, plane=None, notes=None, guess=None, by_hand=False):
         """Put one circle per detected well on the image, or refuse a grid or a destination that cannot
         take them. ``for_well``/``plane`` are what :meth:`_on_find_wells` stamped the run with, and
-        ``notes`` is what the detector asked to have told to the operator."""
+        ``notes`` is what the detector asked to have told to the operator.
+
+        ``by_hand``: ``found`` is the one red circle the operator is to place (:func:`hand_circle`). It
+        comes in UNLOCKED — placing it is the whole point — where a found circle comes in locked. On a
+        one-well image that finds nothing, that red circle is put there, starting on ``guess`` (the floor
+        the detector nearly accepted) — Herb, 2026-10-20."""
         from raman.app import dialogs
+        from raman.session import image_layout as _il
         self._slide_wells_find_btn.setEnabled(True)      # the run has ended, whatever becomes of it
         if self._found_wells_are_stale(for_well, plane):
             return
         found = list(found or [])
+        if (not found and not _il.is_slide(self._state) and (self._state or {}).get("bf_img") is not None
+                and self._bf_extent() is not None):
+            # One well per image, and none found: what the detector saw, then the red circle to place —
+            # never its "Draw one circle", which this panel had no tool for.
+            facts = one_well_facts(notes)
+            for one in facts:
+                self._log(one, color="orange")
+            self._put_hand_circle(guess, for_well=for_well, plane=plane)
+            dialogs.warn(self, "\n\n".join(facts + [HAND_CIRCLE_SAID]))
+            return
         if not found:
             # The detector's own sentences, BEFORE the early return. An empty result is the one path
             # where they matter most and the one path that used to discard them: the ``notes`` loop sits
@@ -1475,8 +1563,14 @@ class SlideRegionsMixin(_Base):
             return
         # LOCKED AS SOON AS IT IS GENERATED (Herb, 2026-10-16). Before any circle is placed, so each one
         # arrives locked through _apply_well_lock(roi): an Unlock left ticked from adjusting the LAST
-        # outline must not leave the new one loose.
-        self._relock_well_outlines()
+        # outline must not leave the new one loose. A red circle is not generated, it is handed to the
+        # operator to place, so it arrives unlocked; the toggle says so in the status box.
+        if by_hand:
+            chk = getattr(self, "_chk_unlock_wells", None)
+            if chk is not None and not chk.isChecked():
+                chk.setChecked(True)
+        else:
+            self._relock_well_outlines()
         # Every row below is about to be destroyed, so the wells they name are carried onto whichever
         # new circle stands where each was chosen. Without this a second press cleared the lot and the
         # sync wrote an empty split into the session, silently (:func:`carry_well_ids`). A well Find Wells
@@ -1522,8 +1616,11 @@ class SlideRegionsMixin(_Base):
                                 (st.get("view_flip_v"), "flipped top to bottom"),
                                 (turned, f"turned {turned}°")) if on]
         how = f" ({', '.join(view)})" if view else ""
-        self._log(f"Found {len(found)} well(s) — {s_rows} row(s) by {s_cols} column(s) as the image is "
-                  f"shown{how}.{named_how} Drag a circle to move it, drag its edge to resize.{note}")
+        if by_hand:
+            self._log(HAND_CIRCLE_SAID + named_how)
+        else:
+            self._log(f"Found {len(found)} well(s) — {s_rows} row(s) by {s_cols} column(s) as the image is "
+                      f"shown{how}.{named_how} Drag a circle to move it, drag its edge to resize.{note}")
         if unfit:
             # Only a quarter turn can do this — the detector already refused an image grid past A1..D6 —
             # so one more quarter turn is always the way back.
@@ -1552,6 +1649,30 @@ class SlideRegionsMixin(_Base):
             # bridge from the log to this box. A trim makes ``len(found)`` EQUAL what the operator typed,
             # so the mismatch note above is skipped in exactly the case where a well was thrown away.
             self._log(str(said), color="orange")
+
+    def _on_place_circle_by_hand(self):
+        """The Place Circle by Hand button: a red circle to drag onto the well's wall. True when one is on
+        the image."""
+        from raman.app import dialogs
+        state = self._state or {}
+        if state.get("bf_img") is None or self._bf_extent() is None:
+            dialogs.warn(self, "Load the well's bright field first, then press Place Circle by Hand.")
+            return False
+        return self._put_hand_circle(None, for_well=state.get("active_well_id"), plane=state.get("bf_img"))
+
+    def _put_hand_circle(self, guess=None, *, for_well=None, plane=None):
+        """Put the ONE red circle on the image, through the applier Find Well Outline uses, so it is named,
+        carried and saved like any circle. It starts on ``guess``; with none, on the outline already on the
+        image (the operator is adjusting it); else centred (:func:`hand_circle`). True when one is placed."""
+        extent = self._bf_extent()
+        if extent is None:
+            return False
+        rects = self._region_rects()
+        if guess is None and len(rects) == 1:
+            x, y, w, _h = rects[0]
+            guess = {"cx": x + w / 2.0, "cy": y + w / 2.0, "r": w / 2.0}
+        self._apply_found_wells([hand_circle(extent, guess)], for_well=for_well, plane=plane, by_hand=True)
+        return bool(getattr(self, "_slide_region_rows", None))
 
     def _one_well_name(self, found, carried):
         """Name the circle of a ONE-WELL image: ``(named, unnamed, automatic, said)``, or None for a slide.
@@ -1876,7 +1997,10 @@ class SlideRegionsMixin(_Base):
             x, y = self._free_region_spot(bw, bh)
             rect = (x, y, bw, bh)
 
-        color = outline_colour(len(rows))
+        # Red for the circle the operator placed by hand, read off its record so it is red again after a save
+        # and a reload; every other outline takes its place in the palette.
+        hand = circle is not None and circle.get("detector") == HAND_CIRCLE_DETECTOR
+        color = HAND_CIRCLE_COLOUR if hand else outline_colour(len(rows))
         if circle is not None:
             d = 2.0 * float(circle["r"])
             bounds = QRectF(*circle_bounds(extent, d)) if extent is not None else None
