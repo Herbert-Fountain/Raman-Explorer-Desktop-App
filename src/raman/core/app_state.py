@@ -39,6 +39,8 @@ SAVABLE_KEYS = frozenset({
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "last_point_list",   # {"file", "band"} of the round's last export, by name: Export Remaining Targets
                          # names its list after it once a reopen has made point_list_path a temp copy
+    "cells_export_scope", "cells_measured_at_one_focus",   # per cell: the kind of export that last wrote it,
+                         # and the cells last measured from an all-cells run (no band complete from them)
     "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its
                                                  # segmentation identity (see targeting_session)
     "exported_point_layout",   # HOW each exported cell's points were placed: the A-G rules or the older

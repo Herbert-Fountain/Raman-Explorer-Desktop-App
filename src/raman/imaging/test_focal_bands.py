@@ -346,3 +346,12 @@ def test_the_sentence_reads_as_specified():
 
 def test_no_spread_says_nothing():
     assert fb.focus_spread_sentence(None) == "" and fb.focus_spread_sentence({}) == ""
+
+
+def test_one_focus_counts():
+    """How many of each band's current cells were last measured from an all-cells run (2026-10-20): the band
+    list says so instead of "✓ complete". Counts cells of the CURRENT plan only, like band_collection_status."""
+    assert fb.one_focus_counts({0: [1, 2, 3], 4: [5], 7: []}, {1, 2, 9}) == {0: 2, 4: 0, 7: 0}
+    assert fb.one_focus_counts({0: ["1", 2]}, ["1"]) == {0: 1}
+    assert fb.one_focus_counts({0: [1]}, None) == {0: 0}
+    assert fb.one_focus_counts(None, {1}) == {}

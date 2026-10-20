@@ -262,6 +262,15 @@ def band_collection_status(band_cells, measured_ids):
     return out
 
 
+def one_focus_counts(band_cells, measured_at_one_focus):
+    """``{band_idx: n}`` — how many of each band's CURRENT cells were last measured from an "All cells in the
+    well" export, i.e. at one focus rather than at the band's own set-Z (2026-10-20). The band list says so
+    instead of "✓ complete". Derived from the cells against the current plan, like
+    :func:`band_collection_status`, so a renumbered plan still counts the right cells."""
+    one = {int(c) for c in (measured_at_one_focus or ())}
+    return {int(bi): sum(1 for c in cids if int(c) in one) for bi, cids in (band_cells or {}).items()}
+
+
 def focus_spread(cell_ids, band_cells, bands):
     """How many focal bands the cells of an "All cells in the well" export fall in (Herb, 2026-10-20).
 

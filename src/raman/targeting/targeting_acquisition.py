@@ -123,6 +123,33 @@ def export_cells_band_only(win):
     return data == EXPORT_CELLS_BAND
 
 
+#: Per CELL, the kind of the last export that wrote it (2026-10-20): ``{cell_id: "all" | "band"}``. A result
+#: is read with the record of the cells it returns — the app cannot tell which file WITec ran, only which export
+#: last wrote each cell — so a band's cells rewritten by a later all-cells export come back as an all-cells
+#: result. Saved as ``{str: str}``.
+CELLS_EXPORT_SCOPE_KEY = "cells_export_scope"
+EXPORTED_ALL_CELLS = "all"
+EXPORTED_BAND = "band"
+#: The cells whose last result came from an all-cells export: measured at one focus, not at a band's set-Z.
+ONE_FOCUS_KEY = "cells_measured_at_one_focus"
+
+
+def record_exported_cells(state, cell_ids, which):
+    """Record that the export just written wrote ``cell_ids`` as ``which`` (:data:`EXPORTED_ALL_CELLS` or
+    :data:`EXPORTED_BAND`), over whatever an earlier export recorded for them."""
+    rec = {int(k): str(v) for k, v in (state.get(CELLS_EXPORT_SCOPE_KEY) or {}).items()}
+    rec.update({int(c): which for c in cell_ids})
+    state.update({CELLS_EXPORT_SCOPE_KEY: rec})
+
+
+def result_is_all_cells(state, cell_ids) -> bool:
+    """True only when EVERY returned cell was last written by an all-cells export. A cell with no record (a
+    session saved before the record existed, or a cell some other route wrote) gives today's band reading."""
+    rec = state.get(CELLS_EXPORT_SCOPE_KEY) or {}
+    ids = [int(c) for c in cell_ids]
+    return bool(ids) and all(rec.get(c, rec.get(str(c))) == EXPORTED_ALL_CELLS for c in ids)
+
+
 def _wells_of_points(state, points):
     """``[well_id or None]`` for each ``(x, y)`` (full-res BF pixels) on a multi-coverslip slide, by the
     SAME membership rule the whole-population export tags its cells with (``capture_split.stamp_wells``:
@@ -1250,6 +1277,11 @@ class AcquisitionMixin(_Base):
         lay = _point_layout_of(self)
         _written = {int(t.source_label) for f in plan.files for t in f.targets if t.kind == "cell"}
         _tpl.record_exported_points(self, plan.planned_px, _written, lay, plan.summary.points_per_cell)
+        # An all-cells export (2026-10-20): these cells are next measured at one focus, not at a band's set-Z —
+        # the mirror of a band export setting the band's Z here — so their collection Z is cleared (never None).
+        record_exported_cells(self._state, _written, EXPORTED_ALL_CELLS)
+        self._state.update(cell_collect_z={k: v for k, v in (self._state.get("cell_collect_z") or {}).items()
+                                           if int(k) not in _written})
         sidecars = _tpl.write_point_sidecars(
             self, base, [t for f in plan.files for t in f.targets], plan.staged_ids,
             plan.summary.points_per_cell, lay, fit_rms_um)
@@ -2823,6 +2855,7 @@ class AcquisitionMixin(_Base):
         # round is still valid, so it is recorded at the one moment it is known to be true.
         # ...and the LAYOUT that placed them (2026-10-02), through the one recorder every export uses.
         _tpl.record_exported_points(self, _planned_px, {int(r[3]) for r in rows}, _lay, npts)
+        record_exported_cells(self._state, {int(r[3]) for r in rows}, EXPORTED_BAND)
         # The A–G per-point / per-cell record beside THIS band's file; its names reach the band's manifest
         # (written by _export_with_confirm right after this returns) through _band_sidecars.
         self._band_sidecars = _tpl.write_point_sidecars(self, _os_b.path.splitext(path)[0], tgts, _staged,
@@ -3030,6 +3063,7 @@ class AcquisitionMixin(_Base):
             # band index, which a z0 shift (exclusion / gate edit over a multi-day collection) silently
             # invalidates, leaving measured cells stranded in bands the list called "remaining".
             _status = _fbx_bl.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
+            _one_n = _fbx_bl.one_focus_counts(bp["band_cells"], self._state.get(ONE_FOCUS_KEY))
             exp = self._state.get("bands_exported") or set()
             ts = self._state.get("band_timestamps") or {}
             bnpts = self._state.get("band_npts") or {}
@@ -3039,7 +3073,12 @@ class AcquisitionMixin(_Base):
                 # ...and which rules placed them ("A–G", "spread"), so a round mixing the two shows it.
                 _bl = _tpl.band_layout_label(self, _b.index) if _bn else ""
                 _bn_s = (f"  · {_bn} pts/cell" + (f" ({_bl})" if _bl else "")) if _bn else ""
-                if _nc and _nm >= _nc:
+                if _nm > 0 and _one_n.get(int(_b.index), 0) >= _nm:
+                    # Every measured cell of this band came back from an all-cells run: measured, but at one
+                    # focus — not this band's set-Z — so not "complete" (2026-10-20).
+                    _mk = f"measured in an all-cells run ({_nm}/{_nc} cells)" + _bn_s
+                    _col = "#8a6d0a"
+                elif _nc and _nm >= _nc:
                     _when = ts.get(int(_b.index))
                     _mk = ("✓ complete" + _bn_s + (f"  {_when}" if _when else ""))
                     _col = "#0a8a0a"
@@ -3315,11 +3354,22 @@ class AcquisitionMixin(_Base):
                          f"({_blankish[:4]}); this file's background may be incomplete."
                          if _blankish else ""),
                       color=("red" if _blankish else "orange"))
+        # Read BEFORE anything is marked: were all these cells last written by an all-cells export? Then they
+        # were measured at one focus, and no focal band is complete because of them (2026-10-20).
+        _all = result_is_all_cells(self._state, _cell_ids)
+        _one = {int(c) for c in (self._state.get(ONE_FOCUS_KEY) or ())}
         self._state["measured_ids"] = (set(self._state.get("measured_ids") or set())
                                   | set(ids))
         bp = self._state.get("band_plan")
         _note = ""
-        if bp is not None:
+        if _all:
+            _one |= set(_cell_ids)
+            if bp is not None:
+                _note = " — from an all-cells export (one focus): no focal band is marked complete"
+        else:
+            _one -= set(_cell_ids)        # measured again from a band export: at its band's focus
+        self._state.update({ONE_FOCUS_KEY: _one})
+        if bp is not None and not _all:
             _bi, _nm_, _nu_ = _fbx.identify_collected_band(_cell_ids, bp["cell_band"])
             if _bi is None:
                 _note = " (no band matched — stale plan?)"
@@ -3372,7 +3422,7 @@ class AcquisitionMixin(_Base):
         self._refresh_band_list()
         self._refresh_band_overlay()
         _ts = self._state.get("band_timestamps") or {}
-        if len(_ts) >= 2:                     # composite-assembly time span
+        if len(_ts) >= 2 and not _all:        # composite-assembly time span (a band result only)
             _vals = sorted(_ts.values())
             try:
                 from datetime import datetime as _dt2

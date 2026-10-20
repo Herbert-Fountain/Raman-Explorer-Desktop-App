@@ -452,6 +452,12 @@ class SessionMixin(_Base):
             # The round's last export by NAME and band ({"file", "band"}): after a reopen point_list_path
             # is a temp copy, and Export Remaining Targets names its list after this (2026-10-20).
             "last_point_list": self._state.get("last_point_list") or None,
+            # Per cell, the kind of export that last wrote it, and the cells last measured from an
+            # all-cells run — so a reopened well still reads such a result as marking no focal band.
+            "cells_export_scope": {str(k): str(v) for k, v in
+                                   (self._state.get("cells_export_scope") or {}).items()},
+            "cells_measured_at_one_focus": sorted(
+                int(i) for i in (self._state.get("cells_measured_at_one_focus") or ())),
             # Display-only collected-band snapshot for a single-round / legacy well that has no per-round
             # AcquisitionSession (the multi-round path carries its geometry in the session instead). A
             # JSON-native band_plan_snapshot; may be flagged reconstructed. Absent -> None -> normal
@@ -1100,9 +1106,12 @@ class SessionMixin(_Base):
         # landmarks used"); the recompute puts back whatever THIS session's plan says.
         for _bk in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
             self._state[_bk] = None
-        # Unconditional too: an opened well without the record must not name its remaining list after the
-        # previous well's export.
-        self._state.update(last_point_list=_disp.get("last_point_list") or None)
+        # Unconditional too (2026-10-20): an opened well without these records must not name its remaining list
+        # after the previous well's export, nor read a result by the previous well's per-cell export record.
+        self._state.update(
+            last_point_list=_disp.get("last_point_list") or None,
+            cells_export_scope={int(k): str(v) for k, v in (_disp.get("cells_export_scope") or {}).items()},
+            cells_measured_at_one_focus={int(i) for i in (_disp.get("cells_measured_at_one_focus") or ())})
         try:
             self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
             self._refresh_focus_accuracy(None)
