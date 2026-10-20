@@ -390,6 +390,8 @@ def _band_win(tmp_path, scope_data):
     win._refresh_focus_accuracy = lambda *_a, **_k: None
     if scope_data is not None:
         win._export_scope_combo = _Combo(scope_data)
+    from raman.targeting.test_export_unification import _BandChoice
+    win._export_cells_combo = _BandChoice()                 # these tests are about band scope
     return st, win
 
 

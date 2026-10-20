@@ -488,6 +488,7 @@ class WellSwapDriver:
         "_reset_fl_controls",        # rotate / align / compute and the colour toggles, to no-FL state
         "_refresh_gate_channel_combo",   # "Gate used for targeting": no colour gate carries to a well
         "_refresh_readouts_indicator",   # the per-colour readout status line
+        "_reset_export_cells",       # "Cells to export" back to All cells in the well (2026-10-20)
         "_show_mosaic_cells",        # cell dots + outlines, excluded, measured, region, sample points
         "_refresh_blank_overlay",    # the orange blank squares
         "_redraw_region_polys",      # exclude-region polygons

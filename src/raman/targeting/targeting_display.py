@@ -1847,6 +1847,7 @@ class DisplayMixin(_Base):
         # state is cleared outside the try, so a repaint that raises cannot keep the plan.
         for _stale_band in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
             self._state[_stale_band] = None
+        self._reset_export_cells()            # a new image starts at "All cells in the well" (2026-10-20)
         try:
             self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
             self._refresh_focus_accuracy(None)

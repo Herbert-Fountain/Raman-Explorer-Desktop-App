@@ -474,6 +474,15 @@ class _Plan:
         self.bands = bands
 
 
+class _BandChoice:
+    """"Only the selected focal band" under Cells to export: these tests are ABOUT band scope (2026-10-20 the
+    default became All cells in the well)."""
+
+    def currentData(self):
+        from raman.targeting.targeting_acquisition import EXPORT_CELLS_BAND
+        return EXPORT_CELLS_BAND
+
+
 def _with_band_plan(win, band_cells_ids):
     from raman.imaging.registration import Similarity
     cells = win._state["mosaic_cells"]
@@ -482,6 +491,7 @@ def _with_band_plan(win, band_cells_ids):
           "plan": _Plan([_Band(0, 2.5)])}
     win._state["band_plan"] = bp
     win._live_band_blanks = lambda _bp: {0: []}     # no band blanks in this test
+    win._export_cells_combo = _BandChoice()
     return bp
 
 

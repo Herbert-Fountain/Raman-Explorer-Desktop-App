@@ -298,6 +298,7 @@ def test_opening_a_well_leaves_no_band_plan_from_the_well_before(slide):
     plan = tw._state.get("band_plan")
     assert plan is not None and plan["band_cells"], (
         f"control: Compute Bands must produce a plan in A1 ({tw._lbl_fb_status.text()})")
+    tw._export_cells_combo.setCurrentIndex(1)         # "Only the selected focal band" (2026-10-20)
     tw._select_band(sorted(plan["band_cells"])[0])
     a1_status = tw._lbl_fb_status.text()
     assert tw._state.get("selected_band") is not None and tw._band_list.count() > 0, "control"

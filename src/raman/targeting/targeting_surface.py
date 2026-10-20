@@ -181,6 +181,7 @@ class _TargetingSurface(Protocol):
     _gate_channel_combo: "QComboBox"     # "Gate used for targeting": None or the gated color's cid
     _export_scope_combo: "QComboBox"     # "Wells to export": all in one file, one file each, one well
     _export_scope_row: "QWidget"         # that row, shown only on a slide with named wells
+    _export_cells_combo: "QComboBox"     # "Cells to export": All cells in the well (default) / one focal band
     _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"
     _bc_target_combo: "QComboBox"
@@ -303,6 +304,7 @@ class _TargetingSurface(Protocol):
     def _well_record(self, *args: Any, **kwargs: Any) -> Any: ...          # SlideRegionsMixin (static)
     def _put_hand_circle(self, *args: Any, **kwargs: Any) -> Any: ...      # SlideRegionsMixin; Segment Cells' red circle
     def _place_single_well_now(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin
+    def _reset_export_cells(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; DisplayMixin calls it
     def _on_segment_cells_pressed(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _sync_seg_model_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _point_list_out_path(self, *args: Any, **kwargs: Any) -> Any: ...      # AcquisitionMixin; SensorPlacement too

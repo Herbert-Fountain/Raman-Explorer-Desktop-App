@@ -448,6 +448,8 @@ def test_the_time_estimate_counts_the_planned_points_of_every_focal_band(_app, t
         c["outline"] = _disc(c["x"], c["y"], r=8.0)
     _with_blanks(st)                                   # ... the rest take one point; blanks ride along
     win = _estimate_win(st, ppc=3, cap=0)
+    from raman.targeting.test_export_unification import _BandChoice
+    win._export_cells_combo = _BandChoice()           # the per-band breakdown is the band choice's (2026-10-20)
     win._band_tol_spin = _Spin(0.3)
     win._refresh_focus_accuracy = lambda *_a, **_k: None
     ok, note = win._compute_band_plan()
@@ -505,6 +507,8 @@ def test_drawing_the_band_estimate_does_not_mark_the_session_unsaved(_app, tmp_p
     it from a display refresh would flag a just-opened session as having unsaved changes."""
     st = _with_blanks(_band_slide_state())
     win = _estimate_win(st, ppc=2, cap=0)
+    from raman.targeting.test_export_unification import _BandChoice
+    win._export_cells_combo = _BandChoice()           # so the BAND branch of the estimate is the one drawn
     win._band_tol_spin = _Spin(1.0)
     win._refresh_focus_accuracy = lambda *_a, **_k: None
     ok, note = win._compute_band_plan()

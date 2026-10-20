@@ -62,6 +62,51 @@ def export_scope_choice(win):
     return False, None
 
 
+#: What the "Cells to export" chooser stores (Herb, 2026-10-20: "I want the default to be to collect all cells per
+#: well with the option to choose only within a focal band if the user feels it is necessary"). A sentinel for the
+#: band choice, so anything that is not exactly it — a missing chooser, a stand-in — is the default, All cells.
+EXPORT_CELLS_ALL = ""
+EXPORT_CELLS_BAND = "@band"
+
+EXPORT_CELLS_TOOLTIP = (
+    "Which cells this export writes. All cells in the well: every gated cell, in one run at one focus — the "
+    "default, whether or not focal bands are computed. Only the selected focal band: the cells of the band "
+    "selected in the band list or on the image, named with its set-Z, to run at that focus.\n\n"
+    "Not the same as “Cells to collect per well” below, which caps how many cells each well contributes.")
+
+
+#: The two refusals of "Only the selected focal band", in the export block and the preview alike.
+_NEEDS_BAND_NO_PLAN = ("“Only the selected focal band” is chosen but no focal bands are computed — press Compute "
+                       "Bands, then select a band in the band list or on the image, or choose “All cells in the "
+                       "well”.")
+_NEEDS_BAND_SELECTION = ("Select a focal band in the band list or on the image to export it — or choose “All "
+                         "cells in the well”.")
+
+
+def _said_the_spread(win, msg, prev, force_whole):
+    """After an all-cells export from Targeting Setup, say in orange how many focal bands its cells span
+    (Herb, 2026-10-20: warn, still export) — once, and only when the export wrote something. Returns ``msg``.
+    Module level, so a stand-in window running the real export cannot swap its message for a mock."""
+    if not force_whole and not str(msg).startswith("ERROR"):
+        from raman.imaging.focal_bands import focus_spread_sentence as _spread_text
+        _spread = _spread_text(prev.get("focus_spread"))
+        if _spread:
+            win._log(_spread, color="orange")
+    return msg
+
+
+def export_cells_band_only(win):
+    """Is "Only the selected focal band" chosen? The ONE reader of the "Cells to export" combo, read like
+    :func:`export_scope_choice`: no chooser, an unknown value or a stand-in that answers anything else means the
+    default, All cells in the well."""
+    combo = getattr(win, "_export_cells_combo", None)
+    try:
+        data = combo.currentData() if combo is not None else None
+    except Exception:
+        return False
+    return data == EXPORT_CELLS_BAND
+
+
 def _wells_of_points(state, points):
     """``[well_id or None]`` for each ``(x, y)`` (full-res BF pixels) on a multi-coverslip slide, by the
     SAME membership rule the whole-population export tags its cells with (``capture_split.stamp_wells``:
@@ -1105,6 +1150,35 @@ class AcquisitionMixin(_Base):
         count, the per-well counts and the blanks rule are stated."""
         self._refresh_export_preview()
 
+    def _on_export_cells_chosen(self, *_a):
+        """The operator chose under "Cells to export": re-plan the preview, which says which cells the file
+        holds and, under All cells, how many focal bands they span."""
+        self._refresh_export_preview()
+
+    def _reset_export_cells(self):
+        """Every new image or well starts at "All cells in the well" (Herb, 2026-10-20), so a band choice never
+        carries over by accident. Called when a bright field lands and as a well-swap overlay refresher (an empty
+        well and a File-menu open never load a bright field). No state is written; a partial window or a
+        stand-in without the combo is left alone."""
+        combo = getattr(self, "_export_cells_combo", None)
+        if combo is None or not callable(getattr(combo, "setCurrentIndex", None)):
+            return
+        try:
+            if combo.currentIndex() == 0:
+                return
+            combo.blockSignals(True)
+            try:
+                combo.setCurrentIndex(0)
+            finally:
+                combo.blockSignals(False)
+        except Exception:
+            _logger.debug("resetting Cells to export failed", exc_info=True)
+            return
+        try:
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh after the Cells to export reset failed", exc_info=True)
+
     def _export_scope_text(self):
         """The export's scope as the preview, the log and the provenance manifest name it."""
         split, only = export_scope_choice(self)
@@ -1421,7 +1495,10 @@ class AcquisitionMixin(_Base):
         coordinates, never counts — and the scope says the landmark hull clip is still to come."""
         import math as _m_pr
         bp = self._state.get("band_plan")
-        if bp is not None:
+        band_only = export_cells_band_only(self)
+        # The per-band breakdown only under "Only the selected focal band" (2026-10-20): "All cells in the well"
+        # is one run at one focus, and the estimate counts the plan the preview shows — one plan, one number.
+        if bp is not None and band_only:
             ppc = int(self._pts_per_cell_spin.value())
             bnpts = self._state.get("band_npts") or {}
             n_bk = {int(b): len(v) for b, v in self._live_band_blanks(bp, sync_ids=False).items()}
@@ -1434,10 +1511,11 @@ class AcquisitionMixin(_Base):
                              s.n_total_spectra if s else 0, s.n_blanks_written if s else 0))
             return ("focal bands", sum(r[2] for r in rows), sum(r[4] for r in rows),
                     sum(r[3] for r in rows), [r[:4] for r in rows])
-        if prev is None or prev.get("band_idx") is not None:
+        if prev is None or prev.get("band_idx") is not None or prev.get("needs_band"):
             prev = self._preview_plan(force_whole=True)
         s = prev.get("summary")
-        scope = "planned export"
+        # The band choice with no band plan (or none selected) still estimates every cell, and says so.
+        scope = "no focal band selected — the estimate counts all cells" if band_only else "planned export"
         if s is None:
             from raman.imaging.registration import Similarity as _Sim_pr
             s = self._plan_targets(_Sim_pr(a=complex(1.0, 0.0), b=0j), _dummy_blank_targets(
@@ -1450,12 +1528,13 @@ class AcquisitionMixin(_Base):
 
     def _preview_plan(self, force_whole=False):
         """Plan the export for the CURRENT scope WITHOUT writing or side effects
-        (probe: no blanks built), for the export preview. Scope is the SELECTED
-        focal band when one is chosen (its cells are already gated + hull-clipped
-        by the band plan), else ALL gated cells. Returns a dict with calibrated /
-        summary / plan / rms_um / rms_ok / blanks_placed / scope / gate_desc /
-        max_rms / needs_band / band_idx. ``needs_band`` is True when bands are
-        computed but none is selected (the operator must pick one).
+        (probe: no blanks built), for the export preview. Scope is ALL gated cells
+        by default; the SELECTED focal band only under "Only the selected focal band"
+        (its cells are already gated + hull-clipped by the band plan). Returns a dict
+        with calibrated / summary / plan / rms_um / rms_ok / blanks_placed / scope /
+        gate_desc / max_rms / needs_band / band_idx, plus ``focus_spread`` for an
+        all-cells plan when bands are computed. ``needs_band`` is True when the band
+        choice is made without a band plan (``_no_bands``) or a selected band.
 
         ``force_whole=True`` ignores the band plan entirely and always plans the
         whole gated population — used by the Explore FL-gate export button, which
@@ -1475,13 +1554,17 @@ class AcquisitionMixin(_Base):
                    max_rms=max_rms, needs_band=False, band_idx=None,
                    loo_ok=True, loo_max_um=None, max_loo=max_loo)
 
-        # Bands computed but none selected -> the operator must pick a band.
-        if not force_whole and bp is not None and sel is None:
-            out["needs_band"] = True
-            out["scope"] = "focal bands computed — select one"
+        # "Cells to export" (Herb, 2026-10-20): every cell by default; a focal band only when chosen, and then
+        # it needs a band plan and a selected band. Never `sel` without `bp`: a failed Compute Bands clears the
+        # plan and can leave a selection behind.
+        band_only = (not force_whole) and export_cells_band_only(self)
+        if band_only and (bp is None or sel is None):
+            out.update(needs_band=True, _no_bands=(bp is None),
+                       scope="only the selected focal band — "
+                             + ("no focal bands computed" if bp is None else "no band selected"))
             return out
         # ---- BAND scope: the selected band's (already gated + clipped) cells -- #
-        if not force_whole and bp is not None and sel is not None:
+        if band_only:
             plan = self._band_scope_plan(bp, sel, int(self._pts_per_cell_spin.value()))
             # Empty band (e.g. a cell-less gap region selected on the image):
             # report it as an empty band, not "all cells excluded".
@@ -1533,6 +1616,12 @@ class AcquisitionMixin(_Base):
         out.update(calibrated=True, summary=plan.summary, plan=plan, rms_um=rms,
                    rms_ok=(rms <= max_rms), loo_max_um=_loo_max,
                    loo_ok=(True if _loo_max is None else _loo_max <= max_loo))
+        # All cells at one focus: how many focal bands they span, when bands are computed (said, never stopped
+        # on — Herb, 2026-10-20). Not for the Explore export, which has no band list to point at.
+        if not force_whole and bp is not None:
+            from raman.imaging.focal_bands import focus_spread as _spread
+            _ids = {int(t.source_label) for f in plan.files for t in f.targets if t.kind == "cell"}
+            out["focus_spread"] = _spread(_ids, bp.get("band_cells"), bp["plan"].bands)
         return out
 
     def _refresh_round_ui(self):
@@ -2074,7 +2163,7 @@ class AcquisitionMixin(_Base):
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."
         if prev.get("needs_band"):
-            return "Select a focal band in the list to export."
+            return _NEEDS_BAND_NO_PLAN if prev.get("_no_bands") else _NEEDS_BAND_SELECTION
         return _tex.export_block_reason(prev["summary"], calibrated=prev["calibrated"],
                                         rms_ok=prev["rms_ok"],
                                         loo_ok=prev.get("loo_ok", True),
@@ -2147,8 +2236,7 @@ class AcquisitionMixin(_Base):
         if _eb is not None:
             lbl.setText(f"Band #{_eb:02d} has no cells — click a band that has cells.")
         elif prev.get("needs_band"):
-            lbl.setText("Focal bands computed — click a band in the list to "
-                        "select it for export.")
+            lbl.setText(_NEEDS_BAND_NO_PLAN if prev.get("_no_bands") else _NEEDS_BAND_SELECTION)
         else:
             _lines = _tex.format_plan_preview(
                 prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
@@ -2208,21 +2296,34 @@ class AcquisitionMixin(_Base):
                 self._update_sample_preview()
 
     def _band_scope_note(self, prev):
-        """Why "Wells to export" does not divide THIS file, when a focal band is the scope — or "".
+        """The preview's sentence about focal bands for THIS export, or "".
 
-        A band is one focus plane of the whole slide and its file is written straight out of the band
-        plan, so the well scope does not apply to it. Said rather than left to be inferred: a chooser
-        that appears to be set and is not acting is how an operator ends up with a file they believe is
-        one well's."""
-        if prev.get("band_idx") is None:
+        (a) A focal band is the scope and "Wells to export" divides: a band is one focus plane of the whole
+        slide and its file is written straight out of the band plan, so the well scope does not apply to it.
+        Said rather than left to be inferred: a chooser that appears to be set and is not acting is how an
+        operator ends up with a file they believe is one well's.
+        (b) All cells with a band highlighted: the highlight does not narrow the export any more (2026-10-20);
+        said so a hand used to "click a band, press Export" is not surprised by a whole-well file.
+        (c) All cells spanning two or more focal bands: the focus spread (Herb: warn, still export)."""
+        if prev.get("band_idx") is not None:
+            split, only = export_scope_choice(self)
+            if not (split or only):
+                return ""
+            what = "one file per well" if split else f"only well {only}"
+            return (f"“Wells to export” is set to {what}, which divides the whole-population export. A "
+                    f"focal band writes its own file, holding that band's cells from every well — choose "
+                    f"“All cells in the well” to export well by well.")
+        if prev.get("needs_band"):
             return ""
-        split, only = export_scope_choice(self)
-        if not (split or only):
-            return ""
-        what = "one file per well" if split else f"only well {only}"
-        return (f"“Wells to export” is set to {what}, which divides the whole-population export. A "
-                f"focal band writes its own file, holding that band's cells from every well — clear "
-                f"the band selection to export well by well.")
+        parts = []
+        sel = self._state.get("selected_band")
+        if sel is not None and self._state.get("band_plan") is not None:
+            parts.append(f"Band #{int(sel):02d} is only highlighted: “All cells in the well” exports every cell.")
+        from raman.imaging.focal_bands import focus_spread_sentence as _spread_text
+        _spread = _spread_text(prev.get("focus_spread"))
+        if _spread:
+            parts.append(_spread)
+        return " ".join(parts)
 
     def _export_with_confirm(self, force_whole=False):
         """The ONE guarded export both the Targeting 'Export WITec coordinates'
@@ -2303,7 +2404,7 @@ class AcquisitionMixin(_Base):
                 if override_fit:
                     self._log("Exporting with a landmark fit below the accuracy limit, as chosen.",
                               color="orange")
-                return self._export_gated_targets()
+                return _said_the_spread(self, self._export_gated_targets(), prev, force_whole)
             finally:
                 self._export_include_low_accuracy = False
                 self._export_override_fit = False
@@ -2325,7 +2426,7 @@ class AcquisitionMixin(_Base):
                 f"measured.{_per_well}\n\nExport the remaining {s.n_cells_exported} cell(s)?",
                 destructive=True):
                 return "Cancelled — the cells beyond the targeting accuracy limit were not exported."
-        return self._export_gated_targets()
+        return _said_the_spread(self, self._export_gated_targets(), prev, force_whole)
 
     def _export_targets_bridge(self):
         """The Explore FL-gate export entry (registered as the bridge's
@@ -3587,7 +3688,10 @@ class AcquisitionMixin(_Base):
                     self._lbl_acq_bands_note.setVisible(True)
             else:
                 self._tbl_acq_bands.setVisible(False)
-                self._lbl_acq_bands_note.setText("Compute Bands for the per-band breakdown.")
+                self._lbl_acq_bands_note.setText(
+                    "“All cells in the well” is one run at one focus — choose “Only the selected focal band” "
+                    "for the per-band breakdown." if self._state.get("band_plan") is not None
+                    else "Compute Bands for the per-band breakdown.")
                 self._lbl_acq_bands_note.setVisible(True)
             self._lbl_acq_total.setText(
                 f"Whole sample ({scope}): {n_spectra} spectra × {tps:g} s → "

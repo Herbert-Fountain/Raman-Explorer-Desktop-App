@@ -116,6 +116,8 @@ def _band_lines(win):
 
 
 def _export_band(win, st):
+    from raman.targeting.test_export_unification import _BandChoice
+    win._export_cells_combo = _BandChoice()                 # a band export, chosen (2026-10-20)
     st["selected_band"] = int(next(iter(st["band_plan"]["band_cells"])))
     msg = win._export_with_confirm()
     assert "wrote" in str(msg), msg

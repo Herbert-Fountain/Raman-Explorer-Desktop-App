@@ -2427,8 +2427,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         chk_band_click = QCheckBox("Highlight band (click a region)")
         self._chk_band_click = chk_band_click   # stored so the sensor-placement mode is mutually exclusive with it
         chk_band_click.setToolTip("When on, click a band region on the image (or a "
-                                  "row below) to select that band, then use the "
-                                  "'Export WITec coordinates' button below.")
+                                  "row below) to select that band. Choose “Only the "
+                                  "selected focal band” under Cells to export to export it.")
         grp_fb_l.addWidget(chk_band_click)
 
         chk_band_click.toggled.connect(self._toggle_band_click)
@@ -2436,8 +2436,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         band_list = _QLW()
         self._band_list = band_list   # Phase-B: read by _refresh_band_list method
         band_list.setToolTip(
-            "Click a band to SELECT it, then use the 'Export WITec coordinates' "
-            "button below to export that band.")
+            "Click a band to SELECT it. Choose “Only the selected focal band” under "
+            "Cells to export below to export that band alone.")
         # No scroll-inside-a-scroll: the right panel already scrolls. Turn OFF this
         # list's own scrollbars; _refresh_band_list sizes it to fit all rows so the
         # outer panel is what scrolls.
@@ -2453,8 +2453,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         band_list.itemClicked.connect(self._on_band_row_clicked)
         # ---- Export WITec coordinates: the single export surface ------------
-        # Exports the SELECTED focal band (or all gated cells when no bands are
-        # computed). The preview renders the SAME TargetPlan the export writes,
+        # Exports every gated cell of the well by default, or the SELECTED focal band
+        # under "Cells to export" (2026-10-20). The preview renders the SAME TargetPlan the export writes,
         # so what you see is what gets measured. Populated by
         # _refresh_export_preview(); updates when you pick a band / gate / blank.
         _exp_grp = QGroupBox("Export WITec Coordinates")
@@ -2487,6 +2487,19 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._export_scope_combo = export_scope_combo
         self._export_scope_row = _exp_scope_row
         _gate_form.addRow(_exp_scope_row)
+        # "Cells to export" (Herb, 2026-10-20): every cell of the well by default, one focal band only by
+        # choice. Its own always-visible row — never inside _exp_scope_row, which is hidden on images without
+        # named wells. Not saved: every new image or well starts at All cells (_reset_export_cells).
+        from raman.targeting.targeting_acquisition import (
+            EXPORT_CELLS_ALL as _CELLS_ALL, EXPORT_CELLS_BAND as _CELLS_BAND, EXPORT_CELLS_TOOLTIP as _CELLS_TIP)
+        export_cells_combo = _QCB_gate()
+        export_cells_combo.setObjectName("cmb_export_cells")
+        export_cells_combo.wheelEvent = lambda e: e.ignore()
+        export_cells_combo.addItem("All cells in the well", _CELLS_ALL)
+        export_cells_combo.addItem("Only the selected focal band", _CELLS_BAND)
+        export_cells_combo.setToolTip(_CELLS_TIP)
+        self._export_cells_combo = export_cells_combo
+        _gate_form.addRow("Cells to export", export_cells_combo)
         _exp_v.addLayout(_gate_form)
         export_preview_lbl = QLabel("")
         export_preview_lbl.setWordWrap(True)
@@ -2520,6 +2533,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._export_preview_lbl = export_preview_lbl
         gate_channel_combo.currentIndexChanged.connect(self._on_gate_channel_combo_changed)
         export_scope_combo.currentIndexChanged.connect(self._on_export_scope_chosen)
+        export_cells_combo.currentIndexChanged.connect(self._on_export_cells_chosen)
         self._sync_export_scope_combo()      # list it before the first preview reads a choice from it
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
@@ -2537,8 +2551,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         btn_load_band_result = QPushButton("Load Band Result")
         btn_load_band_result.setToolTip(
-            "After acquiring a band, load its WITec result file: the app marks that "
-            "band COMPLETE and its cells measured. Load bands in any order.")
+            "Load a WITec result file: its cells are marked measured; a result from a "
+            "focal-band export also marks that band complete. Load results in any order.")
         grp_fb_l.addWidget(btn_load_band_result)
 
         btn_load_band_result.clicked.connect(self._on_load_band_result)
