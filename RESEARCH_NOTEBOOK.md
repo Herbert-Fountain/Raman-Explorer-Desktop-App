@@ -620,8 +620,9 @@ New Experiment's question (6), `forget_built_data` (2, on a real Explore window)
 two on the real-window rig in `test_save_as_keeps_the_session` (the real floppy writes `wells/B5.zip`, then the
 blank experiment opens), the menu and Open-window wording tests. Real app, 2026-10-20, from the worktree:
 `gui_flows --flow file_new_experiment` 6/6 (never-named image saved as A then B named and shown; a modified well
-saved then C; nothing unsaved asks only the name; Cancel at the name keeps D open). FLOW_RESULTS_PENDING
-Full suite: SUITE_RESULT_PENDING.
+saved then C; nothing unsaved asks only the name; Cancel at the name keeps D open); `--flow open_recent` 6/6 and `--flow loose_sessions` 27/27, both through the
+renamed File ▸ Open Experiment. Full suite, on the branch with main's red-circle fix merged in: 6989 passed,
+55 skipped, and the 5 known `zarr` failures (31 min).
 
 ### For labmates
 
