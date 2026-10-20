@@ -60,7 +60,8 @@ def main() -> int:
     print(f"bundle: {bundle} ({size_mb:,.0f} MB)")
 
     from raman.app import gui_flows as F
-    from raman.app.napari_explorer import FILE_MENU_ENTRIES
+    from raman.app import open_picker
+    from raman.app.napari_explorer import OPEN_ENTRY
     from raman.core.qt_wait import wait_for
 
     results = []
@@ -72,14 +73,16 @@ def main() -> int:
     def _ready(objs):
         from raman.app import gui_probe
         tw = objs["targeting_window"]
-        _step(f"the File menu has “{FILE_MENU_ENTRIES[1]}”", F.file_open_action(objs) is not None)
+        _step(f"the File menu has “{OPEN_ENTRY}”", F.file_open_action(objs) is not None)
         if F.file_open_action(objs) is None:
             return
         before = F.log_text(tw)
         print(f"    RSS before the load: {F.rss_mb():,.0f} MB")
         stalls = []
         t0 = time.perf_counter()
-        with F.FileDialogAnswer(open_paths=[bundle]) as picker, F.DialogRecorder() as rec, \
+        # The app's own Open window (2026-10-19), driven as an operator would answer it.
+        with F.ModalDriver(open_picker.dialog_class(), F.answer_the_picker(bundle)) as picker, \
+                F.DialogRecorder() as rec, \
                 F.MessageBoxDriver() as boxes:
             F.file_open_action(objs).trigger()
             gui_probe.settle(300)
@@ -95,8 +98,8 @@ def main() -> int:
         took = time.perf_counter() - t0
         said = F.text_added(before, F.log_text(tw))
         _step("the picker was answered and the load landed",
-              not tw._state.get("_restoring") and not picker.unexpected,
-              f"{took:,.0f}s, dialogs={[c[0] for c in picker.calls]} unexpected={picker.unexpected}")
+              not tw._state.get("_restoring") and picker.error is None and len(picker.instances) == 1,
+              f"{took:,.0f}s, windows={len(picker.instances)} picker={picker.error}")
         _step("the image is on screen, from that file",
               tw._state.get("bf_img") is not None
               and os.path.normcase(str(tw._state.get("session_path") or "")) == os.path.normcase(bundle),

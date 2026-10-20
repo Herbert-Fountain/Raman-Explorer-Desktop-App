@@ -2949,6 +2949,26 @@ def make_cropped_well(path, hw=ONE_WELL_HW, um_per_px=CROPPED_WELL_UM_PER_PX):
     return str(path)
 
 
+def answer_the_picker(path):
+    """A ``ModalDriver`` interaction for the app's own Open window (File ▸ Open Experiment or Session,
+    2026-10-19): go to ``path``'s folder and select it, as an operator would, then insist the window would
+    OPEN it — an experiment folder (or anything inside one) or a session file. A path the window would not
+    open fails the flow rather than being accepted behind the app's back. ``FileDialogAnswer`` cannot answer
+    this window: it is a dialog instance, not a Qt static picker."""
+    from qtpy.QtWidgets import QTreeView
+
+    def _interact(dlg):
+        from raman.core.qt_wait import wait_for
+        if not dlg.select_path(str(path)):
+            raise AssertionError(f"{path} is not there to be picked")
+        view = named(dlg, QTreeView, "view")
+        wait_for(lambda: view.currentIndex().isValid(), timeout_s=30)   # the row, as an operator sees it
+        if not dlg.picked():
+            raise AssertionError(f"the Open window would not open {path}: it is neither an experiment nor a "
+                                 f"session file")
+    return _interact
+
+
 def answer_the_question(answer, well=None, must_accept=True):
     """A ``ModalDriver`` interaction that ticks one option of the image-layout dialog, and picks a well
     when the dialog is offering the picker.
@@ -4657,13 +4677,6 @@ def _wl_place_circle(tw, well):
     return len(drv.instances), seen
 
 
-def _wl_open_session_by_hand(objs, tw, path):
-    """Ctrl+Shift+O, the shortcut route into a loose session file, answered with ``path``. Returns what the
-    status box gained and the boxes that were shown."""
-    menubar = objs["viewer"].window._qt_window.menuBar()
-    return _wl_opened_with(objs, tw, path, lambda: menubar._open_session_shortcut.activated.emit())
-
-
 def _wl_open_through_the_file_menu(objs, tw, path):
     """File ▸ Open Experiment or Session, answered with ``path`` — the route Herb went looking for on
     2026-10-10 and did not find, because the entry asked for a FOLDER and his save was a file."""
@@ -4674,17 +4687,19 @@ def _wl_open_through_the_file_menu(objs, tw, path):
 
 
 def _wl_opened_with(objs, tw, path, press):
-    """``press`` a route that opens ``path``, wait for the load to land, and report what the status box
-    gained plus the boxes shown."""
-    from raman.app import gui_probe
+    """``press`` a route that opens ``path`` — the app's own Open window answered with it — wait for the
+    load to land, and report what the status box gained, the boxes shown, and the window driver."""
+    from raman.app import gui_probe, open_picker
     from raman.core.qt_wait import wait_for
     before = log_text(tw)
-    with FileDialogAnswer(open_paths=[str(path)]) as dlg, DialogRecorder() as rec, MessageBoxDriver() as boxes:
+    with ModalDriver(open_picker.dialog_class(), answer_the_picker(str(path))) as drv, \
+            DialogRecorder() as rec, MessageBoxDriver() as boxes:
         press()
         gui_probe.settle(300)
         wait_for(lambda: not tw._state.get("_restoring"), timeout_s=900)
         gui_probe.settle(600)
-    return text_added(before, log_text(tw)), boxes.texts + rec.texts, dlg
+    shown = boxes.texts + rec.texts + ([f"picker: {drv.error}"] if drv.error else [])
+    return text_added(before, log_text(tw)), shown, drv
 
 
 def _wl_visible_plate(objs):
@@ -4711,9 +4726,9 @@ def flow_loose_sessions(objs, workdir, **_unused):
        2026-10-10); declined, no session is written anywhere and the line says what to do instead.
        (Before: "Save Without an Experiment" wrote the loose bundle he could then not find.)
     2. A bundle from BEFORE that build — written through the session save, as his real
-       ``Well A1 Bright Field 40x 10_2_26.zip`` was — opens through File ▸ Open Experiment or Session, and
-       the status box says what it is: in no experiment, on no page, under no well. (Before: that entry
-       asked for a FOLDER, so no file could appear in it at all, and Ctrl+Shift+O was the only route.)
+       ``Well A1 Bright Field 40x 10_2_26.zip`` was — opens through File ▸ Open Experiment or Session (the
+       app's own Open window, 2026-10-19), and the status box says what it is: in no experiment, on no
+       page, under no well. (Before 2026-10-10: that entry asked for a FOLDER, so no file could appear.)
     3. The plate's A1 IS that session — clicking it asks nothing.
     4. Load the next well's tiff over it: clicking A1 is OFFERED an experiment; declined, the line names the
        image on screen and says it is not A1. (Before: shown as A1 with no word.)
@@ -4724,9 +4739,11 @@ def flow_loose_sessions(objs, workdir, **_unused):
        stays on screen, C5 is not opened and that is said; the loose A1 the plate showed is carried by
        reference and said by file. (Before: filed as a slide, C5 opened, image gone.)
     7. File the image under C4 (This Image Is) and save: ``wells/C4.zip``.
-    8. Open ``Well A1 loose.zip`` by hand inside the experiment: C4 is let go, said in one line, and C4's
-       comparison record is not rewritten from it. (Before: title still C4; C4's record overwritten.)
-    9. The experiment itself reopens through that same File entry, picked by its ``experiment.json``."""
+    8. Open ``Well A1 loose.zip`` through File ▸ Open inside the experiment: C4 is let go, said in one line,
+       and C4's comparison record is not rewritten from it. (Before: title still C4; C4's record
+       overwritten. This step used Ctrl+Shift+O, removed 2026-10-19.)
+    9. The same File entry, pointed at the experiment that is ALREADY open (picked as one item): its plate
+       is shown and nothing is asked — nothing is replaced (2026-10-19)."""
     import time
     from types import SimpleNamespace
     from raman.app import gui_probe
@@ -4868,9 +4885,9 @@ def flow_loose_sessions(objs, workdir, **_unused):
     sha_view = _wl_sha(view) if os.path.isfile(view) else None
     menu_switch(objs, "Targeting Setup")
 
-    # --- 8. a loose session opened by hand inside the experiment ------------------------------------------
-    said, shown, _dlg = _wl_open_session_by_hand(objs, tw, loose_a1)
-    step("[8] opening a session file by hand inside the experiment lets C4 go: no well open, the title names none",
+    # --- 8. a loose session opened through File ▸ Open inside the experiment -------------------------------
+    said, shown, _dlg = _wl_open_through_the_file_menu(objs, tw, loose_a1)
+    step("[8] opening a session file inside the experiment lets C4 go: no well open, the title names none",
          exp.active_well_id is None and "Well C4" not in _wt_title(tw), f"active={exp.active_well_id!r} "
                                                                           f"title={_wt_title(tw)!r}")
     step("[8]   ...said in plain words", "C4 is no longer open" in said and "not treated as well A1" in said,
@@ -4879,18 +4896,22 @@ def flow_loose_sessions(objs, workdir, **_unused):
     step("[8]   ...and C4's comparison record is not rewritten from the loose session",
          sha_view is not None and os.path.isfile(view) and _wl_sha(view) == sha_view, f"view={view}")
 
-    # --- 9. the same entry, on an experiment -------------------------------------------------------------
-    index = os.path.join(ef, _store.INDEX_NAME)
-    with DialogRecorder() as r9, MessageBoxDriver(answer_yes=True), FileDialogAnswer(open_paths=[index]):
+    # --- 9. the same entry, on the experiment that is already open --------------------------------------
+    from raman.app import open_picker
+    with ModalDriver(open_picker.dialog_class(), answer_the_picker(ef)) as d9, DialogRecorder() as r9, \
+            MessageBoxDriver(answer_yes=False) as b9:
         act = file_open_action(objs)
         if act is not None:
             act.trigger()
         gui_probe.settle(600)
     exp = ctrl.get_experiment()
-    step("[9] the one File entry also opens the EXPERIMENT, picked by its experiment.json",
-         act is not None and os.path.normcase(str(getattr(exp, "folder", "") or "")) == os.path.normcase(ef)
+    step("[9] the one File entry, on the experiment already open: its plate, and nothing asked",
+         act is not None and d9.error is None and not b9.texts and not r9.texts
+         and getattr(objs["mode_router"], "current", None) == "Experiment"
+         and os.path.normcase(str(getattr(exp, "folder", "") or "")) == os.path.normcase(ef)
          and files_in(ef, _store.WELLS_DIR) == ["C4.zip"],
-         f"folder={getattr(exp, 'folder', None)!r} wells={files_in(ef, _store.WELLS_DIR)} {r9.texts}")
+         f"mode={getattr(objs['mode_router'], 'current', None)!r} folder={getattr(exp, 'folder', None)!r} "
+         f"wells={files_in(ef, _store.WELLS_DIR)} boxes={b9.texts + r9.texts} picker={d9.error}")
     return True
 
 
@@ -5016,13 +5037,109 @@ def _plate_well_ids():
     return list(plate_well_ids())
 
 
+def _recent_entries(objs):
+    """File ▸ Open Recent's entries as the operator sees them: the submenu is shown (its own rebuild runs
+    on aboutToShow) and its non-separator actions returned."""
+    act = file_menu_action(objs, "Open Recent")
+    if act is None or act.menu() is None:
+        raise AssertionError("the File menu has no Open Recent submenu")
+    menu = act.menu()
+    menu.aboutToShow.emit()
+    return [a for a in menu.actions() if not a.isSeparator()]
+
+
+def _recent_entry(objs, name):
+    """The Open Recent action for the experiment folder called ``name`` (its label is "&<n> <name>")."""
+    for a in _recent_entries(objs):
+        if a.text().replace("&&", "&").split(" ", 1)[-1] == name:
+            return a
+    raise AssertionError(f"Open Recent has no entry for {name}: "
+                         f"{[a.text() for a in _recent_entries(objs)]}")
+
+
+def flow_open_recent(objs, workdir, **_unused):
+    """File ▸ Open Recent in the real app (Herb, 2026-10-19):
+
+        python -m raman.app.gui_flows --flow open_recent [--workdir <folder>]
+
+    1. From a cold start, File ▸ Save As twice: ``Recent A.rexp``, then its fork ``Recent B.rexp`` (open).
+       Open Recent lists B first, then A.
+    2. Click A in Open Recent: A opens on its plate — no Open window, nothing asked.
+    3. File ▸ Open Experiment or Session, answered in the app's own window with B: B opens, one window.
+    4. Rename A's folder behind the app's back and click its entry: the app says it is no longer there and
+       asks whether to forget it; answered Yes, A is gone from the list and B is still on it.
+
+    The list is a temp file for the whole run (:func:`boot`), never the operator's own."""
+    from raman.app import gui_probe, open_picker
+    from raman.app import recent_experiments as rx
+    ctrl = objs["experiment_controller"]
+    work = Path(workdir)
+    a, b = work / "Recent A.rexp", work / "Recent B.rexp"
+
+    def _same(x, y):
+        return bool(x) and os.path.normcase(os.path.abspath(str(x))) == os.path.normcase(os.path.abspath(str(y)))
+
+    def _mode():
+        return getattr(objs["mode_router"], "current", None)
+
+    # --- 1. two experiments, made by Save As ------------------------------------------------------------
+    for dest in (a, b):
+        with FileDialogAnswer(save_paths=[str(dest)]), DialogRecorder(), MessageBoxDriver():
+            act = file_save_as_action(objs)
+            if act is not None:
+                act.trigger()
+            gui_probe.settle(800)
+    step("[1] two experiments were made by File ▸ Save As", a.is_dir() and b.is_dir(),
+         f"A={a.is_dir()} B={b.is_dir()}")
+    labels = [x.text() for x in _recent_entries(objs)]
+    step("[1]   ...and Open Recent lists the open one first, then the other",
+         labels[:2] == ["&1 Recent B.rexp", "&2 Recent A.rexp"], f"labels={labels}")
+
+    # --- 2. one click, no window, no question -------------------------------------------------------------
+    with ModalDriver(open_picker.dialog_class(), answer_the_picker(str(a))) as d2, DialogRecorder() as r2, \
+            MessageBoxDriver(answer_yes=False) as b2:
+        _recent_entry(objs, "Recent A.rexp").trigger()
+        gui_probe.settle(800)
+    step("[2] clicking A in Open Recent opens it on its plate, with no Open window and nothing asked",
+         _same(ctrl.experiment_folder(), a) and not d2.instances and not b2.texts and not r2.texts
+         and _mode() == "Experiment",
+         f"open={ctrl.experiment_folder()!r} mode={_mode()!r} windows={len(d2.instances)} "
+         f"boxes={b2.texts + r2.texts}")
+
+    # --- 3. File ▸ Open, the app's own window ----------------------------------------------------------
+    with ModalDriver(open_picker.dialog_class(), answer_the_picker(str(b))) as d3, DialogRecorder() as r3, \
+            MessageBoxDriver(answer_yes=False) as b3:
+        act = file_open_action(objs)
+        if act is not None:
+            act.trigger()
+        gui_probe.settle(800)
+    step("[3] File ▸ Open Experiment or Session, answered in the app's own window, opens B",
+         act is not None and len(d3.instances) == 1 and d3.error is None
+         and _same(ctrl.experiment_folder(), b) and not b3.texts and not r3.texts,
+         f"open={ctrl.experiment_folder()!r} windows={len(d3.instances)} picker={d3.error} "
+         f"boxes={b3.texts + r3.texts}")
+
+    # --- 4. an entry whose folder has gone -----------------------------------------------------------
+    os.rename(str(a), str(work / "Recent A renamed.rexp"))
+    with DialogRecorder() as r4, MessageBoxDriver(answer_yes=True) as b4:
+        _recent_entry(objs, "Recent A.rexp").trigger()
+        gui_probe.settle(400)
+    shown = b4.texts + r4.texts
+    step("[4] a renamed experiment's entry says so and asks before it is forgotten",
+         any("Remove it from Open Recent" in t for t in shown), f"boxes={shown}")
+    names = [os.path.basename(x) for x in rx.entries()]
+    step("[4]   ...answered Yes, A is gone from the list and B stays",
+         "Recent A.rexp" not in names and "Recent B.rexp" in names, f"entries={names}")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
          "one_image_is_one_well": flow_one_image_is_one_well,
          "nucleus_seeded": flow_nucleus_seeded, "extrapolated_export": flow_extrapolated_export,
          "well_tracking": flow_well_tracking, "loose_sessions": flow_loose_sessions,
-         "save_as_filed_well": flow_save_as_filed_well}
+         "save_as_filed_well": flow_save_as_filed_well, "open_recent": flow_open_recent}
 
 
 def main(argv=None):

@@ -15,6 +15,7 @@ a button that says "Place Boxes" and press it.
 PYTHONPATH=src python -m raman.app.gui_flows --flow slide_regions
 PYTHONPATH=src python -m raman.app.gui_flows --flow fl_channels        # Herb's LaminB1 Blue/Green/Red set
 PYTHONPATH=src python -m raman.app.gui_flows --flow loose_sessions     # a save IS an experiment; File ▸ open
+PYTHONPATH=src python -m raman.app.gui_flows --flow open_recent        # File ▸ Open Recent, one click each
 PYTHONPATH=src python scripts/fl_channels_real_size.py                 # the same flow at whole-slide size
 ```
 
@@ -54,7 +55,11 @@ words beside it, `select_combo(combo, prefix)` picks an item as an operator does
 
 **Dialogs are answered, not replaced.** `FileDialogAnswer(open_paths=..., save_paths=...)` answers Qt's file
 pickers while the app's own `dialogs.get_open_file` and its owner resolution still run, and records each
-dialog's parent (`bad_parents`); `MessageBoxDriver` answers confirmations the same way.
+dialog's parent (`bad_parents`); `MessageBoxDriver` answers confirmations the same way. **File ▸ Open
+Experiment or Session is the app's own window** (`raman.app.open_picker`, 2026-10-19), not a Qt static, so
+`FileDialogAnswer` cannot answer it: drive it with `ModalDriver(open_picker.dialog_class(),
+answer_the_picker(path))`, which selects `path` as an operator would and fails if the window would not open
+it. A picker nobody drives is a failed step (`UndrivenModalGuard`), and in pytest an `UnexpectedFileDialog`.
 
 **Add a flow** as `flow_x(objs, workdir, **options)` and register it in `gui_flows.FLOWS`. `main()` passes
 every flow the same options — `slide`, `bf`, `fl` (`{"blue", "green", "red"}` paths), `save_wells`, `shot`,

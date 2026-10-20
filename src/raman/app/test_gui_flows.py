@@ -387,7 +387,8 @@ def test_every_registered_flow_accepts_the_options_main_passes():
     assert set(gui_flows.FLOWS) == {"slide_regions", "slide_wells", "fl_channels",
                                     "cell_spectra_figure", "new_experiment",
                                     "one_image_is_one_well", "nucleus_seeded", "extrapolated_export",
-                                    "well_tracking", "loose_sessions", "save_as_filed_well"}
+                                    "well_tracking", "loose_sessions", "save_as_filed_well",
+                                    "open_recent"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
                                    segment=False, wells=None, session=None, shot=None, rss={})
@@ -730,3 +731,28 @@ def test_the_harness_will_not_press_a_control_the_app_hides(_app):
     assert gui_flows._hidden_from_the_operator(tw._image_layout_buttons[_il.ONE_WELL])
     with pytest.raises(AssertionError, match="NOT ON SCREEN"):
         gui_flows.press_image_layout(tw, _il.ONE_WELL)
+
+
+# ---- the app's own Open window, answered the way a flow answers it (2026-10-19) ------------------------------
+
+def test_answer_the_picker_selects_and_reports(_app, tmp_path):
+    """FileDialogAnswer answers Qt's static pickers; the Open window is the app's own dialog, so a flow
+    drives it with ModalDriver and answer_the_picker, which selects the item an operator would."""
+    from raman.app import dialogs, open_picker
+    exp = tmp_path / "X.rexp"
+    (exp / "wells").mkdir(parents=True)
+    (exp / "experiment.json").write_text("{}")
+    with gui_flows.ModalDriver(open_picker.dialog_class(), gui_flows.answer_the_picker(str(exp))) as drv:
+        got = dialogs.get_experiment_or_session(None, start_dir=str(tmp_path), sessions_dir=str(tmp_path))
+    assert drv.error is None, drv.error
+    assert os.path.normcase(got) == os.path.normcase(os.path.abspath(str(exp)))
+
+
+def test_answer_the_picker_fails_on_what_the_window_would_not_open(_app, tmp_path):
+    from raman.app import dialogs, open_picker
+    tif = tmp_path / "a.tif"
+    tif.write_bytes(b"II*" + bytes(1))
+    with gui_flows.ModalDriver(open_picker.dialog_class(), gui_flows.answer_the_picker(str(tif))) as drv:
+        got = dialogs.get_experiment_or_session(None, start_dir=str(tmp_path), sessions_dir=str(tmp_path))
+    assert drv.error and "would not open" in drv.error, drv.error
+    assert got == ""
