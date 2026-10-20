@@ -674,3 +674,34 @@ def test_a_reopened_session_saved_under_another_name_is_not_carried_in_twice(rig
     _settle(rig)
     assert "A1" not in _store.load_experiment(rig.dest).wells, "the same session was carried in as A1 too"
     assert _bundles(rig.dest) == ["wells/B3.zip"], _bundles(rig.dest)
+
+
+# --------------------------------------------------------------------------------------------------
+# an experiment is never saved inside another (2026-10-19)
+# --------------------------------------------------------------------------------------------------
+
+def test_a_destination_inside_an_experiment_is_refused_by_name(tmp_path, monkeypatch):
+    """The Open picker shows an experiment as ONE item and cannot browse inside it, so an experiment
+    saved inside another could never be opened again. Asked once, for every route that makes one (File
+    ▸ Save As, the save offer), at the one question they share."""
+    from raman.app import dialogs
+    from raman.app.work_in_an_experiment import ask_experiment_folder
+    outer = tmp_path / "Outer.rexp"
+    outer.mkdir()
+    (outer / "experiment.json").write_text("{}")
+    said = []
+    monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: str(outer / "Inner"))
+    monkeypatch.setattr(dialogs, "error", lambda _o, msg: said.append(msg))
+    assert ask_experiment_folder(None) is None
+    assert said and "Outer.rexp" in said[0] and "Inner.rexp" in said[0], said
+
+
+def test_a_destination_beside_an_experiment_is_allowed(tmp_path, monkeypatch):
+    from raman.app import dialogs
+    from raman.app.work_in_an_experiment import ask_experiment_folder
+    outer = tmp_path / "Outer.rexp"
+    outer.mkdir()
+    (outer / "experiment.json").write_text("{}")
+    monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: str(tmp_path / "Beside"))
+    monkeypatch.setattr(dialogs, "error", lambda *_a: pytest.fail("refused a folder beside an experiment"))
+    assert ask_experiment_folder(None) == (str(tmp_path / "Beside.rexp"), "Beside")

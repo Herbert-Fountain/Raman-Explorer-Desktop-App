@@ -253,8 +253,13 @@ def ask_experiment_folder(owner, *, start_dir="", suggested="", suffix=".rexp"):
 
     One save-file question, the typed name IS the folder (and the experiment's name), always ending in
     ``suffix``. Shared by File ▸ Save As and the offer, so creating an experiment asks the same thing
-    whichever way the operator got there."""
+    whichever way the operator got there.
+
+    A folder INSIDE another experiment is refused (2026-10-19): the Open picker shows an experiment as one
+    item and cannot browse inside it, so an experiment saved there could never be opened again. Asked here
+    because this is the one question every route that makes an experiment shares."""
     from raman.app import dialogs
+    from raman.app.open_target import enclosing_experiment
     path = dialogs.get_save_file(owner, "Save experiment as", start_dir=start_dir, name=suggested,
                                  filt=f"Experiment folder (*{suffix})")
     if not path:
@@ -262,6 +267,12 @@ def ask_experiment_folder(owner, *, start_dir="", suggested="", suffix=".rexp"):
     folder = str(path)
     if not folder.lower().endswith(suffix):
         folder += suffix
+    outer = enclosing_experiment(os.path.dirname(os.path.abspath(folder)))
+    if outer:
+        dialogs.error(owner, f"{os.path.basename(folder)} would be inside the experiment "
+                             f"{os.path.basename(outer)}, where Open could not show it. "
+                             f"Choose a folder outside it.")
+        return None
     return folder, os.path.basename(folder)[:-len(suffix)]
 
 
