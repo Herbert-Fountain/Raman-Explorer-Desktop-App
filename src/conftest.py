@@ -122,6 +122,16 @@ def _never_block_on_a_file_dialog():
     mp = pytest.MonkeyPatch()
     for name in ("getSaveFileName", "getOpenFileName", "getOpenFileNames", "getExistingDirectory"):
         mp.setattr(QFileDialog, name, staticmethod(_refuse(name)))
+    # The app's own Open window (2026-10-19) is a dialog INSTANCE, which the statics above cannot catch:
+    # refused on its class, so ModalDriver (which saves and restores the class's own entries) still drives it.
+    from raman.app import open_picker
+
+    def _refuse_picker(*_a, **_k):
+        raise UnexpectedFileDialog(
+            "the Open picker was opened in a test with nobody to answer it (it would hang the suite). "
+            "Monkeypatch raman.app.dialogs.get_experiment_or_session, or drive it with ModalDriver.")
+    for name in ("exec", "exec_"):
+        mp.setattr(open_picker.dialog_class(), name, _refuse_picker)
     try:
         yield
     finally:

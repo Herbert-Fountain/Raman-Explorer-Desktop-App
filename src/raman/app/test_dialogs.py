@@ -1,8 +1,9 @@
 """Unit tests for the shared dialog layer (raman.app.dialogs).
 
 Covers the pure helpers (filter policy, parent resolution), the native-vs-themed routing of the
-message helpers, that text/file pickers keep delegating to the Qt statics (the harness contract),
-and the Busy / make_progress progress-dialog factory lifecycle.
+message helpers, that text/file pickers keep delegating to the Qt statics (the harness contract) —
+except File ▸ Open Experiment or Session, the app's own window (test_open_picker.py) — and the
+Busy / make_progress progress-dialog factory lifecycle.
 """
 from types import SimpleNamespace
 
@@ -126,7 +127,7 @@ def test_info_warn_error_map_to_their_types(_app, monkeypatch):
     assert kinds == ["Information", "Warning", "Error"]
 
 
-# ---- text + file pickers stay on the Qt statics (harness contract) ------------------------------
+# ---- text + file pickers stay on the Qt statics (harness contract; the Open picker is the app's own) -
 def test_text_input_delegates_to_static_getText(monkeypatch):
     monkeypatch.setattr(dialogs.QInputDialog, "getText",
                         staticmethod(lambda *a, **k: ("2026-07-17", True)))
