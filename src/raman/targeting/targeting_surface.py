@@ -172,6 +172,7 @@ class _TargetingSurface(Protocol):
     _seg_clahe_clip: "QDoubleSpinBox"    # CLAHE clip strength
     _chk_seg_by_region: "QCheckBox"      # segment each coverslip region on its own crop
     _chk_unlock_wells: "QCheckBox"       # Unlock Well Outline; unticked = locked (the default)
+    _place_by_hand_btn: "QPushButton"    # Place Circle by Hand (one-well panel only): the red circle to place
     _seg_scope_combo: "QComboBox"        # "Apply to": All wells ("") or one named well's id
     _seg_scope_row: "QWidget"            # the "Apply to" row, shown only on a slide with named wells
     _seg_input_combo: "QComboBox"        # segment on bright field / fluorescence / both
@@ -300,6 +301,7 @@ class _TargetingSurface(Protocol):
     def _refresh_seg_fl_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _apply_found_wells(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; Segment Cells places a well
     def _well_record(self, *args: Any, **kwargs: Any) -> Any: ...          # SlideRegionsMixin (static)
+    def _put_hand_circle(self, *args: Any, **kwargs: Any) -> Any: ...      # SlideRegionsMixin; Segment Cells' red circle
     def _place_single_well_now(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin
     def _on_segment_cells_pressed(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _sync_seg_model_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin

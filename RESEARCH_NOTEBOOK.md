@@ -19,11 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-504 entries across 5 months, newest first — the same order as the notebook itself.
+505 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 24 entries
+### 2026-10 — 25 entries
 
 - 2026-10-20 — [File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts](#2026-10-20--file--new-experiment-the-open-experiment-is-saved-and-closed-and-a-blank-one-starts)
+- 2026-10-20 — [A well the finder cannot place gets a red circle to place by hand](#2026-10-20--a-well-the-finder-cannot-place-gets-a-red-circle-to-place-by-hand)
 - 2026-10-19 — [One-click Open: an experiment is one item, File ▸ Open Recent, and a missing file erases nothing](#2026-10-19--one-click-open-an-experiment-is-one-item-file--open-recent-and-a-missing-file-erases-nothing)
 - 2026-10-19 — [Copied experiments: exports stay in the copy, a Save As copy is a new record, and a copy is named by its folder](#2026-10-19--copied-experiments-exports-stay-in-the-copy-a-save-as-copy-is-a-new-record-and-a-copy-is-named-by-its-folder)
 - 2026-10-16 — [The left column in the order the work is done, every image one well, and nuclei from the stain](#2026-10-16--the-left-column-in-the-order-the-work-is-done-every-image-one-well-and-nuclei-from-the-stain)
@@ -629,6 +630,77 @@ Full suite: SUITE_RESULT_PENDING.
 > never saved at all, it offers to save it as an experiment. Then it asks for the new experiment's name and shows
 > its empty plate. Cancel at any point and nothing changes. File ▸ Open Experiment (formerly "Open Experiment or
 > Session") opens either kind, as before.
+
+## 2026-10-20 — A well the finder cannot place gets a red circle to place by hand
+
+### Motivation
+
+Herb, 2026-10-20, at the microscope with a 9-well pHDF image: *"the well finder failed in this case and the user
+is told to draw/place the well outline circle but they have no tools to do this. This also prevents cell
+segmentation from moving forward. When finding a well fails we need the ability to spawn a red circle outline on
+the image that the user can resize (stays a circle though) and move around the image themselves."* The finder had
+refused twice ("only 31% of the circles found fit a radius of 664 px"; "the dark floor … is not a clean circle (78%
+overlap with a circle, 95% needed)"), each ending "Draw one circle on the well and press Find Wells again". On the
+one-well Well panel nothing could put a circle on the image: only Find Well Outline placed one, Unlock Well
+Outline only frees a circle that exists, and Add One More Well (slide panel only) adds a rectangle. Nucleus-seeded
+Segment Cells, which works only inside the well, then refused with the same impossible instruction. The stop-gap
+that day was to segment with Cellpose-SAM, which needs no well.
+
+Decisions (Herb, three multiple-choice questions): the circle appears by itself when finding fails, **and** a
+**Place Circle by Hand** button puts one on the image any time; it starts on the finder's best guess (the floor it
+nearly accepted), else centred at 80% of the image's shorter side; **Segment Cells uses it as placed**, with no
+further Find press.
+
+### What was implemented
+
+- **The finder's best guess.** `well_detection.find_single_well(…, best=[])` appends the circle a "not a clean
+  disc" refusal nearly accepted (centre, radius, overlap; parent pixels). Nothing is appended when no floor was
+  seen, or when the well is found.
+- **The red circle** (`targeting_slide_regions.hand_circle`, `_put_hand_circle`) goes on through the same applier
+  as a found circle (`_apply_found_wells(by_hand=True)`), so it is named after the well the image is filed under
+  (or the which-well question is put), carried and saved like any circle. It is a `CircleROI` (aspect-locked: it
+  stays a circle), drawn red, and arrives **unlocked** (Unlock Well Outline is ticked) where a found circle arrives
+  locked. Its record says detector `placed by hand`, `operator_edited`, no fit numbers, so its row reads "placed by
+  hand", it never sets a wells scale, and it is red again after a save and a reload.
+- **When it appears:** Find Well Outline that finds nothing on a one-well image, Find Well Outline that errors out
+  there, and Segment Cells (nucleus-seeded) that cannot place the well itself — that press stops with the red
+  circle's instruction under the button, and the next press segments inside the circle as dragged. The Place
+  Circle by Hand button is on the one-well panel only and starts on the outline already there.
+- **Words.** One-well messages give the floor finder's facts without any "draw one circle" / "Find Wells again"
+  sentence, and say: drag inside the circle to move it, drag the small square on its rim to resize it.
+
+### Review and what it changed
+
+A fresh review (three lenses, each Critical/Important finding re-checked by a second reviewer) confirmed the main
+path and four Important findings, all fixed test-first in the same branch:
+1. A failed **re-press** of Find Well Outline turned a found, locked circle into a red "placed by hand" one, and on
+   an image whose layout was never recorded (sessions from before the layout question) wiped every outline. Now an
+   outline already on the image is kept, with "The outline on the image is unchanged …".
+2. Segment Cells blamed a red circle when the well was **found** but left without a well name; it now says "no
+   well is chosen for it" there, and names the slide tools on a slide.
+3. A lower-case "Place them by hand, or draw one circle …" still reached the one-well dialog. Every next-step
+   sentence is now dropped in any case, and on a one-well image only the floor finder's facts are shown (the slide
+   detector's go to the log). The floor finder now also runs when the slide detector raised (a noisy single well
+   gave "detected a 7x6 grid of wells") or the search was pinned to the red circle's radius.
+4. The "uses the circle as placed" test passed without segmentation starting; it now stubs the stain plane and
+   the engine and proves the engine is handed the circle **as dragged**.
+
+Also fixed: "drag its edge to resize" (dragging a CircleROI's edge moves it); Place Circle by Hand now waits for a
+Find that is still running (its late result replaced the operator's circle); an unnamed red circle says to choose
+its well first.
+
+### Verification
+
+`src/raman/targeting/test_a_failed_well_find_leaves_a_red_circle.py`, 28 tests, on the real offscreen Targeting
+window and the real controller: the best guess, the 80% fallback, the facts filter, red + unlocked + named, a
+handle drag that stays a circle with the stored record following, the button (replacing and starting on an
+outline), the kept outline on a failed re-find (one and three outlines), the floor tried after a raise and after
+a pin, the unnamed wording, the slide unchanged, a restore, and Segment Cells' two presses. The related files
+(slide wells panel, one-well naming, Find Well Outline filing, untouched wells, segmentation guard, well swap,
+well detection, surface contract, metrics, title case): 249 passed, 7 skipped, and the 4 known `read_overview`
+failures (no `zarr` in the test venv). Full suite: 6909 passed, 55 skipped, and the 5 known `zarr` failures
+(28 min). The real window was also rendered with the red circle on a refused synthetic well, and on a noisy one
+that took the slide detector's error path.
 
 ## 2026-10-19 — One-click Open: an experiment is one item, File ▸ Open Recent, and a missing file erases nothing
 

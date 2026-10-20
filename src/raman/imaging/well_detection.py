@@ -1533,9 +1533,13 @@ SINGLE_WELL_DETECTOR = "single-well dark floor v1"
 SINGLE_WELL_MIN_IOU = 0.95
 
 
-def find_single_well(overview, *, stride, notes=None):
+def find_single_well(overview, *, stride, notes=None, best=None):
     """The ONE round well of a single-well crop, found by its floor being darker than everything around
     it, or None.
+
+    ``best``, a list, receives the circle a refusal for NOT BEING A CLEAN DISC nearly accepted —
+    ``{"cx", "cy", "r", "overlap"}`` in parent pixels — so the panel can start the operator's own red circle
+    there (Herb, 2026-10-20). Nothing is appended when no floor was seen at all, or when the well is found.
 
     :func:`find_wells` refuses a single-well crop (its search cue cannot see a radius whose outer ring
     leaves the frame) and asks for one drawn circle. This is the step before that request: smooth the
@@ -1573,6 +1577,8 @@ def find_single_well(overview, *, stride, notes=None):
     disc = (yy - cy) ** 2 + (xx - cx) ** 2 <= r * r
     iou = float((region & disc).sum() / max((region | disc).sum(), 1))
     if iou < SINGLE_WELL_MIN_IOU:
+        if best is not None:
+            best.append({"cx": cx * s, "cy": cy * s, "r": r * s, "overlap": iou})
         return _no(f"The dark floor on this image is not a clean circle ({100 * iou:.0f}% "
                               f"overlap with a circle, {100 * SINGLE_WELL_MIN_IOU:.0f}% needed), so the well "
                               f"was not placed automatically. Draw one circle on the well and press Find "
