@@ -50,7 +50,7 @@ def _no_prompts(monkeypatch):
             raise AssertionError(f"the floppy asked the operator something ({name}): {a[1:3]}")
         return _fail
     for name in ("choose_item", "confirm", "question", "text_input", "get_save_file",
-                 "get_open_file", "get_open_files"):
+                 "get_open_file", "get_open_files", "get_experiment_or_session"):
         monkeypatch.setattr(dialogs, name, _asked(name))
     monkeypatch.setattr(dialogs, "warn", lambda *a, **k: warned.append(str(a[1]) if len(a) > 1 else a))
     return warned

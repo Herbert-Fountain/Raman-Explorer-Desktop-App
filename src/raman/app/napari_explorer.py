@@ -1218,6 +1218,145 @@ def _segmentation_in_flight(targeting_window):
         return False
 
 
+class _NotConnected(Exception):
+    """The drive or share a picked path lives on is not connected (the message names it)."""
+
+
+def _classify_reaching(path):
+    """``open_target.classify(path)``, run OFF the GUI thread when the path is on a network root: one
+    ``os.path.exists`` on an unreachable share took 21 s here (measured 2026-10-19), and the window would
+    freeze with no word for that long. A root that is not connected raises :class:`_NotConnected`."""
+    import os as _os
+    from raman.app import open_target as _ot
+
+    def _work():
+        if _ot.is_network(path) and _ot.reachability(path) == "not-connected":
+            return ("not-connected", _ot.root_of(path))
+        return ("ok", _ot.classify(path))
+
+    if not _ot.is_network(path):
+        outcome = {"r": _work()}
+    else:
+        from qtpy.QtCore import QEventLoop, Qt
+        from qtpy.QtWidgets import QApplication
+        from raman.core import qt_worker
+        outcome, loop = {}, QEventLoop()
+
+        def _settle(key, value):
+            outcome[key] = value
+            loop.quit()
+        # No group=: a group would suppress the callbacks that end the loop (see the Save As copy).
+        qt_worker.run_task(_work, on_done=lambda r: _settle("r", r), on_error=lambda e: _settle("e", e),
+                           name="open-reachability")
+        if not outcome:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                loop.exec()
+            finally:
+                QApplication.restoreOverrideCursor()
+    if "e" in outcome:
+        raise outcome["e"]
+    kind, value = outcome["r"]
+    if kind == "not-connected":
+        raise _NotConnected(f"{value} is not connected, so {_os.path.basename(str(path).rstrip(chr(92) + '/'))} "
+                            f"could not be opened. Connect it and try again.")
+    return value
+
+
+def _say_missing_files(controller, owner):
+    """One sentence, once, when an experiment opened with files that are not on this PC (2026-10-19). Plate
+    colours are left as they were; opening such a well or slide is refused by name."""
+    from raman.app import dialogs
+    from raman.app.work_in_an_experiment import say
+    from raman.session import experiment_store as _store
+    getter = getattr(controller, "get_experiment", None)
+    exp = getter() if callable(getter) else None
+    missing = _store.missing_files(exp) if exp is not None and getattr(exp, "folder", None) else []
+    if not missing:
+        return
+    n = len(missing)
+    text = (f"{n} file{'s' if n != 1 else ''} of this experiment {'are' if n != 1 else 'is'} not on this PC: "
+            f"{', '.join(missing[:5])}{' and more' if n > 5 else ''}. Those wells and slides will not open "
+            f"until the files are copied back into the experiment folder.")
+    window = getattr(controller, "targeting_window", None)
+    if window is not None:
+        say(window, text)
+    dialogs.warn(owner, text)
+
+
+def _open_resolved(path, *, controller, owner=None, router=None) -> bool:
+    """Open what File ▸ Open Experiment or Session or File ▸ Open Recent was pointed at — the ONE open route
+    (2026-10-19). True when something was opened (or the experiment already open was shown).
+
+    In this order: (1) say what the path is, off the GUI thread for a network path; (2) the experiment
+    already open just shows its plate — nothing is replaced, so nothing is asked and edits stay; (3) refuse
+    while a segmentation is running; (4) wait for a save that is still being written, BEFORE asking about
+    unsaved work (asked first, the dirty flag reports work being written at that moment as unsaved); (5) for
+    another experiment, ask about unsaved work, then release the open well and leave Targeting Setup empty and
+    clean (an experiment open loads nothing, so without this Discard would discard nothing) — a session is
+    not asked here because its own loader asks; (6) open it, with the plate shown; (7) record an experiment
+    for Open Recent, remember the folder for the picker, and say once what is missing.
+
+    Module scope only to keep the controller under the CI function-length ceiling."""
+    from raman.app import dialogs
+    from raman.app import open_target as _ot
+    from raman.app import recent_experiments as _rx
+    from raman.app import well_swap as _ws
+    window = getattr(controller, "targeting_window", None)
+    state = getattr(window, "_state", None)
+    try:
+        kind, target = _classify_reaching(path)
+    except _NotConnected as exc:
+        dialogs.warn(owner, str(exc))
+        return False
+    except (FileNotFoundError, ValueError) as exc:
+        dialogs.error(owner, str(exc))
+        return False
+    name = _os.path.basename(str(target).rstrip("\\/"))
+    if kind == _ot.EXPERIMENT:
+        open_now = getattr(controller, "experiment_folder", lambda: None)()
+        if open_now and _rx.key(open_now) == _rx.key(target):
+            switch = getattr(router, "switch", None) or getattr(controller, "switch", None)
+            if callable(switch):
+                switch("Experiment") if router is not None else switch()
+            _rx.record(target)
+            return True
+    if window is not None and _segmentation_in_flight(window):
+        dialogs.warn(owner, "A segmentation is still running; wait for it to finish, or cancel it, first.")
+        return False
+    if state is not None and state.get("_saving") and not _ws.wait_for_save(
+            window, _ws.SAVE_BEFORE_SWAP_TIMEOUT_S):
+        dialogs.warn(owner, f"A save is still being written, so {name} was not opened. Try again in a moment.")
+        return False
+    if kind == _ot.EXPERIMENT and state is not None:
+        if not _ws.keep_unsaved_work_before(window, target):
+            return False
+        release = getattr(controller, "release_well", None)
+        if callable(release):
+            release()
+        _ws.clear_workspace(window)
+    try:
+        if kind == _ot.SESSION:
+            opener = getattr(controller, "open_session", None)
+            if not callable(opener):
+                raise AttributeError("this build cannot open a session from the File menu")
+            opener(target)
+        else:
+            controller.open_experiment(target)
+    except FileNotFoundError:
+        dialogs.error(owner, f"{name} is not an experiment folder.")
+        return False
+    except Exception as exc:
+        _logger.exception("could not open what the File menu was pointed at")
+        dialogs.error(owner, f"Could not open {name}: {exc}")
+        return False
+    _rx.set_last_folder(_os.path.dirname(str(target).rstrip("\\/")))
+    if kind == _ot.EXPERIMENT:
+        _rx.record(target)
+        _say_missing_files(controller, owner)
+    return True
+
+
 def _write_view_record(exp, st):
     """The body of the controller's ``_write_active_view``: write ``exp``'s ACTIVE well's cross-well
     comparison record from the live state ``st``. Module scope only to keep the controller under the CI
@@ -2238,7 +2377,7 @@ OPEN_RECENT_MENU = "Open Recent"
 FILE_MENU_ROUTES = FILE_MENU_ENTRIES + (OPEN_RECENT_MENU,)
 
 
-def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None):
+def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None, router=None):
     """Add the whole File menu: ▸ Save As, ▸ Open Experiment or Session. Nothing else goes on it.
 
     Called AFTER the experiment controller is built, because both entries need it and it cannot exist
@@ -2325,42 +2464,22 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
                                         or "The image on screen was not saved into the experiment."))
 
     def _open_experiment_or_session():
-        """The open entry: an experiment FOLDER or a session BUNDLE, from one picker (2026-10-10).
+        """The open entry: an experiment FOLDER or a session BUNDLE, picked as ONE item (2026-10-19).
 
-        Until then this asked for an existing DIRECTORY, so Herb's ``Well A1 Bright Field 40x
-        10_2_26.zip`` — 1.03 GB, written by the floppy the day before the create-an-experiment offer
-        existed — could not appear in it at all, and the only route into a loose bundle was a shortcut
-        with no icon. One Qt dialog cannot offer a folder and a file at the same time (measured: in
-        ``FileMode.Directory`` Qt disables Choose while a file is selected), so this is an open-FILE
-        dialog filtered to the index and the bundle suffix: an experiment is picked through its
-        ``experiment.json``. :func:`raman.app.open_target.resolve` says which was chosen, and refuses
-        anything else with a sentence — an exception inside a Qt slot would be silence.
+        Herb: "I want to be able to select one folder and the data is loaded." The native open-file dialog
+        cannot open a folder, so an experiment was picked through the ``experiment.json`` inside it; the
+        app's own window (:mod:`raman.app.open_picker`) returns the folder itself, and old ``.zip`` sessions
+        sit beside it as before (2026-10-10). It starts where the last open came from — unless that is on a
+        network root, which could stall the window — else in the sessions folder. Everything after the pick
+        is :func:`_open_resolved`, shared with File ▸ Open Recent.
         """
         from raman.app import open_target as _ot
-        picked = dialogs.get_open_file(
-            owner, "Open experiment or session", start_dir=_start_dir(),
-            filt=f"Experiment or session (experiment.json *{_ot.SESSION_SUFFIX})")
-        if not picked:
-            return
-        try:
-            kind, path = _ot.resolve(picked)
-        except (FileNotFoundError, ValueError) as exc:
-            dialogs.error(owner, str(exc))
-            return
-        try:
-            if kind == _ot.SESSION:
-                opener = getattr(controller, "open_session", None)
-                if not callable(opener):
-                    raise AttributeError("this build cannot open a session from the File menu")
-                opener(path)
-            else:
-                controller.open_experiment(path)
-        except FileNotFoundError:
-            dialogs.error(owner, f"{_os.path.basename(path)} is not an experiment folder — it has no "
-                                 f"experiment.json.")
-        except Exception as exc:
-            _logger.exception("could not open what the File menu was pointed at")
-            dialogs.error(owner, f"Could not open {_os.path.basename(path)}: {exc}")
+        from raman.app import recent_experiments as _rx
+        last = _rx.last_folder()
+        start = last if last and not _ot.is_network(last) and _os.path.isdir(last) else _start_dir()
+        picked = dialogs.get_experiment_or_session(owner, start_dir=start, sessions_dir=_start_dir())
+        if picked:
+            _open_resolved(picked, controller=controller, owner=owner, router=router)
 
     # Zipped against FILE_MENU_ENTRIES rather than keyed by label, so renaming an entry cannot leave a
     # handler dict keyed on the old string and raise KeyError at wiring time. Order is the contract.
@@ -3148,7 +3267,7 @@ def main():
     _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
     # The File menu's two entries (``FILE_MENU_ENTRIES``). Wired HERE, not with the rest of the File menu
     # above, because the actions need the controller, which cannot be built until the two windows exist.
-    _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller)
+    _wire_experiment_file_actions(_file_menu, _menubar, _session_acts, _experiment_controller, owner=_targeting_window_obj, router=_mode_router)
     # Switching to a well-bound tab activates the well selected on the plate.
     _mode_router.add_pre_switch(_experiment_controller.follow_selection)
     # Machine Learning mode (right of Results); switch/build live in _make_ml_controller to keep main() lean.

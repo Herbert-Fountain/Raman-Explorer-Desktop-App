@@ -862,14 +862,14 @@ class TestWireExperimentFileActions:
 
     def test_opening_a_folder_that_is_not_an_experiment_is_reported(self, monkeypatch, tmp_path):
         """Two ways to miss, both reported by name rather than raised into a Qt slot: a folder whose index
-        has gone (the picker answered with its ``experiment.json``, which the load then cannot read) and a
-        pick that is neither kind of save."""
+        has gone (the picker answered with the folder, which the load then cannot read) and a pick that is
+        neither kind of save."""
         from raman.app import dialogs
         shown = []
-        index = tmp_path / "Gone.rexp" / "experiment.json"
-        index.parent.mkdir()
-        index.write_text("{}")
-        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(index))
+        folder = tmp_path / "Gone.rexp"
+        folder.mkdir()
+        (folder / "experiment.json").write_text("{}")
+        monkeypatch.setattr(dialogs, "get_experiment_or_session", lambda *a, **k: str(folder))
         monkeypatch.setattr(dialogs, "error", lambda _o, msg: shown.append(msg))
         ctl = types.SimpleNamespace(
             save_experiment_as=lambda *a, **k: None,
@@ -877,10 +877,10 @@ class TestWireExperimentFileActions:
             open_experiment=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
         _save_as, open_exp = ne._wire_experiment_file_actions(None, None, None, ctl)
         open_exp()
-        assert shown and "experiment.json" in shown[0], shown
+        assert shown and "Gone.rexp" in shown[0] and "not an experiment folder" in shown[0], shown
         other = tmp_path / "Well A1.tif"
         other.write_bytes(b"II*\x00")
-        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(other))
+        monkeypatch.setattr(dialogs, "get_experiment_or_session", lambda *a, **k: str(other))
         open_exp()
         assert "Well A1.tif" in shown[-1], shown
 
@@ -986,7 +986,7 @@ class TestFileMenuContents:
         folder.mkdir()
         (folder / "experiment.json").write_text("{}")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: str(tmp_path / "P.rexp"))
-        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(folder / "experiment.json"))
+        monkeypatch.setattr(dialogs, "get_experiment_or_session", lambda *a, **k: str(folder))
         fired = []
         ctl = types.SimpleNamespace(
             save_experiment_as=lambda *a, **k: fired.append("save_as"),
@@ -1030,10 +1030,10 @@ class TestOpenExperimentOrSession:
         from raman.app import dialogs
         asked = {}
 
-        def _get_open_file(owner, title, *, start_dir="", filt=""):
-            asked.update(title=title, start_dir=start_dir, filt=filt)
+        def _pick(owner, *, start_dir="", sessions_dir=""):
+            asked.update(start_dir=start_dir, sessions_dir=sessions_dir)
             return picked
-        monkeypatch.setattr(dialogs, "get_open_file", _get_open_file)
+        monkeypatch.setattr(dialogs, "get_experiment_or_session", _pick)
         monkeypatch.setattr(dialogs, "error", lambda *a, **k: calls.append(("error", str(a[1]))))
         ctl = types.SimpleNamespace(default_location=lambda: start_dir,
                                     save_experiment_as=lambda *a, **k: None,
@@ -1061,13 +1061,24 @@ class TestOpenExperimentOrSession:
         open_either()
         assert calls == [("session", os.path.abspath(str(bundle)))], calls
 
-    def test_the_picker_offers_both_kinds_where_the_saves_live(self, monkeypatch, tmp_path):
+    def test_the_picker_starts_where_the_saves_live(self, monkeypatch, tmp_path):
+        """Experiments and loose bundles both live in the sessions folder; with nothing opened before, the
+        picker starts there, and that folder is its first shortcut either way."""
         calls = []
         _open, asked = self._wire(monkeypatch, "", calls)
         _open()
-        assert "experiment.json" in asked["filt"] and "*.zip" in asked["filt"], asked
-        assert asked["start_dir"] == "/data/targeting/sessions", asked
+        assert asked == {"start_dir": "/data/targeting/sessions",
+                         "sessions_dir": "/data/targeting/sessions"}, asked
         assert calls == [], "a cancelled picker opened something"
+
+    def test_the_picker_starts_where_the_last_open_came_from(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments
+        recent_experiments.set_last_folder(str(tmp_path))
+        calls = []
+        _open, asked = self._wire(monkeypatch, "", calls)
+        _open()
+        assert asked["start_dir"] == os.path.abspath(str(tmp_path)), asked
+        assert asked["sessions_dir"] == "/data/targeting/sessions", asked
 
     def test_anything_else_is_refused_by_name_and_opens_nothing(self, monkeypatch, tmp_path):
         tiff = tmp_path / "Well A1 Bright Field 40x.tif"
@@ -1090,7 +1101,7 @@ class TestOpenExperimentOrSession:
         from raman.app import dialogs
         ctl = types.SimpleNamespace(default_location=lambda: "", save_experiment_as=lambda *a, **k: None,
                                     open_experiment=lambda folder: None)
-        monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: str(bundle))
+        monkeypatch.setattr(dialogs, "get_experiment_or_session", lambda *a, **k: str(bundle))
         _save_as, open_either = ne._wire_experiment_file_actions(None, None, None, ctl)
         open_either()
         assert [k for k, _v in calls] == ["error"], calls
@@ -1198,16 +1209,16 @@ class TestNewExperimentLocation:
         folder.mkdir()
         (folder / "experiment.json").write_text("{}")
 
-        def _pick(owner, title, *, start_dir="", filt=""):
-            seen.update(start_dir=start_dir, filt=filt)
-            return str(folder / "experiment.json")
+        def _pick(owner, *, start_dir="", sessions_dir=""):
+            seen.update(start_dir=start_dir, sessions_dir=sessions_dir)
+            return str(folder)
 
-        monkeypatch.setattr(dialogs, "get_open_file", _pick)
+        monkeypatch.setattr(dialogs, "get_experiment_or_session", _pick)
         calls = []
         _save_as, open_exp = ne._wire_experiment_file_actions(None, None, None, self._ctl(calls))
         open_exp()
         assert seen["start_dir"] == "/data/targeting/sessions"
-        assert "*.zip" in seen["filt"], seen["filt"]
+        assert seen["sessions_dir"] == "/data/targeting/sessions"
         assert calls == [("open", os.path.abspath(str(folder)))], calls
 
     def test_a_controller_without_a_location_still_works(self, monkeypatch):
@@ -1507,8 +1518,7 @@ class TestSaveAsRoundTrip:
 
         reopened, _c = _cold_start_controller(monkeypatch)
         assert reopened.get_experiment().name != "Round Trip", "the control: nothing is open yet"
-        monkeypatch.setattr(dialogs, "get_open_file",
-                            lambda *a, **k: os.path.join(dest, "experiment.json"))
+        monkeypatch.setattr(dialogs, "get_experiment_or_session", lambda *a, **k: dest)
         self._menu(monkeypatch, reopened)[ne.FILE_MENU_ENTRIES[1]].handler()
         assert reopened.get_experiment().name == "Round Trip"
         assert reopened.experiment_folder() is not None
@@ -2332,3 +2342,230 @@ class TestTheSaveButtonSavesWhatIsInFront:
         _save, save_as, calls = self._ops(bf_loaded=True)
         save_as()
         assert calls["session_saved"] == 1
+
+
+class TestOpenResolved:
+    """The one open route behind File ▸ Open Experiment or Session and File ▸ Open Recent (2026-10-19).
+
+    Against a REAL controller over a REAL AppState: the experiment already open asks nothing and shows its
+    plate; another experiment over unsaved work asks first, and Save or Discard leaves a cleared, clean
+    workspace (opening an experiment loads nothing, so without that Discard would discard nothing); a running
+    segmentation and a save still being written are dealt with before anything is asked; a session is asked
+    about once (its own loader asks); an opened experiment is recorded for Open Recent; what is missing is
+    said once with the plate colours unchanged; an unreachable drive is named, not frozen on.
+    """
+
+    @staticmethod
+    def _ctrl(monkeypatch):
+        from raman.core.app_state import AppState
+        ctrl, calls = _cold_start_controller(monkeypatch)
+        ctrl.targeting_window._state = AppState()
+        return ctrl, calls
+
+    @staticmethod
+    def _router():
+        seen = []
+        return types.SimpleNamespace(switch=lambda m: seen.append(m), seen=seen)
+
+    @staticmethod
+    def _exp(tmp_path, name):
+        from raman.session import experiment_store as _store
+        folder = str(tmp_path / f"{name}.rexp")
+        _store.create_experiment(folder, name=name)
+        return folder
+
+    @staticmethod
+    def _said(monkeypatch):
+        from raman.app import dialogs
+        said = []
+        for kind in ("warn", "error", "info"):
+            monkeypatch.setattr(dialogs, kind, lambda _o, msg, kind=kind: said.append((kind, str(msg))))
+        return said
+
+    @staticmethod
+    def _same(a, b):
+        return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+    def test_the_experiment_already_open_shows_its_plate_and_asks_nothing(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        ctrl, _calls = self._ctrl(monkeypatch)
+        a = self._exp(tmp_path, "A")
+        ctrl.open_experiment(a)
+        st = ctrl.targeting_window._state
+        st["_dirty"] = True
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before",
+                            lambda *x, **k: pytest.fail("asked about work that nothing replaces"))
+        router = self._router()
+        assert ne._open_resolved(a + os.sep, controller=ctrl, owner=None, router=router) is True
+        assert router.seen == ["Experiment"]
+        assert st["_dirty"] is True, "the edits on the open well were dropped"
+
+    def test_a_different_experiment_over_unsaved_work_asks_first(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        ctrl, _calls = self._ctrl(monkeypatch)
+        a, b = self._exp(tmp_path, "A"), self._exp(tmp_path, "B")
+        ctrl.open_experiment(a)
+        ctrl.targeting_window._state["_dirty"] = True
+        asked = []
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before",
+                            lambda _w, opening="", **k: (asked.append(opening), False)[1])
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is False
+        assert len(asked) == 1 and self._same(asked[0], b), asked
+        assert self._same(ctrl.experiment_folder(), a)
+
+    def test_cancel_opens_nothing_and_changes_nothing(self, monkeypatch, tmp_path):
+        import numpy as np
+        from raman.app import well_swap
+        ctrl, _calls = self._ctrl(monkeypatch)
+        a, b = self._exp(tmp_path, "A"), self._exp(tmp_path, "B")
+        ctrl.open_experiment(a)
+        st = ctrl.targeting_window._state
+        img = np.ones((4, 4), dtype=np.float32)
+        st["bf_img"] = img
+        st["_dirty"] = True
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before", lambda *x, **k: False)
+        ne._open_resolved(b, controller=ctrl, owner=None, router=self._router())
+        assert st["bf_img"] is img and st["_dirty"] is True
+
+    def test_save_or_discard_leaves_a_clear_clean_workspace_and_the_new_plate(self, monkeypatch, tmp_path):
+        import numpy as np
+        from raman.app import well_swap
+        ctrl, calls = self._ctrl(monkeypatch)
+        a, b = self._exp(tmp_path, "A"), self._exp(tmp_path, "B")
+        ctrl.open_experiment(a)
+        st = ctrl.targeting_window._state
+        st["bf_img"] = np.ones((4, 4), dtype=np.float32)
+        st["session_path"] = os.path.join(a, "wells", "A1.zip")
+        st["_dirty"] = True
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before", lambda *x, **k: True)   # Discard
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is True
+        assert st.get("bf_img") is None and st.get("session_path") is None
+        assert not st.get("_dirty")
+        assert self._same(ctrl.experiment_folder(), b)
+        assert calls["routed"][-1] == "Experiment", "the new experiment did not land on its plate"
+
+    def test_a_running_segmentation_is_refused(self, monkeypatch, tmp_path):
+        ctrl, _calls = self._ctrl(monkeypatch)
+        said = self._said(monkeypatch)
+        b = self._exp(tmp_path, "B")
+        ctrl.targeting_window._segmentation_in_flight = lambda: True
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is False
+        assert said and "segmentation is still running" in said[0][1], said
+        assert ctrl.experiment_folder() is None
+
+    def test_an_open_waits_for_a_save_in_flight(self, monkeypatch, tmp_path):
+        """Asked before the wait, the dirty flag reports work the app is writing at that moment as unsaved
+        (the order swap_active learned on 2026-09-28)."""
+        from raman.app import well_swap
+        ctrl, _calls = self._ctrl(monkeypatch)
+        b = self._exp(tmp_path, "B")
+        st = ctrl.targeting_window._state
+        st["_saving"] = True
+        st["_dirty"] = True
+        order = []
+
+        def _wait(window, timeout_s):
+            order.append("wait")
+            st["_saving"] = False
+            return True
+        monkeypatch.setattr(well_swap, "wait_for_save", _wait)
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before",
+                            lambda *x, **k: (order.append("ask"), True)[1])
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is True
+        assert order == ["wait", "ask"], order
+
+    def test_a_save_that_never_lands_refuses_the_open(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        ctrl, _calls = self._ctrl(monkeypatch)
+        said = self._said(monkeypatch)
+        b = self._exp(tmp_path, "B")
+        ctrl.targeting_window._state["_saving"] = True
+        monkeypatch.setattr(well_swap, "wait_for_save", lambda *x, **k: False)
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is False
+        assert said and "still being written" in said[0][1], said
+
+    def test_a_session_is_asked_about_once(self, monkeypatch, tmp_path):
+        import zipfile
+        from raman.app import well_swap
+        ctrl, _calls = self._ctrl(monkeypatch)
+        loose = tmp_path / "loose.zip"
+        with zipfile.ZipFile(loose, "w") as z:
+            z.writestr("manifest.json", "{}")
+        ctrl.targeting_window._state["_dirty"] = True
+        ctrl.targeting_window._load_session = lambda path: None
+        asked = []
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before",
+                            lambda *x, **k: (asked.append(1), True)[1])
+        ne._open_resolved(str(loose), controller=ctrl, owner=None, router=self._router())
+        assert len(asked) == 1, f"asked {len(asked)} times about one session"
+
+    def test_an_opened_experiment_is_recorded_and_its_folder_remembered(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments
+        ctrl, _calls = self._ctrl(monkeypatch)
+        b = self._exp(tmp_path, "B")
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is True
+        assert self._same(recent_experiments.entries()[0], b)
+        assert self._same(recent_experiments.last_folder(), tmp_path)
+
+    def test_missing_files_are_said_once_and_the_plate_colours_do_not_change(self, monkeypatch, tmp_path):
+        from raman.session import experiment_store as _store
+        ctrl, _calls = self._ctrl(monkeypatch)
+        said = self._said(monkeypatch)
+        b = self._exp(tmp_path, "B")
+        exp = _store.load_experiment(b)
+        h = exp.ensure_well("A1")
+        h.bundle_path = _store.bundle_path_for(exp, "A1")
+        with open(h.bundle_path, "wb") as fh:
+            fh.write(b"PK\x03\x04")
+        h.has_spectra = False
+        h.bundle_stamp = _store._stamp(h.bundle_path)
+        _store.write_index(exp)
+        os.remove(h.bundle_path)
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is True
+        warns = [m for k, m in said if k == "warn"]
+        assert len(warns) == 1 and "well A1" in warns[0] and "not on this PC" in warns[0], said
+        assert ctrl.get_experiment().well_status_of("A1") == "imaged"
+
+    def test_an_unreachable_root_is_named_not_connected(self, monkeypatch, tmp_path):
+        from raman.app import open_target
+        ctrl, _calls = self._ctrl(monkeypatch)
+        said = self._said(monkeypatch)
+        b = self._exp(tmp_path, "B")
+        monkeypatch.setattr(open_target, "is_network", lambda _p: True)
+        monkeypatch.setattr(open_target, "reachability", lambda _p: "not-connected")
+        monkeypatch.setattr(open_target, "root_of", lambda _p: r"\\server\share" + os.sep)
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is False
+        assert said and "is not connected" in said[0][1], said
+        assert ctrl.experiment_folder() is None
+
+    def test_opening_changes_no_file_but_the_index_and_views(self, monkeypatch, tmp_path):
+        """Herb's definition of 'opens without being modified': no bundle, image or data file is touched;
+        experiment.json and the derived views/*.npz records may be refreshed; no file appears or goes."""
+        import hashlib
+        import zipfile
+        from raman.session import experiment_store as _store
+        b = self._exp(tmp_path, "B")
+        exp = _store.load_experiment(b)
+        h = exp.ensure_well("A1")
+        h.bundle_path = _store.bundle_path_for(exp, "A1")
+        with zipfile.ZipFile(h.bundle_path, "w") as z:
+            z.writestr("manifest.json", "{}")
+        _store.write_index(exp)
+
+        def _files():
+            out = {}
+            for root, _d, names in os.walk(b):
+                for n in names:
+                    p = os.path.join(root, n)
+                    with open(p, "rb") as fh:
+                        out[os.path.relpath(p, b)] = hashlib.sha256(fh.read()).hexdigest()
+            return out
+        before = _files()
+        ctrl, _calls = self._ctrl(monkeypatch)
+        assert ne._open_resolved(b, controller=ctrl, owner=None, router=self._router()) is True
+        after = _files()
+        assert set(after) == set(before), (sorted(before), sorted(after))
+        changed = {p for p in before if before[p] != after[p]}
+        allowed = {p for p in changed
+                   if p == "experiment.json" or (p.startswith("views") and p.endswith(".npz"))}
+        assert changed == allowed, changed

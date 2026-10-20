@@ -426,6 +426,8 @@ def test_opening_a_loose_session_with_no_experiment_open_says_what_it_is(rig, tm
     loose = _saved_standalone(rig, tmp_path)
     monkeypatch.setattr(dialogs, "get_open_file",
                         lambda *a, **k: pytest.fail("the open route asked for a file name again"))
+    monkeypatch.setattr(dialogs, "get_experiment_or_session",
+                        lambda *a, **k: pytest.fail("the open route asked for a file name again"))
     before = len(rig.logs)
     rig.ctrl.open_session(loose)
     from raman.core.qt_wait import wait_for
@@ -457,6 +459,8 @@ def test_opening_a_file_over_unsaved_work_asks_first_and_cancelled_opens_nothing
     monkeypatch.setattr(dialogs, "save_discard_cancel",
                         lambda owner, text, **k: (asked.append(text), "cancel")[1])
     monkeypatch.setattr(dialogs, "get_open_file",
+                        lambda *a, **k: pytest.fail("the open route asked for a file name"))
+    monkeypatch.setattr(dialogs, "get_experiment_or_session",
                         lambda *a, **k: pytest.fail("the open route asked for a file name"))
     before = os.path.basename(str(rig.st.get("bf_path")))
     assert rig.ctrl.open_session(loose) is None

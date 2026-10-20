@@ -32,7 +32,8 @@ os.environ.setdefault("RAMAN_SYNC_COMPUTE", "1")
 # the shell must not let a test run write pytest temp folders into the operator's real list. Set here, at
 # import, so subprocess tests inherit it too.
 import tempfile  # noqa: E402
-os.environ["RAMAN_RECENT_FILE"] = os.path.join(tempfile.mkdtemp(prefix="raman-recent-"), "recent.json")
+_RECENT_ROOT = tempfile.mkdtemp(prefix="raman-recent-")
+os.environ["RAMAN_RECENT_FILE"] = os.path.join(_RECENT_ROOT, "recent.json")
 
 import pytest  # noqa: E402  (after the env above, which must precede any Qt import)
 
@@ -92,6 +93,16 @@ def _never_put_the_image_layout_question():
         yield
     finally:
         mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def _own_recent_list(monkeypatch, request):
+    """Each test gets its OWN File ▸ Open Recent store, so what one test opened is never where the next
+    test's Open picker starts. One file per test id, under the session's temp folder (no tmp_path, so this
+    costs no folder per test)."""
+    import hashlib
+    name = hashlib.sha1(request.node.nodeid.encode("utf-8")).hexdigest()[:16] + ".json"
+    monkeypatch.setenv("RAMAN_RECENT_FILE", os.path.join(_RECENT_ROOT, name))
 
 
 class UnexpectedFileDialog(AssertionError):

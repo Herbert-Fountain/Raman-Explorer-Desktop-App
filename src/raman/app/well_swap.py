@@ -121,6 +121,39 @@ def _wait_for_save(window, timeout_s: float) -> bool:
             hide()
 
 
+def wait_for_save(window, timeout_s: float) -> bool:
+    """Wait, pumping the event loop, for a save the window is still writing; True once it has landed,
+    False on timeout. For a route with no swap driver (opening an experiment or a session from the File
+    menu), which must not ask about unsaved work while that work is being written."""
+    return _wait_for_save(window, timeout_s)
+
+
+def clear_workspace(window) -> None:
+    """Leave Targeting Setup empty and clean, before ANOTHER experiment is opened (2026-10-19).
+
+    Opening an experiment loads nothing into Targeting Setup, so after the operator answered Save or Discard
+    nothing else would clear it: Discard would discard nothing, the same question would come back on the next
+    well click, and an image left behind unfiled could be filed into the NEW experiment by the floppy. The
+    session paths go too — they name files of the experiment being left."""
+    state = getattr(window, "_state", None)
+    if state is None:
+        return
+    WellSwapDriver(window, None)._reset_only(state)
+    suspend = getattr(state, "suspend_dirty", None)
+    if suspend is None:
+        state["session_path"] = None
+        state["_slide_session_path"] = None
+    else:
+        with suspend():
+            state["session_path"] = None
+            state["_slide_session_path"] = None
+    mark_clean = getattr(window, "_mark_clean", None)
+    if callable(mark_clean):
+        mark_clean()
+    else:
+        state["_dirty"] = False
+
+
 def _say_on(window, line, colour="orange"):
     """Put ``line`` in the window's status box when it has one (a stand-in may not)."""
     log = getattr(window, "_log", None)
