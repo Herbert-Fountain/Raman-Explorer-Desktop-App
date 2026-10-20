@@ -1249,7 +1249,7 @@ _UNGROUPED_CLASSIFICATION = {
                        "superseded task's callbacks, and this one's caller waits in a nested event "
                        "loop for exactly those callbacks, so a second Save As would hang the window.",
     "open-reachability":
-                       "the File ▸ Open Experiment or Session / Open Recent check of a path on a "
+                       "the File ▸ Open Experiment / Open Recent check of a path on a "
                        "network root (2026-10-19). Touches no _state and no _art — it stats one path "
                        "and reads a zip's member list — and nothing is applied from it: the open that "
                        "follows runs on the main thread after the caller's nested event loop returns. "

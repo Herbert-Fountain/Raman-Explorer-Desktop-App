@@ -415,13 +415,13 @@ def test_the_standalone_save_itself_never_writes_another_images_file(rig, tmp_pa
 
 
 def test_opening_a_loose_session_with_no_experiment_open_says_what_it_is(rig, tmp_path, monkeypatch):
-    """File ▸ Open Experiment or Session reads these bundles now (2026-10-10), so the app says what one is
+    """File ▸ Open Experiment reads these bundles now (2026-10-10), so the app says what one is
     — in no experiment, on no page, under no well — and names the one press that files it. The file itself
     cannot say it, and nothing else on screen does either: the title shows its name, which reads like a
     save that worked.
 
     Driven through the controller's own route, with the file picker booby-trapped: the route must open the
-    path it was GIVEN (File ▸ Open Experiment or Session has already asked) rather than ask again."""
+    path it was GIVEN (File ▸ Open Experiment has already asked) rather than ask again."""
     from raman.app import dialogs
     loose = _saved_standalone(rig, tmp_path)
     monkeypatch.setattr(dialogs, "get_open_file",

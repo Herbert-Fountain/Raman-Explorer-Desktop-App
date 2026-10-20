@@ -29,7 +29,7 @@ So a rebuild READS THE OLD RECORD FIRST and carries four fields forward untouche
 the bundle would answer ``""``, ``(0, 0)``, ``NaN`` and a different hash — and ``capture_id`` is the
 *recorded basis* for saying two wells' fluorescence is comparable at all, so wiping it turns a true
 statement ("cut from one capture, one exposure, one gain") into a false one ("imaged separately") on
-a File ▸ Open Experiment or Session. A repair must never lose what it did not measure.
+a File ▸ Open Experiment. A repair must never lose what it did not measure.
 
 THE CROP CASE
 -------------
@@ -1060,7 +1060,7 @@ def repair_experiment_views(folder: str, *, capture_ids=None) -> dict:
     experiment index open. A well absent from it is not "no capture" — it is "the caller did not
     say", so the rebuild carries the record's own capture id forward. The app's only caller supplies
     no map at all, which is precisely why the absent case must not resolve to ``""``: that blanks the
-    shared-capture provenance of every well on a File ▸ Open Experiment or Session.
+    shared-capture provenance of every well on a File ▸ Open Experiment.
 
     ``unrepairable`` now means one thing only: **the bundle could not produce a bright field** (it is
     missing, unreadable, or holds no bright-field member). It no longer covers "the bundle could not

@@ -56,7 +56,7 @@ words beside it, `select_combo(combo, prefix)` picks an item as an operator does
 **Dialogs are answered, not replaced.** `FileDialogAnswer(open_paths=..., save_paths=...)` answers Qt's file
 pickers while the app's own `dialogs.get_open_file` and its owner resolution still run, and records each
 dialog's parent (`bad_parents`); `MessageBoxDriver` answers confirmations the same way. **File ▸ Open
-Experiment or Session is the app's own window** (`raman.app.open_picker`, 2026-10-19), not a Qt static, so
+Experiment is the app's own window** (`raman.app.open_picker`, 2026-10-19), not a Qt static, so
 `FileDialogAnswer` cannot answer it: drive it with `ModalDriver(open_picker.dialog_class(),
 answer_the_picker(path))`, which selects `path` as an operator would and fails if the window would not open
 it. A picker nobody drives is a failed step (`UndrivenModalGuard`), and in pytest an `UnexpectedFileDialog`.

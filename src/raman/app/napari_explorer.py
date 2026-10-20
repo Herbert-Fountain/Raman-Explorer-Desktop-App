@@ -674,7 +674,7 @@ def _install_save_button(menubar, qt_window, on_save, on_save_as=None):
     all; the operator removed both icons the same day. Save As is kept, on a shortcut, because the
     toolbar floppy hard-codes ``save_as=False`` (so without it a named session can only ever be
     overwritten — no fork-before-I-edit on a lab data record). The OPEN shortcut, Ctrl+Shift+O, was
-    removed on 2026-10-19 (Herb's decision): File ▸ Open Experiment or Session opens a session bundle
+    removed on 2026-10-19 (Herb's decision): File ▸ Open Experiment opens a session bundle
     too, so it is the one way in.
 
     Ctrl+Shift+S saves under a new name. Ctrl+O is deliberately NOT used: it is napari's own "Open
@@ -1259,7 +1259,7 @@ def _say_missing_files(controller, owner):
 
 
 def _open_resolved(path, *, controller, owner=None, router=None) -> bool:
-    """Open what File ▸ Open Experiment or Session or File ▸ Open Recent was pointed at — the ONE open route
+    """Open what File ▸ Open Experiment or File ▸ Open Recent was pointed at — the ONE open route
     (2026-10-19). True when something was opened (or the experiment already open was shown).
 
     In this order: (1) say what the path is, off the GUI thread for a network path; (2) the experiment
@@ -1601,13 +1601,13 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         return _publish_save_state(True, f"Saved to {_os.path.basename(dest)}.")
 
     def open_experiment_folder(folder):
-        """File ▸ Open Experiment or Session, on a folder — read the index, adopt any bundle saved into it
+        """File ▸ Open Experiment, on a folder — read the index, adopt any bundle saved into it
         since, then activate."""
         _repair_view_records(folder)
         return _adopt(_store.sync_wells(_store.load_experiment(str(folder))))
 
     def open_session_file(path):
-        """File ▸ Open Experiment or Session, on a session BUNDLE — :func:`_open_session_bundle`."""
+        """File ▸ Open Experiment, on a session BUNDLE — :func:`_open_session_bundle`."""
         return _open_session_bundle(targeting_window, path, prepare=lambda: router.switch("Targeting Setup"))
 
     def _on_meta_dirty():
@@ -1631,7 +1631,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         st = _state()
         if st is not None:
             st["experiment_meta"] = _exp_mod.experiment_meta_dict(exp)
-        # Names the route that EXISTS. The File menu's entries are Save As and Open Experiment or Session
+        # Names the route that EXISTS. The File menu's entries are Save As and Open Experiment
         # (plus the Open Recent submenu, 2026-10-19), and Save As with nothing open creates the folder AND
         # carries these entries into it (see new_experiment_folder), so this stays true, not merely current.
         return _publish_save_state(None, "Held in the session only — File ▸ Save As to store these "
@@ -2197,8 +2197,8 @@ def _build_file_menu(file_menu):
     actions. Entries are HIDDEN rather than removed so napari's internals and keyboard shortcuts stay
     intact, and the prune re-runs on ``aboutToShow`` in case napari repopulates the menu.
 
-    **The File menu is two entries from 2026-07-28 (operator decision) — "Save As" and "Open Experiment
-    or Session", both acting on the EXPERIMENT FOLDER — and, from 2026-10-19, the Open Recent submenu.**
+    **The File menu is two entries from 2026-07-28 (operator decision) — "Save As" and "Open
+    Experiment", both acting on the EXPERIMENT FOLDER — and, from 2026-10-19, the Open Recent submenu.**
     All three are added by :func:`_wire_experiment_file_actions`, which runs later in ``main()`` once the
     experiment controller exists — this function is called before that and so has nothing left to add. It still
     runs first because the prune and the frame styling must be installed on the menu regardless, and
@@ -2206,7 +2206,7 @@ def _build_file_menu(file_menu):
 
     **Sessions moved off this menu, they did not go away.** A session ``.zip`` is saved by the
     toolbar's floppy button (Ctrl+S, see :func:`_install_save_button`) and opened, since 2026-10-10,
-    by File ▸ Open Experiment or Session, which lists bundles beside experiments. Both routes must
+    by File ▸ Open Experiment, which lists bundles beside experiments. Both routes must
     exist: the Targeting Setup drop widget takes images only, and every ``.zip`` saved before
     experiments existed is such a bundle. An earlier pass deleted the menu entry without providing the
     replacement and made those files unopenable; the open entry (2026-10-10) is the replacement.
@@ -2342,18 +2342,20 @@ def _shown_experiment_name(name, folder):
 #: EXPERIMENT FOLDER; the open entry takes either an experiment folder or a session bundle since
 #: 2026-10-10 — Herb could not find a 1.03 GB session he had saved, because a folder picker cannot show a
 #: file (:mod:`raman.app.open_target`). Session SAVING lives on the toolbar (``_install_save_button``).
-FILE_MENU_ENTRIES = ("Save As", "Open Experiment or Session")
+#: The open entry, by NAME (2026-10-20): the harness and tests look it up, and an entry added in front must
+#: not silently repoint it. Herb, 2026-10-20: experiments and sessions are both called experiments, so the
+#: entry that opens either kind is "Open Experiment".
+OPEN_ENTRY = "Open Experiment"
+FILE_MENU_ENTRIES = ("Save As", OPEN_ENTRY)
 #: File ▸ Open Recent: a SUBMENU after the entries above (2026-10-19), deliberately not in
 #: FILE_MENU_ENTRIES, which is zipped with one handler per entry and asserted at boot.
 OPEN_RECENT_MENU = "Open Recent"
 #: Every File-menu route an app sentence may send the operator to.
 FILE_MENU_ROUTES = FILE_MENU_ENTRIES + (OPEN_RECENT_MENU,)
-#: The open entry, by name (the harness and tests look it up; an index would follow a reordering silently).
-OPEN_ENTRY = FILE_MENU_ENTRIES[1]
 
 
 def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None, router=None):
-    """Add the whole File menu: ▸ Save As, ▸ Open Experiment or Session, and the ▸ Open Recent submenu.
+    """Add the whole File menu: ▸ Save As, ▸ Open Experiment, and the ▸ Open Recent submenu.
     Nothing else goes on it.
 
     Called AFTER the experiment controller is built, because both entries need it and it cannot exist
@@ -3378,7 +3380,7 @@ def main():
     _targeting_shared[_new_experiment.SAVE_SESSION] = _toolbar_save_session
 
     # The session Save button to the LEFT of the File menu, with Ctrl+S and Ctrl+Shift+S. Opening a
-    # session .zip is File ▸ Open Experiment or Session (Ctrl+Shift+O was removed 2026-10-19).
+    # session .zip is File ▸ Open Experiment (Ctrl+Shift+O was removed 2026-10-19).
     try:
         _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session,
                              _toolbar_save_session_as)

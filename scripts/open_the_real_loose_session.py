@@ -5,7 +5,7 @@ itself, and it takes a few minutes. Run from the repo root:
 
     PYTHONPATH=src python scripts/open_the_real_loose_session.py [--bundle PATH]
 
-Why it exists. The 2026-10-10 change makes File ▸ Open Experiment or Session read a session bundle as well as
+Why it exists. The 2026-10-10 change makes File ▸ Open Experiment read a session bundle as well as
 an experiment folder, because Herb could not find
 ``data/targeting/sessions/Well A1 Bright Field 40x 10_2_26.zip`` anywhere in the app. The flow and the unit
 tests prove the route on fixtures of 280 MB and a few KB; this proves it on the 1.03 GB file his report was

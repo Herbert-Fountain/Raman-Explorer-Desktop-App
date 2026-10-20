@@ -32,7 +32,7 @@ put on EVERY save with no experiment open rather than only the first of an image
 too (kept in it as a slide). Cancel writes nothing. ``Ctrl+Shift+S`` goes through the same offer, so the
 rule has no exceptions: with no experiment open, a save creates one. What a script gets is unchanged —
 see ``ASK_DISABLED`` below. The bundles already on disk open through
-File ▸ Open Experiment or Session (:mod:`raman.app.open_target`), which says what one is
+File ▸ Open Experiment (:mod:`raman.app.open_target`), which says what one is
 (:func:`standalone_session_line`).
 
 This module holds the offer and its words; the controller in ``napari_explorer`` owns the experiment and
@@ -414,7 +414,7 @@ def loose_session_line(exp_name, path, released=None, own_well=None) -> str:
 def standalone_session_line(path) -> str:
     """What opening a session FILE with NO experiment open means — said because the file itself cannot say it.
 
-    File ▸ Open Experiment or Session reads these (2026-10-10): the loose bundles written before a save
+    File ▸ Open Experiment reads these (2026-10-10): the loose bundles written before a save
     became an experiment, Herb's 1.03 GB ``Well A1 Bright Field 40x 10_2_26.zip`` among them. Nothing is
     wrong with the file; it is simply in no experiment, so the Experiment page has nothing to show for it
     and no well holds its cells. One press of Save now creates an experiment and files it under the well the

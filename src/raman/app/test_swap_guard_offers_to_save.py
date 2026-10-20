@@ -304,7 +304,7 @@ def test_a_second_swap_after_a_discard_asks_nothing(rig, monkeypatch):
 
 # --------------------------------------------------------------------------------------------------
 # The same question before OPENING a session file, which replaces what is on screen without swapping
-# wells (2026-10-10: File ▸ Open Experiment or Session made that route visible for the first time).
+# wells (2026-10-10: File ▸ Open Experiment made that route visible for the first time).
 # --------------------------------------------------------------------------------------------------
 def test_opening_a_file_over_unsaved_work_asks_before_replacing_it():
     asked = []

@@ -764,7 +764,7 @@ class TestBuildFileMenu:
 
 
 class TestWireExperimentFileActions:
-    """``_wire_experiment_file_actions`` — the whole File menu: ▸ Save As, ▸ Open Experiment or Session.
+    """``_wire_experiment_file_actions`` — the whole File menu: ▸ Save As, ▸ Open Experiment.
     Wired AFTER ``_build_file_menu``, because both entries need a controller that cannot exist that early.
 
     Asserted against ``FILE_MENU_ENTRIES`` rather than hard-coded labels: the open entry was renamed on
@@ -927,8 +927,9 @@ def _menu_routes_named_in_source():
     root = pathlib.Path(ne.__file__).resolve().parent
     # "File ▸ Save As to store…" / "(File ▸ Save As)" — take the words up to the first token that
     # cannot be part of a menu entry (lower-case word, punctuation, end of string). A lower-case
-    # CONNECTOR is part of the entry only when a capitalised word follows it, which is what "Open
-    # Experiment or Session" needs and what keeps "Save As to store these parameters" from being read as
+    # CONNECTOR is part of the entry only when a capitalised word follows it, which is what reads a
+    # leftover old entry name built as entry + connector + capitalised word (the open entry before
+    # 2026-10-20) as one removed entry, rather than as the live "Open Experiment", and what keeps "Save As to store these parameters" from being read as
     # one long entry name.
     # "File" after a connector is the NEXT route being named ("File ▸ Save As and File ▸ Open …"), never
     # part of this entry's name, so it ends the match instead of extending it.
@@ -987,7 +988,7 @@ class TestFileMenuContents:
                                                 open_experiment=lambda *a, **k: None))
         return menu
 
-    _EXPECTED = ["Save As", "Open Experiment or Session"]
+    _EXPECTED = ["Save As", "Open Experiment"]
     #: What the operator sees: the two entries, then the Open Recent submenu (2026-10-19).
     _VISIBLE = _EXPECTED + ["Open Recent"]
 
@@ -1027,7 +1028,7 @@ class TestFileMenuContents:
         by_text = {a.text: a for a in menu.added if a.text in self._EXPECTED}
         assert sorted(by_text) == sorted(self._EXPECTED), sorted(by_text)
         by_text["Save As"].handler()
-        by_text["Open Experiment or Session"].handler()
+        by_text[ne.OPEN_ENTRY].handler()
         assert fired == ["save_as", "open"]
         assert len({id(by_text[t].handler) for t in self._EXPECTED}) == 2, (
             "two File-menu entries share one handler")
@@ -1039,6 +1040,13 @@ class TestFileMenuContents:
         texts = [a.text for a in menu.added]
         for gone in ("Save Experiment", "New Experiment", "Open Session", "Save Session"):
             assert gone not in texts, texts
+
+    def test_the_open_entry_is_found_by_name(self):
+        """By NAME, not by position: an entry added in front must not silently repoint the open entry."""
+        import inspect
+        assert ne.OPEN_ENTRY == "Open Experiment"
+        assert ne.OPEN_ENTRY in ne.FILE_MENU_ENTRIES
+        assert "FILE_MENU_ENTRIES[1]" not in inspect.getsource(ne)
 
 
 class TestOpenExperimentOrSession:
@@ -2180,7 +2188,7 @@ class TestSessionToolbar:
 
     # ---- the capability is NOT gone ----------------------------------------------------------
     def test_no_shortcut_opens_a_session(self):
-        """Ctrl+Shift+O is gone (2026-10-19): File ▸ Open Experiment or Session opens sessions too, so the
+        """Ctrl+Shift+O is gone (2026-10-19): File ▸ Open Experiment opens sessions too, so the
         shortcut with no visible affordance has nothing left to do."""
         from qtpy.QtWidgets import QShortcut
         win, bar = self._install(saves=[], save_as=[])
@@ -2335,7 +2343,7 @@ class TestTheSaveButtonSavesWhatIsInFront:
 
 
 class TestOpenResolved:
-    """The one open route behind File ▸ Open Experiment or Session and File ▸ Open Recent (2026-10-19).
+    """The one open route behind File ▸ Open Experiment and File ▸ Open Recent (2026-10-19).
 
     Against a REAL controller over a REAL AppState: the experiment already open asks nothing and shows its
     plate; another experiment over unsaved work asks first, and Save or Discard leaves a cleared, clean
@@ -2600,7 +2608,8 @@ class TestOpenRecentMenu:
     def test_open_recent_is_a_submenu_after_open(self, monkeypatch):
         menu, recent = self._menus(monkeypatch)
         texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-        assert texts[-3:] == ["Save As", "Open Experiment or Session", "Open Recent"], texts
+        assert texts == list(ne.FILE_MENU_ENTRIES) + [ne.OPEN_RECENT_MENU] == ["Save As", "Open Experiment",
+                                                                              "Open Recent"], texts
         assert recent is not None
 
     def test_it_survives_a_napari_repopulate_and_show(self, monkeypatch):
@@ -2608,7 +2617,7 @@ class TestOpenRecentMenu:
         menu.addAction("Save Screenshot")                       # as if napari repopulated the menu
         menu.aboutToShow.emit()
         visible = [a.text() for a in menu.actions() if a.isVisible() and not a.isSeparator()]
-        assert visible == ["Save As", "Open Experiment or Session", "Open Recent"], visible
+        assert visible == list(ne.FILE_MENU_ENTRIES) + [ne.OPEN_RECENT_MENU], visible
 
     def test_each_entry_opens_its_own_path(self, monkeypatch, tmp_path):
         from raman.app import recent_experiments as rx

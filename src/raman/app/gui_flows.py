@@ -2712,7 +2712,7 @@ def file_save_as_action(objs):
 
 
 def file_open_action(objs):
-    """The real File ▸ Open Experiment or Session ``QAction``, or ``None``. Named off
+    """The real File ▸ Open Experiment ``QAction``, or ``None``. Named off
     ``FILE_MENU_ENTRIES`` so a renamed entry moves the flow with it rather than quietly finding nothing."""
     from raman.app.napari_explorer import OPEN_ENTRY
     return file_menu_action(objs, OPEN_ENTRY)
@@ -2950,11 +2950,11 @@ def make_cropped_well(path, hw=ONE_WELL_HW, um_per_px=CROPPED_WELL_UM_PER_PX):
 
 
 def answer_the_picker(path):
-    """A ``ModalDriver`` interaction for the app's own Open window (File ▸ Open Experiment or Session,
+    """A ``ModalDriver`` interaction for the app's own Open window (File ▸ Open Experiment,
     2026-10-19): go to ``path``'s folder and select it, as an operator would, then insist the window would
-    OPEN it — an experiment folder (or anything inside one) or a session file. A path the window would not
-    open fails the flow rather than being accepted behind the app's back. ``FileDialogAnswer`` cannot answer
-    this window: it is a dialog instance, not a Qt static picker."""
+    OPEN it — an experiment folder (or anything inside one) or an older single-file experiment (.zip). A path
+    the window would not open fails the flow rather than being accepted behind the app's back.
+    ``FileDialogAnswer`` cannot answer this window: it is a dialog instance, not a Qt static picker."""
     from qtpy.QtWidgets import QTreeView
 
     def _interact(dlg):
@@ -2964,8 +2964,7 @@ def answer_the_picker(path):
         view = named(dlg, QTreeView, "view")
         wait_for(lambda: view.currentIndex().isValid(), timeout_s=30)   # the row, as an operator sees it
         if not dlg.picked():
-            raise AssertionError(f"the Open window would not open {path}: it is neither an experiment nor a "
-                                 f"session file")
+            raise AssertionError(f"the Open window would not open {path}: it is not an experiment")
     return _interact
 
 
@@ -4678,7 +4677,7 @@ def _wl_place_circle(tw, well):
 
 
 def _wl_open_through_the_file_menu(objs, tw, path):
-    """File ▸ Open Experiment or Session, answered with ``path`` — the route Herb went looking for on
+    """File ▸ Open Experiment, answered with ``path`` — the route Herb went looking for on
     2026-10-10 and did not find, because the entry asked for a FOLDER and his save was a file."""
     act = file_open_action(objs)
     if act is None:
@@ -4726,7 +4725,7 @@ def flow_loose_sessions(objs, workdir, **_unused):
        2026-10-10); declined, no session is written anywhere and the line says what to do instead.
        (Before: "Save Without an Experiment" wrote the loose bundle he could then not find.)
     2. A bundle from BEFORE that build — written through the session save, as his real
-       ``Well A1 Bright Field 40x 10_2_26.zip`` was — opens through File ▸ Open Experiment or Session (the
+       ``Well A1 Bright Field 40x 10_2_26.zip`` was — opens through File ▸ Open Experiment (the
        app's own Open window, 2026-10-19), and the status box says what it is: in no experiment, on no
        page, under no well. (Before 2026-10-10: that entry asked for a FOLDER, so no file could appear.)
     3. The plate's A1 IS that session — clicking it asks nothing.
@@ -4794,7 +4793,7 @@ def flow_loose_sessions(objs, workdir, **_unused):
          f"{loose_a1}")
     sha_a1 = _wl_sha(loose_a1) if os.path.isfile(loose_a1) else None
     said, shown, _dlg = _wl_open_through_the_file_menu(objs, tw, loose_a1)
-    step("[2]   ...File ▸ Open Experiment or Session opens it, and says what it is",
+    step("[2]   ...File ▸ Open Experiment opens it, and says what it is",
          os.path.normcase(str(tw._state.get("session_path") or "")) == os.path.normcase(loose_a1)
          and "standalone session" in said and "Press Save to create an experiment" in said,
          f"session={tw._state.get('session_path')!r} said={said.strip()[-400:]!r} boxes={shown}")
@@ -4885,7 +4884,7 @@ def flow_loose_sessions(objs, workdir, **_unused):
     sha_view = _wl_sha(view) if os.path.isfile(view) else None
     menu_switch(objs, "Targeting Setup")
 
-    # --- 8. a loose session opened through File ▸ Open Experiment or Session inside the experiment --------
+    # --- 8. a loose session opened through File ▸ Open Experiment inside the experiment --------
     said, shown, _dlg = _wl_open_through_the_file_menu(objs, tw, loose_a1)
     step("[8] opening a session file inside the experiment lets C4 go: no well open, the title names none",
          exp.active_well_id is None and "Well C4" not in _wt_title(tw), f"active={exp.active_well_id!r} "
@@ -5065,7 +5064,7 @@ def flow_open_recent(objs, workdir, **_unused):
     1. From a cold start, File ▸ Save As twice: ``Recent A.rexp``, then its fork ``Recent B.rexp`` (open).
        Open Recent lists B first, then A.
     2. Click A in Open Recent: A opens on its plate — no Open window, nothing asked.
-    3. File ▸ Open Experiment or Session, answered in the app's own window with B: B opens, one window.
+    3. File ▸ Open Experiment, answered in the app's own window with B: B opens, one window.
     4. Rename A's folder behind the app's back and click its entry: the app says it is no longer there and
        asks whether to forget it; answered Yes, A is gone from the list and B is still on it.
 
@@ -5106,14 +5105,14 @@ def flow_open_recent(objs, workdir, **_unused):
          f"open={ctrl.experiment_folder()!r} mode={_mode()!r} windows={len(d2.instances)} "
          f"boxes={b2.texts + r2.texts}")
 
-    # --- 3. File ▸ Open Experiment or Session, the app's own window -----------------------------------
+    # --- 3. File ▸ Open Experiment, the app's own window -----------------------------------
     with ModalDriver(open_picker.dialog_class(), answer_the_picker(str(b))) as d3, DialogRecorder() as r3, \
             MessageBoxDriver(answer_yes=False) as b3:
         act = file_open_action(objs)
         if act is not None:
             act.trigger()
         gui_probe.settle(800)
-    step("[3] File ▸ Open Experiment or Session, answered in the app's own window, opens B",
+    step("[3] File ▸ Open Experiment, answered in the app's own window, opens B",
          act is not None and len(d3.instances) == 1 and d3.error is None
          and _same(ctrl.experiment_folder(), b) and not b3.texts and not r3.texts,
          f"open={ctrl.experiment_folder()!r} windows={len(d3.instances)} picker={d3.error} "
