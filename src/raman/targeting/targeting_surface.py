@@ -308,6 +308,8 @@ class _TargetingSurface(Protocol):
     def _on_segment_cells_pressed(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _sync_seg_model_controls(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin
     def _point_list_out_path(self, *args: Any, **kwargs: Any) -> Any: ...      # AcquisitionMixin; SensorPlacement too
+    def _hand_to_witec(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; SensorPlacement copies its grid
+    def _report_witec_handoff(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin
     def _sync_slide_wells_mode(self, *args: Any, **kwargs: Any) -> Any: ...    # SlideRegionsMixin; Display calls it
     def _experiment_on_the_bus(self, *args: Any, **kwargs: Any) -> Any: ...    # DisplayMixin; SlideRegions too
     def _ask_which_well_this_image_is(self, *args: Any, **kwargs: Any) -> Any: ...  # DisplayMixin

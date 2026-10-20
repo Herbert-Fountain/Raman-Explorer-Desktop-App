@@ -636,6 +636,13 @@ class SensorPlacementMixin(_Base):
         self._log(msg, color=("red" if str(msg).startswith("ERROR")
                               else "gray" if str(msg).startswith("Cancelled") else "black"))
         if not (str(msg).startswith("ERROR") or str(msg).startswith("Cancelled")):
+            _copies = self._state.get("witec_handoff") or []
+            if _copies:                                # the grid WITec is given, shown selected (2026-10-20)
+                from raman.targeting import targeting_common as _tc
+                from raman.targeting.witec_folder import status_line as _wsl
+                self._log(_wsl(_copies), color="gray")
+                _tc.reveal_in_file_manager(_copies[0])
+                return
             _reveal_folder(self._state.get("point_list_path"))
 
     def _on_import_sensor_results(self):
@@ -671,6 +678,7 @@ class SensorPlacementMixin(_Base):
         planner ``plan_gated_targets`` and the pure guards — a thin handler, not a fork."""
         import os as _os
         import numpy as _np
+        self._state.update(witec_handoff=[])            # this export's copy, never the previous one's
         cells = self._selected_sensor_cells()
         if not cells:
             return "ERROR: select ≥1 cell for the sensor-placement experiment first."
@@ -760,6 +768,7 @@ class SensorPlacementMixin(_Base):
         exported = _sp.exported_snapshot(grids, csv=grid_csv, set_z_um=set_z)
         self._commit_sensor_block(exported=exported)
         self._write_sensor_manifest(plan, base, grid_csv, sidecar, set_z, spacing_px, margin_px, lattice)
+        self._hand_to_witec([grid_csv], kind="sensor")    # the grid only, into For WITec (2026-10-20)
 
         s = plan.summary
         return (f"Exported sensor-placement grid: {s.n_cells_exported} cell(s), "

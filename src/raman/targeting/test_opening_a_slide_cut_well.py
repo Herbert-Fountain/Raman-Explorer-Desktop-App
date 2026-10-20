@@ -355,10 +355,14 @@ def test_a_session_that_did_compute_bands_still_recomputes_them_on_open(_app):
     ns._lbl_fb_status.setText.assert_called_with("2 bands")
 
 
-def test_one_press_of_export_in_the_opened_well_writes_that_wells_cells(slide):
+def test_one_press_of_export_in_the_opened_well_writes_that_wells_cells(slide, monkeypatch):
     """The consequence that matters: whatever the operator did in the well before, Export in B2 writes
-    B2's cells, under B2's name, and none of A1's."""
+    B2's cells, under B2's name, and none of A1's — and the one file handed to WITec is B2's, in the
+    experiment's For WITec folder, shown selected (2026-10-20)."""
     from raman.app.gui_flows import DialogRecorder, MessageBoxDriver
+    from raman.targeting import targeting_common
+    revealed = []
+    monkeypatch.setattr(targeting_common, "reveal_in_file_manager", lambda p: revealed.append(str(p)))
     tw = slide.tw
     _open(slide, "A1")
     with MessageBoxDriver(answer_yes=True):
@@ -378,6 +382,9 @@ def test_one_press_of_export_in_the_opened_well_writes_that_wells_cells(slide):
         ids = _written_cell_ids(f)
         assert ids and ids <= set(_CELL_IDS["B2"]), (
             f"{f.name} holds cells {sorted(ids)} — B2's are {list(_CELL_IDS['B2'])}")
+    witec = Path(slide.exp.folder) / "For WITec"
+    assert sorted(n for n in os.listdir(witec) if (witec / n).is_file()) == ["B2_point_list.csv"]
+    assert revealed == [str(witec / "B2_point_list.csv")], revealed
 
 
 # --------------------------------------------------------------------------------------------------

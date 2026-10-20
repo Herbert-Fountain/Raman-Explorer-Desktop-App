@@ -225,6 +225,16 @@ def copy_for_witec(paths, folder, *, kind, base, band_idx=None, slide=False, liv
     return Handoff(copied, moved, stuck)
 
 
+def status_line(copies):
+    """What the status says after an export that handed ``copies`` to For WITec — the one file WITec is given,
+    named by its For WITec path, and how many more came with it (a per-well split)."""
+    copies = list(copies or ())
+    if not copies:
+        return ""
+    more = f" (+{len(copies) - 1} more in {FOLDER_NAME})" if len(copies) > 1 else ""
+    return f"Coordinate file for WITec: {copies[0]}{more}"
+
+
 def retire_for(folder, new_name, *, kind, base, band_idx=None, slide=False, live_band_z=None, now):
     """Move into Older what a file the CALLER is about to write into ``folder`` supersedes (Export Remaining
     Targets writes its own list). Raises OSError when a same-named file cannot be moved."""

@@ -449,6 +449,9 @@ class SessionMixin(_Base):
             # index that a later z0 shift renumbers). JSON-native {str(cell_id): float(z_um)}.
             "cell_collect_z": {str(k): float(v) for k, v in
                                (self._state.get("cell_collect_z") or {}).items()},
+            # The round's last export by NAME and band ({"file", "band"}): after a reopen point_list_path
+            # is a temp copy, and Export Remaining Targets names its list after this (2026-10-20).
+            "last_point_list": self._state.get("last_point_list") or None,
             # Display-only collected-band snapshot for a single-round / legacy well that has no per-round
             # AcquisitionSession (the multi-round path carries its geometry in the session instead). A
             # JSON-native band_plan_snapshot; may be flagged reconstructed. Absent -> None -> normal
@@ -1097,6 +1100,9 @@ class SessionMixin(_Base):
         # landmarks used"); the recompute puts back whatever THIS session's plan says.
         for _bk in ("band_plan", "_band_plan_sig", "selected_band", "band_field", "band_fill_rgba"):
             self._state[_bk] = None
+        # Unconditional too: an opened well without the record must not name its remaining list after the
+        # previous well's export.
+        self._state.update(last_point_list=_disp.get("last_point_list") or None)
         try:
             self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
             self._refresh_focus_accuracy(None)

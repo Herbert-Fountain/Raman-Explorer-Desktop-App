@@ -95,6 +95,22 @@ def _said_the_spread(win, msg, prev, force_whole):
     return msg
 
 
+def _remaining_source(st, base):
+    """``(file name, band)`` of the well's list a remaining list is made from: the recorded point list when it
+    is one of this well's (``base``), else the export recorded by name in ``last_point_list`` (after a reopen
+    ``point_list_path`` is a temp copy); ``(None, None)`` when neither is — the list is then named by the well.
+    Remaining lists are never a source: a remaining list of a remaining list is still the well's remainder."""
+    import os as _os
+    from raman.targeting import witec_folder as _wf
+    rec = st.get("last_point_list") or {}
+    for name, band in ((_os.path.basename(str(st.get("point_list_path") or "")), None),
+                       (rec.get("file"), rec.get("band"))):
+        cls = _wf.classify(name, base) if name else None
+        if cls and cls[0] in ("all", "band"):
+            return name, cls[1] if cls[1] is not None else band
+    return None, None
+
+
 def export_cells_band_only(win):
     """Is "Only the selected focal band" chosen? The ONE reader of the "Cells to export" combo, read like
     :func:`export_scope_choice`: no chooser, an unknown value or a stand-in that answers anything else means the
@@ -1244,6 +1260,9 @@ class AcquisitionMixin(_Base):
         # instead would make those two answer for one well of eighteen — 100 % measured, nothing
         # remaining — which is worse than the refusal they used to give.
         self._state["point_list_path"] = out_path
+        # What this round last handed to WITec, by NAME (a reopen's point_list_path is a temp copy): Export
+        # Remaining Targets names its list after it and knows which band it was (2026-10-20).
+        self._state.update(last_point_list={"file": _os.path.basename(str(out_path)), "band": None})
         self._write_export_manifest(plan, base, paths, scope, sidecars=sidecars)
         return paths
 
@@ -2339,6 +2358,8 @@ class AcquisitionMixin(_Base):
         from raman.app import dialogs
         import os as _osm
         from raman.targeting import targeting_export as _tex
+        # What THIS export hands to WITec; never the previous one's copy (status line and reveal read it).
+        self._state.update(witec_handoff=[])
         prev = self._preview_plan(force_whole=force_whole)
         reason = self._export_block(prev)
         override_fit = False
@@ -2377,6 +2398,8 @@ class AcquisitionMixin(_Base):
                     gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"),
                     sidecars=getattr(self, "_band_sidecars", None),
                     layout_change=getattr(self, "_band_layout_change", None))
+                self._hand_to_witec([self._state.get("point_list_path")], kind="band",
+                                    band_idx=prev["band_idx"])
             self._refresh_band_list(); self._refresh_band_overlay()
             return msg
         include_low = False
@@ -2444,6 +2467,13 @@ class AcquisitionMixin(_Base):
                               else "black"))
         self._refresh_export_preview()
         if not (str(msg).startswith("ERROR") or str(msg).startswith("Cancelled")):
+            _copies = self._state.get("witec_handoff") or []
+            if _copies:                                # the file WITec is given, shown selected (2026-10-20)
+                from raman.targeting import targeting_common as _tc
+                from raman.targeting.witec_folder import status_line as _wsl
+                self._log(_wsl(_copies), color="gray")
+                _tc.reveal_in_file_manager(_copies[0])
+                return
             if self._state.get("point_list_path"):     # the Output CSV box is hidden: say where it went
                 self._log(f"Point list written to {self._state.get('point_list_path')}", color="gray")
             _reveal_folder(self._state.get("point_list_path"))
@@ -2591,6 +2621,7 @@ class AcquisitionMixin(_Base):
         _paths = self._write_plan(plan, out_path, scope=self._export_scope_text(),
                                   fit_rms_um=float(cal2.rms_residual_um))
         _tpl.log_point_layout(self, plan.summary)
+        self._hand_to_witec(_paths, kind="all")
         # P2-1: the laser now HAS these coordinates. Record the round as interrupted-until-committed,
         # so a crash before Commit does not lose its id + operator date. Written beside the session
         # (never inside it), so Discard can remove it without rewriting the session.
@@ -2784,6 +2815,7 @@ class AcquisitionMixin(_Base):
         _wplc(tgts, path)
         self._state["point_list_path"] = path
         self._state.setdefault("bands_exported", set()).add(int(band_idx))
+        self._state.update(last_point_list={"file": _os_b.path.basename(path), "band": int(band_idx)})
         # The planned pixels of THIS band, accumulated across bands (each band writes its own file and
         # the names never collide), plus the identity of the segmentation they were planned against.
         # The signature is not needed to USE these positions -- they are values -- but it is the only
@@ -3529,44 +3561,73 @@ class AcquisitionMixin(_Base):
                       f"saved.", color="orange")
 
     def _export_remaining(self):
+        """Export Remaining Targets: the round's unmeasured points as one more coordinate file for WITec.
+
+        Since 2026-10-20 it is named after the well's list it came from (``A1_point_list_remaining.csv``,
+        ``A1_point_list_band_04_z+3.3_remaining.csv``) so lists of different wells cannot collide in the one
+        shared folder, its dialog starts in For WITec, and — when saved there — what it was made from moves to
+        For WITec\\Older first, so the full list cannot be handed to WITec again by mistake. Saved anywhere
+        else, nothing moves. The rows are built before the dialog, so a refusal writes nothing."""
         from raman.app import dialogs
         import os as _os
+        from datetime import datetime as _dt
         from raman.session import pointlist_results as _plr
+        from raman.targeting import targeting_common as _tc
+        from raman.targeting import witec_folder as _wf
         from raman.targeting.pointlist_export import written_point_lists as _wpl
-        measured = self._state.get("measured_ids")
+        st = self._state
+        st.update(witec_handoff=[])
+        measured = st.get("measured_ids")
         # Every file the round wrote (see written_point_lists): a per-well round's remaining targets are
         # the unmeasured cells of ALL its wells, and a list built from one well's file would send the
         # operator back to the instrument with five wells silently missing.
-        _plists = _wpl(self._state.get("point_list_path"))
+        _plists = _wpl(st.get("point_list_path"))
         if not measured or not _plists:
             self._log("ERROR: load a scan file first.", color="red")
             return
+        # Drop the already-measured cells via the canonical point-name parser (see
+        # remaining_point_list_rows): the old inline `cell_{id}` regex never matched the
+        # `c{id}_p{k}` names this app exports, so it dropped nothing and re-exported measured points.
+        rows = [row for _pl in _plists for row in _plr.remaining_point_list_rows(_pl, measured)]
+        base = _os.path.splitext(_os.path.basename(self._point_list_out_path()))[0]
+        src, band = _remaining_source(st, base)
+        folder = _wf.witec_folder_for(st.get("session_path"), st.get("bf_path"))
         path = dialogs.get_save_file(
-            self, "Export remaining targets", start_dir=self._sessions_dir(),
-            name="remaining_point_list.csv", filt="CSV files (*.csv)")
+            self, "Export remaining targets",
+            start_dir=folder if folder and _os.path.isdir(folder) else self._sessions_dir(),
+            name=f"{_os.path.splitext(src or base + '.csv')[0]}{_wf.REMAINING_SUFFIX}.csv",
+            filt="CSV files (*.csv)")
         if not path:
             return
         if not path.lower().endswith(".csv"):
             path += ".csv"
-        # Drop the already-measured cells via the canonical point-name parser (see
-        # remaining_point_list_rows): the old inline `cell_{id}` regex never matched the
-        # `c{id}_p{k}` names this app exports, so it dropped nothing and re-exported measured points.
-        kept = 0
-        names = []
+        name = _os.path.basename(path)
+        into = bool(folder) and (_os.path.normcase(_os.path.abspath(_os.path.dirname(path)))
+                                 == _os.path.normcase(_os.path.abspath(folder)))
+        if into:
+            try:
+                handoff = _wf.retire_for(folder, name, kind="remaining", base=base, band_idx=band,
+                                         slide=_wf.is_slide_session(st), now=_dt.now())
+            except OSError:
+                self._log(f"{name} is open in another program, so the remaining list was not written. Close "
+                          f"it and press Export Remaining Targets again.", color="red")
+                return
+            self._report_witec_handoff(handoff)
         try:
             with open(path, "w", newline="") as fout:
-                for _pl in _plists:
-                    for row in _plr.remaining_point_list_rows(_pl, measured):
-                        fout.write(",".join(row) + "\n")
-                        kept += 1
-                        names.append(row[0])
+                for row in rows:
+                    fout.write(",".join(row) + "\n")
         except Exception as exc:
             self._log(f"ERROR exporting remaining: {exc}", color="red")
             return
-        self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}"
+        self._log(f"✓ Exported {len(rows)} remaining points → {name}"
                   + (f" (from the round's {len(_plists)} point-list files)"
                      if len(_plists) > 1 else ""))
-        _tpl.check_remaining_recorded(self, names)
+        _tpl.check_remaining_recorded(self, [row[0] for row in rows])
+        if into:
+            st.update(witec_handoff=[path])
+            self._log(_wf.status_line([path]), color="gray")
+            _tc.reveal_in_file_manager(path)
 
     def _apply_band_row_highlight(self):
         """Reflect selected_band in the row backgrounds — synchronous, touching
@@ -3841,6 +3902,49 @@ class AcquisitionMixin(_Base):
         if bf_path:
             return _os_p.path.splitext(str(bf_path))[0] + "_point_list.csv"
         return self._out_csv_edit.placeholderText().strip()
+
+    def _hand_to_witec(self, paths, *, kind, band_idx=None):
+        """Copy the coordinate files an export just wrote into ``<experiment>\\For WITec`` — the one folder the
+        operator hands to WITec (Herb, 2026-10-20) — moving the copies they supersede into For WITec\\Older
+        first (``witec_folder``). Only for the DERIVED default path: a path typed or browsed in the Output CSV
+        box keeps today's behaviour. Returns the copies (also kept in ``witec_handoff`` for the status line
+        and the reveal); ``[]`` when nothing was copied. A copy that cannot be made never fails the export:
+        the point list is written, and the orange line says where it is."""
+        import os as _os
+        from datetime import datetime as _dt
+        from raman.targeting import witec_folder as _wf
+        st = self._state
+        if not paths or self._out_csv_edit.text().strip():
+            return []
+        folder = _wf.witec_folder_for(st.get("session_path"), st.get("bf_path"))
+        if folder is None:
+            return []
+        base = _os.path.splitext(_os.path.basename(self._point_list_out_path()))[0]
+        live = None
+        if kind == "band":
+            _plan = (st.get("band_plan") or {}).get("plan")
+            live = ({int(b.index): f"{float(b.set_z_um):+.1f}" for b in _plan.bands}
+                    if _plan is not None else None)
+        try:
+            handoff = _wf.copy_for_witec(paths, folder, kind=kind, base=base, band_idx=band_idx,
+                                         slide=_wf.is_slide_session(st), live_band_z=live, now=_dt.now())
+        except OSError as exc:
+            self._log(f"The copy for WITec was not made: {exc}. The coordinate file is in "
+                      f"{_os.path.dirname(str(paths[0]))}.", color="orange")
+            return []
+        self._report_witec_handoff(handoff)
+        st.update(witec_handoff=list(handoff.copied))
+        return list(handoff.copied)
+
+    def _report_witec_handoff(self, handoff):
+        """Say what a hand-off moved into For WITec\\Older, and name in orange any superseded file that is
+        open in another program and so is still in For WITec beside the new one."""
+        import os as _os
+        for src, _dst in handoff.moved:
+            self._log(f"Moved {_os.path.basename(src)} to For WITec\\Older.", color="gray")
+        for name in handoff.stuck:
+            self._log(f"{name} is still in For WITec — it is open in another program. Close it and move it to "
+                      f"For WITec\\Older yourself; it is superseded.", color="orange")
 
     def _on_browse_csv(self):
         from raman.app import dialogs

@@ -445,7 +445,12 @@ class ExploreWindow:
         # On success (not an ERROR block or a "Cancelled" hull-drop decline),
         # open the output folder (file selected) so it's easy to find.
         _blocked = msg.startswith("ERROR") or msg.startswith("Cancelled")
-        if not _blocked:
+        _copies = [] if _blocked else ((self._targeting_bridge.state or {}).get("witec_handoff") or [])
+        if _copies:            # the file WITec is given, in For WITec, shown selected (2026-10-20)
+            from raman.targeting.witec_folder import status_line as _wsl
+            self._reveal_path(_copies[0])
+            msg = msg + "\n" + _wsl(_copies)
+        elif not _blocked:
             _p = (self._targeting_bridge.state or {}).get("point_list_path")
             if _p:
                 _folder = self._reveal_path(_p)
