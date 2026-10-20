@@ -591,7 +591,8 @@ dialog of the app's own); and the Ctrl+Shift+O shortcut.
   (`RAMAN_RECENT_FILE` overrides; never inside a `.rexp`), newest first, 8 entries, one per folder however
   spelled, read-merge-replace through a unique temp file so two app windows keep each other's entries. Labels
   double `&` (every real path has one) and name the parent when two collide. Drawing the menu stats no listed
-  folder. A drive that is not connected keeps its entry; a folder that is gone is forgotten only on Yes. The open
+  folder. A drive or share that is not connected keeps its entry (a USB disk too: it is checked as a drive, not
+  only as a network path); a folder that is gone is forgotten only on Yes, and No is the default. The open
   experiment is recorded when the menu opens, at quit and after Save As, so one made by the save offer is listed.
 - **A missing file erases nothing.** `sync_slides` kept only slides whose file was here and the next index write
   made the loss permanent (`bf_source`, colour sources and wells list were the only record of where the slide was
@@ -606,7 +607,10 @@ dialog of the app's own); and the Ctrl+Shift+O shortcut.
   (`captures/<id>/…`) when that copy is present at its recorded size.
 - **Save As and the save offer refuse a folder inside another experiment** (the picker could never show it).
 - **Ctrl+Shift+O removed** (`_install_save_button(menubar, qt_window, on_save, on_save_as=None)`;
-  `main()` 800 → 797 lines).
+  `main()` 800 → 797 lines). With it went the one route that opened a raw well bundle while bypassing the
+  experiment index: a well's or a slide's OWN bundle inside a `.rexp` (`wells/A1.zip`, `slides/cap_….zip`) now
+  opens its experiment. Any other session file saved inside an experiment — a Ctrl+Shift+S fork, whose save
+  dialog starts in the open well's folder — still opens as the session it is, through the picker's path box.
 - **Tests and harness**: conftest refuses the picker's `exec` (an unanswered one FAILS rather than hangs) and gives
   every test its own recent-list file; `gui_flows.answer_the_picker` drives the window under `ModalDriver`
   (FileDialogAnswer answers only Qt's static pickers); `flow_loose_sessions` opens through the window and checks
@@ -632,13 +636,21 @@ dialog of the app's own); and the Ctrl+Shift+O shortcut.
 
 ### How it was verified
 
-Test-first, task by task (each test watched failing for the expected reason before its fix): `test_open_target`,
+Test-first, task by task: each new test was watched failing for the expected reason before its fix, except the
+end-to-end copied-experiment test, written after its fix and then proved by switching the fix off (it failed with
+the FileNotFoundError the fix prevents). Tests: `test_open_target`,
 `test_recent_experiments`, `test_open_picker` (incl. Enter on a folder keeps the window open, Delete deletes
 nothing, `&` paths), `TestOpenResolved`, `TestOpenRecentMenu`, `test_a_copied_experiment_opens` (a copy with the
 originals gone and every timestamp new opens every well; with one bundle left behind it says so and keeps the
 colour), store and capture-fit tests for "never drop entries". Real app, 2026-10-20, from the worktree:
 `gui_flows --flow loose_sessions` 27/27 on Herb's real Well A1 bright field, `--flow open_recent` 6/6;
 `~/.raman_cell_explorer` held no `recent.json` afterwards. Full suite: see the commit.
+
+A whole-branch review (three independent reviewers, each finding re-checked by a skeptic) then found, and this
+entry's last commit fixes, test-first: an Open Recent entry on an unplugged USB disk was offered for removal as
+"no longer there" (the not-connected check ran for network paths only); a session file saved inside an
+experiment opened the experiment instead; Enter in a folder that lists nothing opened the experiment selected in
+the previous folder; a pasted network path was stat'ed on the GUI thread; and a new test was Windows-only.
 
 ### For labmates
 

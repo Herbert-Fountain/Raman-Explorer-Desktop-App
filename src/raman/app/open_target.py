@@ -25,6 +25,7 @@ took 21 s here (measured 2026-10-19).
 from __future__ import annotations
 
 import os
+import re
 import zipfile
 
 from raman.session.experiment_store import INDEX_NAME, PARTIAL_SUFFIX
@@ -60,6 +61,21 @@ def enclosing_experiment(path) -> str | None:
     return None
 
 
+#: A well's own bundle (``wells/A1.zip`` … ``wells/D6.zip``) or a slide's (``slides/cap_<16 hex>.zip``),
+#: relative to its experiment folder.
+_OWN_BUNDLE = re.compile(r"^(wells/[A-Da-d][1-6]|slides/cap_[0-9a-fA-F]{16})\.zip$")
+
+
+def is_experiments_own_bundle(experiment, path) -> bool:
+    """True when ``path`` is one of ``experiment``'s own bundles — a well's slot or a slide's session — rather
+    than some other file that happens to sit inside its folder. Path arithmetic only."""
+    try:
+        rel = os.path.relpath(os.path.abspath(str(path)), os.path.abspath(str(experiment)))
+    except ValueError:                              # another drive
+        return False
+    return bool(_OWN_BUNDLE.match(rel.replace("\\", "/")))
+
+
 def _zip_members(path) -> list[str] | None:
     try:
         with zipfile.ZipFile(path) as z:
@@ -83,6 +99,14 @@ def classify(path) -> tuple[str, str]:
     name = os.path.basename(full.rstrip("\\/")) or full
     outer = enclosing_experiment(full)
     if outer:
+        # A session file saved INSIDE an experiment that is not one of its own bundles — a Ctrl+Shift+S fork,
+        # whose save dialog starts in the open well's folder — is the session it is (final review,
+        # 2026-10-20); anything else inside the folder stands for the experiment.
+        if (os.path.isfile(full) and name.lower().endswith(SESSION_SUFFIX)
+                and not is_experiments_own_bundle(outer, full)):
+            members = _zip_members(full)
+            if members and SESSION_MANIFEST in members:
+                return SESSION, full
         return EXPERIMENT, outer
     if os.path.isdir(full):
         raise ValueError(f"{name} is a folder, but not an experiment.")

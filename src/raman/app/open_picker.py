@@ -122,7 +122,8 @@ def _build_dialog_class():
     from qtpy.QtCore import QDir, QEvent, QModelIndex, Qt
     from qtpy.QtWidgets import (QDialog, QDialogButtonBox, QFileSystemModel, QHBoxLayout, QLabel, QLineEdit,
                                 QListWidget, QListWidgetItem, QToolButton, QTreeView, QVBoxLayout)
-    from raman.app.open_target import SESSION_SUFFIX, enclosing_experiment, is_experiment_dir, is_network
+    from raman.app import open_target as _ot
+    from raman.app.open_target import SESSION_SUFFIX, enclosing_experiment, is_experiment_dir
     from raman.session.experiment_store import PARTIAL_SUFFIX
 
     _TYPE_COLUMN = 2                    # QFileSystemModel: Name, Size, Type, Date Modified
@@ -265,7 +266,11 @@ def _build_dialog_class():
             if not os.path.isdir(path):
                 return
             self._cwd = path
-            self._model.network = is_network(path)
+            self._model.network = _ot.is_network(path)
+            # The previous folder's selection must not survive into this one: in a folder that lists
+            # nothing, Enter opened the experiment selected before, which was no longer on screen.
+            self._view.selectionModel().clearSelection()
+            self._view.setCurrentIndex(QModelIndex())
             self._view.setRootIndex(self._model.setRootPath(path))
             self._where.setText(path)
             self._path.clear()
@@ -287,10 +292,15 @@ def _build_dialog_class():
             typed = self._typed_path()
             if not typed:
                 return ""
+            if _ot.is_network(typed):
+                # Not touched here: one stat of an offline share took 21 s on the GUI thread. The open
+                # route classifies it off that thread and says what it is.
+                return typed
+            is_zip = os.path.isfile(typed) and typed.lower().endswith(SESSION_SUFFIX)
             outer = enclosing_experiment(typed)
-            if outer:
+            if outer and not (is_zip and not _ot.is_experiments_own_bundle(outer, typed)):
                 return outer
-            if os.path.isfile(typed) and typed.lower().endswith(SESSION_SUFFIX):
+            if is_zip:
                 return typed
             return ""
 
@@ -324,7 +334,7 @@ def _build_dialog_class():
             return super().eventFilter(obj, event)
 
         def _activate(self, index) -> None:
-            if not index.isValid():
+            if not index.isValid() or index.parent() != self._view.rootIndex():
                 return
             index = index.sibling(index.row(), 0)
             path = os.path.normpath(self._model.filePath(index))
@@ -338,7 +348,7 @@ def _build_dialog_class():
             typed = self._typed_path()
             if not typed:
                 return
-            if self.picked():
+            if _ot.is_network(typed) or self.picked():
                 self.accept()
             elif os.path.isdir(typed):
                 self.set_directory(typed)

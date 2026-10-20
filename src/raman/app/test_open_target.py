@@ -191,3 +191,22 @@ def test_a_present_folder_is_ok(tmp_path):
 def test_a_unc_path_is_a_network_path(tmp_path):
     assert _ot.is_network(r"\\server\share\Doxo.rexp")
     assert not _ot.is_network(str(tmp_path))
+
+
+# ---- a session saved INSIDE an experiment folder (final review, 2026-10-20) -----------------------------
+
+def test_a_session_saved_inside_an_experiment_is_still_a_session(tmp_path):
+    """Session Save As (Ctrl+Shift+S) starts in the open well's folder, so a fork like
+    ``Doxo.rexp/wells/A1 before re-cut.zip`` lands inside the experiment. It is not the well's own bundle,
+    so it opens as the session it is; only a well's or a slide's OWN bundle stands for its experiment."""
+    f = _experiment(tmp_path, "Doxo.rexp")
+    fork = _zip(f / "wells" / "A1 before re-cut.zip", {"manifest.json": "{}"})
+    assert _ot.classify(str(fork)) == (_ot.SESSION, os.path.abspath(str(fork)))
+
+
+def test_a_wells_and_a_slides_own_bundles_open_their_experiment(tmp_path):
+    f = _experiment(tmp_path, "Doxo.rexp")
+    own_well = _zip(f / "wells" / "C4.zip", {"manifest.json": "{}"})
+    own_slide = _zip(f / "slides" / "cap_0123456789abcdef.zip", {"manifest.json": "{}"})
+    for p in (own_well, own_slide):
+        assert _ot.classify(str(p)) == (_ot.EXPERIMENT, os.path.abspath(str(f))), p

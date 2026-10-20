@@ -1201,7 +1201,10 @@ def _classify_reaching(path):
     from raman.app import open_target as _ot
 
     def _work():
-        if _ot.is_network(path) and _ot.reachability(path) == "not-connected":
+        # EVERY path, not only network ones: Herb's E: is a USB disk, which Windows reports as a fixed drive,
+        # and unplugged it must read "not connected" rather than "gone" (final review, 2026-10-20). Only the
+        # hop off the GUI thread is kept for network roots, where the stat itself can stall.
+        if _ot.reachability(path) == "not-connected":
             return ("not-connected", _ot.root_of(path))
         return ("ok", _ot.classify(path))
 
@@ -2203,11 +2206,10 @@ def _build_file_menu(file_menu):
 
     **Sessions moved off this menu, they did not go away.** A session ``.zip`` is saved by the
     toolbar's floppy button (Ctrl+S, see :func:`_install_save_button`) and opened, since 2026-10-10,
-    by File ▸ Open Experiment or Session, which lists bundles beside experiments. Both routes must exist: ``targeting_session_ops["load"]`` is the
-    only way into a loose bundle (the Targeting Setup drop widget takes images only), and every
-    ``.zip`` saved before experiments existed is such a bundle. An earlier pass deleted the menu entry
-    without providing the replacement and made those files unopenable; the toolbar button is the
-    replacement.
+    by File ▸ Open Experiment or Session, which lists bundles beside experiments. Both routes must
+    exist: the Targeting Setup drop widget takes images only, and every ``.zip`` saved before
+    experiments existed is such a bundle. An earlier pass deleted the menu entry without providing the
+    replacement and made those files unopenable; the open entry (2026-10-10) is the replacement.
 
     Returns the set of actions that stay visible — empty on return, filled by the caller once the
     experiment actions exist. The prune closure re-reads the set on every show, so those late
@@ -2488,8 +2490,9 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             dialogs.warn(owner, f"{exc} It stays in Open Recent.")
             return
         except FileNotFoundError:
+            # No is the default: a different disk mounted at the same letter also reads as "gone".
             if dialogs.confirm(owner, f"{name} is no longer at {_os.path.dirname(str(path))}. Remove it from "
-                                      f"Open Recent?", destructive=False, default_no=False):
+                                      f"Open Recent?", destructive=False, default_no=True):
                 _rx.remove(path)
             return
         except ValueError as exc:

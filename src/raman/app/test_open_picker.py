@@ -199,3 +199,56 @@ def test_places_start_with_the_sessions_folder(_app, tmp_path):
     got = open_picker.places(str(tmp_path))
     assert got[0] == ("Sessions", str(tmp_path))
     assert all(isinstance(label, str) and isinstance(path, str) for label, path in got)
+
+
+# ---- found by the final review (2026-10-20) --------------------------------------------------------------
+
+def test_enter_in_a_folder_that_lists_nothing_opens_nothing(picker, tmp_path):
+    """The previous folder's selection must not survive into one that lists nothing: Enter there opened an
+    experiment that was not on screen."""
+    from qtpy.QtTest import QTest as _QT
+    picker.show()
+    _select(picker, "X.rexp")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    picker.set_directory(str(empty))
+    _QT.qWait(300)
+    QTest.keyClick(picker.findChild(object, "view"), Qt.Key.Key_Return)
+    assert picker.result() != QDialog.DialogCode.Accepted, picker.picked()
+    assert picker.isVisible()
+
+
+def test_a_typed_network_path_is_not_touched_on_the_gui_thread(picker, monkeypatch):
+    """One stat of an offline share took 21 s: a pasted network path is handed on as typed, and the open
+    route checks it off the GUI thread."""
+    import os as _os
+    from raman.app import open_target
+    unc = r"\\offline-host\share\Far.rexp"
+    monkeypatch.setattr(open_target, "is_network", lambda p: "offline-host" in str(p))
+    real = {n: getattr(_os.path, n) for n in ("exists", "isdir", "isfile")}
+
+    def _guard(name):
+        def _check(p, *a, **k):
+            assert "offline-host" not in str(p), f"the picker touched {p} with os.path.{name}"
+            return real[name](p, *a, **k)
+        return _check
+    picker.show()
+    for n in real:
+        monkeypatch.setattr(_os.path, n, _guard(n))
+    box = picker.findChild(object, "path")
+    box.setText(unc)
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert picker.result() == QDialog.DialogCode.Accepted
+    assert "offline-host" in picker.picked() and picker.picked().endswith("Far.rexp")
+
+
+def test_a_typed_session_inside_an_experiment_is_that_session(picker, tmp_path):
+    fork = tmp_path / "X.rexp" / "wells" / "A1 fork.zip"
+    with zipfile.ZipFile(fork, "w") as z:
+        z.writestr("manifest.json", "{}")
+    picker.show()
+    box = picker.findChild(object, "path")
+    box.setText(str(fork))
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert picker.result() == QDialog.DialogCode.Accepted
+    assert _norm(picker.picked()) == _norm(fork)

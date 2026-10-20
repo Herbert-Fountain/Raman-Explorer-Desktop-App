@@ -2651,7 +2651,9 @@ class TestOpenRecentMenu:
         """An entry on an offline share must not be stat'ed to draw the menu: one stat took 21 s."""
         import os as _os
         from raman.app import recent_experiments as rx
-        offline = r"\\offline-host\share\Far.rexp"
+        # Built under tmp_path, so the label is "Far.rexp" on every OS (a UNC spelling is one opaque name
+        # on Linux); the guard matches the folder name, which nothing else here contains.
+        offline = os.path.join(str(tmp_path), "offline-host", "share", "Far.rexp")
         rx.record(self._exp(tmp_path, "Near.rexp"))
         rx.record(offline)
         real = {n: getattr(_os.path, n) for n in ("exists", "isdir", "isfile")}
@@ -2688,14 +2690,16 @@ class TestOpenRecentMenu:
         moved = str(tmp_path / "Moved.rexp")                     # never made: gone, on a drive that is here
         rx.record(moved)
         answers = [False, True]
-        asked = []
-        monkeypatch.setattr(dialogs, "confirm", lambda _o, text, **k: (asked.append(text), answers.pop(0))[1])
+        asked, kwargs = [], []
+        monkeypatch.setattr(dialogs, "confirm",
+                            lambda _o, text, **k: (asked.append(text), kwargs.append(k), answers.pop(0))[2])
         _menu, recent = self._menus(monkeypatch)
         self._shown(recent)[0].trigger()
         assert len(rx.entries()) == 1, "an entry was dropped without asking"
         self._shown(recent)[0].trigger()
         assert rx.entries() == []
         assert "Moved.rexp" in asked[0] and "Remove it from Open Recent" in asked[0], asked
+        assert kwargs[0].get("default_no") is True, "forgetting an experiment must not be the default"
 
     def test_an_experiment_made_by_the_save_offer_appears_next_time_the_menu_opens(self, monkeypatch,
                                                                                  tmp_path):
@@ -2714,3 +2718,23 @@ class TestOpenRecentMenu:
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
         TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
         assert [os.path.normcase(p) for p in rx.entries()] == [os.path.normcase(os.path.abspath(dest))]
+
+
+
+def test_an_open_recent_entry_on_an_unplugged_local_drive_is_kept_and_named(monkeypatch, tmp_path):
+    """Herb's E: is a USB disk, which Windows reports as a FIXED drive, not a network one. Unplugged, its
+    entries must read "not connected" and stay — never "no longer at …, remove it?" (final review)."""
+    from raman.app import dialogs, open_target
+    from raman.app import recent_experiments as rx
+    far = str(tmp_path / "unplugged" / "Far.rexp")
+    rx.record(far)
+    said = []
+    monkeypatch.setattr(dialogs, "warn", lambda _o, msg: said.append(msg))
+    monkeypatch.setattr(dialogs, "confirm",
+                        lambda *a, **k: pytest.fail("offered to forget an experiment on an unplugged drive"))
+    monkeypatch.setattr(open_target, "root_of", lambda _p: str(tmp_path / "no such drive"))
+    assert not open_target.is_network(far), "control: a local path"
+    _menu, recent = TestOpenRecentMenu._menus(monkeypatch)
+    TestOpenRecentMenu._shown(recent)[0].trigger()
+    assert said and "is not connected" in said[0], said
+    assert [os.path.normcase(p) for p in rx.entries()] == [os.path.normcase(os.path.abspath(far))]
