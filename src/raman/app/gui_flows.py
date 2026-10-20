@@ -5138,13 +5138,130 @@ def flow_open_recent(objs, workdir, **_unused):
     return True
 
 
+def flow_file_new_experiment(objs, workdir, **_unused):
+    """File ▸ New Experiment in the real app (Herb, 2026-10-20; spec ``2026-10-20-new-experiment-design.md``):
+
+        python -m raman.app.gui_flows --flow file_new_experiment [--workdir <folder>]
+
+    1. From a cold start, a bright field loaded and never saved, then File ▸ New Experiment: asked to save it
+       as an experiment (Save), its folder A, which well it is (A5, nothing preset), then the NEW
+       experiment's folder B. A holds the image; B is open with an empty plate; Open Recent lists B, then A.
+    2. In B, well A5 opened and a bright field loaded (unsaved), then File ▸ New Experiment: asked whether to
+       save it (Save It First), then C's folder. B's A5 is saved, C is open on its plate with C in the title,
+       and the old selection opens nothing when Targeting Setup is pressed.
+    3. Nothing unsaved: File ▸ New Experiment asks only for D's folder.
+    4. A Cancel at the name keeps D open.
+
+    The Open Recent list is a temp file for the whole run (:func:`boot`), never the operator's own."""
+    from raman.app import gui_probe
+    from raman.app import image_layout_dialog as _ild
+    from raman.app import recent_experiments as rx
+    from raman.core.qt_wait import wait_for
+    from raman.session import experiment_store as store
+    ctrl, tw = objs["experiment_controller"], objs["targeting_window"]
+    st = tw._state
+    work = Path(workdir)
+    a, b, c, d = (work / f"{n}.rexp" for n in ("A", "B", "C", "D"))
+
+    def _same(x, y):
+        return bool(x) and os.path.normcase(os.path.abspath(str(x))) == os.path.normcase(os.path.abspath(str(y)))
+
+    def _recent(n):
+        return [os.path.normcase(os.path.abspath(p)) for p in rx.entries()[:n]]
+
+    def _norms(*paths):
+        return [os.path.normcase(os.path.abspath(str(p))) for p in paths]
+
+    def _empty_plate(folder):
+        try:
+            return not store.load_experiment(str(folder)).wells
+        except Exception:
+            return False
+
+    def _new_experiment():
+        act = file_new_action(objs)
+        if act is not None:
+            act.trigger()
+        gui_probe.settle(600)
+        wait_for(lambda: not st.get("_saving"), timeout_s=300)
+        gui_probe.settle(600)
+        return act
+
+    # --- 1. never-named work: the image on screen becomes A, then B is named and shown ----------------------
+    objs["open_targeting_setup_window"]()
+    objs["mode_router"].switch("Targeting Setup")
+    gui_probe.settle(400)
+    tw._load_bf_async(make_bright_field(work / "bf1.tif"))
+    wait_for(lambda: bool(st.get("bf_path")), timeout_s=300)
+    seen = {}
+    with MessageBoxDriver(three_way="save") as boxes, FileDialogAnswer(save_paths=[str(a), str(b)]) as picker, \
+            ModalDriver(_ild.dialog_class(), answer_which_well("A5", seen)) as asked, DialogRecorder() as rec:
+        act = _new_experiment()
+    captions = [call[1] for call in picker.calls]
+    step("[1] File ▸ New Experiment saved the image on screen as A, then named and showed B",
+         act is not None and any("bf1.tif" in t for t in boxes.texts)
+         and captions == ["Save experiment as", "New Experiment"]
+         and (a / "wells" / "A5.zip").is_file() and _same(ctrl.experiment_folder(), b) and _empty_plate(b)
+         and _recent(2) == _norms(b, a),
+         f"boxes={boxes.texts} captions={captions} A5={(a / 'wells' / 'A5.zip').is_file()} "
+         f"open={ctrl.experiment_folder()!r} recent={rx.entries()[:2]} said={rec.texts}")
+    step("[1]   ...having asked which well the image is once, with nothing preset",
+         len(asked.instances) == 1 and asked.error is None and no_preset(seen),
+         f"asked={len(asked.instances)} error={asked.error}")
+
+    # --- 2. modified work: B's well A5 is saved, then C is named and shown ---------------------------------
+    with MessageBoxDriver(answer_yes=True):
+        ctrl.on_open_well("A5")
+        gui_probe.settle(600)
+    tw._load_bf_async(make_bright_field(work / "bf2.tif"))
+    wait_for(lambda: bool(st.get("bf_path")) and str(st.get("bf_path")).endswith("bf2.tif"), timeout_s=300)
+    gui_probe.settle(400)
+    unsaved = bool(st.get("_dirty"))
+    with MessageBoxDriver(three_way="save") as boxes2, FileDialogAnswer(save_paths=[str(c)]) as picker2, \
+            DialogRecorder() as rec2:
+        _new_experiment()
+    captions2 = [call[1] for call in picker2.calls]
+    title = str(st.get("_title_shown") or "")
+    step("[2] File ▸ New Experiment saved the well, then named and showed C",
+         unsaved and (b / "wells" / "A5.zip").is_file() and _same(ctrl.experiment_folder(), c)
+         and getattr(objs["mode_router"], "current", None) == "Experiment" and _empty_plate(c)
+         and captions2 == ["New Experiment"] and _recent(2) == _norms(c, b) and " — C — " in f" {title} "
+         and _same(rx.last_folder(), work),
+         f"unsaved before={unsaved} A5={(b / 'wells' / 'A5.zip').is_file()} open={ctrl.experiment_folder()!r} "
+         f"mode={getattr(objs['mode_router'], 'current', None)!r} empty={_empty_plate(c)} "
+         f"last={rx.last_folder()!r} captions={captions2} recent={rx.entries()[:2]} title={title!r} "
+         f"boxes={boxes2.texts} said={rec2.texts}")
+    with MessageBoxDriver(answer_yes=False) as boxes3:
+        menu_switch(objs, "Targeting Setup")
+    step("[2]   ...and the old selection opens nothing in C",
+         ctrl.get_experiment().active_well_id is None and not boxes3.texts,
+         f"active={ctrl.get_experiment().active_well_id!r} boxes={boxes3.texts}")
+
+    # --- 3. nothing unsaved: only the name --------------------------------------------------------------------
+    with MessageBoxDriver(answer_yes=False) as boxes4, FileDialogAnswer(save_paths=[str(d)]) as picker4:
+        _new_experiment()
+    step("[3] With nothing unsaved, only the name is asked",
+         _same(ctrl.experiment_folder(), d) and not boxes4.texts
+         and [call[1] for call in picker4.calls] == ["New Experiment"],
+         f"open={ctrl.experiment_folder()!r} boxes={boxes4.texts} captions={[x[1] for x in picker4.calls]}")
+
+    # --- 4. a Cancel at the name ------------------------------------------------------------------------------
+    with MessageBoxDriver(answer_yes=False) as boxes5, FileDialogAnswer(save_paths=[]) as picker5:
+        _new_experiment()
+    step("[4] Cancel at the name keeps D open",
+         _same(ctrl.experiment_folder(), d) and not boxes5.texts and len(picker5.unexpected) == 1,
+         f"open={ctrl.experiment_folder()!r} boxes={boxes5.texts} unexpected={picker5.unexpected}")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
          "one_image_is_one_well": flow_one_image_is_one_well,
          "nucleus_seeded": flow_nucleus_seeded, "extrapolated_export": flow_extrapolated_export,
          "well_tracking": flow_well_tracking, "loose_sessions": flow_loose_sessions,
-         "save_as_filed_well": flow_save_as_filed_well, "open_recent": flow_open_recent}
+         "save_as_filed_well": flow_save_as_filed_well, "open_recent": flow_open_recent,
+         "file_new_experiment": flow_file_new_experiment}
 
 
 def main(argv=None):

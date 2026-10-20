@@ -16,6 +16,7 @@ PYTHONPATH=src python -m raman.app.gui_flows --flow slide_regions
 PYTHONPATH=src python -m raman.app.gui_flows --flow fl_channels        # Herb's LaminB1 Blue/Green/Red set
 PYTHONPATH=src python -m raman.app.gui_flows --flow loose_sessions     # a save IS an experiment; File ▸ open
 PYTHONPATH=src python -m raman.app.gui_flows --flow open_recent        # File ▸ Open Recent, one click each
+PYTHONPATH=src python -m raman.app.gui_flows --flow file_new_experiment  # File ▸ New Experiment: save, close, name
 PYTHONPATH=src python scripts/fl_channels_real_size.py                 # the same flow at whole-slide size
 ```
 
