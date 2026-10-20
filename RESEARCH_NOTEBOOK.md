@@ -609,8 +609,9 @@ outline), the kept outline on a failed re-find (one and three outlines), the flo
 a pin, the unnamed wording, the slide unchanged, a restore, and Segment Cells' two presses. The related files
 (slide wells panel, one-well naming, Find Well Outline filing, untouched wells, segmentation guard, well swap,
 well detection, surface contract, metrics, title case): 249 passed, 7 skipped, and the 4 known `read_overview`
-failures (no `zarr` in the test venv). The real window was also rendered with the red circle on a refused
-synthetic well.
+failures (no `zarr` in the test venv). Full suite: 6909 passed, 55 skipped, and the 5 known `zarr` failures
+(28 min). The real window was also rendered with the red circle on a refused synthetic well, and on a noisy one
+that took the slide detector's error path.
 
 ## 2026-10-19 — One-click Open: an experiment is one item, File ▸ Open Recent, and a missing file erases nothing
 
