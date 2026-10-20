@@ -632,7 +632,7 @@ blank experiment opens), the menu and Open-window wording tests. Real app, 2026-
 saved then C; nothing unsaved asks only the name; Cancel at the name keeps D open); `--flow open_recent` 6/6
 and `--flow loose_sessions` 27/27, both through the renamed File ▸ Open Experiment. Full suite, on the branch with
 main's red-circle fix merged in, before the review fixes: 6989 passed, 55 skipped, and the 5 known `zarr` failures
-(31 min); after them: SUITE_AFTER_FIXES.
+(31 min); after them: 6993 passed, 55 skipped, and the same 5 `zarr` failures (28 min).
 
 ### For labmates
 
