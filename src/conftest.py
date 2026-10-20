@@ -49,11 +49,13 @@ def _never_open_a_file_manager():
     file manager, so ``os.startfile`` is a no-op for the whole session. A test that wants to assert the
     reveal happened monkeypatches ``os.startfile`` itself, which overrides this for that test only.
     """
-    if not hasattr(os, "startfile"):          # POSIX has no startfile; nothing to silence
-        yield
-        return
+    from raman.targeting import targeting_common as _tc
     mp = pytest.MonkeyPatch()
-    mp.setattr(os, "startfile", lambda *a, **k: None)
+    # The selecting reveal (``explorer /select``, 2026-10-20) runs through subprocess, which is never stubbed
+    # globally; its own switch keeps it closed for the whole session.
+    mp.setattr(_tc, "REVEAL_DISABLED", True)
+    if hasattr(os, "startfile"):              # POSIX has no startfile; nothing more to silence
+        mp.setattr(os, "startfile", lambda *a, **k: None)
     try:
         yield
     finally:

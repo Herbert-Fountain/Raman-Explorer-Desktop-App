@@ -1395,6 +1395,8 @@ _SCENARIOS = {
 def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):
     os.environ.pop("QT_QPA_PLATFORM", None)          # native platform: real fonts + real GPU
     os.makedirs(out_dir, exist_ok=True)
+    from raman.targeting import targeting_common as _tc_reveal
+    _tc_reveal.REVEAL_DISABLED = True                 # a scenario that clicks an export opens no Explorer
 
     import napari
     napari.run = lambda *a, **k: None                # don't enter the blocking loop

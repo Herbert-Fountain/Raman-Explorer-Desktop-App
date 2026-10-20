@@ -502,6 +502,8 @@ def boot(on_ready):
     # test suite all along; a flow runs outside pytest, so it is silenced here too.
     if hasattr(os, "startfile"):
         os.startfile = lambda *a, **k: None
+    from raman.targeting import targeting_common as _tc_reveal
+    _tc_reveal.REVEAL_DISABLED = True         # the selecting reveal (explorer /select) too, 2026-10-20
     # NOR THE OPERATOR'S OPEN RECENT LIST. A flow opens and saves throwaway experiments; pointing the
     # per-user store at a temp file keeps them out of Herb's File ▸ Open Recent (src/conftest.py does the
     # same for the test suite).

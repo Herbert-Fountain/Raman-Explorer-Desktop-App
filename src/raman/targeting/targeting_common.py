@@ -155,6 +155,42 @@ def _reveal_folder(path):
         _logger.debug("folder reveal in file manager failed", exc_info=True)
 
 
+#: True under the test suite, the GUI flows and the golden capture (set in src/conftest.py, gui_flows.boot and
+#: gui_capture.run_capture): no file-manager window opens there. Read at call time, so a test can turn it off.
+REVEAL_DISABLED = False
+
+
+def reveal_in_file_manager(path):
+    """Open the file manager on ``path``'s folder with ``path`` itself selected, so the coordinate file just
+    written for WITec is the one thing the operator's eye lands on (Herb, 2026-10-20). Returns the folder, or
+    None when disabled or when the file manager could not be started (logged, never raised).
+
+    Windows: ``explorer /select,"<file>"`` — the single-string form, the path attached to the comma, is the one
+    that works; explorer returns non-zero even on success, so its exit code is not read. The ONE reveal: Explore's
+    ``_reveal_path`` calls it too, so :data:`REVEAL_DISABLED` covers every export."""
+    if REVEAL_DISABLED:
+        return None
+    import os
+    import subprocess
+    import sys
+    try:
+        p = os.path.abspath(str(path))
+        folder = p if os.path.isdir(p) else os.path.dirname(p)
+        if sys.platform.startswith("win"):
+            if os.path.isfile(p):
+                subprocess.Popen(f'explorer /select,"{os.path.normpath(p)}"')
+            else:
+                os.startfile(folder)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", p] if os.path.exists(p) else ["open", folder])
+        else:
+            subprocess.Popen(["xdg-open", folder])
+        return folder
+    except Exception:
+        _logger.debug("revealing %s in the file manager failed", path, exc_info=True)
+        return None
+
+
 def _exclusions_log_path():
     """Working path for the exclusions audit trail. Kept in a neutral,
     per-process temp file — NOT the WITec output folder — and bundled into

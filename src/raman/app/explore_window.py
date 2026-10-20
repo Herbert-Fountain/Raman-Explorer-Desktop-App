@@ -277,31 +277,11 @@ class ExploreWindow:
 
 
     def _reveal_path(self, p):
-        """Open the OS file browser at `p`'s folder, selecting the file if it
-        exists — so the freshly-exported point list is easy to find. Returns
-        the folder that was opened (or None)."""
-        import os as _osr, sys as _sysr, subprocess as _spr
-        try:
-            p = _osr.path.abspath(p)
-            folder = p if _osr.path.isdir(p) else _osr.path.dirname(p)
-            if _sysr.platform.startswith("win"):
-                if _osr.path.isfile(p):
-                    # explorer needs the odd `/select,"<path>"` form with the
-                    # path attached to the comma (no space) — the single-string
-                    # form is the reliable one. explorer returns a non-zero
-                    # exit code even on success, so we don't check it.
-                    _spr.Popen(f'explorer /select,"{_osr.path.normpath(p)}"')
-                else:
-                    _osr.startfile(folder)
-            elif _sysr.platform == "darwin":
-                _spr.Popen(["open", "-R", p] if _osr.path.exists(p)
-                           else ["open", folder])
-            else:
-                _spr.Popen(["xdg-open", folder])
-            return folder
-        except Exception as _e:
-            _logger.debug(f"[reveal] could not open output folder: {_e}")
-            return None
+        """Open the OS file browser at `p`'s folder, selecting the file if it exists — so the freshly-exported
+        point list is easy to find. Returns the folder that was opened (or None). The one reveal
+        (``targeting_common.reveal_in_file_manager``), so its off switch covers this export too."""
+        from raman.targeting import targeting_common as _tc
+        return _tc.reveal_in_file_manager(p)
 
 
     def _fl_cid_to_name_expl(self):

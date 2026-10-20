@@ -219,3 +219,43 @@ def test_the_module_never_names_the_point_list_writer():
     """The crop-frame tripwire counts any function whose source mentions the writer as a coordinate writer."""
     import inspect
     assert "write_point_list" + "_csv" not in inspect.getsource(wf)
+
+
+# --- the reveal: opens the folder with the new file selected, never under test ------------------------------
+
+def test_the_select_command_quotes_the_path(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from raman.targeting import targeting_common as tc
+    p = _touch(str(tmp_path / "Raman & Fluorescence" / "E.rexp" / "For WITec"), "A1_point_list.csv")
+    seen = []
+    monkeypatch.setattr(tc, "REVEAL_DISABLED", False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, *a, **k: seen.append(cmd))
+    assert tc.reveal_in_file_manager(p) == os.path.dirname(os.path.abspath(p))
+    assert seen == [f'explorer /select,"{os.path.normpath(os.path.abspath(p))}"']
+
+
+def test_disabled_reveal_runs_nothing(tmp_path, monkeypatch):
+    import subprocess
+    from raman.targeting import targeting_common as tc
+    p = _touch(str(tmp_path), "A1_point_list.csv")
+    seen = []
+    monkeypatch.setattr(tc, "REVEAL_DISABLED", True)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: seen.append(a))
+    monkeypatch.setattr(os, "startfile", lambda *a, **k: seen.append(a), raising=False)
+    assert tc.reveal_in_file_manager(p) is None and seen == []
+
+
+def test_the_suite_runs_with_reveals_disabled():
+    from raman.targeting import targeting_common as tc
+    assert tc.REVEAL_DISABLED is True
+
+
+def test_explore_reveals_through_the_switch(tmp_path, monkeypatch):
+    from raman.app.explore_window import ExploreWindow
+    from raman.targeting import targeting_common as tc
+    seen = []
+    monkeypatch.setattr(tc, "reveal_in_file_manager", lambda p: (seen.append(p), "folder")[1])
+    assert ExploreWindow._reveal_path(object(), str(tmp_path / "x.csv")) == "folder"
+    assert seen == [str(tmp_path / "x.csv")]
