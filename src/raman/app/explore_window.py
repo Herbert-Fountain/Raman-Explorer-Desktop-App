@@ -3063,6 +3063,61 @@ class ExploreWindow:
         self._build_busy["pending"] = False
         self._ex_hide_busy()
 
+    def forget_built_data(self):
+        """Forget everything built for the experiment being closed — File ▸ New Experiment's close (spec
+        2026-10-20 §3.2 step 5). Nothing of the old experiment may appear in the new one (spec §5).
+
+        Why it is needed: neither ``well_swap.clear_workspace`` nor a later autobuild clears what Explore
+        built — with no band results and no cells ``_maybe_autobuild`` neither rebuilds nor clears. So the
+        old cells and spectra stayed: on the canvas, in Targeting Setup's rounds table, and, measured by the
+        2026-10-20 audit, in the next well's bundle, whose image-only save copied them in as ``results.csv``.
+
+        The art is reset IN PLACE, never rebound: ``get_art`` and Results hold that object by identity. Never
+        ``self._art.clear()`` / ``pop`` / ``del`` — the routed ``__delitem__`` raises ``KeyError``, which
+        ``MutableMapping.clear()`` swallows, so it would silently clear nothing.
+
+        Runs after ``clear_workspace``: the counts, the Well chooser and the round banner read the bridge's
+        state, which must already be empty. Last, :meth:`_notify_art_rebuilt`, so the rounds table re-reads
+        the now-empty art (the cells-only build does the same). Before ``open()`` there is nothing built and
+        nothing to forget."""
+        if getattr(self, "_art", None) is None or getattr(self, "_build_busy", None) is None:
+            return
+        from raman.session.raman_dataset import RamanDataset as _RDS
+        self.cancel_build()
+        fresh = _RDS()
+        for key in _RDS._KEY_TO_ATTR:
+            self._art[key] = fresh[key]
+        self._art._extra.clear()
+        self._art_raw = None
+        self._groups.clear()
+        self._blank_spectra = None
+        self._blank_ids_collected = set()
+        self._well_sel.update(well=None, img=None, drawn=None)
+
+        def _quietly(what, fn):
+            try:
+                fn()
+            except Exception:
+                _logger.debug("forget_built_data: %s failed", what, exc_info=True)
+
+        _quietly("gate", self._clear_gate)
+        _quietly("selection", self._clear_selection)        # _gated, _sel, outline, curve, points, scatter
+        _quietly("bright field", self._ex_bf.clear)         # not _redraw_bf_fills: a no-op when ids is None
+        _quietly("fills", self._ex_cov.clear)
+        _quietly("heat points", self._clear_heat_points)
+        _quietly("background spectra", self._redraw_bg_spectra)
+        _quietly("blank overlay", self._refresh_blank_overlay)
+        _quietly("well chooser", self._sync_well_chooser)
+        _quietly("fl combo", lambda: self._sync_fl_combo([]))
+        _quietly("threshold line", lambda: self._thr_line.setVisible(False))
+        _quietly("fl count", lambda: self._fl_count_lbl.setText(""))
+        _quietly("export summary", lambda: self._lbl_export.setText(""))
+        _quietly("round banner",
+                 lambda: self._refresh_round_view_banner(self._art, self._targeting_bridge.state or {}))
+        _quietly("status", lambda: self._lbl_status.setText(""))
+        _quietly("counts", self._update_counts)
+        self._notify_art_rebuilt()
+
 
     def capture_transient_state(self):
         """Snapshot the per-well Explore view + group state for the active-well swap (M2 C2 / Herb's Q2 =
