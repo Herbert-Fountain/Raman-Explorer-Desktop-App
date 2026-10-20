@@ -314,3 +314,35 @@ def test_blank_export_report_says_so_when_no_blank_was_placed_at_all():
     msgs = blank_export_report(0, 0, 0, 0)
     assert len(msgs) == 1
     assert "NO blanks are placed" in msgs[0][0]
+
+
+# --- WITec export, 2026-10-20: "All cells in the well" by default, with the focus spread said ---------------
+
+def _bands_at(z_by_index):
+    return [fb.Band(index=i, set_z_um=z, target_indices=[]) for i, z in sorted(z_by_index.items())]
+
+
+def test_focus_spread_counts_only_the_cells_given():
+    spread = fb.focus_spread({1, 3, 5, 9}, {0: [1, 2], 1: [3], 4: [5]}, _bands_at({0: 0.9, 1: 1.5, 4: 3.3}))
+    assert spread["bands"] == [0, 1, 4]
+    assert (spread["n_cells"], spread["n_banded"], spread["n_unbanded"]) == (4, 3, 1)
+    assert (spread["z_min_um"], spread["z_max_um"]) == (0.9, 3.3)
+
+
+def test_one_band_says_nothing():
+    spread = fb.focus_spread({1, 2}, {0: [1, 2], 1: [3]}, _bands_at({0: 0.9, 1: 1.5}))
+    assert spread["bands"] == [0]
+    assert fb.focus_spread_sentence(spread) == ""
+
+
+def test_the_sentence_reads_as_specified():
+    spread = fb.focus_spread({1, 3, 5}, {0: [1, 2], 1: [3], 4: [5]}, _bands_at({0: 0.9, 1: 1.5, 4: 3.3}))
+    assert fb.focus_spread_sentence(spread) == (
+        "These 3 cells fall in 3 focal bands, set-Z +0.9 to +3.3 µm; at one focus some may be out of focus. "
+        "Choose “Only the selected focal band” to export band by band.")
+    spread = fb.focus_spread({1, 3, 9}, {0: [1, 2], 1: [3]}, _bands_at({0: -0.3, 1: 1.5}))
+    assert fb.focus_spread_sentence(spread).endswith("band by band. 1 of them are in no band.")
+
+
+def test_no_spread_says_nothing():
+    assert fb.focus_spread_sentence(None) == "" and fb.focus_spread_sentence({}) == ""

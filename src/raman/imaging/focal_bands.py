@@ -262,6 +262,39 @@ def band_collection_status(band_cells, measured_ids):
     return out
 
 
+def focus_spread(cell_ids, band_cells, bands):
+    """How many focal bands the cells of an "All cells in the well" export fall in (Herb, 2026-10-20).
+
+    ``cell_ids``: the cells the export writes. ``band_cells``: ``{band_idx: [cell_id, ...]}`` from the current
+    plan — the ``{cid: band}`` map is built from it, never from ``cell_band``, so a plan without that key still
+    answers. ``bands``: the plan's ``Band`` list (for each band's set-Z). Returns ``{"n_cells", "n_banded",
+    "n_unbanded", "bands" (sorted indices hit), "z_min_um", "z_max_um"}``; the Z range is None with no band hit.
+    """
+    band_of = {int(c): int(bi) for bi, cids in (band_cells or {}).items() for c in cids}
+    set_z = {int(b.index): float(b.set_z_um) for b in (bands or ())}
+    cells = {int(c) for c in (cell_ids or ())}
+    hit = sorted({band_of[c] for c in cells if c in band_of})
+    zs = [set_z[b] for b in hit if b in set_z]
+    n_banded = sum(1 for c in cells if c in band_of)
+    return {"n_cells": len(cells), "n_banded": n_banded, "n_unbanded": len(cells) - n_banded, "bands": hit,
+            "z_min_um": min(zs) if zs else None, "z_max_um": max(zs) if zs else None}
+
+
+def focus_spread_sentence(spread):
+    """The warning for an all-cells export whose cells span two or more focal bands, or ``""``.
+
+    Herb, 2026-10-20: warn, still export — at one focus some cells may be out of focus, and the band export is
+    the way to collect them band by band. Nothing is said for one band, or when there is no spread to report."""
+    if not spread or len(spread.get("bands") or ()) < 2 or spread.get("z_min_um") is None:
+        return ""
+    out = (f"These {spread['n_cells']} cells fall in {len(spread['bands'])} focal bands, set-Z "
+           f"{spread['z_min_um']:+.1f} to {spread['z_max_um']:+.1f} µm; at one focus some may be out of focus. "
+           f"Choose “Only the selected focal band” to export band by band.")
+    if spread.get("n_unbanded"):
+        out += f" {spread['n_unbanded']} of them are in no band."
+    return out
+
+
 def band_plan_snapshot(bands, band_cells, round_cell_ids, *, tolerance_um, z0_um,
                        coeffs=None, surface_kind=None):
     """A compact, JSON-native record of a round's focal-band geometry, for the round's acquisition_session.
