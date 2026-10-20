@@ -504,11 +504,16 @@ def sync_wells(exp: "Experiment") -> "Experiment":
 
 
 def sync_slides(exp: "Experiment") -> "Experiment":
-    """Adopt every slide session on disk (``slides/cap_<16 hex>.zip``) the index does not list yet,
-    and drop an entry whose file is gone (the list offers only what can be opened).
+    """Adopt every slide session on disk (``slides/cap_<16 hex>.zip``) the index does not list yet.
 
     The disk is the record of which slides exist: an older build that rewrites the index drops its
-    ``slides`` key (it does not know it), and this puts each entry back from the file."""
+    ``slides`` key (it does not know it), and this puts each entry back from the file.
+
+    An entry whose file is NOT here is kept (Herb, 2026-10-19: never drop an entry because its file is
+    missing). It used to be dropped, and the next index write made that permanent — the slide's
+    ``bf_source``, colour sources and wells list were the only record of where it was acquired, and a file
+    copied back later returned as ``{file, saved}`` alone. Opening such a slide is refused by name
+    (``slide_files.open_slide``), and :func:`missing_files` says it is missing."""
     folder = _require_folder(exp)
     slides = dict(getattr(exp, "slides", None) or {})
     where = os.path.join(folder, SLIDES_DIR)
@@ -520,23 +525,53 @@ def sync_slides(exp: "Experiment") -> "Experiment":
         path = os.path.join(where, name)
         saved = _dt.datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec="seconds")
         slides[cap] = {"file": path, "saved": saved}
-    exp.slides = {c: v for c, v in slides.items()
-                  if (v or {}).get("file") and os.path.isfile(str(v["file"]))}
+    exp.slides = {c: v for c, v in slides.items() if (v or {}).get("file")}
     return exp
 
 
 def _cached_has_spectra(entry: dict, bundle_abs: str | None):
     """The cached ``has_spectra`` **only if** the bundle still matches the stamp it was recorded
-    against; otherwise ``None`` (undetermined), so the caller recomputes rather than displaying a
-    stale answer. A missing bundle is also undetermined — not False, which would assert something the
-    store cannot know."""
+    against; ``None`` (undetermined) when the bundle is present but CHANGED, so the caller recomputes
+    rather than displaying a stale answer.
+
+    A bundle that is NOT here (a partial copy, an unplugged drive) keeps the fact recorded for it
+    (2026-10-19): the plate keeps its colour — an imaged well stays imaged, an acquired one stays protected
+    as acquired — and the fact survives the index rewrite every open makes. It is not re-asserted as fresh:
+    the stamp it was recorded against goes back out unchanged, so a bundle that returns changed is
+    re-probed."""
     cached = entry.get("has_spectra")
     if cached is None or not bundle_abs:
         return None
     now = _stamp(bundle_abs)
-    if now is None:                                   # bundle gone/unreadable
-        return None
+    if now is None:                                   # not on this PC: keep what was recorded
+        return cached
     return cached if now == entry.get("stamp") else None
+
+
+def missing_files(exp: "Experiment") -> list[str]:
+    """What this experiment names that is not on this PC, one short item each, in a fixed order: every well
+    whose bundle is missing, every slide whose session file is missing, every capture whose kept image
+    (``captures/<id>/…``) is missing. Stat only — nothing is opened. Folder-relative paths in the text.
+
+    Said once when the experiment is opened (Herb, 2026-10-19), so a broken copy cannot look whole."""
+    folder = getattr(exp, "folder", None)
+    out = []
+    for wid, h in exp.wells.items():
+        path = getattr(h, "bundle_path", None)
+        if path and not os.path.isfile(str(path)):
+            shown = _relativize(folder, path) if folder else path
+            out.append(f"well {wid} ({shown})")
+    for cap, rec in (getattr(exp, "slides", None) or {}).items():
+        path = (rec or {}).get("file")
+        if path and not os.path.isfile(str(path)):
+            out.append(f"slide {(rec or {}).get('bf_name') or cap}")
+    for cap, rec in (exp.captures or {}).items():
+        copy = (rec or {}).get("copy") or {}
+        refs = [copy.get("bf")] + list((copy.get("fl_channels") or {}).values())
+        paths = [r.get("path") for r in refs if isinstance(r, dict) and r.get("path")]
+        if folder and any(not os.path.isfile(os.path.join(folder, *str(p).split("/"))) for p in paths):
+            out.append(f"kept image of capture {cap}")
+    return out
 
 
 # ---- load -------------------------------------------------------------------------------------------

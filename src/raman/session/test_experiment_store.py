@@ -21,6 +21,7 @@ from raman.session.experiment_store import (
     bundle_path_for,
     create_experiment,
     load_experiment,
+    sync_wells,
     view_path_for,
     write_index,
 )
@@ -163,17 +164,78 @@ def test_a_bundle_changed_underneath_invalidates_the_cached_fact(tmp_path):
     assert back.well("A1").has_spectra is None          # undetermined, NOT a trusted stale True
 
 
-def test_a_missing_bundle_also_invalidates_the_cached_fact(tmp_path):
+def test_a_missing_bundle_keeps_its_cached_fact(tmp_path):
+    """2026-10-19 (Herb: "never drop entries"; missing files are reported, plate colours do not change).
+    A bundle that is not on this PC — a partial copy, an unplugged drive — keeps the fact recorded for it,
+    so an IMAGED well still paints imaged, and the fact survives the index rewrite every open makes.
+    A bundle that is present but CHANGED is still undetermined
+    (test_a_bundle_changed_underneath_invalidates_the_cached_fact)."""
+    import json as _json
     folder = tmp_path / "e.rexp"
     e = create_experiment(str(folder), name="x")
     h = e.ensure_well("A1")
     h.bundle_path = bundle_path_for(e, "A1")
     (folder / "wells" / "A1.zip").write_bytes(b"PK\x03\x04")
     h.has_spectra = False
+    h.bundle_stamp = _store_mod._stamp(h.bundle_path)    # the fact was probed against this file
     write_index(e)
-    (folder / "wells" / "A1.zip").unlink()              # bundle deleted behind the app's back
+    probed = h.bundle_stamp
+    (folder / "wells" / "A1.zip").unlink()              # bundle not on this PC
     back = load_experiment(str(folder))
-    assert back.well("A1").has_spectra is None
+    assert back.well("A1").has_spectra is False
+    assert well_status(back.well("A1")) == "imaged", "the plate colour changed because a file is missing"
+    write_index(sync_wells(back))
+    entry = _json.loads((folder / "experiment.json").read_text(encoding="utf-8"))["wells"]["A1"]
+    assert entry.get("has_spectra") is False and entry.get("stamp") == probed, entry
+
+
+def test_a_missing_slide_keeps_its_entry_and_provenance(tmp_path):
+    """An open rewrites the index. A slide whose file is not here used to be dropped by that rewrite, and
+    with it the only record of where it was acquired; when the file came back it returned as
+    ``{file, saved}`` alone."""
+    import json as _json
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    cap = "cap_0123456789abcdef"
+    (folder / "slides").mkdir()
+    slide = folder / "slides" / f"{cap}.zip"
+    slide.write_bytes(b"PK\x03\x04")
+    e.slides[cap] = {"file": str(slide), "saved": "2026-09-22T10:00:00", "bf_name": "Full Slide.tif",
+                     "bf_source": "E:/Keyence/Full Slide.tif", "fl_sources": {"0": "E:/Keyence/Blue.tif"},
+                     "wells": ["A1", "A2"]}
+    write_index(e)
+    slide.unlink()
+    back = sync_wells(load_experiment(str(folder)))
+    write_index(back)
+    entry = _json.loads((folder / "experiment.json").read_text(encoding="utf-8"))["slides"][cap]
+    assert set(entry) == {"file", "saved", "bf_name", "bf_source", "fl_sources", "wells"}, entry
+    assert entry["bf_source"] == "E:/Keyence/Full Slide.tif" and entry["wells"] == ["A1", "A2"]
+
+
+def test_missing_files_lists_wells_slides_and_kept_images(tmp_path):
+    from raman.session.experiment_store import missing_files
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    h = e.ensure_well("A5")
+    h.bundle_path = bundle_path_for(e, "A5")              # never written: not on this PC
+    cap = "cap_0123456789abcdef"
+    e.slides[cap] = {"file": str(folder / "slides" / f"{cap}.zip"), "bf_name": "Full Slide.tif"}
+    e.captures[cap] = {"bf": "E:/Keyence/Full Slide.tif",
+                       "copy": {"bf": {"path": f"captures/{cap}/bright_field-0123456789abcdef.tif",
+                                       "sha256": "0" * 64, "size": 10}}}
+    assert missing_files(e) == ["well A5 (wells/A5.zip)", "slide Full Slide.tif",
+                                f"kept image of capture {cap}"]
+
+
+def test_missing_files_is_empty_for_a_whole_experiment(tmp_path):
+    from raman.session.experiment_store import missing_files
+    folder = tmp_path / "e.rexp"
+    e = create_experiment(str(folder), name="x")
+    h = e.ensure_well("A1")
+    h.bundle_path = bundle_path_for(e, "A1")
+    (folder / "wells" / "A1.zip").write_bytes(b"PK\x03\x04")
+    e.ensure_well("B2")                                   # configured only: no file to miss
+    assert missing_files(e) == []
 
 
 # --- refusals -------------------------------------------------------------------------------------

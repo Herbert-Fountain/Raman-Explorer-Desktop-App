@@ -148,6 +148,23 @@ def test_the_capture_fact_is_rebuilt_from_the_wells_when_an_older_build_drops_th
     assert reopened.captures[_CAP]["fit"]["um_per_px"] == pytest.approx(_FIT, rel=1e-9)
 
 
+def test_a_fit_measured_in_a_missing_well_is_kept(tmp_path):
+    """2026-10-19 (never drop entries). The well that measured the capture's pixel size is not on this PC
+    — a partial copy, an unplugged drive. Its measurement must survive the open (which rewrites the index),
+    not be popped for want of a bundle to re-read it from."""
+    folder, exp = _experiment(tmp_path, {"A1": None, "A5": _FIT})
+    _store.sync_wells(exp)
+    _store.write_index(exp)
+    before = dict(exp.captures[_CAP]["fit"])
+    (folder / "wells" / "A5.zip").unlink()
+
+    reopened = _store.sync_wells(_store.load_experiment(str(folder)))
+    assert reopened.captures[_CAP].get("fit") == before
+    _store.write_index(reopened)
+    again = _store.load_experiment(str(folder))
+    assert again.captures[_CAP].get("fit") == before
+
+
 def test_a_recorded_capture_fit_must_vouch_for_itself_or_it_is_refused(tmp_path):
     """A stored capture scale has no landmarks beside it to re-check, so the READER applies the same two
     refusals ``manifest_scale`` applies to a recovery: the 5 µm RMS ceiling and the plausibility bounds.

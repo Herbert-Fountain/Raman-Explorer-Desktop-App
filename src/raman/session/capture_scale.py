@@ -322,6 +322,14 @@ def _sync_one(exp, cap_id, rec):
         # The index no longer says which wells this capture was cut into (an older build, a hand edit):
         # keep what is on record rather than dropping a measurement nothing has contradicted.
         best = kept
+    if best is None and kept is not None and kept.get("measured_in") in wells:
+        # The well that measured it is not on this PC (a partial copy, an unplugged drive): its bundle has
+        # no stamp, so it was skipped above, and nothing contradicts the measurement. Keep it — never drop an
+        # entry because its file is missing (2026-10-19). Its probe stamp is untouched, so the bundle is
+        # recognised as unchanged if it comes back.
+        path = getattr(exp.wells[kept["measured_in"]], "bundle_path", None)
+        if not path or _stamp_key(path) is None:
+            best = kept
     if best is None:
         rec.pop(FIT_KEY, None)
         return None, [], probed
