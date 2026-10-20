@@ -28,6 +28,11 @@ if _HERE not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("RAMAN_SYNC_COMPUTE", "1")
+# File ▸ Open Recent's per-user list (raman.app.recent_experiments). ASSIGNED, not setdefault: a value in
+# the shell must not let a test run write pytest temp folders into the operator's real list. Set here, at
+# import, so subprocess tests inherit it too.
+import tempfile  # noqa: E402
+os.environ["RAMAN_RECENT_FILE"] = os.path.join(tempfile.mkdtemp(prefix="raman-recent-"), "recent.json")
 
 import pytest  # noqa: E402  (after the env above, which must precede any Qt import)
 

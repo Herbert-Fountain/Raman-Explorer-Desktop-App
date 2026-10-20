@@ -502,6 +502,12 @@ def boot(on_ready):
     # test suite all along; a flow runs outside pytest, so it is silenced here too.
     if hasattr(os, "startfile"):
         os.startfile = lambda *a, **k: None
+    # NOR THE OPERATOR'S OPEN RECENT LIST. A flow opens and saves throwaway experiments; pointing the
+    # per-user store at a temp file keeps them out of Herb's File ▸ Open Recent (src/conftest.py does the
+    # same for the test suite).
+    import tempfile
+    os.environ["RAMAN_RECENT_FILE"] = os.path.join(tempfile.mkdtemp(prefix="raman_flow_recent_"),
+                                                   "recent.json")
     import napari
     napari.run = lambda *a, **k: None
     from raman.app import napari_explorer
