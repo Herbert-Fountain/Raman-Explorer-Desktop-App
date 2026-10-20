@@ -654,9 +654,20 @@ class _FakeAction:
         self.text = text
         self.handler = handler
         self.visible = True
+        self.enabled = True
+        self.tooltip = ""
 
     def setVisible(self, on):
         self.visible = bool(on)
+
+    def setEnabled(self, on):
+        self.enabled = bool(on)
+
+    def setToolTip(self, text):
+        self.tooltip = text
+
+    def setStatusTip(self, text):
+        self.status_tip = text
 
 
 class _FakeMenu:
@@ -671,6 +682,23 @@ class _FakeMenu:
         act = _FakeAction(text, handler)
         self.added.append(act)
         return act
+
+    def addMenu(self, title):
+        """A submenu, as QMenu.addMenu makes one: its menuAction is one of THIS menu's actions."""
+        sub = _FakeMenu()
+        sub.title = title
+        sub._menu_action = _FakeAction(title)
+        self.added.append(sub._menu_action)
+        return sub
+
+    def menuAction(self):
+        return self._menu_action
+
+    def addSeparator(self):
+        return self.addAction("-")
+
+    def clear(self):
+        self.added = []
 
     def actions(self):
         return list(self.added)
@@ -757,13 +785,14 @@ class TestWireExperimentFileActions:
         menu = _FakeMenu()
         acts = ne._build_file_menu(menu)
         ne._wire_experiment_file_actions(menu, None, acts, self._controller())
-        assert [a.text for a in menu.added] == list(ne.FILE_MENU_ENTRIES)
+        assert [a.text for a in menu.added] == list(ne.FILE_MENU_ENTRIES) + [ne.OPEN_RECENT_MENU]
         # Registering into the prune set is what stops them being hidden on the next show — the set is
         # re-read by the closure, so a late addition survives.
         menu.show_menu()
         assert all(a.visible for a in menu.added)
 
     def test_the_menubar_fallback_adds_both_actions(self):
+        """No File menu to hang a submenu on: the two entries alone, no Open Recent."""
         bar = _FakeMenu()
         ne._wire_experiment_file_actions(None, bar, None, self._controller())
         assert [a.text for a in bar.added] == list(ne.FILE_MENU_ENTRIES)
@@ -786,7 +815,7 @@ class TestWireExperimentFileActions:
         assert kind == "save_as" and name == "Dox #3"
         assert folder.replace("\\", "/").endswith("/plates/Dox #3.rexp")
         # ...and it is NOT the same action as the open entry — distinct handlers, distinct effects.
-        assert by_text["Save As"].handler is not by_text[ne.FILE_MENU_ENTRIES[1]].handler
+        assert by_text["Save As"].handler is not by_text[ne.OPEN_ENTRY].handler
 
     def test_the_suffix_is_appended_when_the_operator_leaves_it_off(self, monkeypatch):
         from raman.app import dialogs
@@ -959,10 +988,12 @@ class TestFileMenuContents:
         return menu
 
     _EXPECTED = ["Save As", "Open Experiment or Session"]
+    #: What the operator sees: the two entries, then the Open Recent submenu (2026-10-19).
+    _VISIBLE = _EXPECTED + ["Open Recent"]
 
-    def test_the_file_menu_is_exactly_these_two_entries(self, monkeypatch):
+    def test_the_file_menu_is_these_entries_and_open_recent(self, monkeypatch):
         menu = self._build(monkeypatch)
-        assert [a.text for a in menu.added] == self._EXPECTED
+        assert [a.text for a in menu.added] == self._VISIBLE
 
     def test_the_declared_order_is_what_gets_added(self):
         """The constant and the menu must not be able to drift apart — the constant is what the
@@ -975,7 +1006,7 @@ class TestFileMenuContents:
         menu = self._build(monkeypatch)
         menu.addAction("Save Screenshot")                # as if napari repopulated the menu
         menu.show_menu()
-        assert [a.text for a in menu.added if a.visible] == self._EXPECTED
+        assert [a.text for a in menu.added if a.visible] == self._VISIBLE
 
     def test_every_entry_carries_its_own_handler(self, monkeypatch, tmp_path):
         """DISTINCT probes, so an equal-value coincidence cannot hide a crossed wiring: each entry is
@@ -993,7 +1024,7 @@ class TestFileMenuContents:
             open_experiment=lambda *a, **k: fired.append("open"),
             open_session=lambda *a, **k: fired.append("session"))
         menu = self._build(monkeypatch, controller=ctl)
-        by_text = {a.text: a for a in menu.added}
+        by_text = {a.text: a for a in menu.added if a.text in self._EXPECTED}
         assert sorted(by_text) == sorted(self._EXPECTED), sorted(by_text)
         by_text["Save As"].handler()
         by_text["Open Experiment or Session"].handler()
@@ -1519,7 +1550,7 @@ class TestSaveAsRoundTrip:
         reopened, _c = _cold_start_controller(monkeypatch)
         assert reopened.get_experiment().name != "Round Trip", "the control: nothing is open yet"
         monkeypatch.setattr(dialogs, "get_experiment_or_session", lambda *a, **k: dest)
-        self._menu(monkeypatch, reopened)[ne.FILE_MENU_ENTRIES[1]].handler()
+        self._menu(monkeypatch, reopened)[ne.OPEN_ENTRY].handler()
         assert reopened.get_experiment().name == "Round Trip"
         assert reopened.experiment_folder() is not None
 
@@ -2569,3 +2600,158 @@ class TestOpenResolved:
         allowed = {p for p in changed
                    if p == "experiment.json" or (p.startswith("views") and p.endswith(".npz"))}
         assert changed == allowed, changed
+
+
+class TestOpenRecentMenu:
+    """File ▸ Open Recent (Herb, 2026-10-19): the last experiments opened or made, one click each.
+
+    On a REAL QMenu: the submenu follows the two entries and survives napari repopulating the File menu;
+    each entry opens its own path through the shared open route; labels show '&' (every real path has one)
+    rather than eating it as a shortcut marker; showing the menu stats none of the listed folders (one on an
+    offline share would freeze it); a drive that is not connected keeps its entry, a folder that is gone is
+    forgotten only if the operator says so; an experiment made by the save offer (which never passes
+    through the File menu) is there the next time the menu opens; Save As records the folder it adopted.
+    """
+
+    @staticmethod
+    def _menus(monkeypatch, controller=None):
+        from qtpy.QtWidgets import QMenu
+        _qapp()
+        monkeypatch.setattr(ne, "_square_menu_corners", lambda _m: None)
+        menu = QMenu()
+        acts = ne._build_file_menu(menu)
+        ctl = controller or types.SimpleNamespace(save_experiment_as=lambda *a, **k: None,
+                                                  open_experiment=lambda *a, **k: None)
+        ne._wire_experiment_file_actions(menu, None, acts, ctl)
+        recent = next(a.menu() for a in menu.actions() if a.text() == ne.OPEN_RECENT_MENU)
+        return menu, recent
+
+    @staticmethod
+    def _shown(recent):
+        recent.aboutToShow.emit()
+        return [a for a in recent.actions() if not a.isSeparator()]
+
+    @staticmethod
+    def _exp(tmp_path, name):
+        folder = tmp_path / name
+        folder.mkdir(parents=True)
+        (folder / "experiment.json").write_text("{}")
+        return str(folder)
+
+    def test_open_recent_is_a_submenu_after_open(self, monkeypatch):
+        menu, recent = self._menus(monkeypatch)
+        texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+        assert texts[-3:] == ["Save As", "Open Experiment or Session", "Open Recent"], texts
+        assert recent is not None
+
+    def test_it_survives_a_napari_repopulate_and_show(self, monkeypatch):
+        menu, _recent = self._menus(monkeypatch)
+        menu.addAction("Save Screenshot")                       # as if napari repopulated the menu
+        menu.aboutToShow.emit()
+        visible = [a.text() for a in menu.actions() if a.isVisible() and not a.isSeparator()]
+        assert visible == ["Save As", "Open Experiment or Session", "Open Recent"], visible
+
+    def test_each_entry_opens_its_own_path(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments as rx
+        a, b = self._exp(tmp_path, "A.rexp"), self._exp(tmp_path, "B.rexp")
+        rx.record(a)
+        rx.record(b)
+        opened = []
+        monkeypatch.setattr(ne, "_open_resolved", lambda path, **k: opened.append(path) or True)
+        _menu, recent = self._menus(monkeypatch)
+        entries = self._shown(recent)
+        assert [e.text() for e in entries[:2]] == ["&1 B.rexp", "&2 A.rexp"]
+        entries[1].trigger()
+        entries[0].trigger()
+        assert [os.path.normcase(p) for p in opened] == [os.path.normcase(os.path.abspath(a)),
+                                                         os.path.normcase(os.path.abspath(b))], opened
+
+    def test_an_ampersand_is_shown_not_eaten(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments as rx
+        rx.record(self._exp(tmp_path, "a & b.rexp"))
+        _menu, recent = self._menus(monkeypatch)
+        first = self._shown(recent)[0]
+        assert first.text() == "&1 a && b.rexp", first.text()
+        assert first.toolTip().endswith("a & b.rexp"), first.toolTip()
+
+    def test_an_empty_list_says_so(self, monkeypatch):
+        _menu, recent = self._menus(monkeypatch)
+        shown = self._shown(recent)
+        assert [a.text() for a in shown] == ["(No Recent Experiments)"]
+        assert not shown[0].isEnabled()
+
+    def test_clear_list_empties_it(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments as rx
+        rx.record(self._exp(tmp_path, "A.rexp"))
+        _menu, recent = self._menus(monkeypatch)
+        clear = next(a for a in self._shown(recent) if a.text() == "Clear List")
+        clear.trigger()
+        assert rx.entries() == []
+
+    def test_showing_the_menu_touches_no_disk(self, monkeypatch, tmp_path):
+        """An entry on an offline share must not be stat'ed to draw the menu: one stat took 21 s."""
+        import os as _os
+        from raman.app import recent_experiments as rx
+        offline = r"\\offline-host\share\Far.rexp"
+        rx.record(self._exp(tmp_path, "Near.rexp"))
+        rx.record(offline)
+        real = {n: getattr(_os.path, n) for n in ("exists", "isdir", "isfile")}
+
+        def _guard(name):
+            def _check(p, *a, **k):
+                assert "offline-host" not in str(p), f"the menu touched {p} with os.path.{name}"
+                return real[name](p, *a, **k)
+            return _check
+        _menu, recent = self._menus(monkeypatch)
+        for n in real:
+            monkeypatch.setattr(_os.path, n, _guard(n))
+        texts = [a.text() for a in self._shown(recent)]
+        assert texts[0] == "&1 Far.rexp", texts
+
+    def test_an_unreachable_entry_is_kept_and_named(self, monkeypatch, tmp_path):
+        from raman.app import dialogs, open_target
+        from raman.app import recent_experiments as rx
+        far = str(tmp_path / "unplugged" / "Far.rexp")
+        rx.record(far)
+        said = []
+        monkeypatch.setattr(dialogs, "warn", lambda _o, msg: said.append(msg))
+        monkeypatch.setattr(open_target, "is_network", lambda _p: True)
+        monkeypatch.setattr(open_target, "reachability", lambda _p: "not-connected")
+        monkeypatch.setattr(open_target, "root_of", lambda _p: "E:\\")
+        _menu, recent = self._menus(monkeypatch)
+        self._shown(recent)[0].trigger()
+        assert said and "is not connected" in said[0], said
+        assert [os.path.normcase(p) for p in rx.entries()] == [os.path.normcase(os.path.abspath(far))]
+
+    def test_a_gone_entry_is_removed_only_on_yes(self, monkeypatch, tmp_path):
+        from raman.app import dialogs
+        from raman.app import recent_experiments as rx
+        moved = str(tmp_path / "Moved.rexp")                     # never made: gone, on a drive that is here
+        rx.record(moved)
+        answers = [False, True]
+        asked = []
+        monkeypatch.setattr(dialogs, "confirm", lambda _o, text, **k: (asked.append(text), answers.pop(0))[1])
+        _menu, recent = self._menus(monkeypatch)
+        self._shown(recent)[0].trigger()
+        assert len(rx.entries()) == 1, "an entry was dropped without asking"
+        self._shown(recent)[0].trigger()
+        assert rx.entries() == []
+        assert "Moved.rexp" in asked[0] and "Remove it from Open Recent" in asked[0], asked
+
+    def test_an_experiment_made_by_the_save_offer_appears_next_time_the_menu_opens(self, monkeypatch,
+                                                                                 tmp_path):
+        made = self._exp(tmp_path, "Made By The Offer.rexp")
+        ctl = types.SimpleNamespace(save_experiment_as=lambda *a, **k: None,
+                                    open_experiment=lambda *a, **k: None,
+                                    experiment_folder=lambda: made)
+        _menu, recent = self._menus(monkeypatch, controller=ctl)
+        assert self._shown(recent)[0].text() == "&1 Made By The Offer.rexp"
+
+    def test_save_as_records_the_adopted_folder(self, monkeypatch, tmp_path):
+        from raman.app import dialogs
+        from raman.app import recent_experiments as rx
+        ctrl, _calls = _cold_start_controller(monkeypatch)
+        dest = str(tmp_path / "Saved.rexp")
+        monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
+        TestSaveAsRoundTrip._menu(monkeypatch, ctrl)["Save As"].handler()
+        assert [os.path.normcase(p) for p in rx.entries()] == [os.path.normcase(os.path.abspath(dest))]

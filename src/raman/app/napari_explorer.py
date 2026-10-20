@@ -2375,6 +2375,8 @@ FILE_MENU_ENTRIES = ("Save As", "Open Experiment or Session")
 OPEN_RECENT_MENU = "Open Recent"
 #: Every File-menu route an app sentence may send the operator to.
 FILE_MENU_ROUTES = FILE_MENU_ENTRIES + (OPEN_RECENT_MENU,)
+#: The open entry, by name (the harness and tests look it up; an index would follow a reordering silently).
+OPEN_ENTRY = FILE_MENU_ENTRIES[1]
 
 
 def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, owner=None, router=None):
@@ -2452,6 +2454,8 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
             _logger.exception("could not save the experiment folder")
             dialogs.error(owner, f"Could not save the experiment: {exc}")
         else:
+            # The folder now open (the copy, the new one — or still the source after a cancelled copy).
+            _record_the_open_experiment()
             # A write that failed reports itself rather than raising, and must not pass for a save.
             if status.get("saved") is False:
                 dialogs.error(owner, str(status.get("note")
@@ -2481,6 +2485,59 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
         if picked:
             _open_resolved(picked, controller=controller, owner=owner, router=router)
 
+    def _record_the_open_experiment():
+        """Put the experiment now open at the top of Open Recent. Also how an experiment made by the save
+        offer (the floppy, Ctrl+Shift+S, a plate click — none of which pass through this menu) gets on the
+        list: this runs when the Open Recent menu is about to show and when the app quits."""
+        from raman.app import recent_experiments as _rx
+        getter = getattr(controller, "experiment_folder", None)
+        try:
+            folder = getter() if callable(getter) else None
+        except Exception:
+            folder = None
+        if folder:
+            _rx.record(folder)
+
+    def _open_recent(path, *_checked):
+        """One Open Recent entry was clicked (``triggered`` also hands a ``checked`` flag; it never reaches
+        ``path``). A drive or share that is not connected keeps its entry; a folder that is gone from a drive
+        that is here is forgotten only if the operator says so; anything else goes the File-menu way."""
+        from raman.app import recent_experiments as _rx
+        name = _os.path.basename(str(path).rstrip("\\/"))
+        try:
+            _classify_reaching(path)
+        except _NotConnected as exc:
+            dialogs.warn(owner, f"{exc} It stays in Open Recent.")
+            return
+        except FileNotFoundError:
+            if dialogs.confirm(owner, f"{name} is no longer at {_os.path.dirname(str(path))}. Remove it from "
+                                      f"Open Recent?", destructive=False, default_no=False):
+                _rx.remove(path)
+            return
+        except ValueError as exc:
+            dialogs.error(owner, str(exc))
+            return
+        _open_resolved(path, controller=controller, owner=owner, router=router)
+
+    def _fill_recent(menu):
+        """Rebuild Open Recent from the stored list — labels from the paths alone, no listed folder is
+        stat'ed (one on an offline share took 21 s)."""
+        import functools
+        from raman.app import recent_experiments as _rx
+        _record_the_open_experiment()
+        menu.clear()
+        _square_menu_corners(menu)
+        paths = _rx.entries()
+        if not paths:
+            menu.addAction("(No Recent Experiments)").setEnabled(False)
+            return
+        for label, path in zip(_rx.menu_labels(paths), paths):
+            act = menu.addAction(label, functools.partial(_open_recent, path))
+            act.setToolTip(path)
+            act.setStatusTip(path)
+        menu.addSeparator()
+        menu.addAction("Clear List", _rx.clear)
+
     # Zipped against FILE_MENU_ENTRIES rather than keyed by label, so renaming an entry cannot leave a
     # handler dict keyed on the old string and raise KeyError at wiring time. Order is the contract.
     handlers = (_save_as, _open_experiment_or_session)
@@ -2491,6 +2548,24 @@ def _wire_experiment_file_actions(file_menu, menubar, session_acts, controller, 
                      for text, fn in zip(FILE_MENU_ENTRIES, handlers))
         if file_menu is not None and session_acts is not None:
             session_acts.update(acts)             # so the prune-on-show keeps them visible
+    if file_menu is not None:
+        # File ▸ Open Recent (2026-10-19): its own submenu, after the two entries; skipped in the menubar
+        # fallback, which has no menu to hang it on. Its menuAction joins the prune set or the File menu's
+        # show-time cleanup would hide it.
+        recent = file_menu.addMenu(OPEN_RECENT_MENU)
+        if session_acts is not None:
+            session_acts.add(recent.menuAction())
+        set_tips = getattr(recent, "setToolTipsVisible", None)
+        if callable(set_tips):
+            set_tips(True)
+        recent.aboutToShow.connect(lambda: _fill_recent(recent))
+        try:
+            from qtpy.QtWidgets import QApplication, QMenu
+            app = QApplication.instance()
+            if app is not None and isinstance(file_menu, QMenu):
+                app.aboutToQuit.connect(_record_the_open_experiment)
+        except Exception:
+            _logger.debug("Open Recent will not record the open experiment at quit", exc_info=True)
     return _save_as, _open_experiment_or_session
 
 

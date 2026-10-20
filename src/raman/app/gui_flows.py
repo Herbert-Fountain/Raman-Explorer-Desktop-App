@@ -2714,8 +2714,8 @@ def file_save_as_action(objs):
 def file_open_action(objs):
     """The real File ▸ Open Experiment or Session ``QAction``, or ``None``. Named off
     ``FILE_MENU_ENTRIES`` so a renamed entry moves the flow with it rather than quietly finding nothing."""
-    from raman.app.napari_explorer import FILE_MENU_ENTRIES
-    return file_menu_action(objs, FILE_MENU_ENTRIES[1])
+    from raman.app.napari_explorer import OPEN_ENTRY
+    return file_menu_action(objs, OPEN_ENTRY)
 
 
 def the_plate(objs):

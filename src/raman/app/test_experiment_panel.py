@@ -39,11 +39,11 @@ def _assert_names_a_live_file_menu_route(text):
     it named: the assertions here were written with the literal and went on passing while the
     instruction had become impossible to follow.
     """
-    from raman.app.napari_explorer import FILE_MENU_ENTRIES
+    from raman.app.napari_explorer import FILE_MENU_ROUTES
     lowered = str(text).lower()
     assert "file" in lowered, text
-    assert any(entry.lower() in lowered for entry in FILE_MENU_ENTRIES), (
-        f"{text!r} names no File-menu entry; the menu is {list(FILE_MENU_ENTRIES)}")
+    assert any(entry.lower() in lowered for entry in FILE_MENU_ROUTES), (
+        f"{text!r} names no File-menu entry; the menu is {list(FILE_MENU_ROUTES)}")
 
 
 def _fake_exp():

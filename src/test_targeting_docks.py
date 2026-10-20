@@ -306,7 +306,7 @@ def test_targeting_setup_is_immediately_after_file(ctx):
 
 def test_the_file_menu_shows_exactly_this_apps_entries(ctx):
     """The File menu is exactly ``napari_explorer.FILE_MENU_ENTRIES`` — two entries, both acting on
-    the EXPERIMENT FOLDER (operator decision 2026-07-28). Session ``.zip`` save/open moved to the
+    the EXPERIMENT FOLDER (operator decision 2026-07-28) — then the Open Recent submenu (2026-10-19). Session ``.zip`` save/open moved to the
     menubar's corner buttons; napari's own File actions stay hidden (still present, just not shown).
 
     Read from the module constant rather than re-typed here: a literal list in this file, which SKIPS
@@ -324,7 +324,7 @@ def test_the_file_menu_shows_exactly_this_apps_entries(ctx):
     file_menu.aboutToShow.emit()            # the prune runs on show; assert what the operator sees
     visible = [_norm(a.text()) for a in file_menu.actions()
                if a.isVisible() and not a.isSeparator()]
-    assert visible == list(_ne.FILE_MENU_ENTRIES), visible
+    assert visible == list(_ne.FILE_MENU_ENTRIES) + [_ne.OPEN_RECENT_MENU], visible
 
 
 def test_targeting_setup_takes_over_central_and_marks_active(ctx):
