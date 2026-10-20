@@ -1331,6 +1331,236 @@ def _open_resolved(path, *, controller, owner=None, router=None) -> bool:
     return True
 
 
+def _start_new_experiment(*, controller, owner=None, router=None) -> bool:
+    """New Experiment: settle the work that is open, name the new experiment, then close the old one and show
+    the new one's empty plate. True only when the new experiment is open.
+
+    HERB, 2026-10-20: "When a user starts a new experiment … the currently open one should be saved and
+    closed." Since 2026-07-28 Save As had absorbed this entry, which works only while nothing is open: with an
+    experiment open, Save As COPIES it, and there was no way to start afresh short of restarting the app. His
+    answers, gathered the same day (spec ``docs/superpowers/specs/2026-10-20-new-experiment-design.md``):
+    saved work closes without a question; work never named is offered a name; modified work is asked about;
+    a save is waited for as long as it takes ("wait until it's done"); the new experiment is named right away
+    and starts as a blank plate.
+
+    In this order — and NOTHING is closed until the new folder exists, so a Cancel anywhere leaves the app
+    exactly as it was (Open, by contrast, clears before it opens):
+
+    1. refuse while a job could still deliver a result into the workspace (:mod:`raman.app.work_on_screen`);
+    2. wait, with a Cancel, for a save still being written;
+    3. settle the work on screen (:func:`_settle_the_work_on_screen`) — a Discard answer is only carried out
+       at step 5;
+    4. ask for the new experiment's name and folder; a folder that holds an experiment is refused here;
+    5. if nothing changed meanwhile (a job, a save, a savable edit landing while the name was asked), create
+       the folder, record the experiment being closed in Open Recent, and close it
+       (:func:`_close_for_new`);
+    6. open the new one on its plate, record it on top of Open Recent and remember its folder.
+
+    ``router`` is accepted for symmetry with :func:`_open_resolved`; the controller lands on the plate through
+    its own router. Module scope only to keep the controller under the CI function-length ceiling."""
+    from raman.app import dialogs
+    from raman.app import recent_experiments as _rx
+    from raman.app import well_swap as _ws
+    from raman.app import work_on_screen as _wos
+    from raman.session import experiment_store as _store
+    window = getattr(controller, "targeting_window", None)
+    state = getattr(window, "_state", None)
+    st = state if state is not None else {}
+    explore = getattr(controller, "explore_window", None)
+    job = _wos.background_job(window, explore)
+    if job:
+        dialogs.warn(owner, _wos.refusal(job))
+        return False
+    if st.get("_saving") and not _ws.wait_until_saved(
+            window, "Finishing the save before starting the new experiment…", owner=owner):
+        return False                                    # the operator pressed Cancel: nothing to say
+    if not _settle_the_work_on_screen(window, controller, owner):
+        return False
+    revision = getattr(state, "savable_revision", None)
+    before = revision() if callable(revision) else None
+    picked = _ask_new_experiment_folder(controller, owner)
+    if not picked:
+        return False
+    folder, name = picked
+    if (_wos.background_job(window, explore) or st.get("_saving")
+            or (revision() if callable(revision) else None) != before):
+        dialogs.warn(owner, "Something changed in the work on screen while the new experiment was being named, "
+                            "so nothing was closed. Choose New Experiment again.")
+        return False
+    try:
+        _store.create_experiment(folder, name=name)
+    except FileExistsError:
+        dialogs.error(owner, _already_an_experiment(folder))
+        return False
+    except OSError as exc:
+        _logger.exception("could not create the new experiment folder")
+        dialogs.error(owner, f"Could not create {name}: {exc}")
+        return False
+    old = getattr(controller, "experiment_folder", lambda: None)()
+    if old:
+        _rx.record(old)            # nothing else records it: the quit hook will see only the new one
+    _close_for_new(window, controller)
+    try:
+        controller.open_experiment(folder)
+    except Exception as exc:
+        _logger.exception("the new experiment was created but could not be opened")
+        dialogs.error(owner, f"{name} was created but could not be opened: {exc}")
+        _rx.record(folder)
+        return False
+    _rx.record(folder)
+    _rx.set_last_folder(_os.path.dirname(_os.path.abspath(folder)))
+    return True
+
+
+def _already_an_experiment(folder) -> str:
+    """Save As's words for a folder that already holds an experiment, so the two routes say it alike."""
+    return f"{folder} already contains an experiment. Open it instead, or choose a different name."
+
+
+def _start_dir_of(controller) -> str:
+    """Where the folder questions start: beside the saved experiments, or Qt's default if it cannot say."""
+    getter = getattr(controller, "default_location", None)
+    try:
+        return str(getter() or "") if callable(getter) else ""
+    except Exception:
+        return ""
+
+
+def _settle_the_work_on_screen(window, controller, owner) -> bool:
+    """Step 3 of :func:`_start_new_experiment`: True to go on, False to stop (spec §3.2 step 3).
+
+    Saved → go on. Modified (an experiment open, an image with unsaved changes) → New Experiment's own
+    unsaved-work question, whose save is waited for with no time limit. Never named (nothing open, and an image
+    or typed plate parameters in no file) → offered a name through Save As's creation route; "Them" whenever
+    typed parameters are part of it (Herb counted those, answering the design review). A Discard answer goes
+    on: the close at step 5 is what discards."""
+    from raman.app import dialogs
+    from raman.app import well_swap as _ws
+    from raman.app import work_on_screen as _wos
+    work = _wos.classify(window, controller)
+    if work.kind == _wos.SAVED:
+        return True
+    if work.kind == _wos.MODIFIED:
+        what = work.well or work.image_name or "the work on screen"
+        return bool(_ws.keep_unsaved_work_before_a_new_experiment(
+            window, waiting_label=f"Saving {what} before starting the new experiment…", owner=owner))
+    image = f"The image on screen, “{work.image_name}”," if work.image_name else "The image on screen"
+    if work.image and work.parameters:
+        text = (f"{image} and the plate parameters you typed are not in an experiment yet. Save them as an "
+                f"experiment before starting a new one?")
+    elif work.image:
+        text = f"{image} is not in an experiment yet. Save it as an experiment before starting a new one?"
+    else:
+        text = ("The plate parameters you typed are not in an experiment yet. Save them as an experiment before "
+                "starting a new one?")
+    them = work.parameters
+    answer = dialogs.save_discard_cancel(
+        owner, text, save_label="Save Them as an Experiment…" if them else "Save It as an Experiment…",
+        discard_label="Discard Them" if them else "Discard It")
+    if answer == "discard":
+        return True
+    if answer != "save":
+        return False
+    return _save_never_named(window, controller, owner, work)
+
+
+def _save_never_named(window, controller, owner, work) -> bool:
+    """Save never-named work as an experiment through Save As's creation route from a cold start (which keeps
+    the typed parameters and asks which well the image is), wait for it to land, and record it for Open
+    Recent. True when it has landed.
+
+    From a cold start ``save_experiment_as`` creates and ADOPTS the folder and switches to the Experiment page,
+    where the Targeting status box is not shown — so every way this stops says so in a box. ``refused`` is the
+    note ``new_experiment.keep_the_session`` leaves for its caller to show, as File ▸ Save As shows it. The one
+    Cancel that is reported is the wait's: by then the app has changed, and the operator is told which
+    experiment is open. Never routed through the floppy: with no image and no experiment it does nothing."""
+    from raman.app import dialogs
+    from raman.app import recent_experiments as _rx
+    from raman.app import well_swap as _ws
+    from raman.app import work_in_an_experiment as _wie
+    from raman.session import experiment_store as _store
+    picked = _wie.ask_experiment_folder(owner, start_dir=_start_dir_of(controller),
+                                        suggested=_experiment_folder_name("Experiment"), suffix=EXPERIMENT_SUFFIX)
+    if not picked:
+        return False
+    folder, name = picked
+    if _os.path.exists(_store.index_path(folder)):
+        dialogs.error(owner, _already_an_experiment(folder))
+        return False
+    try:
+        status = controller.save_experiment_as(folder, name=name) or {}
+    except FileExistsError:
+        dialogs.error(owner, _already_an_experiment(folder))
+        return False
+    except Exception as exc:
+        _logger.exception("could not save the work on screen as an experiment before New Experiment")
+        dialogs.error(owner, f"Could not save the experiment: {exc}")
+        return False
+    if status.get("saved") is False:
+        dialogs.error(owner, str(status.get("note") or "The experiment could not be saved."))
+        return False
+    session = status.get("session")
+    if session == "refused":
+        dialogs.warn(owner, f"{status.get('note') or 'The image on screen was not saved into the experiment.'} "
+                            f"New Experiment was stopped; {name} is open.")
+        return False
+    if session == "written" and not _ws.wait_until_saved(
+            window, f"Saving {work.image_name or 'the image'} into {name} before starting the new experiment…",
+            owner=owner):
+        dialogs.info(owner, f"New Experiment was stopped. The save goes on and lands in {name}, which is open.")
+        return False
+    state = getattr(window, "_state", None) or {}
+    if work.image and (state.get("_saving") or state.get("_dirty") or not _wie.holds_its_own_image(state)):
+        dialogs.warn(owner, f"{name} was created, but the image on screen did not land in it, so New Experiment "
+                            f"stopped and nothing was discarded. The log on the Targeting Setup page says why.")
+        return False
+    if session == "none":
+        mark_clean = getattr(window, "_mark_clean", None)   # parameters only: the index already holds them
+        if callable(mark_clean):
+            mark_clean()
+    _rx.record(folder)                                      # below the new one, which is recorded last
+    return True
+
+
+def _ask_new_experiment_folder(controller, owner):
+    """Step 4 of :func:`_start_new_experiment`: ``(folder, name)`` for the NEW experiment, or None. The same
+    one-question dialog Save As uses, titled so it cannot be mistaken for the old work's; a folder that already
+    holds an experiment is refused here, before anything closes."""
+    from raman.app import dialogs
+    from raman.app import work_in_an_experiment as _wie
+    from raman.session import experiment_store as _store
+    picked = _wie.ask_experiment_folder(owner, start_dir=_start_dir_of(controller),
+                                        suggested=_experiment_folder_name("Experiment"), suffix=EXPERIMENT_SUFFIX,
+                                        title="New Experiment")
+    if not picked:
+        return None
+    if _os.path.exists(_store.index_path(picked[0])):
+        dialogs.error(owner, _already_an_experiment(picked[0]))
+        return None
+    return picked
+
+
+def _close_for_new(window, controller) -> None:
+    """Step 5 of :func:`_start_new_experiment`: close the experiment that was open. Release its well, forget
+    the plate selection (left over, it would open the same-named well of the new experiment on the next tab
+    click), stop the cancellable workers, clear Targeting Setup — which is where a Discard answer takes
+    effect — and make Explore forget what it built. Everything through ``getattr``, so test doubles work."""
+    from raman.app import well_swap as _ws
+    for member in ("release_well", "forget_selection"):
+        fn = getattr(controller, member, None)
+        if callable(fn):
+            fn()
+    explore = getattr(controller, "explore_window", None)
+    _ws.WellSwapDriver(window, explore).quiesce_workers()
+    _ws.clear_workspace(window)
+    forget = getattr(explore, "forget_built_data", None)
+    if callable(forget):
+        try:
+            forget()
+        except Exception:
+            _logger.exception("Explore could not forget the closed experiment's data")
+
+
 def _write_view_record(exp, st):
     """The body of the controller's ``_write_active_view``: write ``exp``'s ACTIVE well's cross-well
     comparison record from the live state ``st``. Module scope only to keep the controller under the CI
@@ -2183,11 +2413,11 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
                            save_experiment=save_experiment,
                            save_experiment_as=save_experiment_as,
                            experiment_folder=lambda: _holder["folder"],
-                           targeting_window=targeting_window,
+                           targeting_window=targeting_window, explore_window=explore_window,
                            commit_slide_regions=commit_slide_regions,
                            save_slide_wells=save_slide_wells, release_well=release_well,
                            follow_selection=follow_selection, open_slide=_on_open_slide,
-                           offer_an_experiment=offer_an_experiment)
+                           offer_an_experiment=offer_an_experiment, forget_selection=lambda: _holder.update(selected=None))
 
 
 def _build_file_menu(file_menu):

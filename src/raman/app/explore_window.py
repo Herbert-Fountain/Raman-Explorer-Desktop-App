@@ -3064,7 +3064,7 @@ class ExploreWindow:
         self._ex_hide_busy()
 
     def forget_built_data(self):
-        """Forget everything built for the experiment being closed — File ▸ New Experiment's close (spec
+        """Forget everything built for the experiment being closed — New Experiment's close (spec
         2026-10-20 §3.2 step 5). Nothing of the old experiment may appear in the new one (spec §5).
 
         Why it is needed: neither ``well_swap.clear_workspace`` nor a later autobuild clears what Explore

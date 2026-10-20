@@ -275,3 +275,46 @@ def test_the_swap_still_warns_when_the_work_was_never_saved(rig, monkeypatch):
         f"the swap discarded unsaved work without warning: {seen}")
     assert rig.ctrl.get_experiment().active_well_id != "B5", "a declined warning aborts the swap"
     assert len(rig.st.get("mosaic_cells") or []) == 9, "the declined swap kept the work on screen"
+
+
+# --------------------------------------------------------------------------------------------------
+# File ▸ New Experiment over this same never-named work (spec 2026-10-20 §3.2 step 3): the real window, the
+# real controller and the real floppy save the image as an experiment, then the blank one is named and shown.
+# --------------------------------------------------------------------------------------------------
+def _new_experiment_answers(rig, monkeypatch, *paths):
+    from raman.app import dialogs
+    titles, queue = [], [str(p) for p in paths]
+    monkeypatch.setattr(dialogs, "get_save_file",
+                        lambda _o, title, **k: (titles.append(title), queue.pop(0) if queue else "")[1])
+    monkeypatch.setattr(dialogs, "save_discard_cancel", lambda *a, **k: "save")
+    said = []
+    for kind in ("error", "info"):
+        monkeypatch.setattr(dialogs, kind, lambda _o, msg, kind=kind: said.append((kind, str(msg))))
+    return titles, said
+
+
+def test_saving_a_never_named_image_files_it_then_makes_the_blank_one(rig, tmp_path, monkeypatch):
+    from raman.app import recent_experiments as rx
+    from raman.session import experiment_store as store
+    _wire_the_floppy(rig)
+    old, new = tmp_path / "Old.rexp", tmp_path / "New.rexp"
+    titles, said = _new_experiment_answers(rig, monkeypatch, old, new)
+    assert ne._start_new_experiment(controller=rig.ctrl) is True, (said, rig.warned, rig.logs[-3:])
+    assert titles == ["Save experiment as", "New Experiment"]
+    assert os.path.isfile(old / "wells" / "B5.zip"), _bundles(str(old))
+    assert os.path.normcase(rig.ctrl.experiment_folder()) == os.path.normcase(str(new))
+    assert not store.load_experiment(str(new)).wells
+    assert [os.path.normcase(os.path.abspath(p)) for p in rx.entries()[:2]] == [
+        os.path.normcase(os.path.abspath(new)), os.path.normcase(os.path.abspath(old))]
+    assert rig.st.get("bf_img") is None
+
+
+def test_a_never_named_image_that_did_not_land_closes_nothing(rig, tmp_path, monkeypatch):
+    rig.tw._targeting_shared[_new_exp.SAVE_SESSION] = lambda: "well"     # pressed; nothing is written
+    old, new = tmp_path / "Old.rexp", tmp_path / "New.rexp"
+    titles, _said = _new_experiment_answers(rig, monkeypatch, old, new)
+    assert ne._start_new_experiment(controller=rig.ctrl) is False
+    assert titles == ["Save experiment as"]
+    assert os.path.normcase(rig.ctrl.experiment_folder()) == os.path.normcase(str(old))
+    assert not new.exists()
+    assert rig.st.get("bf_img") is not None and rig.st.get("_dirty")

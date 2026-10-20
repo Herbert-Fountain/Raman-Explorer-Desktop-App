@@ -2747,3 +2747,430 @@ def test_an_open_recent_entry_on_an_unplugged_local_drive_is_kept_and_named(monk
     TestOpenRecentMenu._shown(recent)[0].trigger()
     assert said and "is not connected" in said[0], said
     assert [os.path.normcase(p) for p in rx.entries()] == [os.path.normcase(os.path.abspath(far))]
+
+
+class TestStartNewExperiment:
+    """File ▸ New Experiment's route, ``_start_new_experiment`` (Herb, 2026-10-20; spec §3.2).
+
+    Herb: "When a user starts a new experiment … the currently open one should be saved and closed." Saved
+    work closes without a question; work never named is offered a name; modified work is asked about; the new
+    experiment is named right away and its empty plate shown. A Cancel anywhere leaves everything as it was,
+    because nothing is closed until the new folder exists. Built on TestOpenResolved's real controller over a
+    real AppState; every box is answered here, never left to a real modal."""
+
+    _ctrl = staticmethod(TestOpenResolved._ctrl)
+    _exp = staticmethod(TestOpenResolved._exp)
+    _said = staticmethod(TestOpenResolved._said)
+    _same = staticmethod(TestOpenResolved._same)
+
+    @staticmethod
+    def _names(monkeypatch, *paths, order=None):
+        """``dialogs.get_save_file`` answers ``paths`` in turn (then "", a Cancel) and records each title."""
+        from raman.app import dialogs
+        titles, queue = [], [str(p) for p in paths]
+
+        def _save(_owner, title, *, start_dir="", name="", filt=""):
+            titles.append(title)
+            if order is not None:
+                order.append("name")
+            return queue.pop(0) if queue else ""
+        monkeypatch.setattr(dialogs, "get_save_file", _save)
+        return titles
+
+    @staticmethod
+    def _never_named_answer(monkeypatch, answer=None):
+        """``dialogs.save_discard_cancel`` gives ``answer`` and records (text, save_label, discard_label);
+        with no answer, being asked at all fails the test."""
+        from raman.app import dialogs
+        asked = []
+
+        def _box(_owner, text, *, save_label="", discard_label=""):
+            asked.append((text, save_label, discard_label))
+            if answer is None:
+                pytest.fail(f"asked about never-named work: {text}")
+            return answer
+        monkeypatch.setattr(dialogs, "save_discard_cancel", _box)
+        return asked
+
+    @staticmethod
+    def _no_modified_question(monkeypatch):
+        from raman.app import well_swap
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before_a_new_experiment",
+                            lambda *a, **k: pytest.fail("asked about modified work that is not there"))
+
+    @staticmethod
+    def _image():
+        import numpy as np
+        return np.ones((4, 4), dtype=np.float32)
+
+    @staticmethod
+    def _new(ctrl):
+        return ne._start_new_experiment(controller=ctrl, owner=None, router=TestOpenResolved._router())
+
+    @staticmethod
+    def _norms(paths):
+        return [os.path.normcase(os.path.abspath(str(p))) for p in paths]
+
+    # ---- the basic route --------------------------------------------------------------------------------
+
+    def test_with_nothing_on_screen_only_the_name_is_asked_and_the_empty_plate_shown(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments as rx
+        from raman.session import experiment_store as store
+        ctrl, calls = self._ctrl(monkeypatch)
+        said = self._said(monkeypatch)
+        self._never_named_answer(monkeypatch)
+        self._no_modified_question(monkeypatch)
+        titles = self._names(monkeypatch, tmp_path / "New")
+        assert self._new(ctrl) is True
+        new = tmp_path / "New.rexp"
+        assert titles == ["New Experiment"]
+        assert calls["routed"][-1] == "Experiment"
+        assert self._same(ctrl.experiment_folder(), new)
+        exp = store.load_experiment(str(new))
+        assert not exp.wells and exp.plate_meta == {}
+        assert self._same(rx.entries()[0], new) and self._same(rx.last_folder(), tmp_path)
+        assert said == []
+
+    def test_a_saved_experiment_closes_without_a_question(self, monkeypatch, tmp_path):
+        import pathlib
+        from raman.app import recent_experiments as rx
+        ctrl, _calls = self._ctrl(monkeypatch)
+        self._said(monkeypatch)
+        self._never_named_answer(monkeypatch)
+        self._no_modified_question(monkeypatch)
+        a = self._exp(tmp_path, "A")
+        ctrl.open_experiment(a)
+        ctrl.targeting_window._state["bf_img"] = self._image()        # on screen, and saved
+        index = pathlib.Path(a, "experiment.json")
+        before = index.read_bytes()
+        self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is True
+        assert index.read_bytes() == before
+        assert self._norms(rx.entries()) == self._norms([tmp_path / "N.rexp", a])
+
+    # ---- modified work ----------------------------------------------------------------------------------
+
+    def _modified(self, monkeypatch, tmp_path, answer):
+        from raman.app import well_swap
+        ctrl, _calls = self._ctrl(monkeypatch)
+        a = self._exp(tmp_path, "A")
+        ctrl.open_experiment(a)
+        st = ctrl.targeting_window._state
+        img = self._image()
+        st["bf_img"], st["bf_path"], st["_dirty"] = img, str(tmp_path / "a5.tif"), True
+        asked = []
+        monkeypatch.setattr(well_swap, "keep_unsaved_work_before_a_new_experiment",
+                            lambda w, **k: (asked.append(k), answer)[1])
+        return ctrl, st, img, a, asked
+
+    def test_modified_work_is_asked_with_the_new_experiment_question(self, monkeypatch, tmp_path):
+        self._said(monkeypatch)
+        ctrl, _st, _img, _a, asked = self._modified(monkeypatch, tmp_path, False)
+        self._names(monkeypatch)
+        self._new(ctrl)
+        assert len(asked) == 1, asked
+        assert asked[0]["waiting_label"] == "Saving a5.tif before starting the new experiment…", asked
+
+    def test_cancel_at_the_question_changes_nothing(self, monkeypatch, tmp_path):
+        self._said(monkeypatch)
+        ctrl, st, img, a, _asked = self._modified(monkeypatch, tmp_path, False)
+        titles = self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is False
+        assert titles == []
+        assert self._same(ctrl.experiment_folder(), a)
+        assert st["bf_img"] is img and st["_dirty"] is True
+
+    def test_cancel_at_the_name_closes_nothing_and_discards_nothing(self, monkeypatch, tmp_path):
+        self._said(monkeypatch)
+        ctrl, st, img, a, _asked = self._modified(monkeypatch, tmp_path, True)      # Discard, then...
+        titles = self._names(monkeypatch)                                           # ...Cancel at the name
+        assert self._new(ctrl) is False
+        assert titles == ["New Experiment"]
+        assert self._same(ctrl.experiment_folder(), a)
+        assert st["bf_img"] is img and st["_dirty"] is True
+
+    def test_a_cancelled_save_wait_closes_nothing(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        said = self._said(monkeypatch)
+        ctrl, st, img, a, asked = self._modified(monkeypatch, tmp_path, True)
+        st["_saving"] = True
+        monkeypatch.setattr(well_swap, "wait_until_saved", lambda *x, **k: False)    # Cancel pressed
+        titles = self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is False
+        assert titles == [] and asked == [] and said == []
+        assert self._same(ctrl.experiment_folder(), a) and st["bf_img"] is img
+
+    # ---- refusals ---------------------------------------------------------------------------------------
+
+    @pytest.mark.parametrize("which", ["another", "the open one"])
+    def test_a_folder_that_holds_an_experiment_is_refused_before_anything_closes(self, monkeypatch, tmp_path,
+                                                                                 which):
+        said = self._said(monkeypatch)
+        self._no_modified_question(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        a, b = self._exp(tmp_path, "A"), self._exp(tmp_path, "B")
+        ctrl.open_experiment(a)
+        st = ctrl.targeting_window._state
+        img = self._image()
+        st["bf_img"] = img
+        self._names(monkeypatch, b if which == "another" else a)
+        assert self._new(ctrl) is False
+        assert said and said[0][0] == "error" and "already contains an experiment" in said[0][1], said
+        assert self._same(ctrl.experiment_folder(), a) and st["bf_img"] is img
+
+    @pytest.mark.parametrize("job", ["cells", "nuclei", "band-build", "debris_filter", "find_wells"])
+    def test_a_running_job_is_refused_by_name(self, monkeypatch, tmp_path, job):
+        from raman.app import work_on_screen
+        from raman.core import qt_worker
+        said = self._said(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        if job == "cells":
+            ctrl.targeting_window._segmentation_in_flight = lambda: True
+            expected = "segmentation is still running"
+        elif job == "nuclei":
+            ctrl.targeting_window._state["_nuc_seg_running"] = True
+            expected = "Segment Nuclei"
+        else:
+            monkeypatch.setitem(qt_worker._GROUPS, job, types.SimpleNamespace(
+                name=job, cancelled=False, is_alive=lambda: True, cancel=lambda: None))
+            if job == "band-build":
+                ctrl.explore_window._build_busy = {"on": True}          # how a live build looks
+            expected = dict(work_on_screen.JOB_GROUPS)[job]
+        titles = self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is False
+        assert said and said[0][0] == "warn" and expected in said[0][1], said
+        assert titles == [] and ctrl.experiment_folder() is None
+
+    def test_a_save_in_flight_is_waited_for_before_anything_is_asked(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        self._said(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        st = ctrl.targeting_window._state
+        st["_saving"] = True
+        order = []
+        monkeypatch.setattr(well_swap, "wait_until_saved",
+                            lambda w, label, **k: (order.append("wait"), st.__setitem__("_saving", False),
+                                                   True)[2])
+        self._names(monkeypatch, tmp_path / "N", order=order)
+        assert self._new(ctrl) is True
+        assert order == ["wait", "name"]
+
+    @pytest.mark.parametrize("lands", ["cells", "a save", "nuclei"])
+    def test_work_that_lands_while_naming_closes_nothing(self, monkeypatch, tmp_path, lands):
+        from raman.app import dialogs
+        said = self._said(monkeypatch)
+        self._no_modified_question(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        a = self._exp(tmp_path, "A")
+        ctrl.open_experiment(a)
+        st = ctrl.targeting_window._state
+        new = tmp_path / "N.rexp"
+
+        def _save(*_a, **_k):
+            if lands == "cells":
+                st["mosaic_cells"] = [{"id": 1, "x": 1.0, "y": 1.0}]
+            elif lands == "a save":
+                st["_saving"] = True
+            else:
+                st["_nuc_seg_running"] = True
+            return str(new)
+        monkeypatch.setattr(dialogs, "get_save_file", _save)
+        assert self._new(ctrl) is False
+        assert said and said[-1][0] == "warn" and "nothing was closed" in said[-1][1], said
+        assert not new.exists()
+        assert self._same(ctrl.experiment_folder(), a)
+
+    # ---- never-named work -------------------------------------------------------------------------------
+
+    def _never_named_image(self, monkeypatch, tmp_path):
+        ctrl, _calls = self._ctrl(monkeypatch)
+        st = ctrl.targeting_window._state
+        img = self._image()
+        st["bf_img"], st["bf_path"], st["_dirty"] = img, str(tmp_path / "well.tif"), True
+        return ctrl, st, img
+
+    @staticmethod
+    def _typed_parameters(ctrl, st):
+        from raman.session import experiment as exp_mod
+        exp = ctrl.get_experiment()
+        exp.plate_meta = {"cell_type": "HeLa"}
+        st["experiment_meta"] = exp_mod.experiment_meta_dict(exp)
+
+    def test_a_never_named_image_offers_to_save_it_as_an_experiment(self, monkeypatch, tmp_path):
+        self._said(monkeypatch)
+        ctrl, st, img = self._never_named_image(monkeypatch, tmp_path)
+        asked = self._never_named_answer(monkeypatch, "cancel")
+        titles = self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is False
+        text, save_label, discard_label = asked[0]
+        assert (save_label, discard_label) == ("Save It as an Experiment…", "Discard It")
+        assert "“well.tif”" in text and "not in an experiment yet" in text, text
+        assert titles == [] and st["bf_img"] is img and ctrl.experiment_folder() is None
+
+    def test_never_named_parameters_are_named_them(self, monkeypatch, tmp_path):
+        self._said(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        st = ctrl.targeting_window._state
+        self._typed_parameters(ctrl, st)
+        asked = self._never_named_answer(monkeypatch, "cancel")
+        self._names(monkeypatch)
+        assert self._new(ctrl) is False
+        text, save_label, discard_label = asked[0]
+        assert (save_label, discard_label) == ("Save Them as an Experiment…", "Discard Them")
+        assert text.startswith("The plate parameters you typed are not in an experiment yet."), text
+
+    def test_saving_never_named_parameters_makes_that_experiment_then_the_blank_one(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments as rx
+        from raman.session import experiment_store as store
+        self._said(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        st = ctrl.targeting_window._state
+        self._typed_parameters(ctrl, st)
+        self._never_named_answer(monkeypatch, "save")
+        old, new = tmp_path / "Old.rexp", tmp_path / "New.rexp"
+        titles = self._names(monkeypatch, old, new)
+        assert self._new(ctrl) is True
+        assert titles == ["Save experiment as", "New Experiment"]
+        assert store.load_experiment(str(old)).plate_meta == {"cell_type": "HeLa"}
+        assert store.load_experiment(str(new)).plate_meta == {}
+        assert self._norms(rx.entries()) == self._norms([new, old])
+        assert self._same(ctrl.experiment_folder(), new)
+        assert "experiment_meta" not in st
+
+    def test_discarding_never_named_work_takes_effect_only_at_the_close(self, monkeypatch, tmp_path):
+        self._said(monkeypatch)
+        ctrl, st, img = self._never_named_image(monkeypatch, tmp_path)
+        self._never_named_answer(monkeypatch, "discard")
+        self._names(monkeypatch)                                       # Cancel at the name...
+        assert self._new(ctrl) is False
+        assert st["bf_img"] is img, "a Discard answer is only carried out when the old work closes"
+        self._names(monkeypatch, tmp_path / "N")                       # ...and this time a name
+        assert self._new(ctrl) is True
+        assert st.get("bf_img") is None
+        assert self._same(ctrl.experiment_folder(), tmp_path / "N.rexp")
+
+    # The image Save, with the bus. Save As's creation route reads the image from the bus's "state", so the
+    # saver is published there over the SAME AppState the controller reads.
+    @staticmethod
+    def _bus(ctrl, st, saver):
+        from raman.app import new_experiment as _new_exp
+        ctrl.targeting_window._targeting_shared = {"state": st, _new_exp.SAVE_SESSION: saver}
+
+    def test_saving_a_never_named_image_files_it_then_names_the_blank_one(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments as rx
+        said = self._said(monkeypatch)
+        ctrl, st, _img = self._never_named_image(monkeypatch, tmp_path)
+
+        def _saver():
+            st["_session_bf_path"] = st["bf_path"]
+            st["_dirty"] = False
+            return "well"
+        self._bus(ctrl, st, _saver)
+        self._never_named_answer(monkeypatch, "save")
+        old, new = tmp_path / "Old.rexp", tmp_path / "New.rexp"
+        titles = self._names(monkeypatch, old, new)
+        assert self._new(ctrl) is True, said
+        assert titles == ["Save experiment as", "New Experiment"]
+        assert self._norms(rx.entries()) == self._norms([new, old])
+        assert self._same(ctrl.experiment_folder(), new)
+        assert st.get("bf_img") is None
+
+    def test_a_never_named_image_that_did_not_land_stops_new_experiment(self, monkeypatch, tmp_path):
+        said = self._said(monkeypatch)
+        ctrl, st, img = self._never_named_image(monkeypatch, tmp_path)
+        self._bus(ctrl, st, lambda: "well")                          # pressed; the work stays unsaved
+        self._never_named_answer(monkeypatch, "save")
+        old = tmp_path / "Old.rexp"
+        titles = self._names(monkeypatch, old, tmp_path / "New.rexp")
+        assert self._new(ctrl) is False
+        assert titles == ["Save experiment as"]
+        assert self._same(ctrl.experiment_folder(), old), "Save As already made and opened it"
+        assert st["bf_img"] is img and st["_dirty"] is True
+        assert [k for k, m in said if "New Experiment was stopped" in m] == ["warn"], said
+
+    def test_a_cancelled_wait_for_the_never_named_image_closes_nothing(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        said = self._said(monkeypatch)
+        ctrl, st, img = self._never_named_image(monkeypatch, tmp_path)
+        self._bus(ctrl, st, lambda: (st.__setitem__("_saving", True), "well")[1])
+        monkeypatch.setattr(well_swap, "wait_until_saved", lambda *x, **k: False)
+        self._never_named_answer(monkeypatch, "save")
+        titles = self._names(monkeypatch, tmp_path / "Old.rexp", tmp_path / "New.rexp")
+        assert self._new(ctrl) is False
+        assert titles == ["Save experiment as"]
+        assert st["bf_img"] is img
+        assert [k for k, m in said if "New Experiment was stopped" in m] == ["info"], said
+
+    def test_an_image_that_was_saved_but_is_still_unsaved_says_it_did_not_land(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        said = self._said(monkeypatch)
+        ctrl, st, _img = self._never_named_image(monkeypatch, tmp_path)
+        self._bus(ctrl, st, lambda: (st.__setitem__("_saving", True), "well")[1])
+        monkeypatch.setattr(well_swap, "wait_until_saved",
+                            lambda *x, **k: (st.__setitem__("_saving", False), True)[1])   # landed, still dirty
+        self._never_named_answer(monkeypatch, "save")
+        titles = self._names(monkeypatch, tmp_path / "Old.rexp", tmp_path / "New.rexp")
+        assert self._new(ctrl) is False
+        assert titles == ["Save experiment as"]
+        assert said and said[-1][0] == "warn" and "did not land" in said[-1][1], said
+
+    def test_parameters_saved_by_save_as_leave_nothing_to_ask(self, monkeypatch, tmp_path):
+        """Typed parameters, then Save As: the dirty flag is never cleared, but there is no image and the
+        index already holds the parameters, so New Experiment asks only for the name."""
+        self._said(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        st = ctrl.targeting_window._state
+        st._dirty_cb = lambda *_a: st.__setitem__("_dirty", True)      # as the window wires it
+        self._typed_parameters(ctrl, st)
+        ctrl.save_experiment_as(str(tmp_path / "A.rexp"), name="A")
+        assert st["_dirty"] is True, "control: the flag outlives the cold-start Save As"
+        self._no_modified_question(monkeypatch)
+        self._never_named_answer(monkeypatch)
+        titles = self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is True
+        assert titles == ["New Experiment"]
+
+    # ---- leftovers of the old experiment ----------------------------------------------------------------
+
+    def test_the_old_selection_opens_nothing_in_the_new_experiment(self, monkeypatch, tmp_path):
+        from raman.core.app_state import AppState
+        from raman.session import session_io as _sio
+        monkeypatch.setattr(_sio, "_current_session_path", None, raising=False)
+        _qapp()
+        self._said(monkeypatch)
+        deps, calls = _experiment_controller_deps()
+        deps["targeting_window"] = types.SimpleNamespace(_state=AppState(), _targeting_shared={})
+        ctrl = ne._make_experiment_controller(**deps)
+        st = ctrl.targeting_window._state
+        ctrl.open_experiment(self._exp(tmp_path, "A"))
+        ctrl.targeting_window._targeting_shared["well_filed"]("A3")
+        assert st["active_well_id"] == "A3", "control: the selection reached the controller"
+        self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is True
+        assert ctrl.follow_selection("Targeting Setup") is True
+        assert calls["opened_tw"] == 0, "the old experiment's selection opened a well in the new one"
+
+    def test_explore_forgets_and_workers_are_quiesced(self, monkeypatch, tmp_path):
+        from raman.app import well_swap
+        self._said(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        done = []
+        ctrl.explore_window.forget_built_data = lambda: done.append("forget")
+        monkeypatch.setattr(well_swap.WellSwapDriver, "quiesce_workers", lambda self: done.append("quiesce"))
+        self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is True
+        assert done == ["quiesce", "forget"]
+
+    def test_an_ampersand_path_is_recorded_and_named(self, monkeypatch, tmp_path):
+        from raman.app import recent_experiments as rx
+        self._said(monkeypatch)
+        ctrl, _calls = self._ctrl(monkeypatch)
+        parent = tmp_path / "Raman & Fluorescence"
+        parent.mkdir()
+        self._names(monkeypatch, parent / "Day 3 & 4.rexp")
+        assert self._new(ctrl) is True
+        new = parent / "Day 3 & 4.rexp"
+        assert os.path.normcase(rx.entries()[0]) == os.path.normcase(os.path.abspath(new))
+        assert ctrl.targeting_window._state["experiment_name"] == "Day 3 & 4"
+        _menu, recent = TestOpenRecentMenu._menus(monkeypatch)
+        assert TestOpenRecentMenu._shown(recent)[0].text() == "&1 Day 3 && 4.rexp"

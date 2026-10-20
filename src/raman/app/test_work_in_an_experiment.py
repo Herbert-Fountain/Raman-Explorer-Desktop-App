@@ -711,3 +711,25 @@ def test_a_destination_beside_an_experiment_is_allowed(tmp_path, monkeypatch):
     monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: str(tmp_path / "Beside"))
     monkeypatch.setattr(dialogs, "error", lambda *_a: pytest.fail("refused a folder beside an experiment"))
     assert ask_experiment_folder(None) == (str(tmp_path / "Beside.rexp"), "Beside")
+
+
+def test_the_folder_question_can_be_titled(tmp_path, monkeypatch):
+    """New Experiment asks the same question under its own title, so two save dialogs in a row (the old
+    work's, then the new experiment's) say which is which (spec 2026-10-20 §3.2 step 4)."""
+    from raman.app import dialogs
+    from raman.app.work_in_an_experiment import ask_experiment_folder
+    titles = []
+    monkeypatch.setattr(dialogs, "get_save_file",
+                        lambda _o, title, **k: (titles.append(title), str(tmp_path / "N"))[1])
+    assert ask_experiment_folder(None, title="New Experiment") == (str(tmp_path / "N.rexp"), "N")
+    assert titles == ["New Experiment"]
+
+
+def test_the_folder_question_keeps_its_old_title_by_default(tmp_path, monkeypatch):
+    from raman.app import dialogs
+    from raman.app.work_in_an_experiment import ask_experiment_folder
+    titles = []
+    monkeypatch.setattr(dialogs, "get_save_file",
+                        lambda _o, title, **k: (titles.append(title), str(tmp_path / "N"))[1])
+    ask_experiment_folder(None)
+    assert titles == ["Save experiment as"]

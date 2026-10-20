@@ -248,19 +248,20 @@ def ask(owner, *, well_id=None, image=None, for_save=False, slide=False) -> str:
     return _CREATE if chosen == yes else DECLINED
 
 
-def ask_experiment_folder(owner, *, start_dir="", suggested="", suffix=".rexp"):
+def ask_experiment_folder(owner, *, start_dir="", suggested="", suffix=".rexp", title="Save experiment as"):
     """Ask where the new experiment goes — File ▸ Save As's own question. ``(folder, name)`` or None.
 
     One save-file question, the typed name IS the folder (and the experiment's name), always ending in
     ``suffix``. Shared by File ▸ Save As and the offer, so creating an experiment asks the same thing
-    whichever way the operator got there.
+    whichever way the operator got there. New Experiment asks it too (2026-10-20), under its own ``title``, so
+    two save dialogs in a row (the old work's, then the new experiment's) say which is which.
 
     A folder INSIDE another experiment is refused (2026-10-19): the Open picker shows an experiment as one
     item and cannot browse inside it, so an experiment saved there could never be opened again. Asked here
     because this is the one question every route that makes an experiment shares."""
     from raman.app import dialogs
     from raman.app.open_target import enclosing_experiment
-    path = dialogs.get_save_file(owner, "Save experiment as", start_dir=start_dir, name=suggested,
+    path = dialogs.get_save_file(owner, title, start_dir=start_dir, name=suggested,
                                  filt=f"Experiment folder (*{suffix})")
     if not path:
         return None
