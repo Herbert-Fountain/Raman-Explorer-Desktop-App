@@ -1052,8 +1052,10 @@ class TestOpenExperimentOrSession:
         assert calls == [("experiment", os.path.abspath(str(folder)))], calls
 
     def test_a_session_bundle_opens_as_a_session(self, monkeypatch, tmp_path):
+        import zipfile
         bundle = tmp_path / "Well A1 Bright Field 40x 10_2_26.zip"
-        bundle.write_bytes(b"PK\x05\x06" + b"\0" * 18)
+        with zipfile.ZipFile(bundle, "w") as z:          # a session is a zip holding a manifest
+            z.writestr("manifest.json", "{}")
         calls = []
         open_either, _asked = self._wire(monkeypatch, str(bundle), calls)
         open_either()
@@ -1079,8 +1081,10 @@ class TestOpenExperimentOrSession:
     def test_a_controller_that_cannot_open_sessions_says_so_rather_than_raising(self, monkeypatch,
                                                                                tmp_path):
         """A Qt slot swallows exceptions, so a route the controller lacks must be a sentence, not silence."""
+        import zipfile
         bundle = tmp_path / "loose.zip"
-        bundle.write_bytes(b"PK\x05\x06" + b"\0" * 18)
+        with zipfile.ZipFile(bundle, "w") as z:          # a real session, so only the controller can refuse
+            z.writestr("manifest.json", "{}")
         calls = []
         open_either, _asked = self._wire(monkeypatch, str(bundle), calls)
         from raman.app import dialogs

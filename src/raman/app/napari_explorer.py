@@ -838,7 +838,8 @@ def _show_and_dispose(show_central_override, slot, widget):
 
 #: Suffix for the half-built copy a Save As assembles before it publishes. Sits BESIDE the
 #: destination, never inside it, so a folder called ``X.rexp`` is only ever created complete.
-_PARTIAL_SUFFIX = ".part"
+#: Defined in the store so the pure open rules (raman.app.open_target) can refuse such a folder.
+from raman.session.experiment_store import PARTIAL_SUFFIX as _PARTIAL_SUFFIX  # noqa: E402
 
 #: Bytes per read while copying a bundle. A well is ~1.6 GB, so this is ~200 chunks: often enough
 #: that a Cancel is felt within a fraction of a second, large enough that the syscalls are noise.

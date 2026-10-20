@@ -59,6 +59,10 @@ _logger = _get_logger("experiment_store")
 
 #: The index filename inside an experiment folder.
 INDEX_NAME = "experiment.json"
+#: Suffix of the half-built copy a Save As assembles beside its destination before publishing it. A folder
+#: with this suffix is never an experiment, even when it already holds an index (the root files are
+#: copied first), so the Open picker hides it and :mod:`raman.app.open_target` refuses it.
+PARTIAL_SUFFIX = ".part"
 #: Sub-folders the store owns.
 WELLS_DIR = "wells"
 VIEWS_DIR = "views"
