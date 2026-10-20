@@ -965,12 +965,12 @@ class TestFileMenuContents:
     """The WHOLE File menu, assembled the way ``main()`` assembles it: ``_build_file_menu`` first, then
     ``_wire_experiment_file_actions`` once the experiment controller exists.
 
-    **Exactly two entries, decided by the operator on 2026-07-28**, both acting on the EXPERIMENT
-    FOLDER. Session ``.zip`` save/open moved to the menubar's corner buttons — see
-    ``TestSessionToolbarButtons``, which proves those two routes still exist, because a two-entry menu
-    is only a good menu if nothing became unreachable.
+    **Two entries, decided by the operator on 2026-07-28**, both acting on the EXPERIMENT FOLDER, and
+    from 2026-10-19 the Open Recent submenu after them (not a third entry: ``FILE_MENU_ENTRIES`` is zipped
+    with one handler each). A session ``.zip`` is saved by the menubar's floppy (``TestSessionToolbar``)
+    and opened by the open entry, which lists bundles beside experiments.
 
-    This class is the guard that a third entry cannot creep back in from either helper. What the two
+    This class is the guard that nothing else creeps in from either helper. What the two
     entries DO is asserted by effect in ``TestWireExperimentFileActions`` and, on real disk, in
     ``TestSaveAsRoundTrip``: a menu that lists a save entry but saves nothing is the same dead end with a
     label on it.
@@ -1046,14 +1046,12 @@ class TestOpenExperimentOrSession:
 
     OPERATOR REPORT 2026-10-10 (Herb): "When I open the app and click File and then Open Experiment I can
     not find Well A1 40x 10_2_26." It was a session BUNDLE — one 1.03 GB ``.zip`` — and the entry asked
-    for an existing DIRECTORY, which cannot show a file. The only route into a loose bundle was
-    Ctrl+Shift+O, whose icon had been removed, so the app could write a session it could not reopen.
+    for an existing DIRECTORY, which cannot show a file.
 
-    The picker is an open-FILE dialog filtered to ``experiment.json *.zip``: one Qt dialog cannot offer a
-    folder and a file at once (in ``FileMode.Directory`` Qt disables Choose while a file is selected), so
-    an experiment is chosen through the index that identifies it. :mod:`raman.app.open_target` decides
-    which was picked; this class asserts each lands on its own controller route, and that anything else is
-    refused with a sentence instead of opened on a guess.
+    From 2026-10-19 the picker is the app's own window (``dialogs.get_experiment_or_session``, replaced in
+    these tests), which returns an experiment FOLDER as one item beside the ``.zip`` sessions.
+    :mod:`raman.app.open_target` decides which was picked; this class asserts each lands on its own
+    controller route, and that anything else is refused with a sentence instead of opened on a guess.
     """
 
     @staticmethod

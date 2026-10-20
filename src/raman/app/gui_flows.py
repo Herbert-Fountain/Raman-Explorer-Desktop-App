@@ -4739,8 +4739,8 @@ def flow_loose_sessions(objs, workdir, **_unused):
        stays on screen, C5 is not opened and that is said; the loose A1 the plate showed is carried by
        reference and said by file. (Before: filed as a slide, C5 opened, image gone.)
     7. File the image under C4 (This Image Is) and save: ``wells/C4.zip``.
-    8. Open ``Well A1 loose.zip`` through File ▸ Open inside the experiment: C4 is let go, said in one line,
-       and C4's comparison record is not rewritten from it. (Before: title still C4; C4's record
+    8. Open ``Well A1 loose.zip`` through the File menu's open entry inside the experiment: C4 is let go,
+       said in one line, and C4's comparison record is not rewritten from it. (Before: title still C4; C4's record
        overwritten. This step used Ctrl+Shift+O, removed 2026-10-19.)
     9. The same File entry, pointed at the experiment that is ALREADY open (picked as one item): its plate
        is shown and nothing is asked — nothing is replaced (2026-10-19)."""
@@ -4885,7 +4885,7 @@ def flow_loose_sessions(objs, workdir, **_unused):
     sha_view = _wl_sha(view) if os.path.isfile(view) else None
     menu_switch(objs, "Targeting Setup")
 
-    # --- 8. a loose session opened through File ▸ Open inside the experiment -------------------------------
+    # --- 8. a loose session opened through File ▸ Open Experiment or Session inside the experiment --------
     said, shown, _dlg = _wl_open_through_the_file_menu(objs, tw, loose_a1)
     step("[8] opening a session file inside the experiment lets C4 go: no well open, the title names none",
          exp.active_well_id is None and "Well C4" not in _wt_title(tw), f"active={exp.active_well_id!r} "
@@ -5106,7 +5106,7 @@ def flow_open_recent(objs, workdir, **_unused):
          f"open={ctrl.experiment_folder()!r} mode={_mode()!r} windows={len(d2.instances)} "
          f"boxes={b2.texts + r2.texts}")
 
-    # --- 3. File ▸ Open, the app's own window ----------------------------------------------------------
+    # --- 3. File ▸ Open Experiment or Session, the app's own window -----------------------------------
     with ModalDriver(open_picker.dialog_class(), answer_the_picker(str(b))) as d3, DialogRecorder() as r3, \
             MessageBoxDriver(answer_yes=False) as b3:
         act = file_open_action(objs)

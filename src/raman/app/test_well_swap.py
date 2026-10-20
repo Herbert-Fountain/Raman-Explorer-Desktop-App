@@ -1248,6 +1248,13 @@ _UNGROUPED_CLASSIFICATION = {
                        "PURPOSE for the cell-segmentation reason: group supersession suppresses the "
                        "superseded task's callbacks, and this one's caller waits in a nested event "
                        "loop for exactly those callbacks, so a second Save As would hang the window.",
+    "open-reachability":
+                       "the File ▸ Open Experiment or Session / Open Recent check of a path on a "
+                       "network root (2026-10-19). Touches no _state and no _art — it stats one path "
+                       "and reads a zip's member list — and nothing is applied from it: the open that "
+                       "follows runs on the main thread after the caller's nested event loop returns. "
+                       "Un-grouped ON PURPOSE for the experiment-save-as reason: group supersession "
+                       "would suppress the callbacks that end that loop.",
     "cell-segmentation":
                        "writes savable _state['mosaic_cells'], and is un-grouped ON PURPOSE: group "
                        "supersession cancels the previous task, and qt_worker suppresses EVERY "

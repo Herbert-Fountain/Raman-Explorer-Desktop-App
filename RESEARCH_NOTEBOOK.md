@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-502 entries across 5 months, newest first — the same order as the notebook itself.
+503 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 22 entries
+### 2026-10 — 23 entries
 
+- 2026-10-19 — [One-click Open: an experiment is one item, File ▸ Open Recent, and a missing file erases nothing](#2026-10-19--one-click-open-an-experiment-is-one-item-file--open-recent-and-a-missing-file-erases-nothing)
 - 2026-10-19 — [Copied experiments: exports stay in the copy, a Save As copy is a new record, and a copy is named by its folder](#2026-10-19--copied-experiments-exports-stay-in-the-copy-a-save-as-copy-is-a-new-record-and-a-copy-is-named-by-its-folder)
 - 2026-10-16 — [The left column in the order the work is done, every image one well, and nuclei from the stain](#2026-10-16--the-left-column-in-the-order-the-work-is-done-every-image-one-well-and-nuclei-from-the-stain)
 - 2026-10-11 — [The official copy becomes the app that is run, and the test runner on GitHub works again](#2026-10-11--the-official-copy-becomes-the-app-that-is-run-and-the-test-runner-on-github-works-again)
@@ -539,6 +540,113 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-19 — One-click Open: an experiment is one item, File ▸ Open Recent, and a missing file erases nothing
+
+### Motivation
+
+Herb, 2026-10-19: *"When I open the app and select 'Open Experiment or Session' I want to be able to select one
+folder and the data is loaded. I do not want to have to go into one folder and select a sub folder to load the
+data."* Since 2026-10-10 the entry was the native Windows open-file dialog filtered to `experiment.json *.zip`,
+so an experiment (a `.rexp` FOLDER) was picked through the index inside it. Experiments are also copied to other
+PCs and shared with labmates, so a copied or partly copied experiment has to open and behave.
+
+Decisions (Herb, through a series of questions, a developer review of the plan, and a builder check of the
+design — `docs/superpowers/specs/2026-10-19-one-click-open-design.md`, plan
+`docs/superpowers/plans/2026-10-19-one-click-open.md`): an experiment stays a folder (saves stay fast); the Open
+window is the app's own; old `.zip` sessions are listed in the same window; File ▸ Open Recent lists experiments
+only; opening a different experiment over unsaved work asks first, the experiment already open asks nothing; the
+plate is shown after opening; Ctrl+Shift+O is removed; **no entry is ever removed because its file is missing**,
+missing files are reported in one sentence and plate colours do not change; one PC at a time (no locking).
+
+**This supersedes three recorded decisions:** the 2026-07-28 rule that the File menu is *exactly two entries*
+(it is still two entries — `FILE_MENU_ENTRIES` is zipped with one handler each and asserted at boot — plus the
+Open Recent SUBMENU); the 2026-10-10 decision that *the open-file dialog stays native* (the Qt limitation recorded
+then — Choose disabled while a file is selected — is a property of `QFileDialog`'s `FileMode.Directory`, not of a
+dialog of the app's own); and the Ctrl+Shift+O shortcut.
+
+### What was implemented
+
+- **What a path is** (`open_target.classify`, pure): an experiment is a folder holding `experiment.json`, whatever
+  its name (`X.rexp - Copy` is one), and anything inside an experiment opens that experiment; a `.part` folder (a
+  Save As that never finished; `experiment_store.PARTIAL_SUFFIX`) never is; a zip is a session only with
+  `manifest.json` at its root, so Herb's `… attempt 2.rexp.zip` stays a session while a zipped experiment is
+  refused ("extract it first") and any other zip is refused by name. `reachability` tells a drive that is not
+  connected from a folder that is gone.
+- **The Open window** (`raman.app.open_picker`, behind `dialogs.get_experiment_or_session`): a QDialog over a
+  read-only QFileSystemModel in which an experiment is a leaf with its own drawn icon and Type "Experiment"
+  beside "Session file" zips. Double-click, Enter or Open on either returns it; on an ordinary folder they go
+  into it and the window stays open; Backspace/Alt+Up go up; a typed or pasted path opens the experiment it is
+  in. Places: the sessions folder, Desktop/Downloads/Documents from QStandardPaths (they live in OneDrive here),
+  ready local volumes. It starts where the last open came from (never on a network root). Parented to the main
+  window, which also re-parents Save As's dialogs.
+- **One open route** (`napari_explorer._open_resolved`, module scope), shared by File ▸ Open and Open Recent:
+  classify (off the GUI thread on a network root); the experiment already open just shows its plate; refuse while
+  a segmentation runs; wait for a save still being written BEFORE asking; for another experiment ask about
+  unsaved work, then release the open well and leave Targeting Setup empty and clean (`well_swap.clear_workspace`
+  — an experiment open loads nothing, so without it Discard discarded nothing and an image left unfiled could be
+  filed into the new experiment); a session is asked about once, by its own loader; record the experiment for
+  Open Recent; say once what is missing.
+- **File ▸ Open Recent** (`raman.app.recent_experiments`): JSON at `~/.raman_cell_explorer/recent.json`
+  (`RAMAN_RECENT_FILE` overrides; never inside a `.rexp`), newest first, 8 entries, one per folder however
+  spelled, read-merge-replace through a unique temp file so two app windows keep each other's entries. Labels
+  double `&` (every real path has one) and name the parent when two collide. Drawing the menu stats no listed
+  folder. A drive that is not connected keeps its entry; a folder that is gone is forgotten only on Yes. The open
+  experiment is recorded when the menu opens, at quit and after Save As, so one made by the save offer is listed.
+- **A missing file erases nothing.** `sync_slides` kept only slides whose file was here and the next index write
+  made the loss permanent (`bf_source`, colour sources and wells list were the only record of where the slide was
+  acquired); a missing well bundle lost its cached `has_spectra`, so an imaged well repainted as acquired; and
+  `capture_scale` popped a capture's measured pixel size when the well that measured it was missing. All three
+  now keep what was recorded. `experiment_store.missing_files` lists what is not on this PC for the one
+  sentence said at open.
+- **Opening something missing refuses by name with nothing on screen changed**: `swap_active` has an optional
+  step 0 (`driver.missing_input`) that raises `MissingInputError` (a `SharedCaptureError`, which the open-well
+  route already reports) before it asks or touches anything; a never-saved well checks its images exist before the
+  workspace is reset; a crop well whose capture original is gone is built from the experiment's kept copy
+  (`captures/<id>/…`) when that copy is present at its recorded size.
+- **Save As and the save offer refuse a folder inside another experiment** (the picker could never show it).
+- **Ctrl+Shift+O removed** (`_install_save_button(menubar, qt_window, on_save, on_save_as=None)`;
+  `main()` 800 → 797 lines).
+- **Tests and harness**: conftest refuses the picker's `exec` (an unanswered one FAILS rather than hangs) and gives
+  every test its own recent-list file; `gui_flows.answer_the_picker` drives the window under `ModalDriver`
+  (FileDialogAnswer answers only Qt's static pickers); `flow_loose_sessions` opens through the window and checks
+  the already-open rule; new `flow_open_recent`.
+
+### Methodological decisions (these affect data and how it is read)
+
+- **"Opens without being modified"** (Herb): no conversion; no well bundle, image, capture or slide file is
+  touched; `experiment.json` and the derived `views/*.npz` records may be refreshed, as before; no entry is ever
+  removed because its file is missing. Pinned by `TestOpenResolved.test_opening_changes_no_file_but_the_index_and_views`.
+- **Plate colours do not change for a missing file**: the "acquired" status is what protects a measured well from
+  paint/clear and re-pointing, so recolouring it while a drive is unplugged would switch that protection off.
+- **The kept-copy fallback checks the file's size, not its SHA-256**: hashing a ~1.8 GB kept bright field on every
+  well open is too slow; an altered copy of the same size is not caught there (bundles still verify their kept
+  files by SHA when opened, as before). It applies only to crop wells whose bundle write failed.
+- **Opening a different experiment always clears Targeting Setup**, also when nothing was unsaved (assistant's
+  call): an image of the previous experiment left on screen, unfiled, could be filed into the new one.
+- **Measured hazards that shaped the window** (PySide6 6.11, 2026-10-19): Qt's non-native QFileDialog deletes a
+  selected file permanently on the Delete key after its own C++ confirm box; QDialogButtonBox makes Open the
+  default when shown, so Enter on an ordinary folder would both enter it and close the window; one
+  `os.path.exists` on an unreachable share took 21 s.
+- **Labmates** need a build from 2026-09-22 or later to open these experiments (schema-5 well bundles).
+
+### How it was verified
+
+Test-first, task by task (each test watched failing for the expected reason before its fix): `test_open_target`,
+`test_recent_experiments`, `test_open_picker` (incl. Enter on a folder keeps the window open, Delete deletes
+nothing, `&` paths), `TestOpenResolved`, `TestOpenRecentMenu`, `test_a_copied_experiment_opens` (a copy with the
+originals gone and every timestamp new opens every well; with one bundle left behind it says so and keeps the
+colour), store and capture-fit tests for "never drop entries". Real app, 2026-10-20, from the worktree:
+`gui_flows --flow loose_sessions` 27/27 on Herb's real Well A1 bright field, `--flow open_recent` 6/6;
+`~/.raman_cell_explorer` held no `recent.json` afterwards. Full suite: see the commit.
+
+### For labmates
+
+> File ▸ Open Experiment or Session now shows each experiment (`.rexp`) as one item: double-click it (or select
+> it and press Open) and it loads. Older single-well session files (`.zip`) are listed in the same window.
+> File ▸ Open Recent reopens one of your last eight experiments in one click. If an experiment arrived zipped,
+> extract it first. If some of its files did not come with it, the app says which when it opens, and those wells
+> will not open until the files are copied back into the experiment folder.
 
 ## 2026-10-19 — Copied experiments: exports stay in the copy, a Save As copy is a new record, and a copy is named by its folder
 
