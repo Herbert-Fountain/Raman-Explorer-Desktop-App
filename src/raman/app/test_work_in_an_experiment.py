@@ -614,9 +614,11 @@ def test_a_well_whose_bundle_the_index_has_not_adopted_still_opens_from_it(rig):
 # --- review 2026-10-02: a session FILE opened inside an experiment ---------------------------------------
 
 def test_opening_a_loose_session_inside_an_experiment_lets_the_open_well_go(rig, tmp_path, monkeypatch):
-    """Ctrl+Shift+O on a loose zip with B3 open kept B3 in the title, keyed read-back on B3 and, on the next
-    return to the plate, wrote B3's comparison record from the loose session. Now B3 is let go, and said."""
+    """Opening a loose zip with B3 open kept B3 in the title, keyed read-back on B3 and, on the next return
+    to the plate, wrote B3's comparison record from the loose session. Now B3 is let go, and said. Through
+    the File route (the shortcut that used to be the other way in is gone, 2026-10-19)."""
     from raman.app import dialogs
+    from raman.app import napari_explorer as ne
     from raman.core.qt_wait import wait_for
     from raman.session import experiment_store as _store
     loose = _saved_standalone(rig, tmp_path)
@@ -631,8 +633,8 @@ def test_opening_a_loose_session_inside_an_experiment_lets_the_open_well_go(rig,
     rig.ctrl.switch()                                 # the plate: B3's comparison record is written
     view = _store.view_path_for(exp, "B3")
     before = _sha(view)
-    monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: loose)
-    rig.tw._load_session()
+    monkeypatch.setattr(dialogs, "get_open_file", lambda *a, **k: pytest.fail("asked for the file again"))
+    assert ne._open_resolved(str(loose), controller=rig.ctrl, owner=None, router=None)
     assert wait_for(lambda: not rig.st.get("_restoring"), timeout_s=60)
     assert exp.active_well_id is None and rig.st.get("active_well_id") is None
     assert "Well B3" not in str(rig.st.get("_title_shown") or ""), rig.st.get("_title_shown")

@@ -1138,40 +1138,6 @@ class TestOpenExperimentOrSession:
         assert [k for k, _v in calls] == ["error"], calls
 
 
-class TestOpenASessionByHand:
-    """``Ctrl+Shift+O`` must not be the quiet way round the File entry's unsaved-work question.
-
-    It is the older route into a session bundle and the one an operator reaches with their hands already
-    on the keyboard, so it asks the same thing first — before its own file picker, because there is no
-    point choosing a file only to be told the work on screen stands in the way.
-    """
-
-    @staticmethod
-    def _parts(dirty):
-        loaded, switched = [], []
-        tw = types.SimpleNamespace(_state={"_dirty": dirty}, _targeting_shared={},
-                                   _log=lambda msg, color=None: None)
-        router = types.SimpleNamespace(switch=lambda mode: switched.append(mode))
-        return tw, router, {"load": lambda: loaded.append("load")}, loaded, switched
-
-    def test_unsaved_work_stops_the_shortcut_before_the_picker(self, monkeypatch):
-        from raman.app import dialogs
-        from raman.app import new_experiment as _new_exp
-        asked = []
-        tw, router, ops, loaded, switched = self._parts(True)
-        tw._targeting_shared[_new_exp.SAVE_SESSION] = lambda: None     # a save IS reachable
-        monkeypatch.setattr(dialogs, "save_discard_cancel",
-                            lambda owner, text, **k: (asked.append(text), "cancel")[1])
-        assert ne._open_a_session_by_hand(tw, router, ops) is None
-        assert asked and "unsaved changes" in asked[0].lower(), asked
-        assert loaded == [] and switched == [], f"loaded={loaded} switched={switched}"
-
-    def test_with_nothing_unsaved_it_switches_and_loads_as_it_always_did(self):
-        tw, router, ops, loaded, switched = self._parts(False)
-        ne._open_a_session_by_hand(tw, router, ops)
-        assert switched == ["Targeting Setup"] and loaded == ["load"]
-
-
 class TestNewExperimentLocation:
     """Save As asks ONCE, in the folder where session bundles already live.
 
@@ -2164,15 +2130,14 @@ class TestSessionToolbar:
         win.setAttribute(Qt.WA_DontShowOnScreen, True)
         return win, bar
 
-    def _install(self, saves=None, opens=None, save_as=None):
+    def _install(self, saves=None, save_as=None):
         # `sink is not None`, NOT `sink or []` — an EMPTY list is falsy, so `sink or []` binds a fresh
-        # list and every append lands in the discarded one. That made all three handler tests assert
+        # list and every append lands in the discarded one. That made the handler tests assert
         # [] == [1] against working code.
         def _sink(target):
             return None if target is None else (lambda: target.append(1))
         win, bar = self._window()
-        ne._install_save_button(bar, win, _sink(saves if saves is not None else []),
-                                _sink(opens), _sink(save_as))
+        ne._install_save_button(bar, win, _sink(saves if saves is not None else []), _sink(save_as))
         return win, bar
 
     # ---- the icons are gone ------------------------------------------------------------------
@@ -2180,14 +2145,14 @@ class TestSessionToolbar:
         """The operator removed the other two. A corner widget holding three buttons would put them
         back, so this asserts on what is actually PARENTED into the menubar corner, not on a flag."""
         from qtpy.QtWidgets import QToolButton
-        _win, bar = self._install(saves=[], opens=[], save_as=[])
+        _win, bar = self._install(saves=[], save_as=[])
         corner = bar.cornerWidget(__import__("qtpy.QtCore", fromlist=["Qt"]).Qt.Corner.TopLeftCorner)
         assert isinstance(corner, QToolButton), type(corner)
         assert corner is bar._save_button
         assert len(corner.findChildren(QToolButton)) == 0, "the corner still nests more buttons"
 
     def test_the_removed_buttons_report_absent(self):
-        _win, bar = self._install(saves=[], opens=[], save_as=[])
+        _win, bar = self._install(saves=[], save_as=[])
         assert bar._save_as_button is None and bar._open_session_button is None
 
     def test_the_icons_nobody_draws_are_deleted_too(self):
@@ -2216,16 +2181,14 @@ class TestSessionToolbar:
         assert ink > 50, f"the save icon did not paint ({ink} px)"
 
     # ---- the capability is NOT gone ----------------------------------------------------------
-    def test_opening_a_session_is_still_reachable_without_an_icon(self):
-        """``targeting_session_ops['load']`` is the only route into a loose .zip, and the File menu is
-        two experiment-folder entries. With no button, the shortcut IS the route — firing it is the
-        only way to prove the route exists at all."""
-        opened = []
-        _win, bar = self._install(saves=[], opens=opened)
-        sc = bar._open_session_shortcut
-        assert sc is not None, "no route left to open a session bundle"
-        sc.activated.emit()
-        assert opened == [1]
+    def test_no_shortcut_opens_a_session(self):
+        """Ctrl+Shift+O is gone (2026-10-19): File ▸ Open Experiment or Session opens sessions too, so the
+        shortcut with no visible affordance has nothing left to do."""
+        from qtpy.QtWidgets import QShortcut
+        win, bar = self._install(saves=[], save_as=[])
+        keys = [sc.key().toString().lower() for sc in win.findChildren(QShortcut)]
+        assert "ctrl+shift+o" not in keys, keys
+        assert not hasattr(bar, "_open_session_shortcut")
 
     def test_saving_under_a_new_name_is_still_reachable_without_an_icon(self):
         """The floppy hard-codes save_as=False, so without this a named session can only be
@@ -2236,27 +2199,25 @@ class TestSessionToolbar:
         bar._save_as_shortcut.activated.emit()
         assert forked == [1]
 
-    def test_the_three_verbs_reach_three_different_handlers(self):
+    def test_the_two_verbs_reach_two_different_handlers(self):
         """Distinct sinks, so a crossed wiring cannot pass on equal values (house rule 4)."""
-        saved, opened, forked = [], [], []
-        _win, bar = self._install(saves=saved, opens=opened, save_as=forked)
+        saved, forked = [], []
+        _win, bar = self._install(saves=saved, save_as=forked)
         bar._save_button.click()
-        assert (saved, opened, forked) == ([1], [], [])
-        bar._open_session_shortcut.activated.emit()
-        assert (saved, opened, forked) == ([1], [1], [])
+        assert (saved, forked) == ([1], [])
         bar._save_as_shortcut.activated.emit()
-        assert (saved, opened, forked) == ([1], [1], [1])
+        assert (saved, forked) == ([1], [1])
 
-    def test_open_does_not_claim_ctrl_o(self):
+    def test_nothing_claims_ctrl_o(self):
         """napari's own hidden "Open File(s)" owns Ctrl+O; two actions on one sequence resolve to an
         ambiguous shortcut that fires NEITHER."""
-        _win, bar = self._install(saves=[], opens=[])
-        assert bar._open_session_shortcut.key().toString().lower() == "ctrl+shift+o"
+        from qtpy.QtWidgets import QShortcut
+        win, _bar = self._install(saves=[], save_as=[])
+        assert "ctrl+o" not in [sc.key().toString().lower() for sc in win.findChildren(QShortcut)]
 
     def test_omitting_a_handler_leaves_no_dangling_shortcut(self):
         _win, bar = self._install(saves=[])
         assert bar._save_as_shortcut is None
-        assert bar._open_session_shortcut is None
         assert bar._save_button is not None
 
 

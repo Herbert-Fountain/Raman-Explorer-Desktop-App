@@ -362,8 +362,8 @@ def test_with_no_saver_reachable_the_question_is_the_two_way_one():
 
 
 def test_with_no_file_chosen_yet_the_question_names_another_session():
-    """Ctrl+Shift+O asks BEFORE its picker, so there is no file name to use — and no point choosing a
-    file only to be told the work on screen stands in the way."""
+    """Asked with no file named yet (``opening`` left empty), the question names "another session"
+    rather than a blank."""
     asked = []
     tw = _BusTW({"_dirty": True}, saver=lambda: "unfiled")
     assert _ws.keep_unsaved_work_before(

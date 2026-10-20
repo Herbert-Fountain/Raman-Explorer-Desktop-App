@@ -665,22 +665,21 @@ def _bw_save_icon():
     return QIcon(pm)
 
 
-def _install_save_button(menubar, qt_window, on_save, on_open_session=None, on_save_as=None):
+def _install_save_button(menubar, qt_window, on_save, on_save_as=None):
     """Put the session Save button at the menubar's top-left corner, to the LEFT of the File menu, and
     bind the session shortcuts. Returns ``(save_button, None)``.
 
-    **One button, two more verbs, no more icons.** A Save-As and an Open button were added here on
+    **One button, one more verb, no more icons.** A Save-As and an Open button were added here on
     2026-07-28 when the File-menu rewrite left session ``.zip`` saving and opening with no route at
-    all; the operator removed both icons the same day. The VERBS are kept, on shortcuts, because the
-    reason they were added has not gone away: the File menu is two entries and both act on the
-    experiment FOLDER, the toolbar floppy hard-codes ``save_as=False`` (so without Save As a named
-    session can only ever be overwritten — no fork-before-I-edit on a lab data record), and
-    ``targeting_session_ops["load"]`` is the only route into a loose bundle. An app that can write a
-    file it cannot read back is a trap, so the read stays reachable even with nothing drawn for it.
+    all; the operator removed both icons the same day. Save As is kept, on a shortcut, because the
+    toolbar floppy hard-codes ``save_as=False`` (so without it a named session can only ever be
+    overwritten — no fork-before-I-edit on a lab data record). The OPEN shortcut, Ctrl+Shift+O, was
+    removed on 2026-10-19 (Herb's decision): File ▸ Open Experiment or Session opens a session bundle
+    too, so it is the one way in.
 
-    Ctrl+Shift+S saves under a new name; Ctrl+Shift+O opens a bundle. Ctrl+O is deliberately NOT used:
-    it is napari's own "Open File(s)", hidden but not deleted, and two actions claiming one sequence
-    resolve to an ambiguous shortcut that fires NEITHER.
+    Ctrl+Shift+S saves under a new name. Ctrl+O is deliberately NOT used: it is napari's own "Open
+    File(s)", hidden but not deleted, and two actions claiming one sequence resolve to an ambiguous
+    shortcut that fires NEITHER.
 
     A shortcut with no visible affordance is not discoverable, and that is a real cost recorded here
     rather than hidden — it is the operator's call, and the verbs are one line from being visible
@@ -716,12 +715,6 @@ def _install_save_button(menubar, qt_window, on_save, on_open_session=None, on_s
         _sc_as = QShortcut(QKeySequence("Ctrl+Shift+S"), qt_window)
         _sc_as.activated.connect(lambda: on_save_as())
         menubar._save_as_shortcut = _sc_as
-    menubar._open_session_shortcut = None
-    if on_open_session is not None:
-        # NOT Ctrl+O — napari owns that, and an ambiguous sequence fires neither action.
-        _sc_open = QShortcut(QKeySequence("Ctrl+Shift+O"), qt_window)
-        _sc_open.activated.connect(lambda: on_open_session())
-        menubar._open_session_shortcut = _sc_open
     return btn, None
 
 
@@ -1165,16 +1158,14 @@ def _open_session_bundle(targeting_window, path, prepare=None):
     The body of the controller's ``open_session_file``; at module scope to keep that controller under the CI
     function-length ceiling. The interactive load is the point: it reads and decodes on a worker thread
     behind the progress dialog, so Herb's 1.03 GB ``Well A1 Bright Field 40x 10_2_26.zip`` does not freeze
-    the window — the headless ``_load_session_path`` would. It is the same route Ctrl+Shift+O takes, which
-    until now was the ONLY one, and it publishes ``session_opened`` when the bundle lands, so
-    ``_on_session_opened`` is what tells the operator what was opened.
+    the window — the headless ``_load_session_path`` would. It publishes ``session_opened`` when the
+    bundle lands, so ``_on_session_opened`` is what tells the operator what was opened.
 
     Unsaved work on screen is asked about FIRST (:func:`raman.app.well_swap.keep_unsaved_work_before`), and
     before ``prepare`` runs: a load replaces everything on screen, and this route is on the File menu now,
     where it is easy to reach by accident. Cancelled, nothing is loaded and nothing is shown.
 
-    ``prepare`` SWITCHES to Targeting Setup, as Ctrl+Shift+O always has, rather than only building that
-    panel: the File menu is reachable from the Experiment plate, and building alone left the operator
+    ``prepare`` SWITCHES to Targeting Setup rather than only building that panel: the File menu is reachable from the Experiment plate, and building alone left the operator
     looking at the plate while a 1.1 GB session loaded into a page they could not see — the line saying
     what the file is included, since it is written in that page's status box.
     """
@@ -1187,26 +1178,6 @@ def _open_session_bundle(targeting_window, path, prepare=None):
     if not callable(load):
         raise AttributeError("the Targeting window cannot open a session bundle")
     return load(str(path))
-
-
-def _open_a_session_by_hand(targeting_window, router, session_ops):
-    """Ctrl+Shift+O: the shortcut route into a session bundle — the SAME question first.
-
-    The File entry asks about unsaved work before it replaces what is on screen (2026-10-10), and this
-    shortcut must not be the quiet way round it: it is the older route, and the one an operator reaches
-    with their hands already on the keyboard. The bundle is not named in the question here because the
-    picker has not been shown yet — the window's own ``_load_session`` asks which file — and the order
-    matters: there is no point choosing a file only to be told the work on screen stands in the way.
-
-    At module scope because ``main()`` is AT the CI function-length ceiling, so the closure that calls
-    this is two lines.
-    """
-    from raman.app.well_swap import keep_unsaved_work_before
-    if not keep_unsaved_work_before(targeting_window, ""):
-        return None
-    router.switch("Targeting Setup")           # build + show the panel, then load
-    op = (session_ops or {}).get("load")
-    return op() if callable(op) else None
 
 
 def _segmentation_in_flight(targeting_window):
@@ -2231,8 +2202,8 @@ def _build_file_menu(file_menu):
     the visible-action set it returns is what the later entries register into.
 
     **Sessions moved off this menu, they did not go away.** A session ``.zip`` is saved by the
-    toolbar's floppy button (Ctrl+S) and opened by the folder button beside it — see
-    :func:`_install_save_button`. Both routes must exist: ``targeting_session_ops["load"]`` is the
+    toolbar's floppy button (Ctrl+S, see :func:`_install_save_button`) and opened, since 2026-10-10,
+    by File ▸ Open Experiment or Session, which lists bundles beside experiments. Both routes must exist: ``targeting_session_ops["load"]`` is the
     only way into a loose bundle (the Targeting Setup drop widget takes images only), and every
     ``.zip`` saved before experiments existed is such a bundle. An earlier pass deleted the menu entry
     without providing the replacement and made those files unopenable; the toolbar button is the
@@ -2668,8 +2639,8 @@ def _land_on_startup_mode(mode_router, build_targeting_setup):
     session path and no experiment folder the controller derives a brand-new in-memory ``Experiment``
     and the page draws the full 24-well grid with every well un-acquired (Open disabled).
 
-    Nothing else calls ``switch`` during startup — the session-restore path
-    (``_menu_load_session`` → Targeting Setup) is an operator action long after this — so landing here
+    Nothing else calls ``switch`` during startup — opening a session from the File menu (which lands
+    on Targeting Setup) is an operator action long after this — so landing here
     cannot override a restore that should have gone elsewhere.
 
     Never fatal: a startup that cannot reach the plate falls back to Targeting Setup rather than
@@ -3060,9 +3031,6 @@ def main():
         """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
         return _analysis_panel.build(ctx, parent)
 
-    def _menu_load_session():
-        return _open_a_session_by_hand(_targeting_window_obj, _mode_router, _targeting_session_ops)
-
     # The frame styling + the prune-on-show that hides napari's own File actions. Adds no entries of
     # its own — both of the menu's two entries act on the experiment folder and are added by
     # _wire_experiment_file_actions once the controller exists. Returns the visible-action set they
@@ -3399,12 +3367,11 @@ def main():
     from raman.app import new_experiment as _new_experiment
     _targeting_shared[_new_experiment.SAVE_SESSION] = _toolbar_save_session
 
-    # The three session buttons (floppy, two-floppies, open folder) to the LEFT of the File menu.
-    # This trio is the WHOLE session .zip surface — the File menu's two entries act on the experiment
-    # folder — so save, save-under-a-new-name and open must all be here or one of them is unreachable.
+    # The session Save button to the LEFT of the File menu, with Ctrl+S and Ctrl+Shift+S. Opening a
+    # session .zip is File ▸ Open Experiment or Session (Ctrl+Shift+O was removed 2026-10-19).
     try:
         _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session,
-                             _menu_load_session, _toolbar_save_session_as)
+                             _toolbar_save_session_as)
     except Exception as _exc:
         _logger.debug(f"[toolbar] could not add the session buttons: {_exc}")
 

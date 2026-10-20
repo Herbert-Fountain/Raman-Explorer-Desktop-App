@@ -2436,7 +2436,7 @@ class SessionMixin(_Base):
         """Interactive session open: read + decode on a worker thread behind
         the busy dialog, then apply on the main thread when ready.
 
-        ``path`` is the bundle to open; without one the file picker asks (Ctrl+Shift+O). It is passed by
+        ``path`` is the bundle to open; without one the window's own file picker asks. It is passed by
         File ▸ Open Experiment or Session (2026-10-10), which has already asked — one picker there offers
         both an experiment and a bundle — and must not ask a second time. Everything after the question is
         shared, because a 1.03 GB bundle read on the UI thread would freeze the window either way."""

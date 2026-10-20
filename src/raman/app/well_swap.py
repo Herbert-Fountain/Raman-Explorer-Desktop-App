@@ -46,15 +46,13 @@ SAVE_BEFORE_SWAP_TIMEOUT_S = 30.0
 
 def keep_unsaved_work_before(window, opening="", *, choose=None, confirm=None) -> bool:
     """The unsaved-work question before something REPLACES what is on screen without swapping wells.
-    True = go ahead. ``opening``: the file about to be opened, named in the question; empty when it has
-    not been chosen yet (Ctrl+Shift+O asks this BEFORE its picker), and then the question says
-    "another session".
+    True = go ahead. ``opening``: the file or experiment about to be opened, named in the question; when
+    empty the question says "another session".
 
-    Written for File ▸ Open Experiment or Session (2026-10-10). Opening a session bundle has always
-    thrown away unsaved work without a word, and until that entry existed the only way to do it was
-    ``Ctrl+Shift+O``, a shortcut with no icon that nothing in the app mentions. Putting the route on the
-    File menu — which is the point of that change — would have made a silent, unrecoverable loss easy to
-    reach, so the route asks first, with the same answer set as the well swap: save it, discard it, or
+    Written for File ▸ Open Experiment or Session (2026-10-10). Opening a session bundle had always
+    thrown away unsaved work without a word, through a shortcut with no icon (Ctrl+Shift+O, removed
+    2026-10-19). Putting the route on the File menu — which is the point of that change — would have made
+    a silent, unrecoverable loss easy to reach, so the route asks first, with the same answer set as the well swap: save it, discard it, or
     cancel, Cancel the default. With no save reachable it is the two-way destructive confirm, word for
     word as :meth:`WellSwapDriver.confirm`'s is.
 
