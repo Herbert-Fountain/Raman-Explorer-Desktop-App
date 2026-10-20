@@ -43,6 +43,11 @@ _SEGMENTATION_REFUSAL = "A segmentation is still running; wait for it to finish,
 JOB_GROUPS = (("band-build", "Processing Raman spectra"),
               ("debris_filter", "Remove Debris"),
               ("find_wells", "Find Wells"))
+#: Workers with no group, found by task name, whose late result would land in the workspace. Explore ▸ Results'
+#: "Save to Session" renders a t-SNE GIF off the GUI thread behind a button, not a blocking dialog, and puts it
+#: in the gif store (a savable key) when it lands — after a close, into the new experiment (final review,
+#: 2026-10-20). A task stays in ``qt_worker._LIVE`` until its callback has run.
+JOB_TASKS = (("perp-gif-save", "Saving a t-SNE animation"),)
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,11 @@ def background_job(window, explore_window=None) -> str | None:
                 and not (getattr(explore_window, "_build_busy", None) or {}).get("on")):
             continue        # a build superseded by a synchronous rebuild: nothing will land from it
         return name
+    names = dict(JOB_TASKS)
+    for task in list(qt_worker._LIVE):
+        name = names.get(str(getattr(task, "name", "")))
+        if name and not getattr(task, "cancelled", False):
+            return name
     return None
 
 

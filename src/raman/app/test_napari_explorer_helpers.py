@@ -2940,7 +2940,7 @@ class TestStartNewExperiment:
         assert said and said[0][0] == "error" and "already contains an experiment" in said[0][1], said
         assert self._same(ctrl.experiment_folder(), a) and st["bf_img"] is img
 
-    @pytest.mark.parametrize("job", ["cells", "nuclei", "band-build", "debris_filter", "find_wells"])
+    @pytest.mark.parametrize("job", ["cells", "nuclei", "band-build", "debris_filter", "find_wells", "gif"])
     def test_a_running_job_is_refused_by_name(self, monkeypatch, tmp_path, job):
         from raman.app import work_on_screen
         from raman.core import qt_worker
@@ -2952,6 +2952,9 @@ class TestStartNewExperiment:
         elif job == "nuclei":
             ctrl.targeting_window._state["_nuc_seg_running"] = True
             expected = "Segment Nuclei"
+        elif job == "gif":
+            monkeypatch.setattr(qt_worker, "_LIVE", [types.SimpleNamespace(name="perp-gif-save", cancelled=False)])
+            expected = "Saving a t-SNE animation"
         else:
             monkeypatch.setitem(qt_worker._GROUPS, job, types.SimpleNamespace(
                 name=job, cancelled=False, is_alive=lambda: True, cancel=lambda: None))
@@ -3001,6 +3004,57 @@ class TestStartNewExperiment:
         assert said and said[-1][0] == "warn" and "nothing was closed" in said[-1][1], said
         assert not new.exists()
         assert self._same(ctrl.experiment_folder(), a)
+
+    # ---- an index write that failed (final review, 2026-10-20) ------------------------------------------
+
+    def _failed_index(self, monkeypatch, tmp_path, failures):
+        """A open with a typed plate parameter whose index write failed ``failures`` times (None: always) —
+        the title reads NOT SAVED and the in-memory experiment is the only copy of the change."""
+        from raman.session import experiment_store as store
+        ctrl, _calls = self._ctrl(monkeypatch)
+        a = self._exp(tmp_path, "A")
+        ctrl.open_experiment(a)
+        real = store.write_index
+        left = [failures]
+
+        def _flaky(exp, *args, **kw):
+            if self._same(getattr(exp, "folder", "") or "", a) and (left[0] is None or left[0] > 0):
+                if left[0] is not None:
+                    left[0] -= 1
+                raise OSError("device not ready")
+            return real(exp, *args, **kw)
+        monkeypatch.setattr(store, "write_index", _flaky)
+        ctrl.get_experiment().plate_meta["cell_type"] = "HeLa"
+        assert ctrl.save_experiment()["saved"] is False, "control: the edit's index write failed"
+        assert ctrl.targeting_window._state["experiment_saved"] is False
+        return ctrl, a
+
+    def test_an_index_that_failed_to_save_is_written_before_the_close(self, monkeypatch, tmp_path):
+        from raman.app import dialogs
+        from raman.session import experiment_store as store
+        self._said(monkeypatch)
+        ctrl, a = self._failed_index(monkeypatch, tmp_path, failures=1)       # the drive is back
+        monkeypatch.setattr(dialogs, "confirm", lambda *x, **k: pytest.fail("asked although the retry saved it"))
+        self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is True
+        assert store.load_experiment(a).plate_meta.get("cell_type") == "HeLa", "the typed parameter was lost"
+
+    def test_an_index_that_still_cannot_be_saved_is_asked_about(self, monkeypatch, tmp_path):
+        from raman.app import dialogs
+        self._said(monkeypatch)
+        ctrl, a = self._failed_index(monkeypatch, tmp_path, failures=None)    # the drive stays gone
+        asked = []
+        monkeypatch.setattr(dialogs, "confirm",
+                            lambda _o, text, **k: (asked.append((text, k)), False)[1])        # Cancel
+        titles = self._names(monkeypatch, tmp_path / "N")
+        assert self._new(ctrl) is False
+        assert len(asked) == 1 and "device not ready" in asked[0][0] and "discard" in asked[0][0], asked
+        assert asked[0][1].get("destructive", True) is not False
+        assert titles == [] and self._same(ctrl.experiment_folder(), a)
+        assert ctrl.get_experiment().plate_meta.get("cell_type") == "HeLa"
+        monkeypatch.setattr(dialogs, "confirm", lambda *x, **k: True)                       # Discard
+        assert self._new(ctrl) is True
+        assert self._same(ctrl.experiment_folder(), tmp_path / "N.rexp")
 
     # ---- never-named work -------------------------------------------------------------------------------
 

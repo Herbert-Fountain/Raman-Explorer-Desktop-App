@@ -604,25 +604,35 @@ This supersedes the 2026-07-28 decision that "New Experiment" was absorbed by Sa
   leaves the dirty flag set, but the index already holds them; asking would offer a Save that can never succeed.
 - **Every save chosen before the close has landed before anything closes.** A save landing after the close would
   write its paths into the new workspace and, for a slide, flush the new experiment's index.
+- **An index write that failed is not closed over silently.** Before anything closes, the open experiment's index
+  is written once more (the same bytes when nothing changed). If it still fails — a drive that is gone — the app
+  asks, Cancel the default, whether to discard the changes that were not saved. Found by the whole-branch review:
+  typed plate parameters whose write had failed (title NOT SAVED) were closed without a question. File ▸ Open and
+  Open Recent still have that gap; it predates this work.
+- **A t-SNE animation still being saved to the experiment refuses New Experiment** like the other background jobs.
+  Its render runs behind a button, not a blocking dialog, and landing after the close would have put the old
+  experiment's animation into the new one (also found by the review).
 - **Known limit, left as it is:** saving never-named work goes through Save As's creation route, which creates and
   opens the folder before asking which well the image is. Cancelling that question leaves the new folder open with
   the image unsaved; New Experiment stops and says so. That is Save As's existing behaviour.
 - **Left as Open leaves them:** the closed well's comparison record (`views/<id>.npz`) is not rewritten, and
-  `session_manifest`, `round_view` and the embedding-cache key survive the close.
+  `session_manifest`, `round_view`, `_expected_revision` and `session_io._current_session_path` (which keys the
+  Results embedding cache) survive the close.
 
 ### How it was verified
 
 Test-first, task by task, each new test watched failing for the expected reason; three guards were also proved by
 switching them off (the selection clear, recording the closed experiment, the "something changed" re-check) and
-the landed-save test by removing the dialog's disconnect. New tests: `test_work_on_screen` (29),
+the landed-save test by removing the dialog's disconnect. New tests: `test_work_on_screen` (28),
 `TestWaitUntilSaved` (6, with a thread watchdog so a frozen wait fails instead of hanging),
-New Experiment's question (6), `forget_built_data` (2, on a real Explore window), `TestStartNewExperiment` (29),
+New Experiment's question (6), `forget_built_data` (2, on a real Explore window), `TestStartNewExperiment` (32),
 two on the real-window rig in `test_save_as_keeps_the_session` (the real floppy writes `wells/B5.zip`, then the
 blank experiment opens), the menu and Open-window wording tests. Real app, 2026-10-20, from the worktree:
 `gui_flows --flow file_new_experiment` 6/6 (never-named image saved as A then B named and shown; a modified well
-saved then C; nothing unsaved asks only the name; Cancel at the name keeps D open); `--flow open_recent` 6/6 and `--flow loose_sessions` 27/27, both through the
-renamed File ▸ Open Experiment. Full suite, on the branch with main's red-circle fix merged in: 6989 passed,
-55 skipped, and the 5 known `zarr` failures (31 min).
+saved then C; nothing unsaved asks only the name; Cancel at the name keeps D open); `--flow open_recent` 6/6
+and `--flow loose_sessions` 27/27, both through the renamed File ▸ Open Experiment. Full suite, on the branch with
+main's red-circle fix merged in, before the review fixes: 6989 passed, 55 skipped, and the 5 known `zarr` failures
+(31 min); after them: SUITE_AFTER_FIXES.
 
 ### For labmates
 

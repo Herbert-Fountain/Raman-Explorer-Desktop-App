@@ -1437,6 +1437,8 @@ def _settle_the_work_on_screen(window, controller, owner) -> bool:
     from raman.app import dialogs
     from raman.app import well_swap as _ws
     from raman.app import work_on_screen as _wos
+    if not _index_saved_or_given_up(controller, owner):
+        return False
     work = _wos.classify(window, controller)
     if work.kind == _wos.SAVED:
         return True
@@ -1462,6 +1464,28 @@ def _settle_the_work_on_screen(window, controller, owner) -> bool:
     if answer != "save":
         return False
     return _save_never_named(window, controller, owner, work)
+
+
+def _index_saved_or_given_up(controller, owner) -> bool:
+    """With an experiment open, write its index once more before anything closes; True to go on.
+
+    Every Experiment-page edit rewrites the index at once, so normally there is nothing to write and the same
+    bytes go back. But when that write FAILED (a drive that dropped for a moment: the panel says "Could not save
+    to …" and the title NOT SAVED), the in-memory experiment is the only copy of the edit, and closing it would
+    lose the typed parameters without the operator ever choosing Discard (final review, 2026-10-20 — the spec's
+    first anti-goal). So: retry; if it still fails, ask, with Cancel the default, whether to discard them."""
+    from raman.app import dialogs
+    folder = getattr(controller, "experiment_folder", lambda: None)()
+    save = getattr(controller, "save_experiment", None)
+    if not folder or not callable(save):
+        return True
+    status = save() or {}
+    if status.get("saved") is not False:
+        return True
+    name = _os.path.basename(str(folder).rstrip("\\/"))
+    note = str(status.get("note") or f"Could not save to {name}").rstrip(".")
+    return bool(dialogs.confirm(owner, f"{note}. Start a new experiment and discard the changes to {name} that "
+                                       f"were not saved?", destructive=True))
 
 
 def _save_never_named(window, controller, owner, work) -> bool:

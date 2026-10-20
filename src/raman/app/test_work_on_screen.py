@@ -155,6 +155,18 @@ def test_a_superseded_band_build_is_skipped(monkeypatch):
     assert wos.background_job(_window(), explore) == "Processing Raman spectra"
 
 
+def test_a_t_sne_animation_still_saving_is_named(monkeypatch):
+    """Explore ▸ Results' "Save to Session" renders a GIF off the GUI thread with no group and no blocking
+    dialog; its result goes into the gif store and marks the work unsaved. Landing after the close, it would
+    put the old experiment's animation into the new one (final review, 2026-10-20)."""
+    monkeypatch.setattr(qt_worker, "_LIVE", [types.SimpleNamespace(name="perp-gif-save", cancelled=False)])
+    assert wos.background_job(_window()) == "Saving a t-SNE animation"
+    monkeypatch.setattr(qt_worker, "_LIVE", [types.SimpleNamespace(name="perp-gif-save", cancelled=True)])
+    assert wos.background_job(_window()) is None
+    monkeypatch.setattr(qt_worker, "_LIVE", [types.SimpleNamespace(name="perp-sweep", cancelled=False)])
+    assert wos.background_job(_window()) is None
+
+
 def test_refusal_reuses_opens_sentence_for_segmentation_and_offers_no_cancel_elsewhere():
     assert wos.refusal(wos.CELL_SEGMENTATION) == (
         "A segmentation is still running; wait for it to finish, or cancel it, first.")
