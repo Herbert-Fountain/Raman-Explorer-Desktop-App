@@ -38,8 +38,9 @@ def _rig(tmp_path, *, bands=True, tol=0.25):
     win._band_tol_spin = _Spin(tol)
     win._max_per_well_spin = _Spin(0)
     win._sessions_dir = lambda: str(tmp_path)
-    for name in ("_refresh_band_list", "_refresh_band_overlay", "_refresh_focus_accuracy", "_set_band_results"):
+    for name in ("_refresh_band_list", "_refresh_band_overlay", "_refresh_focus_accuracy"):
         setattr(win, name, lambda *a, **k: None)
+    win._set_band_results = lambda res: st.update(band_results=res)     # the analysis keeps what is merged
     if bands:
         _compute(win, {0: [1, 2, 3, 4, 5], 1: [6, 7, 8]} if tol == 0.25 else None)
     return st, win
@@ -262,8 +263,8 @@ def test_an_all_cells_load_before_compute_bands_still_reads_one_focus(_app, tmp_
     assert ONE_FOCUS not in msg and "COMPLETE" not in msg, msg      # no plan: no band to speak of
     _compute(win, {0: [1, 2, 3, 4, 5], 1: [6, 7, 8]})
     rows = _rows(win)
-    assert rows[0].endswith("measured in an all-cells run (5/5 cells)"), rows
-    assert rows[1].endswith("measured in an all-cells run (3/3 cells)"), rows
+    assert rows[0].endswith("measured at one focus (5/5 cells)"), rows
+    assert rows[1].endswith("measured at one focus (3/3 cells)"), rows
     assert not [r for r in rows if "complete" in r], rows
 
 
@@ -273,7 +274,7 @@ def test_a_band_first_collected_in_focus_reads_complete(_app, tmp_path):
     _load(win, tmp_path, _export_all(win), "all")
     rows = _rows(win)
     assert "✓ complete" in rows[0], rows
-    assert rows[1].endswith("measured in an all-cells run (3/3 cells)"), rows
+    assert rows[1].endswith("measured at one focus (3/3 cells)"), rows
 
 
 # --- the record's life: saved, restored, seeded, cleared -------------------------------------------------------
@@ -342,3 +343,146 @@ def test_a_new_segmentation_a_new_image_and_a_new_round_clear_the_record(_app, t
     tifffile.imwrite(path, np.full((64, 64), 1000, np.uint16))
     tw._apply_bf_loaded(tw._read_bf_arrays(path))
     assert not tw._state.get(er.KEY) and not tw._state.get("cells_measured_at_one_focus")
+
+
+# --- second verification round (2026-10-20): the record must survive a failed merge, mixed points, a renamed
+# --- well, a slide's file and a sensor grid -----------------------------------------------------------------------
+
+MANGLED = "Bkg 3"            # a background column the instrument mangled: the merge refuses the whole file
+
+
+def _load_names(win, tmp_path, names, tag):
+    return str(win._load_band_result(_write_result(tmp_path / f"result_{tag}.csv", names)))
+
+
+def _cells_only(names, ids):
+    return [n for n in names if n.split("__")[-1].split("_")[0] in {f"c{i}" for i in ids}]
+
+
+def test_a_failed_merge_still_reads_an_all_cells_result_as_one_focus_and_a_clean_reload_records_it(_app, tmp_path):
+    st, win = _rig(tmp_path)
+    path = _export_all(win)
+    msg = _load_names(win, tmp_path, _names(path) + [MANGLED], "mangled")
+    assert ONE_FOCUS in msg, msg
+    assert set(st.get("cells_measured_at_one_focus")) == set(range(1, 9)), "a failed merge left bands 'complete'"
+    assert not [r for r in _rows(win) if "complete" in r]
+    win.logs.clear()
+    _load(win, tmp_path, path, "clean")
+    assert set(st.get("cells_measured_at_one_focus")) == set(range(1, 9)) and not st.get("cell_collect_z")
+    assert not [t for t in _texts(win) if "already had spectra" in t or "measured before" in t], _texts(win)
+
+
+def test_a_band_result_reloaded_after_a_failed_merge_gets_its_band_focus(tmp_path):
+    st, win = _rig(tmp_path)
+    path = _export_band(win, 0)
+    assert "band 0 COMPLETE" in _load_names(win, tmp_path, _names(path) + [MANGLED], "mangled")
+    assert not st.get("cell_collect_z"), "a result whose spectra were refused wrote a focus"
+    win.logs.clear()
+    _load(win, tmp_path, path, "clean")
+    assert st.get("cell_collect_z") == {i: _set_z(st, 0) for i in range(1, 6)}
+    assert not [t for t in _texts(win) if "already had spectra" in t or "measured before" in t], _texts(win)
+
+
+def test_points_added_at_another_focus_leave_no_single_focus(tmp_path):
+    """The merge keeps the first spectrum of each POINT: a later run with more points per cell adds the new
+    points, so a cell's spectra can mix two focuses."""
+    st, win = _rig(tmp_path)
+    _load(win, tmp_path, _export_band(win, 0), "b0")                # 1 point per cell, at band 0's focus
+    _export_all(win)
+    win.logs.clear()
+    # The all-cells run at 3 points per cell (this rig's tiny cells only ever get one planned point, so the
+    # result is written as the instrument would return a 3-point file of the same cells).
+    _load_names(win, tmp_path, [f"A1__c{i}_p{k}" for i in range(1, 9) for k in range(3)], "all3")
+    assert not st.get("cell_collect_z"), f"cells whose spectra mix two focuses kept one: {st.get('cell_collect_z')}"
+    assert set(st.get("cells_measured_at_one_focus")) == set(range(1, 9))
+    assert ("5 cells that already had spectra gained points from this result, measured at another focus: their "
+            "spectra mix two focuses, so they are recorded as measured at one focus, with no collection Z."
+            ) in _texts(win), _texts(win)
+
+
+def test_a_remaining_list_is_recorded_even_after_the_wells_name_changed(tmp_path, monkeypatch):
+    """Exported before the first save, Export Remaining pressed after it: the round's list no longer carries the
+    well's new name, but the remaining list is still recorded with the list it came from."""
+    from raman.app import dialogs
+    from raman.targeting.test_export_unification import _Edit
+    st, win = _rig(tmp_path)
+    _export_band(win, 1)
+    all_path = _export_all(win)
+    _load_names(win, tmp_path, _cells_only(_names(all_path), range(1, 6)), "partial")
+    win._out_csv_edit = _Edit(os.path.join(str(tmp_path), "B7_point_list.csv"))    # the well's name changed
+    monkeypatch.setattr(dialogs, "get_save_file",
+                        lambda *_a, start_dir=None, name=None, **_k: os.path.join(str(tmp_path), name))
+    win._export_remaining()
+    rec = st.get(er.KEY)[-1]
+    assert rec["file"] == "B7_point_list_remaining.csv" and rec["kind"] == er.ALL and rec["cells"] == [6, 7, 8]
+    msg = _load(win, tmp_path, os.path.join(str(tmp_path), "B7_point_list_remaining.csv"), "remaining")
+    assert "COMPLETE" not in msg, msg
+
+
+def test_a_slides_file_loaded_into_an_opened_well_reads_one_focus(tmp_path):
+    """The slide's exports are recorded in the slide's session, not in the well cut from it: a result that
+    carries other wells' points and matches nothing recorded here is read as one focus, never as a band."""
+    st, win = _rig(tmp_path)
+    st["active_well_id"] = "A1"
+    names = [f"A1__c{i}_p0" for i in range(1, 9)]
+    msg = _load_names(win, tmp_path, names + ["B1__c1_p0"], "slide")
+    assert "COMPLETE" not in msg and not st.get("bands_collected"), msg
+    assert (" — this file was exported from the slide, whose exports are not recorded in this well: read as "
+            "measured at one focus, no focal band is marked complete") in msg, msg
+    st2, win2 = _rig(tmp_path / "own")                              # control: the well's own unrecorded file
+    st2["active_well_id"] = "A1"
+    assert "COMPLETE" in _load_names(win2, tmp_path, names, "own"), "a one-well file lost today's reading"
+
+
+def _with_sensor(win, st):
+    import types
+    from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+    from raman.targeting.test_sensor_placement import _disk_outline
+    for c in st["mosaic_cells"]:
+        c["outline"] = _disk_outline(c["x"], c["y"], 2.5)
+    win._sensor_grids = {}
+    win._sensor_spacing_spin, win._sensor_margin_spin, win._sensor_setz_spin = _Spin(2.0), _Spin(0.5), _Spin(2.5)
+    for name in ("_export_sensor_grid", "_selected_sensor_cells", "_sensor_regions"):
+        setattr(win, name, types.MethodType(getattr(SensorPlacementMixin, name), win))
+    win._commit_sensor_block = lambda *a, **k: None
+    win._write_sensor_manifest = lambda *a, **k: None
+
+
+def test_a_sensor_grid_result_marks_no_band_and_records_its_focus(tmp_path):
+    st, win = _rig(tmp_path)
+    _with_sensor(win, st)
+    win._sensor_selected_ids = [1, 2, 6]
+    msg = win._export_sensor_grid()
+    assert str(msg).startswith("Exported sensor-placement grid"), msg
+    res = _load(win, tmp_path, st["point_list_path"], "grid")
+    assert "COMPLETE" not in res and not st.get("bands_collected"), res
+    assert " — from a sensor-grid export (one focus): no focal band is marked complete" in res, res
+    assert set(st.get("cells_measured_at_one_focus")) == {1, 2, 6}
+    assert st.get("cell_collect_z") == {1: 2.5, 2: 2.5, 6: 2.5}
+
+
+def test_a_remaining_list_of_an_older_sessions_band_keeps_the_exact_focus(tmp_path, monkeypatch):
+    """A session saved before the record has its band entries seeded with the exact set-Z; a remaining list made
+    from that band takes the exact focus, not the 0.1 µm text in the file's name."""
+    from raman.app import dialogs
+    st, win = _rig(tmp_path)
+    band0 = _export_band(win, 0)
+    z0 = _set_z(st, 0)
+    st.update({er.KEY: er.seeded({str(i): z0 for i in range(1, 6)})})           # as reopened from an old save
+    _load_names(win, tmp_path, _cells_only(_names(band0), (1, 2, 3)), "partial")
+    monkeypatch.setattr(dialogs, "get_save_file",
+                        lambda *_a, start_dir=None, name=None, **_k: os.path.join(str(tmp_path), name))
+    win._export_remaining()
+    assert st.get(er.KEY)[-1]["set_z"] == z0
+    _load(win, tmp_path, os.path.join(str(tmp_path), "A1_point_list_band_00_z+0.4_remaining.csv"), "rem")
+    assert st.get("cell_collect_z") == {i: z0 for i in range(1, 6)}
+
+
+def test_a_band_with_cells_at_both_focuses_is_not_called_complete(_app, tmp_path):
+    st, win = _rig(tmp_path)
+    band0 = _kept(_export_band(win, 0), tmp_path, "b0")
+    next(c for c in st["mosaic_cells"] if c["id"] == 5)["excluded"] = True
+    _load(win, tmp_path, _export_all(win), "all")
+    _load(win, tmp_path, band0, "b0")
+    rows = _rows(win)
+    assert "◐ 1/5 in focus, 4 at one focus" in rows[0] and "complete" not in rows[0], rows

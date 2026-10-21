@@ -564,3 +564,22 @@ def test_a_locked_old_copy_is_said_to_be_the_previous_export(tmp_path, monkeypat
     said = [t for t in orange if t.startswith("The copy for WITec was not made")]
     assert said and (f"{WELL} in For WITec is still the PREVIOUS export — do not run it. Close it in WITec or "
                      f"Excel and export again; the new coordinate file is in {os.path.join(d, 'wells')}.") in said[0], said
+
+
+def test_every_stale_file_of_a_multi_file_export_is_named_and_none_moves(tmp_path, monkeypatch):
+    """Focal tiles write several coordinate files; WITec has one of the previous ones open. Nothing is copied,
+    nothing is moved, and EVERY previous file still in For WITec is named (second verification round)."""
+    _no_dialogs(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    win._focal_tile_spin = _Spin(10.0)
+    _export_all(win)
+    old = _witec(d)
+    assert len(old) >= 2, f"control: the tiles export wrote several files ({old})"
+    _lock(monkeypatch, old[-1])
+    _export_all(win)
+    assert _witec(d) == old and _older(d) == [], (_witec(d), _older(d))
+    orange = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"]
+    said = [t for t in orange if t.startswith("The copy for WITec was not made")]
+    assert said and (f"{', '.join(old)} in For WITec are still the PREVIOUS export — do not run them. Close them in "
+                     f"WITec or Excel and export again; the new coordinate files are in {os.path.join(d, 'wells')}."
+                     ) in said[-1], said

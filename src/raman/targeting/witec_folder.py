@@ -35,6 +35,15 @@ _SENSOR = re.compile(r"_sensor_grid_z[+-]\d+\.\d{2}")
 _PLAIN = re.compile(r"(?:_[A-Za-z0-9]+)*")
 
 
+class HandoffCopyError(OSError):
+    """A copy failed part-way (a full disk): the old copies are already in Older, and ``copied`` names the new
+    copies that did land. Never a locked old copy — that raises before anything moves for good."""
+
+    def __init__(self, exc, copied):
+        super().__init__(*(exc.args or (str(exc),)))
+        self.copied = list(copied)
+
+
 class Handoff(NamedTuple):
     """What one hand-off did: the copies made, the ``(src, dst)`` moves into Older, and the superseded files that
     could not be moved (open in another program) and so are still in For WITec."""
@@ -195,15 +204,26 @@ def _move_to_older(folder, name, now):
 
 def _retire(folder, new_names, *, kind, base, band_idx, slide, live_band_z, now):
     """Move what the new files supersede into Older. A same-named file that cannot be moved raises (the new copy
-    would overwrite it, and wells\\ already has the new version only); any other one is reported as stuck."""
+    would overwrite it, and wells\\ already has the new version only) — after putting back any same-named file it
+    had already moved, so the raise leaves For WITec as it was; any other one is reported as stuck."""
     names = superseded(_plain_csvs(folder), new_names, kind=kind, base=base, band_idx=band_idx, slide=slide,
                        live_band_z=live_band_z)
     new = {os.path.normcase(str(n)) for n in new_names}
     same = [n for n in names if os.path.normcase(n) in new]
     other = [n for n in names if os.path.normcase(n) not in new]
     moved, stuck = [], []
-    for n in same:
-        moved.append(_move_to_older(folder, n, now))
+    try:
+        for n in same:
+            moved.append(_move_to_older(folder, n, now))
+    except OSError:
+        # All or nothing: put back what already moved, so For WITec still holds every previous copy the caller
+        # names as stale — none silently in Older (a multi-file export with its second file open in WITec).
+        for src, dst in reversed(moved):
+            try:
+                os.rename(dst, src)
+            except OSError:
+                pass
+        raise
     for n in other:
         try:
             moved.append(_move_to_older(folder, n, now))
@@ -223,7 +243,10 @@ def copy_for_witec(paths, folder, *, kind, base, band_idx=None, slide=False, liv
     copied = []
     for p, n in zip(paths, names):
         dst = os.path.join(folder, n)
-        shutil.copyfile(str(p), dst)
+        try:
+            shutil.copyfile(str(p), dst)
+        except OSError as exc:
+            raise HandoffCopyError(exc, copied) from exc
         copied.append(dst)
     return Handoff(copied, moved, stuck)
 

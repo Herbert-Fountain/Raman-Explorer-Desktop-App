@@ -58,7 +58,9 @@ class Answer(NamedTuple):
 
 def answered_by(log, cell_ids) -> Answer:
     """The recorded file a result holding ``cell_ids`` answers — see the module docstring for the rules. Among
-    candidates of one kind, the smallest file wins, then the latest export."""
+    candidates of one kind, the smallest file wins, then the latest export. Band files that disagree on their set-Z
+    (a re-plan, then the band re-exported) answer as that band with NO set-Z: the focus is then not known, and a
+    guessed one would be recorded as the focus the cells were measured at."""
     ids = {int(c) for c in (cell_ids or ())}
     if not ids:
         return Answer(None, None, [], False)
@@ -70,6 +72,8 @@ def answered_by(log, cell_ids) -> Answer:
     if len({e.get("kind") for _i, e in pool}) > 1:
         return Answer(AMBIGUOUS, None, [e for _i, e in pool], bool(exact))
     _i, best = min(pool, key=lambda ie: (len(ie[1].get("cells") or ()), -ie[0]))
+    if best.get("kind") == BAND and len({e.get("set_z") for _i, e in pool}) > 1:
+        best = dict(best, set_z=None)
     return Answer(best.get("kind"), best, [e for _i, e in pool], bool(exact))
 
 
@@ -90,7 +94,7 @@ def collect_z(raw) -> dict:
     for k, v in (raw.items() if isinstance(raw, dict) else ()):
         try:
             out[int(k)] = float(v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return out
 
@@ -100,10 +104,10 @@ def seeded(saved_z) -> list:
     build wrote for every cell a band export wrote — so a band result still answers its band even after a later
     all-cells export contains it. Unreadable keys or values are skipped."""
     groups: dict = {}
-    for k, v in (saved_z or {}).items():
+    for k, v in (saved_z.items() if isinstance(saved_z, dict) else ()):
         try:
             groups.setdefault(float(v), set()).add(int(k))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return [entry(None, BAND, cells, set_z=z) for z, cells in groups.items()]
 
@@ -113,7 +117,11 @@ def restored(display) -> list:
     A malformed record restores as empty; a malformed entry is dropped."""
     disp = display or {}
     if KEY not in disp:
-        return seeded(disp.get("cell_collect_z"))
+        # The first build of this record (77d2f8d) saved a per-cell scope instead: its all-cells cells become one
+        # all-cells file, so a result of that export still reads as measured at one focus after the upgrade.
+        scope = disp.get("cells_export_scope")
+        old_all = id_set(k for k, v in scope.items() if v == "all") if isinstance(scope, dict) else set()
+        return ([entry(None, ALL, old_all)] if old_all else []) + seeded(disp.get("cell_collect_z"))
     raw = disp.get(KEY)
     if not isinstance(raw, list):
         return []
@@ -122,6 +130,22 @@ def restored(display) -> list:
         try:
             out.append(entry(e.get("file"), e["kind"], e.get("cells") or (), band=e.get("band"),
                              set_z=e.get("set_z")))
-        except (AttributeError, KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             continue
+    return out
+
+
+def id_set(raw) -> set:
+    """Saved cell ids as a set of ints, unreadable items skipped (restored unconditionally: must never raise)."""
+    if raw is None or isinstance(raw, (str, bytes)):
+        return set()
+    out = set()
+    try:
+        for i in raw:
+            try:
+                out.add(int(i))
+            except (TypeError, ValueError, OverflowError):
+                continue
+    except TypeError:
+        return set()
     return out

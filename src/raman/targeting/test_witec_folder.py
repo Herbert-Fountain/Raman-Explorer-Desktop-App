@@ -269,3 +269,55 @@ def test_a_grids_remaining_list_is_a_grid():
     names = ["A1_point_list_sensor_grid_z+2.50_remaining.csv", "A1_point_list.csv"]
     assert wf.superseded(names, ["A1_point_list_sensor_grid_z+1.00.csv"], kind="sensor", base=base) == [names[0]]
     assert wf.superseded(names, ["A1_point_list.csv"], kind="all", base=base) == ["A1_point_list.csv"]
+
+
+def test_a_locked_second_old_copy_moves_nothing(tmp_path, monkeypatch):
+    """A multi-file export (focal tiles, gate groups): when the SECOND same-named old copy cannot be moved, the
+    first is put back — the hand-off is all or nothing, so For WITec never loses a file the message does not
+    name (second verification round, 2026-10-20)."""
+    folder = tmp_path / "For WITec"
+    folder.mkdir()
+    for n in ("A1_point_list_tile_c00.csv", "A1_point_list_tile_c01.csv"):
+        (folder / n).write_text("old\n")
+    src = tmp_path / "wells"
+    src.mkdir()
+    paths = []
+    for n in ("A1_point_list_tile_c00.csv", "A1_point_list_tile_c01.csv"):
+        (src / n).write_text("new\n")
+        paths.append(str(src / n))
+    real = os.rename
+
+    def _rename(a, b):
+        if os.path.basename(str(a)) == "A1_point_list_tile_c01.csv" and "Older" in str(b):
+            raise PermissionError(13, "in use", str(a))
+        return real(a, b)
+    monkeypatch.setattr(os, "rename", _rename)
+    with pytest.raises(OSError):
+        wf.copy_for_witec(paths, str(folder), kind="all", base="A1_point_list", now=_dt.datetime(2026, 10, 20))
+    assert sorted(p.name for p in folder.iterdir() if p.is_file()) == ["A1_point_list_tile_c00.csv",
+                                                                       "A1_point_list_tile_c01.csv"]
+    assert (folder / "A1_point_list_tile_c00.csv").read_text() == "old\n"
+    assert not list((folder / "Older").glob("*")) if (folder / "Older").exists() else True
+
+
+def test_a_copy_that_fails_part_way_says_which_copies_landed(tmp_path, monkeypatch):
+    """A full disk on the second copy: the error names the copies already made, so the caller never calls a NEW
+    copy "the previous export" (second verification round, 2026-10-20)."""
+    import shutil
+    folder = tmp_path / "For WITec"
+    src = tmp_path / "wells"
+    src.mkdir()
+    paths = []
+    for n in ("A1_point_list_tile_c00.csv", "A1_point_list_tile_c01.csv"):
+        (src / n).write_text("new\n")
+        paths.append(str(src / n))
+    real = shutil.copyfile
+
+    def _copy(a, b):
+        if os.path.basename(str(a)) == "A1_point_list_tile_c01.csv":
+            raise OSError(28, "No space left on device")
+        return real(a, b)
+    monkeypatch.setattr(shutil, "copyfile", _copy)
+    with pytest.raises(wf.HandoffCopyError) as err:
+        wf.copy_for_witec(paths, str(folder), kind="all", base="A1_point_list", now=_dt.datetime(2026, 10, 20))
+    assert [os.path.basename(c) for c in err.value.copied] == ["A1_point_list_tile_c00.csv"]

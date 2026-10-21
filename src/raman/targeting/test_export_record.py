@@ -56,9 +56,12 @@ def test_an_earlier_version_of_a_same_named_file_still_answers_its_run():
 def test_a_partial_run_inside_files_of_one_kind_answers_the_smallest_latest():
     a = er.answered_by(_log(ALL), [1, 2, 3])
     assert a.kind == er.ALL and not a.exact
-    old_b0 = er.entry("A1_point_list_band_00_z+0.3.csv", er.BAND, [1, 2, 3, 4, 5, 6], band=0, set_z=0.3)
-    b = er.answered_by(_log(old_b0, B0), [1, 2])
+    wider = er.entry("A1_point_list_band_00_z+0.4_tile.csv", er.BAND, [1, 2, 3, 4, 5, 6], band=0, set_z=0.37)
+    b = er.answered_by(_log(wider, B0), [1, 2])
     assert b.kind == er.BAND and b.entry == B0
+    old_b0 = er.entry("A1_point_list_band_00_z+0.3.csv", er.BAND, [1, 2, 3, 4, 5, 6], band=0, set_z=0.3)
+    c = er.answered_by(_log(old_b0, B0), [1, 2])                         # two plans' band 0: focus not known
+    assert c.kind == er.BAND and c.entry == dict(B0, set_z=None)
 
 
 def test_candidates_of_different_kinds_are_ambiguous_and_named():
@@ -99,3 +102,33 @@ def test_a_saved_collection_z_is_read_safely():
     """Restored with the record, unconditionally — so a malformed value is skipped, never raised."""
     assert er.collect_z({"1": 0.37, 2: "1.5", "x": 1.0, "3": "junk", "4": None}) == {1: 0.37, 2: 1.5}
     assert er.collect_z(None) == {} and er.collect_z("junk") == {}
+
+
+# --- second verification round (2026-10-20) -----------------------------------------------------------------------
+
+def test_band_files_that_disagree_on_set_z_give_no_focus():
+    """Two band files with the same cells at different set-Z (a re-plan, then the band re-exported): the band is
+    still known, its focus is not — a guessed Z would feed the focal-band covariate a focus nobody measured at."""
+    newer = er.entry("A1_point_list_band_00_z+0.7.csv", er.BAND, range(1, 6), band=0, set_z=0.67)
+    a = er.answered_by(_log(B0, newer), range(1, 6))
+    assert a.kind == er.BAND and a.entry["set_z"] is None and a.entry["band"] == 0
+    assert er.answered_by(_log(B0, newer), [1, 2]).entry["set_z"] is None
+    assert er.answered_by(_log(B0), [1, 2]).entry["set_z"] == 0.37         # control: one focus known
+
+
+def test_a_session_saved_by_the_first_build_keeps_its_all_cells_record():
+    """The first build (77d2f8d) saved a per-cell scope instead of the record: its all-cells cells are seeded as
+    one all-cells file, so its all-cells result still reads one focus after the upgrade."""
+    disp = {"cells_export_scope": {"1": "all", "2": "all", "6": "band"}, "cell_collect_z": {"6": 0.87}}
+    log = er.restored(disp)
+    assert er.entry(None, er.ALL, [1, 2]) in log and er.entry(None, er.BAND, [6], set_z=0.87) in log
+    assert er.answered_by(log, [1, 2]).kind == er.ALL
+
+
+def test_malformed_saved_values_never_raise():
+    assert er.seeded("junk") == [] and er.seeded([[1, 0.3]]) == []
+    assert er.restored({"exported_cell_files": [{"kind": "all", "cells": [1e999]}, {"kind": "band", "band": 1e999,
+                                                                                   "cells": [1]}]}) == []
+    assert er.restored({"cell_collect_z": [[1, 0.3]]}) == []
+    assert er.id_set(["1", 2, "x", None, 1e999, 3.0]) == {1, 2, 3}
+    assert er.id_set("junk") == set() and er.id_set(None) == set()
