@@ -58,9 +58,9 @@ class Answer(NamedTuple):
 
 def answered_by(log, cell_ids) -> Answer:
     """The recorded file a result holding ``cell_ids`` answers — see the module docstring for the rules. Among
-    candidates of one kind, the smallest file wins, then the latest export. Band files that disagree on their set-Z
-    (a re-plan, then the band re-exported) answer as that band with NO set-Z: the focus is then not known, and a
-    guessed one would be recorded as the focus the cells were measured at."""
+    candidates of one kind, the smallest file wins, then the latest export. Band files (or sensor grids) that
+    disagree on their set-Z answer with NO set-Z: the focus is then not known, and a guessed one would be recorded
+    as the focus the cells were measured at."""
     ids = {int(c) for c in (cell_ids or ())}
     if not ids:
         return Answer(None, None, [], False)
@@ -72,16 +72,17 @@ def answered_by(log, cell_ids) -> Answer:
     if len({e.get("kind") for _i, e in pool}) > 1:
         return Answer(AMBIGUOUS, None, [e for _i, e in pool], bool(exact))
     _i, best = min(pool, key=lambda ie: (len(ie[1].get("cells") or ()), -ie[0]))
-    if best.get("kind") == BAND and _disagree({e.get("set_z") for _i, e in pool}):
+    if best.get("kind") in (BAND, SENSOR) and _disagree({e.get("set_z") for _i, e in pool},
+                                                       2 if best.get("kind") == SENSOR else 1):
         best = dict(best, set_z=None)
     return Answer(best.get("kind"), best, [e for _i, e in pool], bool(exact))
 
 
-def _disagree(set_zs) -> bool:
-    """Do these band files' focuses differ? Set-Z values within the 0.1 µm a band file's name carries (a re-plan
-    that nudged the surface, the band re-exported under the same name) do not: the latest stands, as an ordinary
-    round reads it. An unknown set-Z beside a known one does."""
-    known = {f"{float(z):+.1f}" for z in set_zs if z is not None}
+def _disagree(set_zs, digits=1) -> bool:
+    """Do these files' focuses differ? Set-Z values within what the file names carry — 0.1 µm for a band, 0.01 µm
+    for a sensor grid — do not (a re-plan that nudged the surface, the band re-exported under the same name: the
+    latest stands, as an ordinary round reads it). An unknown set-Z beside a known one does."""
+    known = {f"{float(z):+.{digits}f}" for z in set_zs if z is not None}
     return len(known) > 1 or (None in set_zs and bool(known))
 
 

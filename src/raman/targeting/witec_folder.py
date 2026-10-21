@@ -219,11 +219,7 @@ def _retire(folder, new_names, *, kind, base, band_idx, slide, live_band_z, now)
     except OSError:
         # All or nothing: put back what already moved, so For WITec still holds every previous copy the caller
         # names as stale — none silently in Older (a multi-file export with its second file open in WITec).
-        for src, dst in reversed(moved):
-            try:
-                os.rename(dst, src)
-            except OSError:
-                pass
+        put_back(moved)
         raise
     for n in other:
         try:
@@ -231,6 +227,30 @@ def _retire(folder, new_names, *, kind, base, band_idx, slide, live_band_z, now)
         except OSError:
             stuck.append(n)
     return moved, stuck
+
+
+def put_back(moved):
+    """Undo moves into Older (``(src, dst)`` pairs), latest first — a hand-off that could not finish leaves For
+    WITec as it found it. A file that cannot be moved back stays in Older (nothing is ever deleted)."""
+    for src, dst in reversed(list(moved)):
+        try:
+            os.rename(dst, src)
+        except OSError:
+            pass
+
+
+def replace_retrying(src, dst, *, tries=5, wait=0.05):
+    """``os.replace`` that waits out a brief refusal: on Windows an antivirus scan or the indexer can hold a file
+    that was closed a moment ago. Raises the last refusal."""
+    import time
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(wait)
 
 
 def copy_for_witec(paths, folder, *, kind, base, band_idx=None, slide=False, live_band_z=None, now):
@@ -247,7 +267,7 @@ def copy_for_witec(paths, folder, *, kind, base, band_idx=None, slide=False, liv
         part = dst + ".copying"           # written beside its name, renamed onto it only once complete
         try:
             shutil.copyfile(str(p), part)
-            os.replace(part, dst)
+            replace_retrying(part, dst)
         except OSError as exc:
             try:
                 if os.path.isfile(part):

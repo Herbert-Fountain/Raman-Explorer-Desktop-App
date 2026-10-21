@@ -140,3 +140,12 @@ def test_a_re_export_whose_set_z_text_is_unchanged_keeps_its_focus():
     a = er.entry("A1_point_list_band_00_z+0.4.csv", er.BAND, range(1, 6), band=0, set_z=0.37)
     b = er.entry("A1_point_list_band_00_z+0.4.csv", er.BAND, range(1, 6), band=0, set_z=0.39)
     assert er.answered_by(_log(a, b), range(1, 6)).entry["set_z"] == 0.39
+
+
+def test_sensor_grids_that_disagree_on_set_z_give_no_focus():
+    """Two grids of the same cells at different set-Z (a Z-series): a result both could have produced has no one
+    known focus (fourth verification round, 2026-10-20). Grids carry 0.01 µm in their names."""
+    fine = er.entry("A1_point_list_sensor_grid_z+2.50.csv", er.SENSOR, [1, 2, 6], set_z=2.5)
+    coarse = er.entry("A1_point_list_sensor_grid_z+4.00.csv", er.SENSOR, [1, 2, 6], set_z=4.0)
+    assert er.answered_by(_log(fine, coarse), [1, 2, 6]).entry["set_z"] is None
+    assert er.answered_by(_log(fine), [1, 2, 6]).entry["set_z"] == 2.5

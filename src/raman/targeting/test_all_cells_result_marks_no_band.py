@@ -565,3 +565,11 @@ def test_an_ambiguous_note_names_an_unnamed_all_cells_export_as_such(tmp_path):
     band0 = _export_band(win, 0)
     msg = _load_names(win, tmp_path, _cells_only(_names(band0), (1, 2)), "partial")
     assert "an all-cells export saved before files were recorded" in msg, msg
+
+
+
+def test_a_saved_last_point_list_with_no_file_name_is_dropped_on_open(_app):
+    from raman.targeting.targeting_session import SessionMixin
+    ns = _display_ns()
+    SessionMixin._restore_display(ns, {}, {"display": {"last_point_list": {"file": 5, "band": None}}}, [], "A1.zip")
+    assert ns._state.get("last_point_list") is None

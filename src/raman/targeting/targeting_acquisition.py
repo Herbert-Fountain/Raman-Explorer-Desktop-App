@@ -107,7 +107,7 @@ def _remaining_source(st, base):
     rec = rec if isinstance(rec, dict) else {}
     for name, band in ((_os.path.basename(str(st.get("point_list_path") or "")), None),
                        (rec.get("file"), rec.get("band"))):
-        cls = _wf.classify(name, base) if name else None
+        cls = _wf.classify(name, base) if isinstance(name, str) and name else None
         if cls and cls[0] in ("all", "band", "sensor"):
             return name, cls[1] if cls[1] is not None else band, cls[0]
     return None, None, None
@@ -161,7 +161,8 @@ def _remaining_entry(st, src, kind, band, name, rows, base):
     log = list(st.get(_er.KEY) or ())
     for n in (src, _os.path.basename(str(st.get("point_list_path") or "")),
               (st.get("last_point_list") if isinstance(st.get("last_point_list"), dict) else {}).get("file")):
-        same = [e for e in log if n and e.get("file") and _os.path.normcase(str(e["file"])) == _os.path.normcase(n)]
+        same = [e for e in log if isinstance(n, str) and n and e.get("file")
+                and _os.path.normcase(str(e["file"])) == _os.path.normcase(n)]
         if same:
             return _er.entry(name, same[-1]["kind"], cells, band=same[-1].get("band"),
                              set_z=same[-1].get("set_z"))
@@ -3840,8 +3841,11 @@ class AcquisitionMixin(_Base):
                 return
             self._report_witec_handoff(handoff)
         try:
-            _os.replace(_tmp, path)
+            _wf.replace_retrying(_tmp, path)
         except OSError as exc:
+            # Still refused: the list it came from goes back where it was, so nothing is left half-done.
+            if into:
+                _wf.put_back(handoff.moved)
             _drop_partial(_tmp)
             self._log(f"ERROR exporting remaining: {exc}", color="red")
             return
@@ -4171,9 +4175,12 @@ class AcquisitionMixin(_Base):
             # and the hand-off put everything back: every file this export supersedes that is still in For WITec
             # is the PREVIOUS export — the same-named ones and any it no longer writes — and WITec may be holding
             # exactly one of them (final review M5; second and third rounds). Each is named.
-            _stale = sorted(_wf.superseded_in(folder, [_os.path.basename(str(p)) for p in paths], kind=kind,
-                                              base=base, band_idx=band_idx, slide=_wf.is_slide_session(st),
-                                              live_band_z=live))
+            _names = [_os.path.basename(str(p)) for p in paths]
+            try:
+                _stale = sorted(_wf.superseded_in(folder, _names, kind=kind, base=base, band_idx=band_idx,
+                                                  slide=_wf.is_slide_session(st), live_band_z=live))
+            except OSError:                       # the folder cannot even be listed: name what can be seen
+                _stale = sorted(n for n in set(_names) if _os.path.isfile(_os.path.join(folder, n)))
             _one, _new = len(_stale) == 1, len(paths) == 1
             _it, _verb = ("it", "is") if _one else ("them", "are")
             _files = "file is" if _new else "files are"

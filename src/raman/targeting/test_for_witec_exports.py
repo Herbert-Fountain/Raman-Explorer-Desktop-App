@@ -650,3 +650,62 @@ def test_a_failed_copy_names_what_landed_and_what_did_not(tmp_path, monkeypatch)
     said = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"][-1]
     assert said.startswith("The copy for WITec was not completed: ") and (
         "In For WITec now: A1_point_list_tile_c00.csv. Not copied: A1_point_list_tile_c01.csv") in said, said
+
+
+
+def test_a_remaining_list_whose_rename_is_refused_puts_the_source_back(tmp_path, monkeypatch):
+    """Windows' antivirus or indexer can hold the just-written list: the rename into place is retried, and when it
+    still fails the list it came from goes back to For WITec (fourth verification round, 2026-10-20)."""
+    _no_dialogs(monkeypatch)
+    _reveals(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    _export_all(win)
+    st["measured_ids"] = {1}
+    _save_dialog(monkeypatch)
+    real = os.replace
+
+    def _refuse(a, b):
+        if str(a).endswith(".writing"):
+            raise PermissionError(32, "being used by another process", str(a))
+        return real(a, b)
+    monkeypatch.setattr(os, "replace", _refuse)
+    win._export_remaining()
+    assert _witec(d) == [WELL] and _older(d) == [], (_witec(d), _older(d))
+    assert [str(a[0]) for a, k in win.logs if k.get("color") == "red"][-1].startswith("ERROR exporting remaining")
+
+
+def test_a_rename_refused_once_is_retried(tmp_path, monkeypatch):
+    _no_dialogs(monkeypatch)
+    _reveals(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    _export_all(win)
+    st["measured_ids"] = {1}
+    _save_dialog(monkeypatch)
+    real, refused = os.replace, []
+
+    def _once(a, b):
+        if str(a).endswith(".writing") and not refused:
+            refused.append(a)
+            raise PermissionError(32, "being used by another process", str(a))
+        return real(a, b)
+    monkeypatch.setattr(os, "replace", _once)
+    win._export_remaining()
+    assert refused and _witec(d) == ["A1_point_list_remaining.csv"], _witec(d)
+
+
+def test_a_for_witec_folder_that_cannot_be_listed_never_breaks_the_export(tmp_path, monkeypatch):
+    _no_dialogs(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    _export_all(win)
+    folder = os.path.join(d, wf.FOLDER_NAME)
+    real = os.listdir
+
+    def _deny(p="."):
+        if os.path.normcase(os.path.abspath(str(p))) == os.path.normcase(os.path.abspath(folder)):
+            raise PermissionError(13, "Access is denied", str(p))
+        return real(p)
+    monkeypatch.setattr(os, "listdir", _deny)
+    msg = _export_all(win)                                      # must not raise out of the export
+    assert not str(msg).startswith("ERROR"), msg
+    said = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"]
+    assert any(t.startswith("The copy for WITec was not made") for t in said), said

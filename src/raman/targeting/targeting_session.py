@@ -1114,7 +1114,8 @@ class SessionMixin(_Base):
         from raman.targeting import export_record as _er
         self._state.update(
             last_point_list=(_disp.get("last_point_list")
-                             if isinstance(_disp.get("last_point_list"), dict) else None),
+                             if isinstance(_disp.get("last_point_list"), dict)
+                             and isinstance(_disp["last_point_list"].get("file"), str) else None),
             exported_cell_files=_er.restored(_disp),
             cells_measured_at_one_focus=_er.id_set(_disp.get("cells_measured_at_one_focus")),
             cell_collect_z=_er.collect_z(_disp.get("cell_collect_z")))
