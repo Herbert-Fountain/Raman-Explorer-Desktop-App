@@ -3,13 +3,15 @@
 Herb: "I want to be able to select one folder and the data is loaded. I do not want to have to go into one
 folder and select a sub folder to load the data." The native Windows open-file dialog cannot open a FOLDER,
 so until now an experiment was picked through the ``experiment.json`` inside it. This window lists every
-experiment folder as one item (its own icon, Type "Experiment", no way into it) beside the old single-well
-``.zip`` sessions (Type "Session file"), and ordinary folders to browse through.
+experiment folder as one item (its own icon, Type "Experiment", no way into it) beside the older single-file
+experiments, the ``.zip`` sessions (Type "Experiment (single file)"), and ordinary folders to browse through.
+Herb, 2026-10-20: experiments and sessions are both called experiments, so nothing in this window says
+"session".
 
-Gestures. Double-click, Enter or Open on an experiment or a session returns it; the same gestures on an
+Gestures. Double-click, Enter or Open on either kind of experiment returns it; the same gestures on an
 ordinary folder go into it and the window stays open. Backspace and Alt+Up go to the parent folder, Esc
 cancels, typing jumps to a name. A path typed or pasted into the box opens the experiment it is in (or the
-session it names), or goes into it if it is an ordinary folder.
+single-file experiment it names), or goes into it if it is an ordinary folder.
 
 Why not Qt's own non-native file dialog (measured on PySide6 6.11, 2026-10-19): with default options its
 Delete key removes the selected file permanently after Qt's own C++ confirm box; its message boxes cannot
@@ -31,9 +33,15 @@ from raman.core.app_logging import get_logger as _get_logger
 _logger = _get_logger("raman.app")
 
 #: The window title (Title Case, the house rule for dialog titles).
-TITLE = "Open Experiment or Session"
+TITLE = "Open Experiment"
 #: The one line under the list.
-HINT = "Experiments (.rexp) open as one item. Older single-well session files (.zip) are listed too."
+HINT = "Experiments (.rexp) open as one item. Older single-file experiments (.zip) are listed too."
+#: The Type column for an older single-file experiment (a ``.zip`` session bundle).
+SINGLE_FILE_TYPE = "Experiment (single file)"
+#: The first shortcut down the left: the folder where experiments are saved (on disk it keeps its name).
+PLACE_LABEL = "Experiments"
+#: The path box's placeholder.
+PATH_PLACEHOLDER = "Or type or paste the path of an experiment"
 #: Set True to make :func:`ask` return "" without showing anything (tests that must not see the window).
 ASK_DISABLED = False
 
@@ -64,15 +72,15 @@ def _experiment_icon():
 
 
 def places(sessions_dir: str) -> list[tuple[str, str]]:
-    """The shortcuts down the left: the sessions folder, then Desktop / Downloads / Documents where they
-    really are (here they live in OneDrive, so they come from QStandardPaths, never ``~/Desktop``), then the
-    local volumes that are ready. Network volumes are left out: listing one that is offline would freeze
-    the window."""
+    """The shortcuts down the left: the experiments folder (``sessions_dir``), then Desktop / Downloads /
+    Documents where they really are (here they live in OneDrive, so they come from QStandardPaths, never
+    ``~/Desktop``), then the local volumes that are ready. Network volumes are left out: listing one that is
+    offline would freeze the window."""
     from qtpy.QtCore import QStandardPaths, QStorageInfo
     from raman.app.open_target import is_network
     out = []
     if sessions_dir:
-        out.append(("Sessions", str(sessions_dir)))
+        out.append((PLACE_LABEL, str(sessions_dir)))
     for label, where in (("Desktop", QStandardPaths.StandardLocation.DesktopLocation),
                          ("Downloads", QStandardPaths.StandardLocation.DownloadLocation),
                          ("Documents", QStandardPaths.StandardLocation.DocumentsLocation)):
@@ -102,7 +110,8 @@ def dialog_class():
 
 
 def ask(owner, *, start_dir: str = "", sessions_dir: str = "") -> str:
-    """Show the Open window and return what was picked — an experiment folder or a session file — or ""."""
+    """Show the Open window and return what was picked — an experiment folder or a single-file experiment
+    (a ``.zip`` session) — or ""."""
     from qtpy.QtWidgets import QApplication, QDialog
     from raman.app import dialogs
     if ASK_DISABLED or QApplication.instance() is None:
@@ -173,11 +182,11 @@ def _build_dialog_class():
                     if self.is_experiment(first):
                         return "Experiment"
                     if self.is_session(first):
-                        return "Session file"
+                        return SINGLE_FILE_TYPE
             return super().data(index, role)
 
     class OpenPickerDialog(QDialog):
-        """File ▸ Open Experiment or Session. See the module docstring."""
+        """File ▸ Open Experiment. See the module docstring."""
 
         def __init__(self, parent=None, *, start_dir: str = "", places=()):
             super().__init__(parent)
@@ -222,7 +231,7 @@ def _build_dialog_class():
 
             self._path = QLineEdit()
             self._path.setObjectName("path")
-            self._path.setPlaceholderText("Or type or paste the path of an experiment or a session file")
+            self._path.setPlaceholderText(PATH_PLACEHOLDER)
             self._hint = QLabel(HINT)
             self._hint.setObjectName("hint")
             self._hint.setWordWrap(True)
@@ -287,8 +296,8 @@ def _build_dialog_class():
             return os.path.exists(target)
 
         def picked(self) -> str:
-            """What Open would return now — the experiment the box's path is in, or the session file it
-            names — else "". Read from the live box, never from anything set on accept."""
+            """What Open would return now — the experiment the box's path is in, or the single-file
+            experiment it names — else "". Read from the live box, never from anything set on accept."""
             typed = self._typed_path()
             if not typed:
                 return ""
@@ -353,8 +362,7 @@ def _build_dialog_class():
             elif os.path.isdir(typed):
                 self.set_directory(typed)
             else:
-                self._hint.setText(f"{os.path.basename(typed) or typed} is not an experiment or a session "
-                                   f"file. {HINT}")
+                self._hint.setText(f"{os.path.basename(typed) or typed} is not an experiment. {HINT}")
 
         def _open_clicked(self) -> None:
             if self.picked():

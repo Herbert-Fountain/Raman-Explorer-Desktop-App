@@ -32,7 +32,7 @@ put on EVERY save with no experiment open rather than only the first of an image
 too (kept in it as a slide). Cancel writes nothing. ``Ctrl+Shift+S`` goes through the same offer, so the
 rule has no exceptions: with no experiment open, a save creates one. What a script gets is unchanged —
 see ``ASK_DISABLED`` below. The bundles already on disk open through
-File ▸ Open Experiment or Session (:mod:`raman.app.open_target`), which says what one is
+File ▸ Open Experiment (:mod:`raman.app.open_target`), which says what one is
 (:func:`standalone_session_line`).
 
 This module holds the offer and its words; the controller in ``napari_explorer`` owns the experiment and
@@ -248,19 +248,20 @@ def ask(owner, *, well_id=None, image=None, for_save=False, slide=False) -> str:
     return _CREATE if chosen == yes else DECLINED
 
 
-def ask_experiment_folder(owner, *, start_dir="", suggested="", suffix=".rexp"):
+def ask_experiment_folder(owner, *, start_dir="", suggested="", suffix=".rexp", title="Save experiment as"):
     """Ask where the new experiment goes — File ▸ Save As's own question. ``(folder, name)`` or None.
 
     One save-file question, the typed name IS the folder (and the experiment's name), always ending in
     ``suffix``. Shared by File ▸ Save As and the offer, so creating an experiment asks the same thing
-    whichever way the operator got there.
+    whichever way the operator got there. New Experiment asks it too (2026-10-20), under its own ``title``, so
+    two save dialogs in a row (the old work's, then the new experiment's) say which is which.
 
     A folder INSIDE another experiment is refused (2026-10-19): the Open picker shows an experiment as one
     item and cannot browse inside it, so an experiment saved there could never be opened again. Asked here
     because this is the one question every route that makes an experiment shares."""
     from raman.app import dialogs
     from raman.app.open_target import enclosing_experiment
-    path = dialogs.get_save_file(owner, "Save experiment as", start_dir=start_dir, name=suggested,
+    path = dialogs.get_save_file(owner, title, start_dir=start_dir, name=suggested,
                                  filt=f"Experiment folder (*{suffix})")
     if not path:
         return None
@@ -414,7 +415,7 @@ def loose_session_line(exp_name, path, released=None, own_well=None) -> str:
 def standalone_session_line(path) -> str:
     """What opening a session FILE with NO experiment open means — said because the file itself cannot say it.
 
-    File ▸ Open Experiment or Session reads these (2026-10-10): the loose bundles written before a save
+    File ▸ Open Experiment reads these (2026-10-10): the loose bundles written before a save
     became an experiment, Herb's 1.03 GB ``Well A1 Bright Field 40x 10_2_26.zip`` among them. Nothing is
     wrong with the file; it is simply in no experiment, so the Experiment page has nothing to show for it
     and no well holds its cells. One press of Save now creates an experiment and files it under the well the

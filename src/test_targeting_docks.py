@@ -305,8 +305,9 @@ def test_targeting_setup_is_immediately_after_file(ctx):
 
 
 def test_the_file_menu_shows_exactly_this_apps_entries(ctx):
-    """The File menu is exactly ``napari_explorer.FILE_MENU_ENTRIES`` — two entries, both acting on
-    the EXPERIMENT FOLDER (operator decision 2026-07-28) — then the Open Recent submenu (2026-10-19). Session ``.zip`` save/open moved to the
+    """The File menu is exactly ``napari_explorer.FILE_MENU_ENTRIES`` — New Experiment (2026-10-20), then
+    Save As and Open Experiment, both acting on the EXPERIMENT FOLDER (operator decision 2026-07-28) — then
+    the Open Recent submenu (2026-10-19). Session ``.zip`` save/open moved to the
     menubar's corner buttons; napari's own File actions stay hidden (still present, just not shown).
 
     Read from the module constant rather than re-typed here: a literal list in this file, which SKIPS

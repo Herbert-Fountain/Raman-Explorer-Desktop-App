@@ -19,11 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-505 entries across 5 months, newest first — the same order as the notebook itself.
+506 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 25 entries
+### 2026-10 — 26 entries
 
 - 2026-10-20 — [WITec export: all cells by default, and only the coordinate file in For WITec](#2026-10-20--witec-export-all-cells-by-default-and-only-the-coordinate-file-in-for-witec)
+- 2026-10-20 — [File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts](#2026-10-20--file--new-experiment-the-open-experiment-is-saved-and-closed-and-a-blank-one-starts)
 - 2026-10-20 — [A well the finder cannot place gets a red circle to place by hand](#2026-10-20--a-well-the-finder-cannot-place-gets-a-red-circle-to-place-by-hand)
 - 2026-10-19 — [One-click Open: an experiment is one item, File ▸ Open Recent, and a missing file erases nothing](#2026-10-19--one-click-open-an-experiment-is-one-item-file--open-recent-and-a-missing-file-erases-nothing)
 - 2026-10-19 — [Copied experiments: exports stay in the copy, a Save As copy is a new record, and a copy is named by its folder](#2026-10-19--copied-experiments-exports-stay-in-the-copy-a-save-as-copy-is-a-new-record-and-a-copy-is-named-by-its-folder)
@@ -681,7 +682,104 @@ absent data archive). Full suite: 7047 passed, 55 skipped, and the 5 known `zarr
 before the last one-line log fix, which the guard set covers). GUI flows `well_tracking` 38/38 and
 `save_as_filed_well` 12/12 on the final code.
 
----
+## 2026-10-20 — File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts
+
+### Motivation
+
+Herb, 2026-10-20, looking at the File menu with an experiment open: *"there is no option to start a new experiment
+from the file drop down. When a user starts a new experiment … the currently open one should be saved and
+closed."* Since 2026-07-28 Save As had absorbed "New Experiment": it creates an experiment only while nothing is
+open. With one open it COPIES it, and there was no Close, so a fresh experiment could only be started by
+restarting the app. Herb also asked that experiments and sessions both be called experiments from now on.
+
+Decisions (Herb, in two rounds of multiple-choice questions and a builder check of the design —
+`docs/superpowers/specs/2026-10-20-new-experiment-design.md`, plan
+`docs/superpowers/plans/2026-10-20-new-experiment.md`, itself reviewed against the code before building):
+
+- **The work that is open:** *"If the file has already been saved then don't ask before closing. If the open file
+  needs to be named still then prompt the user. If the file has been modified and needs to be saved ask the user
+  if they would like to save before closing."* Plate parameters typed with nothing open count as work that still
+  needs a name.
+- **A slow save is waited for until it is done**, with a Cancel, not Open's 30 s limit.
+- **The new experiment is named right away** and starts as a **blank plate**.
+- **"Session" becomes "experiment" in the menus and the Open window.** Status lines elsewhere are unchanged.
+
+This supersedes the 2026-07-28 decision that "New Experiment" was absorbed by Save As, and the 2026-10-19 wording
+"Open Experiment or Session".
+
+### What was implemented
+
+- **File ▸ New Experiment**, first on the menu (`NEW_ENTRY`; the open entry is now found by name, not position).
+  Its route, `napari_explorer._start_new_experiment` (module scope; the controller stays at 801 lines), runs in
+  this order, and nothing is closed until the new folder exists, so a Cancel anywhere leaves the app as it was:
+  1. refuse while a job could still deliver a result into the workspace: cell segmentation, Segment Nuclei (its
+     own `_nuc_seg_running` flag, which no guard read before), the band build, Remove Debris, Find Wells;
+  2. wait, with a Cancel, for a save still being written;
+  3. settle the work on screen (`raman.app.work_on_screen.classify`): saved → nothing asked; never named → "Save
+     It as an Experiment…" / "Discard It" (or "Them" when typed parameters are part of it), saved through Save
+     As's own creation route, which keeps the parameters and asks which well the image is; modified → its own
+     question ("Save It First, Then Start the New One"), whose save is waited for with no time limit;
+  4. ask the new experiment's name in a dialog titled "New Experiment"; a folder that already holds an
+     experiment is refused here;
+  5. if nothing changed meanwhile, create the folder, record the experiment being closed in Open Recent, and close
+     it: release the well, forget the plate selection, stop the cancellable workers, clear Targeting Setup (where a
+     Discard takes effect), and make Explore forget what it built;
+  6. open the new experiment on its empty plate and put it on top of Open Recent.
+- **`well_swap.wait_until_saved`**: a wait with no time limit and a Cancel, on its own dialog over the save's Busy.
+- **`ExploreWindow.forget_built_data`**: clears the built cells and spectra in place, and the canvas, and tells the
+  rounds table to re-read.
+- **The wording**: "Open Experiment"; in the Open window, Type "Experiment (single file)" for a `.zip`, the
+  "Experiments" shortcut, and no "session" anywhere.
+- **No keyboard shortcut**: napari 0.7 binds Ctrl+N to its own New Image from Clipboard, and the design said to
+  ship without one rather than collide.
+
+### Methodological decisions (these affect data and how it is read)
+
+- **Nothing of the old experiment reaches the new one.** Explore's spectra are forgotten when the old experiment
+  closes. Before, an image-only save of the next well copied the previous experiment's cells and spectra into its
+  bundle as `results.csv` (found by the 2026-10-20 collection audit). `experiment_meta` and the plate selection are
+  cleared too, so a new well cannot inherit the old well's parameters or be opened by a leftover selection.
+- **An open experiment with no image on screen is never unsaved work.** Typing parameters then using Save As
+  leaves the dirty flag set, but the index already holds them; asking would offer a Save that can never succeed.
+- **Every save chosen before the close has landed before anything closes.** A save landing after the close would
+  write its paths into the new workspace and, for a slide, flush the new experiment's index.
+- **An index write that failed is not closed over silently.** Before anything closes, the open experiment's index
+  is written once more (the same bytes when nothing changed). If it still fails — a drive that is gone — the app
+  asks, Cancel the default, whether to discard the changes that were not saved. Found by the whole-branch review:
+  typed plate parameters whose write had failed (title NOT SAVED) were closed without a question. File ▸ Open and
+  Open Recent still have that gap; it predates this work.
+- **A t-SNE animation still being saved to the experiment refuses New Experiment** like the other background jobs.
+  Its render runs behind a button, not a blocking dialog, and landing after the close would have put the old
+  experiment's animation into the new one (also found by the review).
+- **Known limit, left as it is:** saving never-named work goes through Save As's creation route, which creates and
+  opens the folder before asking which well the image is. Cancelling that question leaves the new folder open with
+  the image unsaved; New Experiment stops and says so. That is Save As's existing behaviour.
+- **Left as Open leaves them:** the closed well's comparison record (`views/<id>.npz`) is not rewritten, and
+  `session_manifest`, `round_view`, `_expected_revision` and `session_io._current_session_path` (which keys the
+  Results embedding cache) survive the close.
+
+### How it was verified
+
+Test-first, task by task, each new test watched failing for the expected reason; three guards were also proved by
+switching them off (the selection clear, recording the closed experiment, the "something changed" re-check) and
+the landed-save test by removing the dialog's disconnect. New tests: `test_work_on_screen` (28),
+`TestWaitUntilSaved` (6, with a thread watchdog so a frozen wait fails instead of hanging),
+New Experiment's question (6), `forget_built_data` (2, on a real Explore window), `TestStartNewExperiment` (32),
+two on the real-window rig in `test_save_as_keeps_the_session` (the real floppy writes `wells/B5.zip`, then the
+blank experiment opens), the menu and Open-window wording tests. Real app, 2026-10-20, from the worktree:
+`gui_flows --flow file_new_experiment` 6/6 (never-named image saved as A then B named and shown; a modified well
+saved then C; nothing unsaved asks only the name; Cancel at the name keeps D open); `--flow open_recent` 6/6
+and `--flow loose_sessions` 27/27, both through the renamed File ▸ Open Experiment. Full suite, on the branch with
+main's red-circle fix merged in, before the review fixes: 6989 passed, 55 skipped, and the 5 known `zarr` failures
+(31 min); after them: 6993 passed, 55 skipped, and the same 5 `zarr` failures (28 min).
+
+### For labmates
+
+> File ▸ New Experiment starts a fresh experiment from anywhere in the app. If the experiment you have open has
+> unsaved changes, it asks whether to save them first, and waits for the save to finish; if what is on screen was
+> never saved at all, it offers to save it as an experiment. Then it asks for the new experiment's name and shows
+> its empty plate. Cancel at any point and nothing changes. File ▸ Open Experiment (formerly "Open Experiment or
+> Session") opens either kind, as before.
 
 ## 2026-10-20 — A well the finder cannot place gets a red circle to place by hand
 

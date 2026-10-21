@@ -23,7 +23,7 @@ Two looks, one switch
 Either way, ``text_input`` and the file / colour pickers delegate to the Qt static methods —
 they are theme-independent (nobody themes the native OS file picker), which is also why every
 existing ``QInputDialog.getText`` / ``QFileDialog.*`` test + harness patch keeps working untouched.
-The ONE exception is File ▸ Open Experiment or Session (2026-10-19): the native picker cannot open a
+The ONE exception is File ▸ Open Experiment (2026-10-19): the native picker cannot open a
 folder, so it is the app's own window (:mod:`raman.app.open_picker`) behind
 :func:`get_experiment_or_session`. Tests replace that function; the harness drives the window with
 ``gui_flows.ModalDriver``; src/conftest.py refuses the window's ``exec`` so an unanswered one fails.
@@ -330,7 +330,7 @@ def get_open_files(owner, title, *, start_dir="", filt=""):
 
 
 def get_experiment_or_session(owner, *, start_dir="", sessions_dir=""):
-    """File ▸ Open Experiment or Session → an experiment FOLDER or a session ``.zip``, or ``""``.
+    """File ▸ Open Experiment → an experiment FOLDER or a session ``.zip``, or ``""``.
 
     The app's own window (:mod:`raman.app.open_picker`), not a Qt static: the native picker cannot open a
     folder, and an experiment is a folder. This is the seam tests replace."""

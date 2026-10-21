@@ -1724,3 +1724,43 @@ def test_cell_count_histogram_and_back_redraws_and_still_saves_the_gate(_app, wh
     ew._on_threshold_line_finished()                     # DISTINCT from the saved 250
     assert st["fl"]["gates"]["0"]["thresholds"] == [400.0]           # what the export reads
     assert ew._scat.getData()[0].size == 3
+
+
+# --- New Experiment: Explore forgets the old experiment (spec 2026-10-20 §3.2 step 5) ------------------------
+
+def test_forget_built_data_clears_in_place(_app):
+    """After New Experiment closes the old one, nothing of it may stay in Explore: not its spectra (an
+    image-only save of the next well would copy them into its bundle as results.csv — the 2026-10-20 audit),
+    not its picture on the canvas, and not its rounds in Targeting Setup's table. Cleared IN PLACE: get_art
+    and Results hold the art object by identity."""
+    from raman.analysis import results_snapshot, round_filter
+    from raman.session.raman_dataset import RamanDataset
+    st = _two_round_state()
+    ew, ops, _ = _mk(st)
+    ew.open()
+    ew._maybe_autobuild(sync=True)
+    art = ops["get_art"]()
+    ew._groups[1] = "live"
+    ew._sel["cid"] = 1
+    ew._set_selection_outline({1})
+    # Preconditions: the old experiment is really there to forget.
+    assert results_snapshot.compute_snapshot(art, None, {}) is not None
+    assert [r["round_id"] for r in round_filter.round_table(ops["get_raw_art"](), None)] == ["r1", "r2"]
+    assert ew._ex_bf.image is not None and ew._ex_cov.image is not None and ew._ex_sel_cov.image is not None
+    seen = []
+    ops.setdefault("art_rebuilt_listeners", []).append(
+        lambda: seen.append(round_filter.round_table(ops["get_raw_art"](), None)))
+    for key in list(st):                         # the workspace is cleared first (clear_workspace), as in the route
+        del st[key]
+    ew.forget_built_data()
+    assert ops["get_art"]() is art and ops["get_raw_art"]() is art
+    assert art.as_art() == RamanDataset().as_art()
+    assert ops["get_groups"]() == {} and ops["band_means"]() == (None, None)
+    assert results_snapshot.compute_snapshot(art, None, {}) is None
+    assert ew._ex_bf.image is None and ew._ex_cov.image is None and ew._ex_sel_cov.image is None
+    assert seen == [[]], "the rounds table re-read the art once, after it was cleared"
+
+
+def test_forgetting_before_explore_opened_is_harmless(_app):
+    ew, _, _ = _mk({})
+    ew.forget_built_data()                       # no _art / _build_busy before open(): nothing to forget

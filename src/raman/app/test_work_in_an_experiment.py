@@ -415,13 +415,13 @@ def test_the_standalone_save_itself_never_writes_another_images_file(rig, tmp_pa
 
 
 def test_opening_a_loose_session_with_no_experiment_open_says_what_it_is(rig, tmp_path, monkeypatch):
-    """File ▸ Open Experiment or Session reads these bundles now (2026-10-10), so the app says what one is
+    """File ▸ Open Experiment reads these bundles now (2026-10-10), so the app says what one is
     — in no experiment, on no page, under no well — and names the one press that files it. The file itself
     cannot say it, and nothing else on screen does either: the title shows its name, which reads like a
     save that worked.
 
     Driven through the controller's own route, with the file picker booby-trapped: the route must open the
-    path it was GIVEN (File ▸ Open Experiment or Session has already asked) rather than ask again."""
+    path it was GIVEN (File ▸ Open Experiment has already asked) rather than ask again."""
     from raman.app import dialogs
     loose = _saved_standalone(rig, tmp_path)
     monkeypatch.setattr(dialogs, "get_open_file",
@@ -711,3 +711,25 @@ def test_a_destination_beside_an_experiment_is_allowed(tmp_path, monkeypatch):
     monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: str(tmp_path / "Beside"))
     monkeypatch.setattr(dialogs, "error", lambda *_a: pytest.fail("refused a folder beside an experiment"))
     assert ask_experiment_folder(None) == (str(tmp_path / "Beside.rexp"), "Beside")
+
+
+def test_the_folder_question_can_be_titled(tmp_path, monkeypatch):
+    """New Experiment asks the same question under its own title, so two save dialogs in a row (the old
+    work's, then the new experiment's) say which is which (spec 2026-10-20 §3.2 step 4)."""
+    from raman.app import dialogs
+    from raman.app.work_in_an_experiment import ask_experiment_folder
+    titles = []
+    monkeypatch.setattr(dialogs, "get_save_file",
+                        lambda _o, title, **k: (titles.append(title), str(tmp_path / "N"))[1])
+    assert ask_experiment_folder(None, title="New Experiment") == (str(tmp_path / "N.rexp"), "N")
+    assert titles == ["New Experiment"]
+
+
+def test_the_folder_question_keeps_its_old_title_by_default(tmp_path, monkeypatch):
+    from raman.app import dialogs
+    from raman.app.work_in_an_experiment import ask_experiment_folder
+    titles = []
+    monkeypatch.setattr(dialogs, "get_save_file",
+                        lambda _o, title, **k: (titles.append(title), str(tmp_path / "N"))[1])
+    ask_experiment_folder(None)
+    assert titles == ["Save experiment as"]

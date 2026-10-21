@@ -388,7 +388,7 @@ def test_every_registered_flow_accepts_the_options_main_passes():
                                     "cell_spectra_figure", "new_experiment",
                                     "one_image_is_one_well", "nucleus_seeded", "extrapolated_export",
                                     "well_tracking", "loose_sessions", "save_as_filed_well",
-                                    "open_recent"}
+                                    "open_recent", "file_new_experiment"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
                                    segment=False, wells=None, session=None, shot=None, rss={})
@@ -665,6 +665,22 @@ def test_no_flow_searches_the_panel_for_the_unparented_layer_switches():
     assert "_tgl_fl_channels" in src, "control: the flows do read the backing switch"
     hits = re.findall(r"named\([^()]*[\"']tgl_", src)
     assert not hits, hits
+
+
+def test_the_file_new_experiment_flow_drives_the_spec():
+    """``--flow file_new_experiment`` drives File ▸ New Experiment in the real app (Herb, 2026-10-20; spec
+    §3.2): never-named work saved as an experiment and then a blank one named, a modified well saved and
+    closed, nothing unsaved asking only the name, and a Cancel at the name closing nothing. Its key is not
+    "new_experiment", which is the older Save As sequence below."""
+    assert gui_flows.FLOWS["file_new_experiment"] is gui_flows.flow_file_new_experiment
+    params = inspect.signature(gui_flows.flow_file_new_experiment).parameters
+    assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    src = inspect.getsource(gui_flows.flow_file_new_experiment)
+    for step_text in ("File ▸ New Experiment saved the image on screen as A, then named and showed B",
+                      "File ▸ New Experiment saved the well, then named and showed C",
+                      "With nothing unsaved, only the name is asked",
+                      "Cancel at the name keeps D open"):
+        assert step_text in src, f"the flow no longer checks: {step_text}"
 
 
 def test_the_new_experiment_flow_drives_the_sequence_the_operator_reported():

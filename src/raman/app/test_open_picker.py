@@ -85,10 +85,12 @@ def test_an_experiment_is_one_item_with_its_type(picker):
     assert icon.cacheKey() == open_picker._experiment_icon().cacheKey()
 
 
-def test_a_session_zip_is_listed_beside_experiments(picker):
+def test_a_single_file_experiment_is_listed_beside_experiments(picker):
+    """An old ``.zip`` session is listed as an experiment too — Herb, 2026-10-20: "we are referring to
+    experiments and sessions just as experiments now"."""
     model = picker.findChild(object, "view").model()
     idx = _visible(picker)["old_session.zip"]
-    assert model.data(idx.sibling(idx.row(), 2)) == "Session file"
+    assert model.data(idx.sibling(idx.row(), 2)) == open_picker.SINGLE_FILE_TYPE == "Experiment (single file)"
 
 
 def test_other_files_and_part_folders_are_not_listed(picker):
@@ -160,7 +162,7 @@ def test_a_path_with_an_ampersand_is_returned_whole(picker, tmp_path):
 
 
 def test_the_title_and_buttons(picker):
-    assert picker.windowTitle() == open_picker.TITLE == "Open Experiment or Session"
+    assert picker.windowTitle() == open_picker.TITLE == "Open Experiment"
     box = picker.findChild(QDialogButtonBox, "buttons")
     assert [b.text().replace("&", "") for b in box.buttons()] == ["Open", "Cancel"]
 
@@ -195,10 +197,29 @@ def test_ask_returns_nothing_when_disabled(_app, tmp_path, monkeypatch):
     assert open_picker.ask(None, start_dir=str(tmp_path), sessions_dir=str(tmp_path)) == ""
 
 
-def test_places_start_with_the_sessions_folder(_app, tmp_path):
+def test_places_start_with_the_experiments_folder(_app, tmp_path):
     got = open_picker.places(str(tmp_path))
-    assert got[0] == ("Sessions", str(tmp_path))
+    assert got[0] == (open_picker.PLACE_LABEL, str(tmp_path)) == ("Experiments", str(tmp_path))
     assert all(isinstance(label, str) and isinstance(path, str) for label, path in got)
+
+
+def test_no_open_window_text_says_session():
+    """The Open window's own words say experiment, never session (spec §3.3)."""
+    for text in (open_picker.TITLE, open_picker.HINT, open_picker.PATH_PLACEHOLDER,
+                 open_picker.SINGLE_FILE_TYPE, open_picker.PLACE_LABEL):
+        assert "session" not in text.lower(), text
+
+
+def test_a_typed_path_that_is_no_experiment_says_so_without_session(picker, tmp_path):
+    """The hint shown for a typed path that is neither kind is Open-window text too."""
+    picker.show()
+    box = picker.findChild(object, "path")
+    box.setText(str(tmp_path / "anim.gif"))
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    hint = picker.findChild(object, "hint").text()
+    assert hint.startswith("anim.gif is not an experiment."), hint
+    assert "session" not in hint.lower(), hint
+    assert picker.isVisible()
 
 
 # ---- found by the final review (2026-10-20) --------------------------------------------------------------

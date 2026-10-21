@@ -2,7 +2,7 @@
 
 Covers the pure helpers (filter policy, parent resolution), the native-vs-themed routing of the
 message helpers, that text/file pickers keep delegating to the Qt statics (the harness contract) —
-except File ▸ Open Experiment or Session, the app's own window (test_open_picker.py) — and the
+except File ▸ Open Experiment, the app's own window (test_open_picker.py) — and the
 Busy / make_progress progress-dialog factory lifecycle.
 """
 from types import SimpleNamespace

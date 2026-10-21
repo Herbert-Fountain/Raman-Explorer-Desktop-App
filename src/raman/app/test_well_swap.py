@@ -655,6 +655,147 @@ def test_wait_for_save_is_immediate_when_not_saving(_app):
     assert d.wait_for_save(5.0) is True
 
 
+class TestWaitUntilSaved:
+    """``well_swap.wait_until_saved`` — New Experiment's wait for the old work's save (spec 2026-10-20 §3.2 steps
+    2-3; Herb: "wait until it's done"): no time limit, a Cancel button, and never the save's own Busy.
+
+    Each test reads the dialog it built through a ``make_progress`` recorder, never ``topLevelWidgets()``,
+    which holds closed dialogs from earlier tests until some later event loop deletes them. Each arms a
+    ``threading.Timer`` watchdog that clears ``_saving`` after 5 s: it runs off the Qt thread, so it ends even a
+    wait that stopped pumping events, and a test that needed it fails."""
+
+    LABEL = "Saving A5 before starting the new experiment…"
+
+    @staticmethod
+    def _rig(monkeypatch, saving=True):
+        from raman.app import dialogs
+        from raman.core.app_state import AppState
+        st = AppState()
+        st["_saving"] = saving
+        tw = _FakeTW(st)
+        made, cancel_spy = [], []
+        real = dialogs.make_progress
+
+        def _recording(*a, **k):
+            dlg = real(*a, **k)
+            dlg.canceled.connect(lambda: cancel_spy.append(1))
+            made.append(dlg)
+            return dlg
+        monkeypatch.setattr(dialogs, "make_progress", _recording)
+        return tw, st, made, cancel_spy
+
+    @staticmethod
+    def _watched(st, fired):
+        wd = threading.Timer(5.0, lambda: (fired.append("thread"), st.__setitem__("_saving", False)))
+        wd.daemon = True
+        wd.start()
+        return wd
+
+    @staticmethod
+    def _clear_at(ms, st, fired):
+        from qtpy.QtCore import QTimer
+        QTimer.singleShot(ms, lambda: (fired.append("qt"), st.__setitem__("_saving", False)))
+
+    def test_nothing_being_written_returns_at_once_without_a_dialog(self, _app, monkeypatch):
+        from raman.app import dialogs, well_swap
+        tw, _st, _made, _spy = self._rig(monkeypatch, saving=False)
+        monkeypatch.setattr(dialogs, "make_progress",
+                            lambda *a, **k: pytest.fail("built a dialog with nothing being written"))
+        assert well_swap.wait_until_saved(tw, self.LABEL) is True
+        assert tw._log == []
+
+    def test_waits_past_any_old_limit_until_the_save_lands(self, _app, monkeypatch):
+        import ast
+        import inspect
+        import time
+        from raman.app import well_swap
+        from raman.session import experiment as exp_mod
+        tw, st, _made, _spy = self._rig(monkeypatch)
+        monkeypatch.setattr(well_swap, "SAVE_BEFORE_SWAP_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(exp_mod, "SWAP_SAVE_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(well_swap, "_wait_for_save", lambda *a, **k: pytest.fail("used Open's 30 s wait"))
+        fired = []
+        self._clear_at(400, st, fired)
+        wd = self._watched(st, fired)
+        try:
+            t0 = time.perf_counter()
+            ok = well_swap.wait_until_saved(tw, self.LABEL, poll_ms=1)    # ~400 polls: a poll-count cap shows
+            elapsed, saving_on_return = time.perf_counter() - t0, st["_saving"]
+        finally:
+            wd.cancel()
+        assert ok is True and saving_on_return is False
+        assert elapsed >= 0.35, elapsed
+        assert fired == ["qt"], fired
+        assert "timeout" not in inspect.signature(well_swap.wait_until_saved).parameters
+        # A heuristic, docstring left out: a cap written as a bare wall-clock literal cannot be disproved here.
+        fn = ast.parse(inspect.getsource(well_swap.wait_until_saved)).body[0]
+        if isinstance(fn.body[0], ast.Expr) and isinstance(getattr(fn.body[0], "value", None), ast.Constant):
+            fn.body = fn.body[1:]
+        code = ast.unparse(fn)
+        for cap in ("SAVE_BEFORE_SWAP_TIMEOUT_S", "QElapsedTimer", "singleShot("):
+            assert cap not in code, cap
+
+    def test_cancel_returns_false_and_the_save_goes_on(self, _app, monkeypatch):
+        from qtpy.QtCore import QTimer
+        from qtpy.QtWidgets import QPushButton
+        from raman.app import well_swap
+        tw, st, made, _spy = self._rig(monkeypatch)
+        fired = []
+        QTimer.singleShot(200, lambda: made[0].findChild(QPushButton).click())
+        wd = self._watched(st, fired)
+        try:
+            ok = well_swap.wait_until_saved(tw, self.LABEL)
+            still_saving = st["_saving"]
+        finally:
+            wd.cancel()
+            st["_saving"] = False
+        assert ok is False
+        assert still_saving is True, "Cancel stops the WAIT; the save itself goes on"
+        assert "thread" not in fired
+
+    def test_a_landed_save_is_not_read_as_a_cancel(self, _app, monkeypatch):
+        """``close()`` emits ``canceled``; only the no-argument disconnect before it keeps that from reaching
+        anything connected. This holds however the result is computed."""
+        from raman.app import well_swap
+        tw, st, _made, cancel_spy = self._rig(monkeypatch)
+        fired = []
+        self._clear_at(200, st, fired)
+        wd = self._watched(st, fired)
+        try:
+            ok = well_swap.wait_until_saved(tw, self.LABEL)
+        finally:
+            wd.cancel()
+        assert ok is True
+        assert cancel_spy == [], "the dialog's close after a landing must not read as Cancel"
+        assert fired == ["qt"]
+
+    def test_the_saves_own_busy_is_left_alone(self, _app, monkeypatch):
+        from raman.app import well_swap
+        tw, st, _made, _spy = self._rig(monkeypatch)
+        fired = []
+        self._clear_at(150, st, fired)
+        wd = self._watched(st, fired)
+        try:
+            assert well_swap.wait_until_saved(tw, self.LABEL) is True
+        finally:
+            wd.cancel()
+        assert ("hide_loading",) not in tw._log and not any(e[0] == "show_loading" for e in tw._log), tw._log
+
+    def test_the_label_is_the_sentence_as_written(self, _app, monkeypatch):
+        from qtpy.QtCore import QTimer
+        from raman.app import well_swap
+        tw, st, made, _spy = self._rig(monkeypatch)
+        seen, fired = [], []
+        QTimer.singleShot(100, lambda: seen.append(made[0].labelText()))
+        self._clear_at(250, st, fired)
+        wd = self._watched(st, fired)
+        try:
+            assert well_swap.wait_until_saved(tw, self.LABEL) is True
+        finally:
+            wd.cancel()
+        assert seen == [self.LABEL], seen
+
+
 # --------------------------------------------------------------------------------------------------
 # Real-ExploreWindow integration (offscreen).
 # --------------------------------------------------------------------------------------------------
@@ -1249,7 +1390,7 @@ _UNGROUPED_CLASSIFICATION = {
                        "superseded task's callbacks, and this one's caller waits in a nested event "
                        "loop for exactly those callbacks, so a second Save As would hang the window.",
     "open-reachability":
-                       "the File ▸ Open Experiment or Session / Open Recent check of a path on a "
+                       "the File ▸ Open Experiment / Open Recent check of a path on a "
                        "network root (2026-10-19). Touches no _state and no _art — it stats one path "
                        "and reads a zip's member list — and nothing is applied from it: the open that "
                        "follows runs on the main thread after the caller's nested event loop returns. "
