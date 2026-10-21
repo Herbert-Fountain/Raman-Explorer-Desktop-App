@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-504 entries across 5 months, newest first — the same order as the notebook itself.
+505 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 24 entries
+### 2026-10 — 25 entries
 
+- 2026-10-20 — [WITec export: all cells by default, and only the coordinate file in For WITec](#2026-10-20--witec-export-all-cells-by-default-and-only-the-coordinate-file-in-for-witec)
 - 2026-10-20 — [A well the finder cannot place gets a red circle to place by hand](#2026-10-20--a-well-the-finder-cannot-place-gets-a-red-circle-to-place-by-hand)
 - 2026-10-19 — [One-click Open: an experiment is one item, File ▸ Open Recent, and a missing file erases nothing](#2026-10-19--one-click-open-an-experiment-is-one-item-file--open-recent-and-a-missing-file-erases-nothing)
 - 2026-10-19 — [Copied experiments: exports stay in the copy, a Save As copy is a new record, and a copy is named by its folder](#2026-10-19--copied-experiments-exports-stay-in-the-copy-a-save-as-copy-is-a-new-record-and-a-copy-is-named-by-its-folder)
@@ -541,6 +542,146 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-20 — WITec export: all cells by default, and only the coordinate file in For WITec
+
+### Motivation
+
+Herb, 2026-10-20, looking at `<experiment>.rexp\wells\` after one export: six look-alike entries for one well
+(the point list, its manifest, the A–G `.points.csv` / `.cells.csv` sidecars, the QC folder), and the question
+"Which is the correct one and why am I getting more than one coordinate file?" Then: *"Will this collect all cells
+in a well or only the ones in a focal band. I want the default to be to collect all cells per well with the option
+to choose only within a focal band if the user feels it is necessary,"* and *"I don't want the user to see the
+companion files, it will confuse them. We just want to give them the coordinate file to give to the WITec."*
+
+His decisions (multiple-choice rounds): a **Cells to export** choice beside the export button, *All cells in the
+well* (the default) or *Only the selected focal band*; when the cells span more focus than the band tolerance,
+**say so and still export**; every new image or well starts back at All cells. A byte-identical **copy** of every
+coordinate file goes into **one** `For WITec` folder in the experiment, named by well as the files already are;
+when a well is exported again the copies it supersedes are **moved into `For WITec\Older`** — nothing is deleted;
+Export Remaining Targets moves the full list it was made from aside; an all-cells result marks no focal band.
+
+**This supersedes the 2026-07-14 decision** "One scope-aware export button drives the focal-band export": there,
+once bands were computed, the whole-population export was "intentionally not offered (per the operator's choice —
+bands are the per-Z acquisition unit)" and the export was blocked until a band was selected. Now the whole well is
+the default at every stage, and band-by-band export is the operator's explicit choice.
+
+### What was implemented
+
+- **Cells to export** (`targeting_acquisition`: `EXPORT_CELLS_ALL` / `EXPORT_CELLS_BAND`, read only by
+  `export_cells_band_only`). Under All cells a highlighted band is said to be "only highlighted"; the preview, the
+  time estimate and the export all count the same whole plan. When the cells fall in two or more focal bands the
+  preview and one orange log line say so (`focal_bands.focus_spread` / `focus_spread_sentence`): "These N cells fall
+  in K focal bands, set-Z … to … µm; at one focus some may be out of focus." The band choice with no plan or no
+  selected band is refused by name. The choice resets on a new bright field and on every well opened.
+- **For WITec** (`witec_folder.py`, called by `_hand_to_witec` right after each writer): Export WITec Coordinates
+  in both scopes, the Explore FL-gate export and the sensor grid copy the coordinate CSVs into
+  `<experiment>\For WITec` (beside the session outside an experiment), only for the derived default path — a path
+  typed in the hidden Output CSV box behaves as before. `wells\` is untouched, so `written_point_lists`, reopen and
+  Load Band Result read exactly what they read before. The status says "Coordinate file for WITec: <path>" and
+  Explorer opens with that file selected (`targeting_common.reveal_in_file_manager`, `explorer /select`; switched
+  off by `REVEAL_DISABLED` in the suite, the GUI flows and the golden capture).
+- **What supersedes what** (`witec_folder.superseded`): a same-named file always; an all-cells export, every cell
+  list of the well; a band export, the all-cells lists and its own band, never another band still to be measured;
+  a remaining list, what it was made from; a sensor grid, other grids only; on a slide, same names only. A locked
+  same-named copy (open in Excel or WITec) is never overwritten — the copy is not made and the orange line says
+  where the point list is; a locked other file stays and is named in orange; the export succeeds either way.
+- **Export Remaining Targets** names its list after the well (`A1_point_list_remaining.csv`,
+  `A1_point_list_band_04_z+3.3_remaining.csv`), starts its dialog in For WITec, and when saved there moves what it
+  was made from into Older first. `last_point_list` (saved) records the last export by name, since after a reopen
+  `point_list_path` is a temp copy.
+- **An all-cells result marks no band.** Every coordinate file the app writes — all cells, a band, a remaining
+  list, a sensor grid — is recorded at export time by name, kind, band, set-Z and cells (`export_record`, saved as
+  `exported_cell_files`). Load Band Result matches a result to the file it answers: a file holding exactly its
+  cells (a complete run, in any order of exports), else the files containing it. A result answering an all-cells
+  file — or a sensor grid, or files of different kinds (a one-band well, a partial run inside both an all-cells
+  and a band file; the load names them) — is read as measured at one focus: no band is stamped complete, and the
+  band list says "measured at one focus (n/m cells)", or "◐ k/m in focus, n at one focus" for a band holding both.
+  A result that matches nothing recorded reads as before, except a slide's file loaded into a well opened from it,
+  which reads as one focus.
+- **The focus follows the spectra kept.** No export writes a cell's collection Z any more (a band export used to,
+  for a file that might never be run). A loaded result writes it after its spectra are merged, for the cells it
+  put spectra in for first: a band file's set-Z, or not known for a one-focus run. The merge keeps the first
+  spectrum of each POINT, so a later result changes neither the focus nor the mark of a cell it re-measures — and
+  one that adds points to a cell at another focus leaves it marked one-focus with no Z. A merge that fails still
+  marks a one-focus result's cells one-focus (they count as measured), and a clean reload then records them.
+
+### Rulings made in planning and building
+
+- **R1** — a changed band plan is detected statelessly: a For WITec band file's set-Z text against the live plan's
+  for that band number. A reopen with the same plan keeps every band file; a retune that renumbers retires them.
+- **R2** — a remaining list made from band NN retires only what it came from; in the all-cells flow that is every
+  earlier list of the well, as Herb chose.
+- **R3** — a forked point list has its own base and never supersedes the well's list.
+- **R4 (replaced in review)** — the plan recorded the kind of export per CELL (the last export that wrote it). The
+  review showed that misreads an all-cells result once any of its cells is band-exported afterwards, so the record
+  is per FILE and a result is matched to the file it answers (spec §4.1: "the scope of the export the result
+  answers"). The record is append-only: a re-export under the same name keeps the earlier version, which WITec may
+  still hold. It is seeded for older sessions from their saved per-cell Z, and cleared with a new segmentation, a
+  new bright field and a new acquisition round.
+- **R5 (partly lifted in review)** — a sensor-grid result now marks no band and records the grid's set-Z; the
+  draft-round commit snapshot is unchanged.
+- Building: Export Remaining's default name belongs to this well (else `{base}_remaining.csv`), and after a sensor
+  grid it is named and supersedes as a grid; a band's remaining list whose set-Z no longer matches the live plan is
+  retired with the band files; band files that disagree on set-Z give no Z; a multi-file hand-off with a locked
+  old copy moves nothing and names every stale file as the PREVIOUS export.
+
+### Review and what it changed
+
+A fresh reviewer on the whole branch found nothing Critical and two Important issues (I1, the per-cell record; I2,
+the collection Z cleared at export rather than at load, against spec §4.1); two Minor findings were re-graded
+Important (Export Remaining after a sensor grid moved the well's cell lists to Older; a locked old copy was not
+named as the previous export). Before coding the fix, three critics attacked its design (they found the merge keeps
+the first spectrum per point, that remaining lists and grids must be recorded, and that the record must be
+append-only). After it, six adversarial verifiers broke it again — a failed merge left an all-cells result's bands
+reading "complete" and a clean reload never recorded them; points added at another focus; a remaining list
+unrecorded after the well was renamed; a slide's file and a sensor grid marking a band; a multi-file hand-off
+half-moved — each fixed test-first. Three more rounds followed, each smaller (Important findings 8, then 3, then 1,
+then none): a reopened older session's remaining list read as all cells and lost its band's focus (its band is
+now found from the cells the list holds); a slide's file matching the opened well's own file by coincidence; a
+copy or remaining list interrupted by a full disk or a refused rename (both are now written beside their name and
+moved into place only when complete, the rename retried, a source put back); two sensor grids at different set-Z.
+The last round, over the whole branch, found nothing Critical or Important. Random-sequence checks (about 3,100
+sequences, then 400 and 60) found no cell given a focus its kept spectra were not measured at, no band called
+complete from one-focus spectra, and no file lost from For WITec; ordinary band-by-band rounds read exactly as
+on main.
+
+### Rejected
+
+The Windows hidden attribute for the companion files: the app cannot rewrite a hidden file (a re-export would keep
+a stale manifest), its own Save As un-hides them, and this PC shows hidden files anyway.
+
+### Deferred
+
+- **For Herb to decide:** re-collecting a band in focus after an all-cells run keeps the all-cells spectra (the
+  merge keeps a cell's first spectra, unchanged here); the load says so and the cells stay "measured at one focus".
+  Whether a re-collection should replace them is a change to how spectra are matched.
+- An interrupted all-cells run whose cells coincide exactly with a band file's reads as that band (only the order
+  of the points could tell them apart); a partial run of a band file after an all-cells export of the same cells
+  reads as one focus (the safe side; the load names both files); a band-plan change under 0.1 µm keeps the old
+  band file in For WITec; a session saved before this build whose last export was a sensor grid names Export
+  Remaining after the cell list; the slide's export record is not carried into the wells cut from it.
+- Small wording and robustness items: Export Remaining builds its rows outside its error handler; the estimate's
+  "no focal band selected" note; the spread sentence counts the preview's cells; the Cells to export tooltip says
+  "Cells to collect per well" is below it; the band row counts a cell kept from another band's focus (after a
+  re-plan moved it) as in focus for its new band, as main does; the temporary names add 8 characters, which only
+  matters for paths near 260 characters on a PC with Windows long paths switched off.
+- The opt-in GUI goldens change (the Export group gains its Cells to export row; Explore's "Saved in … (opened)"
+  line is absent with reveals switched off): re-bless when Herb chooses.
+
+### Verification
+
+New and changed tests: `test_cells_to_export.py` 12, `test_witec_folder.py` 42, `test_for_witec_exports.py` 32
+(real exports on a one-well experiment, a banded well, a slide and a sensor grid; locked files, full disks and
+refused renames; Export Remaining; status and reveal; save and restore; Explore), `test_export_record.py` 15,
+`test_all_cells_result_marks_no_band.py` 33 (every order of exports and loads the review and the verifiers raised),
+`test_focal_bands.py` 35, and the real Targeting window opening a slide-cut well, exporting B2 and finding only
+`B2_point_list.csv` in For WITec, revealed. The export, loader, session and guard set: 1201 passed, 1 skipped (an
+absent data archive). Full suite: 7047 passed, 55 skipped, and the 5 known `zarr` failures (31 min, on the commit
+before the last one-line log fix, which the guard set covers). GUI flows `well_tracking` 38/38 and
+`save_as_filed_well` 12/12 on the final code.
+
+---
 
 ## 2026-10-20 — A well the finder cannot place gets a red circle to place by hand
 
