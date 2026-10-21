@@ -259,3 +259,13 @@ def test_explore_reveals_through_the_switch(tmp_path, monkeypatch):
     monkeypatch.setattr(tc, "reveal_in_file_manager", lambda p: (seen.append(p), "folder")[1])
     assert ExploreWindow._reveal_path(object(), str(tmp_path / "x.csv")) == "folder"
     assert seen == [str(tmp_path / "x.csv")]
+
+
+def test_a_grids_remaining_list_is_a_grid():
+    """A sensor grid's remaining list (final review M3) is classified with the grids: a later grid supersedes it,
+    a cell export never does."""
+    base = "A1_point_list"
+    assert wf.classify("A1_point_list_sensor_grid_z+2.50_remaining.csv", base) == ("sensor", None)
+    names = ["A1_point_list_sensor_grid_z+2.50_remaining.csv", "A1_point_list.csv"]
+    assert wf.superseded(names, ["A1_point_list_sensor_grid_z+1.00.csv"], kind="sensor", base=base) == [names[0]]
+    assert wf.superseded(names, ["A1_point_list.csv"], kind="all", base=base) == ["A1_point_list.csv"]

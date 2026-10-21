@@ -1701,6 +1701,9 @@ class DisplayMixin(_Base):
         self._state["_cov_args"] = None
         self._state["measured_ids"] = None
         self._state["scan_path"] = None
+        # ...and, with the measured cells, the record of the files exported for them and of which were measured
+        # at one focus (2026-10-20): a new image's results must not be matched to the previous image's files.
+        self._state.update(exported_cell_files=[], cells_measured_at_one_focus=set())
         # A new well starts with EVERY acquisition round shown. round_view is a runtime-only view
         # filter (a frozenset of included round ids, or None=all); it is not persisted, and a session
         # restore begins with this apply — so clearing it here stops a prior well's selection from

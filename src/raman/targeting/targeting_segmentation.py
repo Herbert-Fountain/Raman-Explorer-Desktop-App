@@ -240,6 +240,9 @@ class SegmentationMixin(_Base):
         # gigapixel mosaic is expensive, and the lazy reconstruction already exists for consumers
         # that actually need the mask.
         self._state["labels"] = None
+        # The record of exported coordinate files lists cells by id (export_record), so after the renumbering a
+        # returned result would be matched to files that hold OTHER cells under these ids (2026-10-20).
+        self._state.update(exported_cell_files=[])
         # Per-cell NUCLEUS STATUS is a {cell_id: "auto"|"relaxed"|"none"} map, so it is stale in the
         # same way — and it converts into something worse than a wrong highlight. `_on_exclude_no_
         # nucleus` excludes every cell whose status is "none", and an excluded cell's Raman is

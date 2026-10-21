@@ -96,19 +96,47 @@ def _said_the_spread(win, msg, prev, force_whole):
 
 
 def _remaining_source(st, base):
-    """``(file name, band)`` of the well's list a remaining list is made from: the recorded point list when it
-    is one of this well's (``base``), else the export recorded by name in ``last_point_list`` (after a reopen
-    ``point_list_path`` is a temp copy); ``(None, None)`` when neither is — the list is then named by the well.
-    Remaining lists are never a source: a remaining list of a remaining list is still the well's remainder."""
+    """``(file name, band, kind)`` of the well's list a remaining list is made from — kind ``"all"``, ``"band"``
+    or ``"sensor"`` (a sensor grid, final review M3): the recorded point list when it is one of this well's
+    (``base``), else the export recorded by name in ``last_point_list`` (after a reopen ``point_list_path`` is a
+    temp copy); ``(None, None, None)`` when neither is — the list is then named by the well. Remaining lists are
+    never a source: a remaining list of a remaining list is still the well's remainder."""
     import os as _os
     from raman.targeting import witec_folder as _wf
     rec = st.get("last_point_list") or {}
     for name, band in ((_os.path.basename(str(st.get("point_list_path") or "")), None),
                        (rec.get("file"), rec.get("band"))):
         cls = _wf.classify(name, base) if name else None
-        if cls and cls[0] in ("all", "band"):
-            return name, cls[1] if cls[1] is not None else band
-    return None, None
+        if cls and cls[0] in ("all", "band", "sensor"):
+            return name, cls[1] if cls[1] is not None else band, cls[0]
+    return None, None, None
+
+
+def _remaining_entry(st, src, kind, band, name, rows, base):
+    """The export record of a remaining list: the kind, band and set-Z of the list it was made from (its recorded
+    entry, else read off its name), and the cells of its rows — so its result answers it exactly, never a band file
+    that happens to hold the same cells. None when the source is unknown."""
+    import os as _os
+    from raman.session import pointlist_results as _plr
+    from raman.targeting import export_record as _er
+    from raman.targeting import witec_folder as _wf
+    if not src:
+        return None
+    same = [e for e in (st.get(_er.KEY) or ()) if e.get("file")
+            and _os.path.normcase(str(e["file"])) == _os.path.normcase(str(src))]
+    cells = set()
+    for row in rows:
+        try:
+            p = _plr.parse_point_name(row[0])
+        except ValueError:
+            continue
+        if p.kind == "cell":
+            cells.add(int(p.cell_id))
+    if same:
+        return _er.entry(name, same[-1]["kind"], cells, band=same[-1].get("band"), set_z=same[-1].get("set_z"))
+    z = _wf.band_z_text(src, base) if kind == "band" else None
+    return _er.entry(name, {"all": _er.ALL, "band": _er.BAND}.get(kind, _er.SENSOR), cells, band=band,
+                     set_z=None if z is None else float(z))
 
 
 def export_cells_band_only(win):
@@ -123,31 +151,40 @@ def export_cells_band_only(win):
     return data == EXPORT_CELLS_BAND
 
 
-#: Per CELL, the kind of the last export that wrote it (2026-10-20): ``{cell_id: "all" | "band"}``. A result
-#: is read with the record of the cells it returns — the app cannot tell which file WITec ran, only which export
-#: last wrote each cell — so a band's cells rewritten by a later all-cells export come back as an all-cells
-#: result. Saved as ``{str: str}``.
-CELLS_EXPORT_SCOPE_KEY = "cells_export_scope"
-EXPORTED_ALL_CELLS = "all"
-EXPORTED_BAND = "band"
-#: The cells whose last result came from an all-cells export: measured at one focus, not at a band's set-Z.
+#: The cells whose KEPT spectra came from an all-cells run (2026-10-20): measured at one focus, not at a band's
+#: set-Z. The band list says so instead of "✓ complete".
 ONE_FOCUS_KEY = "cells_measured_at_one_focus"
 
 
-def record_exported_cells(state, cell_ids, which):
-    """Record that the export just written wrote ``cell_ids`` as ``which`` (:data:`EXPORTED_ALL_CELLS` or
-    :data:`EXPORTED_BAND`), over whatever an earlier export recorded for them."""
-    rec = {int(k): str(v) for k, v in (state.get(CELLS_EXPORT_SCOPE_KEY) or {}).items()}
-    rec.update({int(c): which for c in cell_ids})
-    state.update({CELLS_EXPORT_SCOPE_KEY: rec})
+def _record_exports(state, entries):
+    """Append the coordinate files an export just wrote to the session's record (``export_record``), which a
+    returned result is matched against to tell an all-cells run from a band's (spec §4.1)."""
+    from raman.targeting import export_record as _er
+    state.update({_er.KEY: _er.appended(state.get(_er.KEY), entries)})
 
 
-def result_is_all_cells(state, cell_ids) -> bool:
-    """True only when EVERY returned cell was last written by an all-cells export. A cell with no record (a
-    session saved before the record existed, or a cell some other route wrote) gives today's band reading."""
-    rec = state.get(CELLS_EXPORT_SCOPE_KEY) or {}
-    ids = [int(c) for c in cell_ids]
-    return bool(ids) and all(rec.get(c, rec.get(str(c))) == EXPORTED_ALL_CELLS for c in ids)
+def _record_measured_focus(state, answer, new_cells):
+    """Write the focus of the cells a loaded result measured FOR THE FIRST TIME — the merge keeps a cell's first
+    spectra, so a later result changes neither its focus nor its mark. A result answering an all-cells file (or
+    files of different kinds) was measured at one focus: the collection Z is not known (removed) and the cells
+    are marked one-focus. A band file's result: its recorded set-Z, and no one-focus mark. Anything else (a
+    sensor grid, an unrecorded result) changes nothing."""
+    from raman.targeting import export_record as _er
+    new = {int(c) for c in new_cells}
+    one = {int(c) for c in (state.get(ONE_FOCUS_KEY) or ())}
+    cz = {int(k): float(v) for k, v in (state.get("cell_collect_z") or {}).items()}
+    if answer.kind in (_er.ALL, _er.AMBIGUOUS):
+        one |= new
+        for c in new:
+            cz.pop(c, None)
+    elif answer.kind == _er.BAND:
+        one -= new
+        _z = (answer.entry or {}).get("set_z")
+        if _z is not None:
+            cz.update({c: float(_z) for c in new})
+    else:
+        return
+    state.update({ONE_FOCUS_KEY: one, "cell_collect_z": cz})
 
 
 def _wells_of_points(state, points):
@@ -861,6 +898,9 @@ class AcquisitionMixin(_Base):
         self._state["band_plan"] = None
         self._state["_band_plan_sig"] = None
         self._state["band_fill_rgba"] = None
+        # The record of files exported for the previous mount: a result of the new round must not be matched to
+        # them (2026-10-20). Cells measured then are not in the new round.
+        self._state.update(exported_cell_files=[])
 
     def _compute_band_plan(self):
         """Fit the surface + assign bands for the gated cells; store in
@@ -1277,11 +1317,13 @@ class AcquisitionMixin(_Base):
         lay = _point_layout_of(self)
         _written = {int(t.source_label) for f in plan.files for t in f.targets if t.kind == "cell"}
         _tpl.record_exported_points(self, plan.planned_px, _written, lay, plan.summary.points_per_cell)
-        # An all-cells export (2026-10-20): these cells are next measured at one focus, not at a band's set-Z —
-        # the mirror of a band export setting the band's Z here — so their collection Z is cleared (never None).
-        record_exported_cells(self._state, _written, EXPORTED_ALL_CELLS)
-        self._state.update(cell_collect_z={k: v for k, v in (self._state.get("cell_collect_z") or {}).items()
-                                           if int(k) not in _written})
+        # Every file this all-cells export wrote, by name and cells (2026-10-20): a returned result is matched to
+        # the file it answers (export_record, spec §4.1). No cell's focus is touched — that is written when a
+        # result is LOADED; a file that is never run must not change what is known about measured cells.
+        from raman.targeting import export_record as _er
+        _record_exports(self._state, [
+            _er.entry(_os.path.basename(p), _er.ALL, {int(t.source_label) for t in f.targets if t.kind == "cell"})
+            for f, p in zip(plan.files, paths)])
         sidecars = _tpl.write_point_sidecars(
             self, base, [t for f in plan.files for t in f.targets], plan.staged_ids,
             plan.summary.points_per_cell, lay, fit_rms_um)
@@ -2729,9 +2771,10 @@ class AcquisitionMixin(_Base):
         # band, so per-band point counts never conflict.
         npts = int(self._pts_per_cell_spin.value())
         self._state.setdefault("band_npts", {})[int(band_idx)] = npts
-        # The focus Z this band is acquired at (the band-centre set-Z). Recorded PER CELL below so the
-        # collection Z of each cell is stored as data, not re-derived from a band index that a later z0
-        # shift renumbers. This is the faithful provenance the completion display would otherwise lose.
+        # The focus Z this band is acquired at (the band-centre set-Z). Recorded with this FILE's entry below
+        # (export_record) and written to each cell's collection Z when this file's result is LOADED — stored as
+        # data, not re-derived from a band index that a later z0 shift renumbers, and never stamped on cells by
+        # an export that may not be run (2026-10-20: an export once relabelled cells measured at another focus).
         _set_z = None
         try:
             _set_z = float(next(b.set_z_um for b in bp["plan"].bands
@@ -2762,8 +2805,6 @@ class AcquisitionMixin(_Base):
             # excluded via plan_gated_targets). Mirrors targeting_export.py's clip.
             if c is None or c.get("excluded"):
                 continue
-            if _set_z is not None:      # remember the focus Z this cell is collected at
-                self._state.setdefault("cell_collect_z", {})[int(cid)] = _set_z
             grp = cell_group.get(cid)
             prefix = (grp + "_") if grp else ""
             # The SAME injected sampler the band preview, the export preview and the on-screen
@@ -2855,7 +2896,9 @@ class AcquisitionMixin(_Base):
         # round is still valid, so it is recorded at the one moment it is known to be true.
         # ...and the LAYOUT that placed them (2026-10-02), through the one recorder every export uses.
         _tpl.record_exported_points(self, _planned_px, {int(r[3]) for r in rows}, _lay, npts)
-        record_exported_cells(self._state, {int(r[3]) for r in rows}, EXPORTED_BAND)
+        from raman.targeting import export_record as _er
+        _record_exports(self._state, [_er.entry(_os_b.path.basename(path), _er.BAND, {int(r[3]) for r in rows},
+                                                band=int(band_idx), set_z=_set_z)])
         # The A–G per-point / per-cell record beside THIS band's file; its names reach the band's manifest
         # (written by _export_with_confirm right after this returns) through _band_sidecars.
         self._band_sidecars = _tpl.write_point_sidecars(self, _os_b.path.splitext(path)[0], tgts, _staged,
@@ -3354,21 +3397,26 @@ class AcquisitionMixin(_Base):
                          f"({_blankish[:4]}); this file's background may be incomplete."
                          if _blankish else ""),
                       color=("red" if _blankish else "orange"))
-        # Read BEFORE anything is marked: were all these cells last written by an all-cells export? Then they
-        # were measured at one focus, and no focal band is complete because of them (2026-10-20).
-        _all = result_is_all_cells(self._state, _cell_ids)
-        _one = {int(c) for c in (self._state.get(ONE_FOCUS_KEY) or ())}
+        # Which exported file does this result answer (export_record; spec §4.1)? Read BEFORE anything is
+        # marked. An all-cells file's result — or one that could answer files of different kinds — was measured
+        # at one focus, and no focal band is marked complete because of it (2026-10-20). Nothing recorded:
+        # today's behaviour.
+        from raman.targeting import export_record as _er
+        _ans = _er.answered_by(self._state.get(_er.KEY), _cell_ids)
+        _all = _ans.kind in (_er.ALL, _er.AMBIGUOUS)
+        _prior = {int(c) for c in (self._state.get("measured_ids") or ())}
         self._state["measured_ids"] = (set(self._state.get("measured_ids") or set())
                                   | set(ids))
         bp = self._state.get("band_plan")
         _note = ""
-        if _all:
-            _one |= set(_cell_ids)
-            if bp is not None:
-                _note = " — from an all-cells export (one focus): no focal band is marked complete"
-        else:
-            _one -= set(_cell_ids)        # measured again from a band export: at its band's focus
-        self._state.update({ONE_FOCUS_KEY: _one})
+        if bp is not None and _ans.kind == _er.ALL:
+            _note = " — from an all-cells export (one focus): no focal band is marked complete"
+        elif bp is not None and _all:
+            _files = _er.file_names(_ans.candidates) + (
+                ["a band export saved before files were recorded"]
+                if any(e.get("file") is None for e in _ans.candidates) else [])
+            _note = (f" — this result could answer more than one exported file ({', '.join(_files)}): read as "
+                     f"measured at one focus, no focal band is marked complete")
         if bp is not None and not _all:
             _bi, _nm_, _nu_ = _fbx.identify_collected_band(_cell_ids, bp["cell_band"])
             if _bi is None:
@@ -3405,12 +3453,14 @@ class AcquisitionMixin(_Base):
         # the names_spec/_wn already read above (no second file read). A merge
         # failure (e.g. a wavenumber-axis mismatch vs. earlier bands) must NOT break
         # the coverage / completion tracking, so it is guarded and only logged.
+        _merged = False
         try:
             _resm = _plr.merge_band_results(
                 [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
                 seed=self._state.get("band_results"),
                 sample_points=self._planned_sample_points())
             self._set_band_results(_resm)
+            _merged = True
             if _resm.n_blank_remapped:
                 self._log(f"[bands] {_resm.n_blank_remapped} blank id(s) already used by an "
                           f"earlier round were re-keyed so this round's background is kept "
@@ -3419,6 +3469,14 @@ class AcquisitionMixin(_Base):
             self._log(f"[bands] band loaded, but adding it to the Raman analysis "
                  f"failed ({_mbe}); the spectral viewer is unchanged.",
                  color="orange")
+        # The focus record follows the spectra the analysis KEEPS (the merge keeps a cell's first spectra): only
+        # cells this result measured for the first time, and only once its spectra are in (2026-10-20).
+        if _merged and _ans.kind is not None:
+            _record_measured_focus(self._state, _ans, set(_cell_ids) - _prior)
+            _again = set(_cell_ids) & _prior
+            if _again:
+                self._log(f"{len(_again)} of these cells were measured before: the analysis keeps their earlier "
+                          f"spectra, and their focus record is unchanged.", color="gray")
         self._refresh_band_list()
         self._refresh_band_overlay()
         _ts = self._state.get("band_timestamps") or {}
@@ -3640,7 +3698,7 @@ class AcquisitionMixin(_Base):
         # `c{id}_p{k}` names this app exports, so it dropped nothing and re-exported measured points.
         rows = [row for _pl in _plists for row in _plr.remaining_point_list_rows(_pl, measured)]
         base = _os.path.splitext(_os.path.basename(self._point_list_out_path()))[0]
-        src, band = _remaining_source(st, base)
+        src, band, src_kind = _remaining_source(st, base)
         folder = _wf.witec_folder_for(st.get("session_path"), st.get("bf_path"))
         path = dialogs.get_save_file(
             self, "Export remaining targets",
@@ -3656,8 +3714,9 @@ class AcquisitionMixin(_Base):
                                  == _os.path.normcase(_os.path.abspath(folder)))
         if into:
             try:
-                handoff = _wf.retire_for(folder, name, kind="remaining", base=base, band_idx=band,
-                                         slide=_wf.is_slide_session(st), now=_dt.now())
+                # A grid's remaining list supersedes grids only; a cell list's, what it was made from (M3).
+                handoff = _wf.retire_for(folder, name, kind="sensor" if src_kind == "sensor" else "remaining",
+                                         base=base, band_idx=band, slide=_wf.is_slide_session(st), now=_dt.now())
             except OSError:
                 self._log(f"{name} is open in another program, so the remaining list was not written. Close "
                           f"it and press Export Remaining Targets again.", color="red")
@@ -3674,6 +3733,9 @@ class AcquisitionMixin(_Base):
                   + (f" (from the round's {len(_plists)} point-list files)"
                      if len(_plists) > 1 else ""))
         _tpl.check_remaining_recorded(self, [row[0] for row in rows])
+        _rem = _remaining_entry(st, src, src_kind, band, name, rows, base)
+        if _rem is not None:
+            _record_exports(st, [_rem])
         if into:
             st.update(witec_handoff=[path])
             self._log(_wf.status_line([path]), color="gray")
@@ -3979,8 +4041,16 @@ class AcquisitionMixin(_Base):
             handoff = _wf.copy_for_witec(paths, folder, kind=kind, base=base, band_idx=band_idx,
                                          slide=_wf.is_slide_session(st), live_band_z=live, now=_dt.now())
         except OSError as exc:
-            self._log(f"The copy for WITec was not made: {exc}. The coordinate file is in "
-                      f"{_os.path.dirname(str(paths[0]))}.", color="orange")
+            # The one OSError raised before anything is copied is a same-named old copy that cannot be moved —
+            # open in WITec or Excel. Then the file in For WITec is the PREVIOUS export, and WITec is holding
+            # exactly it (final review M5): said so, by name.
+            _locked = _os.path.basename(str(getattr(exc, "filename", "") or ""))
+            _stale = bool(_locked) and _os.path.isfile(_os.path.join(folder, _locked))
+            self._log(f"The copy for WITec was not made: {exc}. "
+                      + (f"{_locked} in For WITec is still the PREVIOUS export — do not run it. Close it in WITec "
+                         f"or Excel and export again; the new coordinate file is in "
+                         if _stale else "The coordinate file is in ")
+                      + f"{_os.path.dirname(str(paths[0]))}.", color="orange")
             return []
         self._report_witec_handoff(handoff)
         st.update(witec_handoff=list(handoff.copied))

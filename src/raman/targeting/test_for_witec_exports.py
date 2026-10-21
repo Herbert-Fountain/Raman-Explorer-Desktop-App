@@ -253,8 +253,7 @@ def test_a_locked_old_copy_is_never_overwritten(tmp_path, monkeypatch):
     with open(old, encoding="utf-8") as f:
         assert f.read() == "the copy WITec has open\n", "a locked old copy was overwritten"
     orange = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"]
-    assert any(t.startswith("The copy for WITec was not made: ")
-               and t.endswith(f". The coordinate file is in {os.path.join(d, 'wells')}.") for t in orange), orange
+    assert any(t.startswith("The copy for WITec was not made: ") for t in orange), orange   # wording: below
     assert st.get("witec_handoff") == []
 
 
@@ -489,3 +488,79 @@ def test_the_gate_export_reveals_the_for_witec_copy(_app, monkeypatch):
     ew._on_export_targets()
     assert f"Coordinate file for WITec: {copy}" in ew._lbl_status.text(), ew._lbl_status.text()
     assert got == [copy]
+
+
+# --- Export Remaining after a sensor grid (final review M3) ------------------------------------------------------
+#
+# After a sensor-grid export the round's point list IS the grid: Export Remaining's rows come from it. Its name and
+# what it supersedes came from the last CELL export instead, so the grid's remaining points were saved as
+# A1_point_list_remaining.csv and the well's cell lists — still needed — moved into Older.
+
+def _sensor_well(tmp_path):
+    """Rig (a) with outlined cells and the REAL sensor-grid export bound to the stub window."""
+    import types
+    from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+    from raman.targeting.test_sensor_placement import _cell
+    d, st, win = _one_well(tmp_path)
+    st["mosaic_cells"] = [_cell(1, 50.0, 50.0, 6.0), _cell(2, 35.0, 62.0, 6.0)]
+    win._sensor_selected_ids = [1, 2]
+    win._sensor_grids = {}
+    win._sensor_spacing_spin, win._sensor_margin_spin, win._sensor_setz_spin = _Spin(3.0), _Spin(1.0), _Spin(2.5)
+    for name in ("_export_sensor_grid", "_selected_sensor_cells", "_sensor_regions"):
+        setattr(win, name, types.MethodType(getattr(SensorPlacementMixin, name), win))
+    win._commit_sensor_block = lambda *a, **k: None
+    win._write_sensor_manifest = lambda *a, **k: None
+    return d, st, win
+
+
+GRID = "A1_point_list_sensor_grid_z+2.50.csv"
+
+
+def test_a_sensor_grid_export_records_itself_as_the_last_point_list(tmp_path, monkeypatch):
+    _no_dialogs(monkeypatch)
+    d, st, win = _sensor_well(tmp_path)
+    _export_all(win)
+    msg = win._export_sensor_grid()
+    assert str(msg).startswith("Exported sensor-placement grid"), msg
+    assert _witec(d) == [WELL, GRID]
+    assert st.get("last_point_list") == {"file": GRID, "band": None}
+
+
+def test_remaining_after_a_sensor_grid_is_the_grids_and_leaves_the_cell_lists(tmp_path, monkeypatch):
+    import shutil
+    _no_dialogs(monkeypatch)
+    _reveals(monkeypatch)
+    d, st, win = _sensor_well(tmp_path)
+    _export_all(win)
+    win._export_sensor_grid()
+    st["measured_ids"] = {1}
+    asked = _save_dialog(monkeypatch)
+    win._export_remaining()
+    remaining = "A1_point_list_sensor_grid_z+2.50_remaining.csv"
+    assert asked["name"] == remaining, asked
+    assert _witec(d) == [WELL, remaining], "the well's cell list was moved by the grid's remaining list"
+    assert _older(d) == [GRID]
+    # After a reopen point_list_path is a temp copy; the record still names the grid.
+    reopened = os.path.join(str(tmp_path), "bundle_tmp", "point_list.csv")
+    os.makedirs(os.path.dirname(reopened))
+    shutil.copyfile(os.path.join(d, "wells", GRID), reopened)
+    st["point_list_path"] = reopened
+    asked = _save_dialog(monkeypatch)
+    win._export_remaining()
+    assert asked["name"] == remaining, asked
+    assert _witec(d) == [WELL, remaining]
+
+
+# --- a locked old copy is named as the PREVIOUS export (final review M5) -----------------------------------------
+
+def test_a_locked_old_copy_is_said_to_be_the_previous_export(tmp_path, monkeypatch):
+    """WITec has exactly that file open: the line must say it is the previous export, not to be run."""
+    _no_dialogs(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    _export_all(win)
+    _lock(monkeypatch, WELL)
+    _export_all(win)
+    orange = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"]
+    said = [t for t in orange if t.startswith("The copy for WITec was not made")]
+    assert said and (f"{WELL} in For WITec is still the PREVIOUS export — do not run it. Close it in WITec or "
+                     f"Excel and export again; the new coordinate file is in {os.path.join(d, 'wells')}.") in said[0], said

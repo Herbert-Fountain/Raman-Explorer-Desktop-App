@@ -769,6 +769,15 @@ class SensorPlacementMixin(_Base):
         self._commit_sensor_block(exported=exported)
         self._write_sensor_manifest(plan, base, grid_csv, sidecar, set_z, spacing_px, margin_px, lattice)
         self._hand_to_witec([grid_csv], kind="sensor")    # the grid only, into For WITec (2026-10-20)
+        # The grid is now the round's point list, by name too (a reopen makes point_list_path a temp copy), so
+        # Export Remaining names and supersedes as a grid (final review M3); and it is recorded among the files
+        # handed to WITec, so its result is never read as an all-cells or band file's (export_record).
+        from raman.targeting import export_record as _er
+        self._state.update(
+            last_point_list={"file": _os.path.basename(grid_csv), "band": None},
+            **{_er.KEY: _er.appended(self._state.get(_er.KEY), [_er.entry(
+                _os.path.basename(grid_csv), _er.SENSOR,
+                {int(t.source_label) for t in plan.files[0].targets if t.kind == "cell"}, set_z=set_z)])})
 
         s = plan.summary
         return (f"Exported sensor-placement grid: {s.n_cells_exported} cell(s), "

@@ -452,10 +452,9 @@ class SessionMixin(_Base):
             # The round's last export by NAME and band ({"file", "band"}): after a reopen point_list_path
             # is a temp copy, and Export Remaining Targets names its list after this (2026-10-20).
             "last_point_list": self._state.get("last_point_list") or None,
-            # Per cell, the kind of export that last wrote it, and the cells last measured from an
-            # all-cells run — so a reopened well still reads such a result as marking no focal band.
-            "cells_export_scope": {str(k): str(v) for k, v in
-                                   (self._state.get("cells_export_scope") or {}).items()},
+            # Every coordinate file written (export_record) and the cells whose kept spectra are from an
+            # all-cells run — so a reopened well still tells an all-cells result from a band's.
+            "exported_cell_files": list(self._state.get("exported_cell_files") or []),
             "cells_measured_at_one_focus": sorted(
                 int(i) for i in (self._state.get("cells_measured_at_one_focus") or ())),
             # Display-only collected-band snapshot for a single-round / legacy well that has no per-round
@@ -1108,10 +1107,16 @@ class SessionMixin(_Base):
             self._state[_bk] = None
         # Unconditional too (2026-10-20): an opened well without these records must not name its remaining list
         # after the previous well's export, nor read a result by the previous well's per-cell export record.
+        # The export record, the one-focus mark and the collection Z are one record of what was measured at
+        # which focus, so they are restored together here, outside the focal-band try below (a malformed band
+        # block must not leave one well's Z beside another's record). A session saved before the record has it
+        # seeded from its saved Z (export_record.restored).
+        from raman.targeting import export_record as _er
         self._state.update(
             last_point_list=_disp.get("last_point_list") or None,
-            cells_export_scope={int(k): str(v) for k, v in (_disp.get("cells_export_scope") or {}).items()},
-            cells_measured_at_one_focus={int(i) for i in (_disp.get("cells_measured_at_one_focus") or ())})
+            exported_cell_files=_er.restored(_disp),
+            cells_measured_at_one_focus={int(i) for i in (_disp.get("cells_measured_at_one_focus") or ())},
+            cell_collect_z=_er.collect_z(_disp.get("cell_collect_z")))
         try:
             self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
             self._refresh_focus_accuracy(None)
@@ -1152,8 +1157,6 @@ class SessionMixin(_Base):
             if _mids:
                 self._state["measured_ids"] = (
                     set(self._state.get("measured_ids") or set()) | _mids)
-            self._state["cell_collect_z"] = {
-                int(k): float(v) for k, v in (_disp.get("cell_collect_z") or {}).items()}
             # Display-only collected-band snapshot (single-round / legacy wells); None -> live band list.
             self._state["collected_band_snapshot"] = _disp.get("collected_band_snapshot") or None
             if _disp.get("focal_bands_computed"):

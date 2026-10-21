@@ -74,7 +74,8 @@ def is_slide_session(state) -> bool:
 
 def classify(name, base):
     """``(kind, band)`` for a coordinate file of ``base`` — ``("all", None)``, ``("band", NN)``, ``("sensor",
-    None)`` or ``("remaining", NN or None)`` — or None for anything else (another well's file, a sidecar, a copy
+    None)`` (a grid, or a grid's remaining list) or ``("remaining", NN or None)`` — or None for anything else
+    (another well's file, a sidecar, a copy
     Explorer made). Case-insensitive, as Windows is."""
     n, b = os.path.normcase(str(name)), os.path.normcase(str(base))
     if not (n.endswith(".csv") and n.startswith(b)):
@@ -85,6 +86,8 @@ def classify(name, base):
         m = _BAND.fullmatch(inner)
         if m:
             return "remaining", int(m.group(1))
+        if _SENSOR.fullmatch(inner):          # a sensor grid's remaining list is a grid (final review M3)
+            return "sensor", None
         return ("remaining", None) if _PLAIN.fullmatch(inner) else None
     m = _BAND.fullmatch(rest)
     if m:

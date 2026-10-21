@@ -1,0 +1,101 @@
+"""Which exported coordinate file a returned WITec result answers (spec §4.1; final review 2026-10-20).
+
+The app cannot see which file WITec ran. It records, at export time, every coordinate file it writes — its kind
+(all cells, one focal band, a remaining list of either, a sensor grid), its band and set-Z, and its cells — and a
+result is matched against that record:
+
+* a file whose cells are EXACTLY the result's answers it (a complete run) — whatever order the exports came in;
+* otherwise the files that CONTAIN the result (a partial run);
+* when the candidates are of different kinds the result is ambiguous: it is read as measured at one focus (no band
+  is marked complete — the harm the spec exists to prevent) and the files are named;
+* no candidate, or an empty cell set: today's behaviour (``kind`` None).
+"""
+from raman.targeting import export_record as er
+
+
+def _log(*entries):
+    out = []
+    for e in entries:
+        out = er.appended(out, [e])
+    return out
+
+
+ALL = er.entry("A1_point_list.csv", er.ALL, range(1, 9))
+B0 = er.entry("A1_point_list_band_00_z+0.4.csv", er.BAND, [1, 2, 3, 4, 5], band=0, set_z=0.37)
+B1 = er.entry("A1_point_list_band_01_z+0.9.csv", er.BAND, [6, 7, 8], band=1, set_z=0.87)
+
+
+def test_an_entry_is_json_native_and_sorted():
+    e = er.entry("x.csv", er.BAND, {3, 1, 2}, band=4, set_z=3.25)
+    assert e == {"file": "x.csv", "kind": "band", "band": 4, "set_z": 3.25, "cells": [1, 2, 3]}
+    assert er.entry("y.csv", er.ALL, [2]) == {"file": "y.csv", "kind": "all", "band": None, "set_z": None,
+                                              "cells": [2]}
+
+
+def test_the_record_is_append_only_and_an_identical_entry_moves_to_the_end():
+    log = _log(ALL, B0, ALL)
+    assert log == [B0, ALL]
+    again = er.entry("A1_point_list.csv", er.ALL, range(1, 8))          # same name, other cells: kept apart
+    assert _log(ALL, B0, again) == [ALL, B0, again]
+
+
+def test_a_complete_run_answers_its_own_file_in_either_order():
+    for log in (_log(ALL, B1), _log(B1, ALL)):
+        a = er.answered_by(log, range(1, 9))
+        assert a.kind == er.ALL and a.entry == ALL and a.exact
+        b = er.answered_by(log, [6, 7, 8])
+        assert b.kind == er.BAND and b.entry == B1 and b.exact
+
+
+def test_an_earlier_version_of_a_same_named_file_still_answers_its_run():
+    later = er.entry("A1_point_list.csv", er.ALL, range(1, 8))          # cell 8 excluded, re-exported
+    a = er.answered_by(_log(ALL, B0, later), range(1, 9))
+    assert a.kind == er.ALL and a.entry == ALL
+
+
+def test_a_partial_run_inside_files_of_one_kind_answers_the_smallest_latest():
+    a = er.answered_by(_log(ALL), [1, 2, 3])
+    assert a.kind == er.ALL and not a.exact
+    old_b0 = er.entry("A1_point_list_band_00_z+0.3.csv", er.BAND, [1, 2, 3, 4, 5, 6], band=0, set_z=0.3)
+    b = er.answered_by(_log(old_b0, B0), [1, 2])
+    assert b.kind == er.BAND and b.entry == B0
+
+
+def test_candidates_of_different_kinds_are_ambiguous_and_named():
+    a = er.answered_by(_log(ALL, B0), [1, 2, 3])                          # partial: inside ALL and band 0
+    assert a.kind == er.AMBIGUOUS and a.entry is None
+    assert er.file_names(a.candidates) == ["A1_point_list.csv", "A1_point_list_band_00_z+0.4.csv"]
+    one_band = er.entry("A1_point_list_band_00_z+0.6.csv", er.BAND, range(1, 9), band=0, set_z=0.6)
+    tie = er.answered_by(_log(ALL, one_band), range(1, 9))                # one-band well: identical cells
+    assert tie.kind == er.AMBIGUOUS and tie.exact
+
+
+def test_nothing_recorded_or_nothing_returned_answers_nothing():
+    assert er.answered_by([], [1]).kind is None
+    assert er.answered_by(None, [1]).kind is None
+    assert er.answered_by(_log(B1), [1, 2]).kind is None                   # no file holds these cells
+    assert er.answered_by(_log(ALL, B0), []).kind is None                  # a blanks-only result
+
+
+def test_an_older_session_is_seeded_from_its_collection_z():
+    """Sessions saved before the record have their band exports' Z (written at export by the old build): one
+    band entry per distinct Z, oldest of all, so a band result still answers its band."""
+    seeded = er.seeded({"1": 0.37, "2": 0.37, "6": 0.87, "x": "junk"})
+    assert seeded == [er.entry(None, er.BAND, [1, 2], set_z=0.37), er.entry(None, er.BAND, [6], set_z=0.87)]
+    assert er.seeded(None) == [] and er.seeded({}) == []
+    log = er.appended(seeded, [ALL])
+    assert er.answered_by(log, [1, 2]).kind == er.BAND
+
+
+def test_restored_reads_the_record_else_seeds_it():
+    disp = {"exported_cell_files": [dict(B0, cells=["1", "2"])], "cell_collect_z": {"9": 1.0}}
+    assert er.restored(disp) == [dict(B0, cells=[1, 2])]
+    assert er.restored({"cell_collect_z": {"9": 1.0}}) == [er.entry(None, er.BAND, [9], set_z=1.0)]
+    assert er.restored({}) == []
+    assert er.restored({"exported_cell_files": "junk"}) == []
+
+
+def test_a_saved_collection_z_is_read_safely():
+    """Restored with the record, unconditionally — so a malformed value is skipped, never raised."""
+    assert er.collect_z({"1": 0.37, 2: "1.5", "x": 1.0, "3": "junk", "4": None}) == {1: 0.37, 2: 1.5}
+    assert er.collect_z(None) == {} and er.collect_z("junk") == {}
