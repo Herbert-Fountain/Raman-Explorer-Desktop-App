@@ -72,9 +72,17 @@ def answered_by(log, cell_ids) -> Answer:
     if len({e.get("kind") for _i, e in pool}) > 1:
         return Answer(AMBIGUOUS, None, [e for _i, e in pool], bool(exact))
     _i, best = min(pool, key=lambda ie: (len(ie[1].get("cells") or ()), -ie[0]))
-    if best.get("kind") == BAND and len({e.get("set_z") for _i, e in pool}) > 1:
+    if best.get("kind") == BAND and _disagree({e.get("set_z") for _i, e in pool}):
         best = dict(best, set_z=None)
     return Answer(best.get("kind"), best, [e for _i, e in pool], bool(exact))
+
+
+def _disagree(set_zs) -> bool:
+    """Do these band files' focuses differ? Set-Z values within the 0.1 µm a band file's name carries (a re-plan
+    that nudged the surface, the band re-exported under the same name) do not: the latest stands, as an ordinary
+    round reads it. An unknown set-Z beside a known one does."""
+    known = {f"{float(z):+.1f}" for z in set_zs if z is not None}
+    return len(known) > 1 or (None in set_zs and bool(known))
 
 
 def file_names(entries) -> list:

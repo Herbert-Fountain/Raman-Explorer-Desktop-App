@@ -486,3 +486,82 @@ def test_a_band_with_cells_at_both_focuses_is_not_called_complete(_app, tmp_path
     _load(win, tmp_path, band0, "b0")
     rows = _rows(win)
     assert "◐ 1/5 in focus, 4 at one focus" in rows[0] and "complete" not in rows[0], rows
+
+
+# --- third verification round (2026-10-20) ------------------------------------------------------------------------
+
+def test_a_reopened_older_sessions_remaining_list_answers_its_band(tmp_path, monkeypatch):
+    """A band round saved by the old build and reopened: point_list_path is a temp copy, there is no last point
+    list, and the record is seeded from the saved Z. Export Remaining finds its source from what the list HOLDS, so
+    the remaining run of band 0 marks band 0 with its exact focus — as the old build did — and is named as band 0's."""
+    import shutil as _sh
+    from raman.app import dialogs
+    st, win = _rig(tmp_path)
+    band0 = _export_band(win, 0)
+    z0 = _set_z(st, 0)
+    st.update({er.KEY: er.seeded({str(i): z0 for i in range(1, 6)})})
+    _load_names(win, tmp_path, _cells_only(_names(band0), (1, 2, 3)), "partial")
+    reopened = os.path.join(str(tmp_path), "tmpk3x9.csv")                 # session_io's temp copy
+    _sh.copyfile(band0, reopened)
+    st.update(point_list_path=reopened, last_point_list=None)
+    asked = {}
+
+    def _save(*_a, start_dir=None, name=None, **_k):
+        asked["name"] = name
+        return os.path.join(str(tmp_path), name)
+    monkeypatch.setattr(dialogs, "get_save_file", _save)
+    win._export_remaining()
+    assert asked["name"] == "A1_point_list_band_00_z+0.4_remaining.csv", asked
+    rec = st.get(er.KEY)[-1]
+    assert rec["kind"] == er.BAND and rec["set_z"] == z0 and rec["cells"] == [4, 5], rec
+    msg = _load(win, tmp_path, os.path.join(str(tmp_path), asked["name"]), "rem")
+    assert "band 0 COMPLETE" in msg, msg
+    assert st.get("cell_collect_z") == {i: z0 for i in range(1, 6)}
+
+
+def test_a_slides_file_reads_one_focus_even_when_it_matches_the_wells_own_file(tmp_path):
+    st, win = _rig(tmp_path, tol=1.5)
+    st["active_well_id"] = "A1"
+    _export_band(win, 0)                                            # the well's own band 0: all eight cells
+    names = [f"A1__c{i}_p0" for i in range(1, 9)]
+    msg = _load_names(win, tmp_path, names + ["B1__c1_p0"], "slide")
+    assert "COMPLETE" not in msg and not st.get("bands_collected"), msg
+    assert "this file was exported from the slide" in msg, msg
+    assert not st.get("cell_collect_z")
+    st2, win2 = _rig(tmp_path / "none", tol=1.5)
+    st2["active_well_id"] = "A1"
+    empty = _load_names(win2, tmp_path, ["B1__c1_p0"], "other_only")
+    assert "exported from the slide" not in empty, empty            # nothing of this well was loaded
+
+
+def test_malformed_saved_records_never_stop_a_session_opening(_app):
+    from raman.targeting.targeting_session import SessionMixin
+    ns = _display_ns()
+    ns._state.update({er.KEY: [er.entry("PREV.csv", er.ALL, [1])], "cell_collect_z": {1: 9.9}})
+    disp = {"cells_measured_at_one_focus": ["x", None, 1e999, 4], "last_point_list": "A1_point_list.csv",
+            "cell_collect_z": {"2": 0.5}}
+    SessionMixin._restore_display(ns, {}, {"display": disp}, [], "A1.zip")
+    assert ns._state.get("cells_measured_at_one_focus") == {4}
+    assert ns._state.get("last_point_list") is None
+    assert ns._state.get("cell_collect_z") == {2: 0.5}, "the previous well's focus survived a malformed block"
+
+
+def test_a_sensor_grid_run_again_at_its_own_focus_is_not_called_mixed(tmp_path):
+    st, win = _rig(tmp_path)
+    _with_sensor(win, st)
+    win._sensor_selected_ids = [1, 2, 6]
+    win._export_sensor_grid()
+    grid = st["point_list_path"]
+    _load_names(win, tmp_path, [n for n in _names(grid) if n.endswith("_p0")], "first")    # interrupted
+    win.logs.clear()
+    _load(win, tmp_path, grid, "full")
+    assert st.get("cell_collect_z") == {1: 2.5, 2: 2.5, 6: 2.5}
+    assert not [t for t in _texts(win) if "mix two focuses" in t], _texts(win)
+
+
+def test_an_ambiguous_note_names_an_unnamed_all_cells_export_as_such(tmp_path):
+    st, win = _rig(tmp_path)
+    st.update({er.KEY: [er.entry(None, er.ALL, range(1, 9))]})       # the first build's all-cells export
+    band0 = _export_band(win, 0)
+    msg = _load_names(win, tmp_path, _cells_only(_names(band0), (1, 2)), "partial")
+    assert "an all-cells export saved before files were recorded" in msg, msg

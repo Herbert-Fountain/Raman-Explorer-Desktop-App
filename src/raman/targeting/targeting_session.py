@@ -1113,9 +1113,10 @@ class SessionMixin(_Base):
         # seeded from its saved Z (export_record.restored).
         from raman.targeting import export_record as _er
         self._state.update(
-            last_point_list=_disp.get("last_point_list") or None,
+            last_point_list=(_disp.get("last_point_list")
+                             if isinstance(_disp.get("last_point_list"), dict) else None),
             exported_cell_files=_er.restored(_disp),
-            cells_measured_at_one_focus={int(i) for i in (_disp.get("cells_measured_at_one_focus") or ())},
+            cells_measured_at_one_focus=_er.id_set(_disp.get("cells_measured_at_one_focus")),
             cell_collect_z=_er.collect_z(_disp.get("cell_collect_z")))
         try:
             self._lbl_fb_status.setText("Bands: click “Compute Bands”.")

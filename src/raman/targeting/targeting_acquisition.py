@@ -103,13 +103,40 @@ def _remaining_source(st, base):
     never a source: a remaining list of a remaining list is still the well's remainder."""
     import os as _os
     from raman.targeting import witec_folder as _wf
-    rec = st.get("last_point_list") or {}
+    rec = st.get("last_point_list")
+    rec = rec if isinstance(rec, dict) else {}
     for name, band in ((_os.path.basename(str(st.get("point_list_path") or "")), None),
                        (rec.get("file"), rec.get("band"))):
         cls = _wf.classify(name, base) if name else None
         if cls and cls[0] in ("all", "band", "sensor"):
             return name, cls[1] if cls[1] is not None else band, cls[0]
     return None, None, None
+
+
+def _source_from_content(st, base, plists):
+    """``(file name, band, kind)`` of the list a remaining list is made from, read from what the round's list
+    HOLDS when no name says (third verification round, 2026-10-20): a session saved by an older build and
+    reopened has a temp copy for its point list and no last point list, but its record is seeded with each band's
+    exact set-Z. Its cells matching one recorded band EXACTLY name that band's file, so the remaining list is
+    named, retired and recorded as that band's. ``(None, None, None)`` otherwise."""
+    from raman.session import pointlist_results as _plr
+    from raman.targeting import export_record as _er
+    cells = set()
+    for pl in plists or ():
+        try:
+            cells |= {int(c) for c in _plr.point_list_cell_ids(pl)}
+        except Exception:
+            return None, None, None
+    a = _er.answered_by(st.get(_er.KEY), cells)
+    if not (a.exact and a.kind == _er.BAND and a.entry.get("set_z") is not None):
+        return None, None, None
+    nn = a.entry.get("band")
+    if nn is None:
+        bc = (st.get("band_plan") or {}).get("band_cells") or {}
+        nn = next((int(b) for b, cs in bc.items() if {int(c) for c in cs} == cells), None)
+    if nn is None:
+        return None, None, None
+    return f"{base}_band_{int(nn):02d}_z{float(a.entry['set_z']):+.1f}.csv", int(nn), "band"
 
 
 def _remaining_entry(st, src, kind, band, name, rows, base):
@@ -133,7 +160,7 @@ def _remaining_entry(st, src, kind, band, name, rows, base):
             cells.add(int(p.cell_id))
     log = list(st.get(_er.KEY) or ())
     for n in (src, _os.path.basename(str(st.get("point_list_path") or "")),
-              (st.get("last_point_list") or {}).get("file")):
+              (st.get("last_point_list") if isinstance(st.get("last_point_list"), dict) else {}).get("file")):
         same = [e for e in log if n and e.get("file") and _os.path.normcase(str(e["file"])) == _os.path.normcase(n)]
         if same:
             return _er.entry(name, same[-1]["kind"], cells, band=same[-1].get("band"),
@@ -173,6 +200,17 @@ def _record_exports(state, entries):
     state.update({_er.KEY: _er.appended(state.get(_er.KEY), entries)})
 
 
+def _drop_partial(path):
+    """Remove a file this app was itself still writing (``….writing``) and never handed to anyone — never a
+    coordinate file of the operator's."""
+    import os as _os
+    try:
+        if _os.path.isfile(path):
+            _os.remove(path)
+    except OSError:
+        _logger.debug("leaving the partial file %s", path, exc_info=True)
+
+
 def _held_points(result):
     """``{cell_id: {sub_point, ...}}`` the analysis holds — the merge keeps the FIRST spectrum of each point."""
     return {int(cid): set(subs) for (kind, cid), subs in (getattr(result, "point_spectra", None) or {}).items()
@@ -206,7 +244,12 @@ def _record_measured_focus(state, answer, first, grew):
             cz.pop(c, None)
     mixed = set()
     for c in grew:
-        same = (not one_focus and z is not None and c not in one and c in cz and abs(cz[c] - float(z)) < 1e-6)
+        if answer.kind == _er.SENSOR:            # the same grid run again: its set-Z again
+            same = z is not None and c in one and c in cz and abs(cz[c] - float(z)) < 1e-6
+        elif one_focus:                           # one focus again, on a cell already at one focus, no Z
+            same = c in one and c not in cz
+        else:                                     # the same band's set-Z again
+            same = z is not None and c not in one and c in cz and abs(cz[c] - float(z)) < 1e-6
         if not same:
             mixed.add(c)
             one.add(c)
@@ -3439,8 +3482,10 @@ class AcquisitionMixin(_Base):
         # A slide's file loaded into a well opened from it (it carries OTHER wells' points): the slide's exports
         # are recorded in the slide's session, not here, so an unmatched result of it is read as one focus —
         # never as a band on a guess (second verification round, 2026-10-20).
-        _from_slide = bool(_active and (set(_parts) - {None, _active}))
-        if _ans.kind is None and _from_slide:
+        # Whatever it matches here: a file carrying other wells' points cannot be this well's own export, so a
+        # match is a coincidence of cell ids (third verification round).
+        _from_slide = bool(_cell_ids) and bool(_active and (set(_parts) - {None, _active}))
+        if _from_slide:
             _ans = _er.Answer(_er.AMBIGUOUS, None, [], False)
         _all = _ans.kind in _ONE_FOCUS_KINDS
         # The points the analysis already holds, per cell — what decides which cells this result measures FIRST
@@ -3459,9 +3504,9 @@ class AcquisitionMixin(_Base):
             _note = (" — this file was exported from the slide, whose exports are not recorded in this well: read "
                      "as measured at one focus, no focal band is marked complete")
         elif bp is not None and _all:
-            _files = _er.file_names(_ans.candidates) + (
-                ["a band export saved before files were recorded"]
-                if any(e.get("file") is None for e in _ans.candidates) else [])
+            _files = _er.file_names(_ans.candidates) + sorted(
+                {{_er.ALL: "an all-cells export", _er.BAND: "a band export"}.get(e.get("kind"), "an export")
+                 + " saved before files were recorded" for e in _ans.candidates if e.get("file") is None})
             _note = (f" — this result could answer more than one exported file ({', '.join(_files)}): read as "
                      f"measured at one focus, no focal band is marked complete")
         if bp is not None and not _all:
@@ -3757,6 +3802,8 @@ class AcquisitionMixin(_Base):
         rows = [row for _pl in _plists for row in _plr.remaining_point_list_rows(_pl, measured)]
         base = _os.path.splitext(_os.path.basename(self._point_list_out_path()))[0]
         src, band, src_kind = _remaining_source(st, base)
+        if src is None:
+            src, band, src_kind = _source_from_content(st, base, _plists)
         folder = _wf.witec_folder_for(st.get("session_path"), st.get("bf_path"))
         path = dialogs.get_save_file(
             self, "Export remaining targets",
@@ -3770,21 +3817,32 @@ class AcquisitionMixin(_Base):
         name = _os.path.basename(path)
         into = bool(folder) and (_os.path.normcase(_os.path.abspath(_os.path.dirname(path)))
                                  == _os.path.normcase(_os.path.abspath(folder)))
+        # Written FIRST, beside its final name, and moved into place only once complete: a list that cannot be
+        # written must not have sent the list it came from into Older (third verification round, 2026-10-20).
+        _tmp = path + ".writing"
+        try:
+            with open(_tmp, "w", newline="") as fout:
+                for row in rows:
+                    fout.write(",".join(row) + "\n")
+        except Exception as exc:
+            _drop_partial(_tmp)
+            self._log(f"ERROR exporting remaining: {exc}", color="red")
+            return
         if into:
             try:
                 # A grid's remaining list supersedes grids only; a cell list's, what it was made from (M3).
                 handoff = _wf.retire_for(folder, name, kind="sensor" if src_kind == "sensor" else "remaining",
                                          base=base, band_idx=band, slide=_wf.is_slide_session(st), now=_dt.now())
             except OSError:
+                _drop_partial(_tmp)
                 self._log(f"{name} is open in another program, so the remaining list was not written. Close "
                           f"it and press Export Remaining Targets again.", color="red")
                 return
             self._report_witec_handoff(handoff)
         try:
-            with open(path, "w", newline="") as fout:
-                for row in rows:
-                    fout.write(",".join(row) + "\n")
-        except Exception as exc:
+            _os.replace(_tmp, path)
+        except OSError as exc:
+            _drop_partial(_tmp)
             self._log(f"ERROR exporting remaining: {exc}", color="red")
             return
         self._log(f"✓ Exported {len(rows)} remaining points → {name}"
@@ -4096,13 +4154,26 @@ class AcquisitionMixin(_Base):
         try:
             handoff = _wf.copy_for_witec(paths, folder, kind=kind, base=base, band_idx=band_idx,
                                          slide=_wf.is_slide_session(st), live_band_z=live, now=_dt.now())
+        except _wf.HandoffCopyError as exc:
+            # A copy failed part-way (a full disk): no partial file carries a coordinate name, the old copies are
+            # in Older, and some new ones may have landed — said file by file (third verification round).
+            self._report_witec_handoff(_wf.Handoff([], exc.moved, exc.stuck))
+            _landed = [_os.path.basename(c) for c in exc.copied]
+            _missing = [_os.path.basename(str(p)) for p in paths if _os.path.basename(str(p)) not in _landed]
+            self._log(f"The copy for WITec was not completed: {exc}. "
+                      + (f"In For WITec now: {', '.join(_landed)}. " if _landed else "")
+                      + f"Not copied: {', '.join(_missing)} — the coordinate file"
+                      + ("s are" if len(paths) > 1 else " is") + f" in {_os.path.dirname(str(paths[0]))}.",
+                      color="orange")
+            return []
         except OSError as exc:
             # Raised before anything is copied, a same-named old copy could not be moved (open in WITec or Excel),
-            # and the hand-off put everything back: every file of this export's name still in For WITec is the
-            # PREVIOUS export — and WITec may be holding exactly it (final review M5; second round). Each is named.
-            _stale = ([] if isinstance(exc, _wf.HandoffCopyError) else
-                      sorted(n for n in {_os.path.basename(str(p)) for p in paths}
-                             if _os.path.isfile(_os.path.join(folder, n))))
+            # and the hand-off put everything back: every file this export supersedes that is still in For WITec
+            # is the PREVIOUS export — the same-named ones and any it no longer writes — and WITec may be holding
+            # exactly one of them (final review M5; second and third rounds). Each is named.
+            _stale = sorted(_wf.superseded_in(folder, [_os.path.basename(str(p)) for p in paths], kind=kind,
+                                              base=base, band_idx=band_idx, slide=_wf.is_slide_session(st),
+                                              live_band_z=live))
             _one, _new = len(_stale) == 1, len(paths) == 1
             _it, _verb = ("it", "is") if _one else ("them", "are")
             _files = "file is" if _new else "files are"

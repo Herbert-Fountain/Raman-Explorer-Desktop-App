@@ -583,3 +583,70 @@ def test_every_stale_file_of_a_multi_file_export_is_named_and_none_moves(tmp_pat
     assert said and (f"{', '.join(old)} in For WITec are still the PREVIOUS export — do not run them. Close them in "
                      f"WITec or Excel and export again; the new coordinate files are in {os.path.join(d, 'wells')}."
                      ) in said[-1], said
+
+
+
+def test_a_refused_hand_off_names_every_superseded_file_still_in_for_witec(tmp_path, monkeypatch):
+    """The previous export wrote three tiles, this one two; WITec has one of them open. Nothing moves, and the
+    dropped tile — just as superseded — is named with the rest (third verification round, 2026-10-20)."""
+    _no_dialogs(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    folder = os.path.join(d, wf.FOLDER_NAME)
+    os.makedirs(folder)
+    for t in ("c00", "c01", "c02"):
+        with open(os.path.join(folder, f"A1_point_list_tile_{t}.csv"), "w") as f:
+            f.write("old\n")
+    new = []
+    for t in ("c00", "c01"):
+        p = os.path.join(d, "wells", f"A1_point_list_tile_{t}.csv")
+        with open(p, "w") as f:
+            f.write("new\n")
+        new.append(p)
+    _lock(monkeypatch, "A1_point_list_tile_c00.csv")
+    assert win._hand_to_witec(new, kind="all") == []
+    said = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"]
+    assert said and ("A1_point_list_tile_c00.csv, A1_point_list_tile_c01.csv, A1_point_list_tile_c02.csv in For "
+                     "WITec are still the PREVIOUS export") in said[-1], said
+
+
+def test_a_remaining_list_that_cannot_be_written_moves_nothing(tmp_path, monkeypatch):
+    import builtins
+    _no_dialogs(monkeypatch)
+    _reveals(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    _export_all(win)
+    st["measured_ids"] = {1}
+    _save_dialog(monkeypatch)
+    real_open = builtins.open
+
+    def _open(file, *a, **k):
+        if str(file).endswith(".writing"):
+            raise OSError(28, "No space left on device")
+        return real_open(file, *a, **k)
+    monkeypatch.setattr(builtins, "open", _open)
+    win._export_remaining()
+    assert _witec(d) == [WELL] and _older(d) == [], "the full list was moved aside for a list never written"
+    assert [str(a[0]) for a, k in win.logs if k.get("color") == "red"][-1].startswith("ERROR exporting remaining")
+
+
+def test_a_failed_copy_names_what_landed_and_what_did_not(tmp_path, monkeypatch):
+    import shutil
+    _no_dialogs(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    new = []
+    for t in ("c00", "c01"):
+        p = os.path.join(d, "wells", f"A1_point_list_tile_{t}.csv")
+        with open(p, "w") as f:
+            f.write("new\n")
+        new.append(p)
+    real = shutil.copyfile
+
+    def _copy(a, b):
+        if os.path.basename(str(a)) == "A1_point_list_tile_c01.csv":
+            raise OSError(28, "No space left on device")
+        return real(a, b)
+    monkeypatch.setattr(shutil, "copyfile", _copy)
+    assert win._hand_to_witec(new, kind="all") == []
+    said = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"][-1]
+    assert said.startswith("The copy for WITec was not completed: ") and (
+        "In For WITec now: A1_point_list_tile_c00.csv. Not copied: A1_point_list_tile_c01.csv") in said, said

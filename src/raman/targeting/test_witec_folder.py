@@ -321,3 +321,31 @@ def test_a_copy_that_fails_part_way_says_which_copies_landed(tmp_path, monkeypat
     with pytest.raises(wf.HandoffCopyError) as err:
         wf.copy_for_witec(paths, str(folder), kind="all", base="A1_point_list", now=_dt.datetime(2026, 10, 20))
     assert [os.path.basename(c) for c in err.value.copied] == ["A1_point_list_tile_c00.csv"]
+
+
+def test_a_copy_that_fails_part_way_leaves_no_partial_file_under_a_coordinate_name(tmp_path, monkeypatch):
+    """The disk fills while the second copy is being written: no truncated file may carry its name in For WITec,
+    and the error says what moved into Older (third verification round, 2026-10-20)."""
+    import shutil
+    folder = tmp_path / "For WITec"
+    folder.mkdir()
+    (folder / "A1_point_list_tile_c01.csv").write_text("old\n")
+    src = tmp_path / "wells"
+    src.mkdir()
+    paths = []
+    for n in ("A1_point_list_tile_c00.csv", "A1_point_list_tile_c01.csv"):
+        (src / n).write_text("new\n")
+        paths.append(str(src / n))
+    real = shutil.copyfile
+
+    def _copy(a, b):
+        if os.path.basename(str(a)) == "A1_point_list_tile_c01.csv":
+            with open(b, "w") as f:
+                f.write("ne")
+            raise OSError(28, "No space left on device")
+        return real(a, b)
+    monkeypatch.setattr(shutil, "copyfile", _copy)
+    with pytest.raises(wf.HandoffCopyError) as err:
+        wf.copy_for_witec(paths, str(folder), kind="all", base="A1_point_list", now=_dt.datetime(2026, 10, 20))
+    assert sorted(p.name for p in folder.iterdir() if p.is_file()) == ["A1_point_list_tile_c00.csv"]
+    assert [os.path.basename(s) for s, _d in err.value.moved] == ["A1_point_list_tile_c01.csv"]

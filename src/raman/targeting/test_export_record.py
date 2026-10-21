@@ -132,3 +132,11 @@ def test_malformed_saved_values_never_raise():
     assert er.restored({"cell_collect_z": [[1, 0.3]]}) == []
     assert er.id_set(["1", 2, "x", None, 1e999, 3.0]) == {1, 2, 3}
     assert er.id_set("junk") == set() and er.id_set(None) == set()
+
+
+def test_a_re_export_whose_set_z_text_is_unchanged_keeps_its_focus():
+    """A re-plan that moves set-Z by less than the 0.1 µm in the file's name, then the band re-exported under the
+    same name: the latest focus stands (the ordinary round's reading) — only a real difference gives no Z."""
+    a = er.entry("A1_point_list_band_00_z+0.4.csv", er.BAND, range(1, 6), band=0, set_z=0.37)
+    b = er.entry("A1_point_list_band_00_z+0.4.csv", er.BAND, range(1, 6), band=0, set_z=0.39)
+    assert er.answered_by(_log(a, b), range(1, 6)).entry["set_z"] == 0.39

@@ -36,12 +36,13 @@ _PLAIN = re.compile(r"(?:_[A-Za-z0-9]+)*")
 
 
 class HandoffCopyError(OSError):
-    """A copy failed part-way (a full disk): the old copies are already in Older, and ``copied`` names the new
-    copies that did land. Never a locked old copy — that raises before anything moves for good."""
+    """A copy failed part-way (a full disk): ``moved`` and ``stuck`` are the hand-off's moves into Older so far,
+    ``copied`` the new copies that did land; no partial file carries a coordinate file's name. Never a locked old
+    copy — that raises before anything moves for good."""
 
-    def __init__(self, exc, copied):
+    def __init__(self, exc, copied, moved=(), stuck=()):
         super().__init__(*(exc.args or (str(exc),)))
-        self.copied = list(copied)
+        self.copied, self.moved, self.stuck = list(copied), list(moved), list(stuck)
 
 
 class Handoff(NamedTuple):
@@ -243,10 +244,17 @@ def copy_for_witec(paths, folder, *, kind, base, band_idx=None, slide=False, liv
     copied = []
     for p, n in zip(paths, names):
         dst = os.path.join(folder, n)
+        part = dst + ".copying"           # written beside its name, renamed onto it only once complete
         try:
-            shutil.copyfile(str(p), dst)
+            shutil.copyfile(str(p), part)
+            os.replace(part, dst)
         except OSError as exc:
-            raise HandoffCopyError(exc, copied) from exc
+            try:
+                if os.path.isfile(part):
+                    os.remove(part)       # this hand-off's own unfinished copy, never a file of the operator's
+            except OSError:
+                pass
+            raise HandoffCopyError(exc, copied, moved, stuck) from exc
         copied.append(dst)
     return Handoff(copied, moved, stuck)
 
@@ -259,6 +267,13 @@ def status_line(copies):
         return ""
     more = f" (+{len(copies) - 1} more in {FOLDER_NAME})" if len(copies) > 1 else ""
     return f"Coordinate file for WITec: {copies[0]}{more}"
+
+
+def superseded_in(folder, new_names, *, kind, base, band_idx=None, slide=False, live_band_z=None):
+    """The coordinate files now in ``folder`` that an export writing ``new_names`` supersedes (:func:`superseded`)
+    — what a refused hand-off names as the previous export."""
+    return superseded(_plain_csvs(folder), new_names, kind=kind, base=base, band_idx=band_idx, slide=slide,
+                      live_band_z=live_band_z)
 
 
 def retire_for(folder, new_name, *, kind, base, band_idx=None, slide=False, live_band_z=None, now):
