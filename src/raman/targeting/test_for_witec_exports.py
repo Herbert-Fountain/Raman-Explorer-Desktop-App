@@ -709,3 +709,26 @@ def test_a_for_witec_folder_that_cannot_be_listed_never_breaks_the_export(tmp_pa
     assert not str(msg).startswith("ERROR"), msg
     said = [str(a[0]) for a, k in win.logs if k.get("color") == "orange"]
     assert any(t.startswith("The copy for WITec was not made") for t in said), said
+
+
+
+def test_a_put_back_source_is_never_logged_as_moved(tmp_path, monkeypatch):
+    """When the remaining list cannot be put in place, the list it came from is put back — and the log must not
+    say it is in Older (final dry-check, 2026-10-20)."""
+    _no_dialogs(monkeypatch)
+    _reveals(monkeypatch)
+    d, st, win = _one_well(tmp_path)
+    _export_all(win)
+    st["measured_ids"] = {1}
+    _save_dialog(monkeypatch)
+    real = os.replace
+
+    def _refuse(a, b):
+        if str(a).endswith(".writing"):
+            raise PermissionError(32, "being used by another process", str(a))
+        return real(a, b)
+    monkeypatch.setattr(os, "replace", _refuse)
+    win.logs.clear()
+    win._export_remaining()
+    assert _witec(d) == [WELL]
+    assert not [t for t in _texts(win) if t.startswith("Moved ")], _texts(win)

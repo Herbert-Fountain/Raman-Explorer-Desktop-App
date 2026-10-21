@@ -3839,16 +3839,18 @@ class AcquisitionMixin(_Base):
                 self._log(f"{name} is open in another program, so the remaining list was not written. Close "
                           f"it and press Export Remaining Targets again.", color="red")
                 return
-            self._report_witec_handoff(handoff)
         try:
             _wf.replace_retrying(_tmp, path)
         except OSError as exc:
-            # Still refused: the list it came from goes back where it was, so nothing is left half-done.
+            # Still refused: the list it came from goes back where it was, so nothing is left half-done — and
+            # nothing is reported as moved.
             if into:
                 _wf.put_back(handoff.moved)
             _drop_partial(_tmp)
             self._log(f"ERROR exporting remaining: {exc}", color="red")
             return
+        if into:
+            self._report_witec_handoff(handoff)     # only once the list is in place: what moved, stayed moved
         self._log(f"✓ Exported {len(rows)} remaining points → {name}"
                   + (f" (from the round's {len(_plists)} point-list files)"
                      if len(_plists) > 1 else ""))
