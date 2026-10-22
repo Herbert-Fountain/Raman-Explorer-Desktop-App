@@ -608,6 +608,16 @@ def test_outlines_to_labels_clips_to_shape():
     assert lab[1, 1] == 1
 
 
+def test_outlines_to_labels_asks_stop_before_each_cell_and_gives_none_once_told():
+    """Segment Cells draws the label image on its worker, where Cancel must be answered (2026-10-22)."""
+    cells = [{"id": 5, "outline": [[2, 2], [6, 2], [6, 6], [2, 6]]},
+             {"id": 9, "outline": [[10, 10], [14, 10], [14, 14], [10, 14]]}]
+    asked = []
+    lab = fl.outlines_to_labels(cells, (20, 20), stop=lambda: asked.append(1) and False)
+    assert len(asked) == 2 and np.array_equal(lab, fl.outlines_to_labels(cells, (20, 20)))
+    assert fl.outlines_to_labels(cells, (20, 20), stop=lambda: len(asked) > 2 or asked.append(1)) is None
+
+
 def test_cells_in_polygon_inside_and_touching():
     poly = [[0, 0], [10, 0], [10, 10], [0, 10]]                # square 0..10
     cells = [

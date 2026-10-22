@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-507 entries across 5 months, newest first — the same order as the notebook itself.
+508 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 27 entries
+### 2026-10 — 28 entries
 
+- 2026-10-22 — [Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step](#2026-10-22--segment-cells-never-freezes-the-window-the-finishing-work-moves-to-the-worker-and-the-dialog-names-each-step)
 - 2026-10-21 — [Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope](#2026-10-21--herbs-feedback-of-2026-10-21-the-last-wells-raman-a-hoechst-file-the-accuracy-limit-the-audit-trail-and-the-export-scope)
 - 2026-10-20 — [WITec export: all cells by default, and only the coordinate file in For WITec](#2026-10-20--witec-export-all-cells-by-default-and-only-the-coordinate-file-in-for-witec)
 - 2026-10-20 — [File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts](#2026-10-20--file--new-experiment-the-open-experiment-is-saved-and-closed-and-a-blank-one-starts)
@@ -544,6 +545,103 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-22 — Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step
+
+### Motivation
+
+Herb, 2026-10-21, with a screenshot of the segmentation dialog at "Wells completed: 0 of 1 · elapsed 35s · about 0s
+left", the bar full and the window marked Not Responding: "Even though the message here says complete the process
+continued to take more time". His decision (recorded in the 2026-10-21 entry): only the no-freeze version, with the
+step that is running named and a busy bar.
+
+What was measured on main before the change (Well A1 40x pair, 11544 x 11490, nucleus-seeded, one well, 375 cells,
+driven through the real app headless with a 20 ms GUI heartbeat):
+
+- The bar measured the wrong thing. The nucleus-seeded worker reports `progress(4, 4)` after its cell loop, which
+  set the bar to its maximum and the estimate to "about 0s left"; the work that followed was not counted at all.
+- After the worker returned, the GUI thread was blocked in one go for 23-39 s on a lightly loaded machine (74 s
+  under heavy load), with heartbeat gaps of up to 24 s (40 s), so Windows marked the window Not Responding and
+  Cancel did not respond. A profile split the time into: a spread-layout plan of every cell, made BEFORE the run's
+  nuclei were in the nucleus layer and replaced moments later (6.3 s); the A–G points of every cell (9.7 s); the
+  label image (5.5 s); each cell's nucleus status (1.4 s); and the nucleus overlay (1.0 s).
+
+### What was implemented
+
+**The finishing work is done on the worker** (`targeting/seg_finish.py`). Right after the cells are found, the same
+worker makes what the install used to make on the GUI thread, by the very same functions on the same inputs: each
+cell's own-nucleus link (`nucleus_link.link_nuclei`), the label image (`fl_channels.outlines_to_labels`), the
+nucleus status (`nucleus_seg.status_from_mask`), the nucleus overlay, and every cell's A–G points
+(`point_layout.place_ag`). What these depend on in the session — the nucleus layer, the hand-drawn nuclei, the wells,
+the segmentation record, and for one well under "Apply to" the cells it keeps — is read on the GUI thread as the run
+starts (`launch_snapshot`). The worker works on its own copies of the cells and never writes into the session.
+
+**The install uses a product only while it still fits.** The operator can edit while a run is out, so each product
+records what it was made from — the very objects (the nucleus layer, the hand-drawn nuclei, every cell's outline and
+nucleus record) and every cell's well and wall — and the install checks them before using it (`seg_finish.Ready`).
+Anything that changed is computed on the GUI thread exactly as before (slower, never different), and that is logged.
+The A–G layout takes the included cells out of the worker's placement of every cell without hashing them again
+(`point_layout.select_placed`): the very objects, in the very order, that `place_ag` returns when it reuses them.
+
+**The wasted spread-layout plan is gone.** A nucleus-seeded run's cells are installed with the export preview held
+(`_export_preview_held`) until its nuclei are in the layer; the preview is then refreshed once, with the A–G rules.
+
+**The nucleus contours are scanned in bands** (`seg_finish.mask_contours`). skimage's contour scanner holds Python's
+GIL for the whole frame (0.3-0.7 s on a Well-A1-sized mask), so on the worker it still stalled the window. Scanning
+bands of 512 rows and joining the segments in skimage's own order gives exactly skimage's contours — on a 0/1 mask
+every point is a whole or half pixel, so moving a band's points by its first row is exact — and holds the GIL for
+~0.03 s at a time.
+
+**The dialog.** The bar is busy from start to end — never a percentage, never a time left — and the label names the
+well ("2 of 6" on a slide), the step running, and the time so far, which now moves on every second: "Well A1 — step
+2 of 4: separating touching nuclei", then "Finishing — step 5 of 5: placing the A–G points in 375 cells", then
+"Finishing — putting the 375 cells on the image". Cellpose names the block running ("segmenting block 3 of 12").
+Cancel is answered between steps and inside the two long ones; a Cancel during the finishing steps leaves the session
+exactly as it was ("Segmentation cancelled."), as a Cancel during the segmentation always did. The second pop-up,
+"Placing the A–G points in N cells", which opened on top of the frozen dialog, no longer appears after a run.
+
+### Methodological decisions
+
+- **Nothing scientific changes.** Cells, outlines, ids, each cell's own-nucleus record, the nucleus layer, the label
+  image, the nucleus status, the in-cell nucleus mask, the overlay paths, the A–G points and the per-cell
+  fluorescence readouts are bit-for-bit those of the code before the change (verified below on the real pair).
+- A product is used only when its inputs are the same OBJECTS, not equal-looking ones: an edit replaces the nucleus
+  layer and the outlines rather than writing into them, so identity is the cheap and exact test.
+- The A–G points are placed for every cell on the worker, because which cells the gates include is decided later,
+  on the GUI thread. Each cell is placed on its own, so placing more cells changes no cell's points.
+
+### Verification
+
+- **Tests that failed first** (`test_segment_cells_never_freezes.py`, on the real `TargetingWindow` through the
+  operator's own press, with only the segmentation engine stood in):
+  - nothing heavy runs inside the run's `on_done`;
+  - the spread layout is never planned for a nucleus-seeded run;
+  - what is installed equals the GUI thread's own functions run on the installed session — after a whole-slide
+    run, after one well segmented again, and after a run that finds no cells;
+  - a nucleus layer that appears during the run is merged into and computed on the GUI thread;
+  - the bar stays busy, and the dialog names every step in order, with no time left;
+  - Cancel during the A–G step installs nothing.
+  With the worker's preparation switched off, the five tests about it fail.
+- **Unit tests:** `test_seg_finish.py` pins the banded contours against `find_contours` (7 masks x band sizes 1, 2,
+  7 and 512) and pins the dialog's words. `test_point_layout.py` pins `select_placed` and placing in runs;
+  `test_fl_channels.py` pins the label image's Cancel. The progress test in `test_segment_inside_the_wells.py` now
+  asks for the busy bar and the well count in the label.
+- **The real Well A1 pair, the same press on main and on this branch** (headless app, 20 ms heartbeat; the machine
+  was busy with other jobs, so both runs were made under the same load):
+  - **After the worker:** on main the GUI thread was held for 73.8 s, with a 40.2 s gap. On this branch it is busy
+    for 0.18 s (`on_done`), and the longest GUI gap from the worker's return to 1.5 s after the end is 0.31 s.
+  - **During the worker:** the longest gap is 0.31 s in the 26.9 s of finishing steps and 0.22 s during the
+    segmentation.
+  - **Press to done:** 93 s, against 140 s on main.
+  - **Results:** the fingerprints (cells with every key, nucleus mask, label image, status, in-cell mask, both
+    overlay paths, all 375 A–G placements, readouts after Compute Per-Cell Readouts) are identical to main's in
+    every run.
+  - **The official flow** `--flow nucleus_seeded` passes every step on the pair.
+  - `data\` (path, size, mtime of every file) is identical before and after every run.
+- **Not changed, measured:** the press handler, before the worker starts, still holds the GUI thread while it places
+  the one well, builds a float32 bright-field copy and a 2-channel stack that nucleus-seeded never uses, and takes the
+  stain plane twice. That was 0.8 s on a quiet machine in the 2026-10-21 investigation, 1.4 s in the first run today,
+  and 5.1-5.6 s under the heavy load of the final runs, on main and on this branch alike. It is a follow-up.
 
 ## 2026-10-21 — Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope
 

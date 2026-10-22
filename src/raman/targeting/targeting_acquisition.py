@@ -5,6 +5,7 @@ TargetingWindow via the class bases, so `self` and cross-subsystem calls resolve
 Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_common."""
 from __future__ import annotations
 
+import contextlib
 import getpass as _getpass
 
 from raman.targeting import targeting_point_layout as _tpl
@@ -2393,11 +2394,30 @@ class AcquisitionMixin(_Base):
             _lbl.setText(text or "")
             _lbl.setVisible(bool(text))
 
+    @contextlib.contextmanager
+    def _export_preview_held(self):
+        """Within this block :meth:`_refresh_export_preview` does nothing; the caller refreshes right after.
+
+        For a nucleus-seeded run's install: its cells arrive BEFORE its nuclei, and a refresh between the two
+        planned the spread layout for every cell (or placed the A–G points against the OLD nucleus layer) only
+        for the A–G rules to replace it moments later — 6 s of Well A1's 24 s freeze (Herb, 2026-10-21)."""
+        self._export_preview_hold = self._preview_hold_depth() + 1
+        try:
+            yield
+        finally:
+            self._export_preview_hold = self._preview_hold_depth() - 1
+
+    def _preview_hold_depth(self) -> int:
+        n = getattr(self, "_export_preview_hold", 0)
+        return n if type(n) is int else 0       # a headless stand-in's auto-attribute is no hold
+
     def _refresh_export_preview(self):
         """Re-render the export preview + enable/disable the export button, from
         the SAME plan the export would write — and the Acquisition & Time Estimate group
         from that plan too (_render_acq_estimate), so the two never state different times."""
         from raman.targeting import targeting_export as _tex
+        if self._preview_hold_depth() > 0:
+            return                            # held (_export_preview_held): the caller refreshes after
         self._sync_points_per_cell_limit()
         lbl = getattr(self, "_export_preview_lbl", None)
         if lbl is None:

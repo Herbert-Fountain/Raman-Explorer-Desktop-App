@@ -397,16 +397,22 @@ def compute_cell_readouts(cells, image, offset=(0, 0), valid_box=None):
     return out
 
 
-def outlines_to_labels(cells, shape):
+def outlines_to_labels(cells, shape, stop=None):
     """Rasterize each cell's 'outline' polygon into an integer label mask of the
     given (H, W) shape, using the cell 'id' as the label value. Cells without an
     outline (or id) are skipped; later cells overwrite earlier ones on overlap.
     Lets the BF overlay work for a session that has cells but no segmentation
-    mask (e.g. one saved before masks were bundled)."""
+    mask (e.g. one saved before masks were bundled).
+
+    ``stop()`` (optional) is asked before each cell — Segment Cells draws the mask
+    on its worker, where Cancel must be answered — and None is returned once it
+    says True."""
     from matplotlib.path import Path as _Path
     h, w = int(shape[0]), int(shape[1])
     labels = np.zeros((h, w), dtype=np.int32)
     for c in cells:
+        if stop is not None and stop():
+            return None
         poly = c.get("outline")
         cid = c.get("id")
         if not poly or cid is None:

@@ -463,6 +463,8 @@ class _TargetingSurface(Protocol):
     def _sync_seg_by_region_enabled(self, *args: Any, **kwargs: Any) -> Any: ...     # SlideRegionsMixin
     def _choose_seg_scope(self, *args: Any, **kwargs: Any) -> Any: ...               # SegmentationMixin
     def _apply_one_well_result(self, *args: Any, **kwargs: Any) -> Any: ...          # SegmentationMixin
+    def _export_preview_held(self, *args: Any, **kwargs: Any) -> Any: ...            # AcquisitionMixin
+    def _put_nucleus_overlay(self, *args: Any, **kwargs: Any) -> Any: ...            # SegmentationMixin
     def _lock_well_outlines_for_segmentation(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _reset_well_lock(self, *args: Any, **kwargs: Any) -> Any: ...                     # SlideRegionsMixin
     def _well_outlines_locked(self, *args: Any, **kwargs: Any) -> Any: ...                # SlideRegionsMixin
