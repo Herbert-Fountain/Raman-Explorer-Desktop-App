@@ -674,6 +674,10 @@ building, each easy to change:
 - **Targeted suites.** The suites around this change and the repo guards (the function-length ceiling, `main()`
   now at 800 of 801 lines; the state-subscript budget; conditional state restore; the targeting surface; the
   wording scanner) passed: 620 passed, 13 skipped.
+- **Full suite** on a `git archive` copy of e80b77a: 7252 passed, 54 skipped and 1 failed, in 46 min. The failure
+  is `calibration/test_harness`, which records the git commit: the archive copy has no git metadata
+  (`commit=''`), and the test passes in the worktree. After the review fixes (b5d64a1), the guard's tests, the
+  flows and the suites around them passed again: 382 passed.
 
 ### Review and what it changed
 
