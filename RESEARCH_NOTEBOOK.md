@@ -627,6 +627,9 @@ took 1.0 s before the worker started:
   drive the press: 663 passed, 2 skipped. One skip is the `_TargetingSurface` guard, because mypy is not in the
   venv. Run by hand (mypy in a throwaway environment), it finds no gap from this change. It does find one that
   was already on main: `SensorPlacementMixin` has no `_accuracy_manifest` (since abe0287).
+  - On the real pair, the merged code took 0.27 s before the worker, with the full suite running alongside. Its
+    fingerprints are identical to the base's, and `data\` is unchanged.
+  - The official flow `--flow nucleus_seeded` passes 32/32 on the pair.
 
 ## 2026-10-22 — Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step
 
