@@ -1446,18 +1446,10 @@ def _settle_the_work_on_screen(window, controller, owner) -> bool:
         what = work.well or work.image_name or "the work on screen"
         return bool(_ws.keep_unsaved_work_before_a_new_experiment(
             window, waiting_label=f"Saving {what} before starting the new experiment…", owner=owner))
-    image = f"The image on screen, “{work.image_name}”," if work.image_name else "The image on screen"
-    if work.image and work.parameters:
-        text = (f"{image} and the plate parameters you typed are not in an experiment yet. Save them as an "
-                f"experiment before starting a new one?")
-    elif work.image:
-        text = f"{image} is not in an experiment yet. Save it as an experiment before starting a new one?"
-    else:
-        text = ("The plate parameters you typed are not in an experiment yet. Save them as an experiment before "
-                "starting a new one?")
     them = work.parameters
     answer = dialogs.save_discard_cancel(
-        owner, text, save_label="Save Them as an Experiment…" if them else "Save It as an Experiment…",
+        owner, _wos.never_named_question(work, _wos.NEW_EXPERIMENT),
+        save_label="Save Them as an Experiment…" if them else "Save It as an Experiment…",
         discard_label="Discard Them" if them else "Discard It")
     if answer == "discard":
         return True
@@ -1488,7 +1480,7 @@ def _index_saved_or_given_up(controller, owner) -> bool:
                                        f"were not saved?", destructive=True))
 
 
-def _save_never_named(window, controller, owner, work) -> bool:
+def _save_never_named(window, controller, owner, work, route=None) -> bool:
     """Save never-named work as an experiment through Save As's creation route from a cold start (which keeps
     the typed parameters and asks which well the image is), wait for it to land, and record it for Open
     Recent. True when it has landed.
@@ -1497,12 +1489,17 @@ def _save_never_named(window, controller, owner, work) -> bool:
     where the Targeting status box is not shown — so every way this stops says so in a box. ``refused`` is the
     note ``new_experiment.keep_the_session`` leaves for its caller to show, as File ▸ Save As shows it. The one
     Cancel that is reported is the wait's: by then the app has changed, and the operator is told which
-    experiment is open. Never routed through the floppy: with no image and no experiment it does nothing."""
+    experiment is open. Never routed through the floppy: with no image and no experiment it does nothing.
+
+    ``route`` (:class:`raman.app.work_on_screen.Route`) names the route in those stops: New Experiment by
+    default, or closing the window (:mod:`raman.app.exit_guard`, 2026-10-21)."""
     from raman.app import dialogs
     from raman.app import recent_experiments as _rx
     from raman.app import well_swap as _ws
     from raman.app import work_in_an_experiment as _wie
+    from raman.app import work_on_screen as _wos
     from raman.session import experiment_store as _store
+    route = route or _wos.NEW_EXPERIMENT
     picked = _wie.ask_experiment_folder(owner, start_dir=_start_dir_of(controller),
                                         suggested=_experiment_folder_name("Experiment"), suffix=EXPERIMENT_SUFFIX)
     if not picked:
@@ -1526,17 +1523,16 @@ def _save_never_named(window, controller, owner, work) -> bool:
     session = status.get("session")
     if session == "refused":
         dialogs.warn(owner, f"{status.get('note') or 'The image on screen was not saved into the experiment.'} "
-                            f"New Experiment was stopped; {name} is open.")
+                            f"{route.stopped}; {name} is open.")
         return False
     if session == "written" and not _ws.wait_until_saved(
-            window, f"Saving {work.image_name or 'the image'} into {name} before starting the new experiment…",
-            owner=owner):
-        dialogs.info(owner, f"New Experiment was stopped. The save goes on and lands in {name}, which is open.")
+            window, f"Saving {work.image_name or 'the image'} into {name} {route.while_saving}…", owner=owner):
+        dialogs.info(owner, f"{route.stopped}. The save goes on and lands in {name}, which is open.")
         return False
     state = getattr(window, "_state", None) or {}
     if work.image and (state.get("_saving") or state.get("_dirty") or not _wie.holds_its_own_image(state)):
-        dialogs.warn(owner, f"{name} was created, but the image on screen did not land in it, so New Experiment "
-                            f"stopped and nothing was discarded. The log on the Targeting Setup page says why.")
+        dialogs.warn(owner, f"{name} was created, but the image on screen did not land in it, {route.so_stopped} "
+                            f"and nothing was discarded. The log on the Targeting Setup page says why.")
         return False
     if session == "none":
         mark_clean = getattr(window, "_mark_clean", None)   # parameters only: the index already holds them
@@ -3647,7 +3643,7 @@ def main():
     # experiment (File ▸ Save As with nothing open) must KEEP the work on screen rather than leave it in
     # no file at all, and the well-swap guard must be able to offer Save instead of only Discard. Both
     # are built above this line, so they read it off the shared bus — see raman.app.new_experiment.
-    from raman.app import new_experiment as _new_experiment
+    from raman.app import exit_guard as _exit_guard, new_experiment as _new_experiment
     _targeting_shared[_new_experiment.SAVE_SESSION] = _toolbar_save_session
 
     # The session Save button to the LEFT of the File menu, with Ctrl+S and Ctrl+Shift+S. Opening a
@@ -3674,6 +3670,7 @@ def main():
         _targeting_window_obj._settle_launch_state()
     except Exception:
         _logger.debug("settling the launch dirty state failed", exc_info=True)
+    _exit_guard.install(viewer.window._qt_window, controller=_experiment_controller)   # the X asks first (2026-10-21)
 
     if _CAPTURE_READY is not None:
         try:

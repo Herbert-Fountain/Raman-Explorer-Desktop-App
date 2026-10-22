@@ -388,7 +388,8 @@ def test_every_registered_flow_accepts_the_options_main_passes():
                                     "cell_spectra_figure", "new_experiment",
                                     "one_image_is_one_well", "nucleus_seeded", "extrapolated_export",
                                     "well_tracking", "loose_sessions", "save_as_filed_well",
-                                    "open_recent", "file_new_experiment"}
+                                    "open_recent", "file_new_experiment", "close_with_unsaved_work",
+                                    "close_a_clean_session"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
                                    segment=False, wells=None, session=None, shot=None, rss={})

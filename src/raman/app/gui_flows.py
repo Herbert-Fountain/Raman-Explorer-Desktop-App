@@ -358,6 +358,7 @@ class MessageBoxDriver:
         #: the image under A1. They now say "discard", which is what they always meant.
         self.three_way = three_way
         self.messages = []          # (window title, text the operator would read)
+        self.buttons = []           # each box's button labels, as the operator would read them
         self._saved = {}
 
     def __enter__(self):
@@ -365,6 +366,7 @@ class MessageBoxDriver:
 
         def _exec(box, *a, **k):
             self.messages.append((box.windowTitle(), box.informativeText() or box.text()))
+            self.buttons.append(sorted(b.text().replace("&", "") for b in box.buttons()))
             yes = QMessageBox.StandardButton.Yes
             if box.standardButtons() & yes:
                 return yes if self.answer_yes else QMessageBox.StandardButton.No
@@ -5256,6 +5258,192 @@ def flow_file_new_experiment(objs, workdir, **_unused):
     return True
 
 
+#: The Windows messages behind each way of closing (winuser.h). The title-bar X and Alt+F4 / the taskbar's "Close
+#: window" reach the app as WM_CLOSE and WM_SYSCOMMAND(SC_CLOSE); a restart, shutdown or log-off as
+#: WM_QUERYENDSESSION, answered 0 to block it, then WM_ENDSESSION.
+WM_CLOSE, WM_SYSCOMMAND, SC_CLOSE = 0x0010, 0x0112, 0xF060
+WM_QUERYENDSESSION, WM_ENDSESSION, ENDSESSION_LOGOFF = 0x0011, 0x0016, 0x80000000
+
+
+def _user32():
+    """A private handle on user32 with the message functions' real signatures (LPARAM is pointer-sized), so
+    setting them cannot change any other caller's ``ctypes.windll.user32``."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    for name in ("PostMessageW", "SendMessageW"):
+        fn = getattr(user32, name)
+        fn.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        fn.restype = ctypes.c_ssize_t
+    return user32
+
+
+def the_main_window(objs):
+    """napari's main window, given a NATIVE window (``winId``) so Windows' messages can be sent to it. It stays
+    invisible: :func:`boot` flags it ``WA_DontShowOnScreen``."""
+    from raman.app import gui_probe
+    qtw = objs["viewer"].window._qt_window
+    qtw.show()
+    gui_probe.settle(300)
+    return qtw, int(qtw.winId())
+
+
+def window_is_closed(qtw):
+    """The main window is gone: hidden, or already deleted (napari's window deletes itself on close)."""
+    try:
+        return not qtw.isVisible()
+    except RuntimeError:
+        return True
+
+
+def press_close(hwnd, how="x"):
+    """Close the window the way the operator does: ``"x"`` the title-bar X (WM_CLOSE), ``"alt+f4"`` Alt+F4 or
+    the taskbar's "Close window" (WM_SYSCOMMAND / SC_CLOSE), each posted for the event loop to deliver."""
+    msg, wparam = (WM_SYSCOMMAND, SC_CLOSE) if how == "alt+f4" else (WM_CLOSE, 0)
+    return bool(_user32().PostMessageW(hwnd, msg, wparam, 0))
+
+
+def windows_ends_the_session(hwnd):
+    """Windows asks whether the session may end (a log-off), then is told it did not. Returns the app's answer
+    to the query: 0 blocks the end of the session, 1 lets it go."""
+    from raman.app import gui_probe
+    user32 = _user32()
+    answer = user32.SendMessageW(hwnd, WM_QUERYENDSESSION, 0, ENDSESSION_LOGOFF)
+    user32.PostMessageW(hwnd, WM_ENDSESSION, 0, ENDSESSION_LOGOFF)     # wParam 0: the session goes on
+    gui_probe.settle(600)
+    return answer
+
+
+def flow_close_with_unsaved_work(objs, workdir, **_unused):
+    """Closing Raman Cell Explorer with unsaved work, on napari's real window (Herb, 2026-10-21):
+
+        python -m raman.app.gui_flows --flow close_with_unsaved_work
+
+    1. The File menu has no Exit entry, and napari's own Exit (Ctrl+Q) and Close Window (Ctrl+W) stay hidden
+       and disabled.
+    2. A bright field loaded and never saved, then the title-bar X: one question naming the image, with Save /
+       Close Without Saving / Cancel; Cancel keeps the window and the image.
+    3. The same with Alt+F4 (the taskbar's "Close window" sends the same message).
+    4. Windows asks to end the session: blocked (the query is answered 0), then the same question; Cancel.
+    5. A job still running (the cell spectra figure's export, stood in by a worker under its group and name):
+       the X is refused by name.
+    6. The X, then Save: the image is named as an experiment (its folder, then which well), the save lands, and
+       only then does the window close.
+
+    ``close_a_clean_session`` checks the other side: nothing unsaved, nothing asked."""
+    import threading
+    from raman.app import gui_probe
+    from raman.app import image_layout_dialog as _ild
+    from raman.core import qt_worker
+    from raman.core.qt_wait import wait_for
+    tw, st = objs["targeting_window"], objs["targeting_window"]._state
+    work = Path(workdir)
+    qtw, hwnd = the_main_window(objs)
+    three = ["Cancel", "Close Without Saving", "Save"]
+
+    # --- 1. no Exit entry; napari's Ctrl+Q / Ctrl+W stay hidden and disabled --------------------------------
+    menu = next((a.menu() for a in qtw.menuBar().actions()
+                 if a.menu() and a.text().replace("&", "").strip().lower() == "file"), None)
+    if menu is not None:
+        menu.aboutToShow.emit()                    # the operator opening File: the prune runs
+    entries = [a for a in (menu.actions() if menu is not None else []) if not a.isSeparator()]
+    visible = [a.text().replace("&", "") for a in entries if a.isVisible()]
+    keyed = {a.shortcut().toString(): (a.isVisible(), a.isEnabled()) for a in entries
+             if a.shortcut().toString() in ("Ctrl+Q", "Ctrl+W")}
+    step("[1] The File menu has no Exit; napari's Ctrl+Q / Ctrl+W actions stay hidden and disabled",
+         menu is not None and not any(t.lower() in ("exit", "quit", "close window") for t in visible)
+         and all(v == (False, False) for v in keyed.values()),
+         f"visible={visible} ctrl_q_w={keyed}")
+
+    # --- 2. an image in no file, the X: asked, Cancel keeps it -------------------------------------------------
+    objs["open_targeting_setup_window"]()
+    objs["mode_router"].switch("Targeting Setup")
+    gui_probe.settle(400)
+    tw._load_bf_async(make_bright_field(work / "never_saved.tif"))
+    wait_for(lambda: bool(st.get("bf_path")), timeout_s=300)
+    gui_probe.settle(400)
+    with MessageBoxDriver(three_way="cancel") as boxes:
+        posted = press_close(hwnd, "x")
+        wait_for(lambda: bool(boxes.texts), timeout_s=30)
+        gui_probe.settle(400)
+    step("[2] The X with an image in no file asks Save / Close Without Saving / Cancel; Cancel keeps it",
+         posted and len(boxes.texts) == 1 and "never_saved.tif" in boxes.texts[0] and boxes.buttons == [three]
+         and not window_is_closed(qtw) and st.get("bf_img") is not None,
+         f"posted={posted} boxes={boxes.texts} buttons={boxes.buttons} closed={window_is_closed(qtw)}")
+
+    # --- 3. Alt+F4 / the taskbar's Close window --------------------------------------------------------------
+    with MessageBoxDriver(three_way="cancel") as boxes3:
+        posted = press_close(hwnd, "alt+f4")
+        wait_for(lambda: bool(boxes3.texts), timeout_s=30)
+        gui_probe.settle(400)
+    step("[3] Alt+F4 (and the taskbar's Close window) asks the same; Cancel keeps it",
+         posted and len(boxes3.texts) == 1 and boxes3.buttons == [three] and not window_is_closed(qtw),
+         f"posted={posted} boxes={boxes3.texts} closed={window_is_closed(qtw)}")
+
+    # --- 4. Windows ends the session ---------------------------------------------------------------------------
+    with MessageBoxDriver(three_way="cancel") as boxes4:
+        answer = windows_ends_the_session(hwnd)
+        wait_for(lambda: bool(boxes4.texts), timeout_s=30)
+        gui_probe.settle(400)
+    step("[4] A restart / shutdown / log-off is blocked, then the same question is asked",
+         answer == 0 and len(boxes4.texts) == 1 and boxes4.buttons == [three] and not window_is_closed(qtw),
+         f"query answered {answer} (0 blocks) boxes={boxes4.texts} closed={window_is_closed(qtw)}")
+
+    # --- 5. a job still running ---------------------------------------------------------------------------------
+    gate = threading.Event()
+    task = qt_worker.run_task(lambda: gate.wait(120), group="cell-figure-export", name="cell-figure-export")
+    try:
+        with MessageBoxDriver(three_way="cancel") as boxes5:
+            press_close(hwnd, "x")
+            wait_for(lambda: bool(boxes5.texts), timeout_s=30)
+            gui_probe.settle(400)
+    finally:
+        gate.set()
+    wait_for(lambda: task not in qt_worker._LIVE, timeout_s=60)
+    step("[5] With an export still running the X is refused, and the job is named",
+         len(boxes5.texts) == 1 and "Exporting the cell spectra figure" in boxes5.texts[0]
+         and "still running" in boxes5.texts[0] and not window_is_closed(qtw),
+         f"boxes={boxes5.texts} closed={window_is_closed(qtw)}")
+
+    # --- 6. Save: named as an experiment, landed, then closed --------------------------------------------------
+    kept = work / "Kept.rexp"
+    seen = {}
+    with MessageBoxDriver(three_way="save") as boxes6, FileDialogAnswer(save_paths=[str(kept)]) as picker, \
+            ModalDriver(_ild.dialog_class(), answer_which_well("B5", seen)) as asked, DialogRecorder() as rec:
+        press_close(hwnd, "x")
+        closed = wait_for(lambda: window_is_closed(qtw), timeout_s=300)
+    step("[6] Save names the image as an experiment, waits for it to land, then closes the window",
+         closed and len(boxes6.texts) == 1 and [c[1] for c in picker.calls] == ["Save experiment as"]
+         and len(asked.instances) == 1 and (kept / "wells" / "B5.zip").is_file() and not st.get("_saving")
+         and not st.get("_dirty"),
+         f"closed={closed} boxes={boxes6.texts} captions={[c[1] for c in picker.calls]} "
+         f"asked={len(asked.instances)} B5={(kept / 'wells' / 'B5.zip').is_file()} saving={st.get('_saving')} "
+         f"dirty={st.get('_dirty')} said={rec.texts}")
+    return True
+
+
+def flow_close_a_clean_session(objs, workdir, **_unused):
+    """Closing Raman Cell Explorer with nothing unsaved asks nothing (Herb, 2026-10-21):
+
+        python -m raman.app.gui_flows --flow close_a_clean_session
+
+    1. Windows asks to end the session: let go (the query is answered 1), nothing asked.
+    2. The title-bar X: the window closes, nothing asked."""
+    from raman.core.qt_wait import wait_for
+    qtw, hwnd = the_main_window(objs)
+    with MessageBoxDriver(answer_yes=False) as boxes:
+        answer = windows_ends_the_session(hwnd)
+    step("[1] With nothing unsaved a restart / shutdown / log-off is let go, and nothing is asked",
+         answer == 1 and not boxes.texts and not window_is_closed(qtw),
+         f"query answered {answer} (1 lets it go) boxes={boxes.texts}")
+    with MessageBoxDriver(answer_yes=False) as boxes2:
+        press_close(hwnd, "x")
+        closed = wait_for(lambda: window_is_closed(qtw), timeout_s=30)
+    step("[2] With nothing unsaved the X closes the window without a question",
+         closed and not boxes2.texts, f"closed={closed} boxes={boxes2.texts}")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
@@ -5263,7 +5451,9 @@ FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "nucleus_seeded": flow_nucleus_seeded, "extrapolated_export": flow_extrapolated_export,
          "well_tracking": flow_well_tracking, "loose_sessions": flow_loose_sessions,
          "save_as_filed_well": flow_save_as_filed_well, "open_recent": flow_open_recent,
-         "file_new_experiment": flow_file_new_experiment}
+         "file_new_experiment": flow_file_new_experiment,
+         "close_with_unsaved_work": flow_close_with_unsaved_work,
+         "close_a_clean_session": flow_close_a_clean_session}
 
 
 def main(argv=None):

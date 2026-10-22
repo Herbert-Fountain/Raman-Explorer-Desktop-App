@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-507 entries across 5 months, newest first — the same order as the notebook itself.
+508 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 27 entries
+### 2026-10 — 28 entries
 
+- 2026-10-22 — [Closing the window asks about unsaved work, a running job refuses it, and a Windows shutdown waits](#2026-10-22--closing-the-window-asks-about-unsaved-work-a-running-job-refuses-it-and-a-windows-shutdown-waits)
 - 2026-10-21 — [Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope](#2026-10-21--herbs-feedback-of-2026-10-21-the-last-wells-raman-a-hoechst-file-the-accuracy-limit-the-audit-trail-and-the-export-scope)
 - 2026-10-20 — [WITec export: all cells by default, and only the coordinate file in For WITec](#2026-10-20--witec-export-all-cells-by-default-and-only-the-coordinate-file-in-for-witec)
 - 2026-10-20 — [File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts](#2026-10-20--file--new-experiment-the-open-experiment-is-saved-and-closed-and-a-blank-one-starts)
@@ -544,6 +545,144 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-22 — Closing the window asks about unsaved work, a running job refuses it, and a Windows shutdown waits
+
+### Motivation
+
+On 2026-10-21 Herb asked what happens when he closes the app with work that is not saved. The investigation found
+that **nothing intercepted a close**. The app is one napari window: Targeting Setup, Explore and Results are pages
+swapped inside it, so the title-bar X, Alt+F4 and the taskbar's "Close window" all reach napari's own `closeEvent`.
+That code asks only when napari holds image layers (this app adds none) and only with napari's "confirm close"
+setting on (off on the lab PC). In a headless probe of the real app, a bright field loaded from a TIFF and never
+saved was dropped without a question, and the window was gone in 0.41 s. Two more gaps:
+- Esc dismisses the save's "Saving …" box, and the X then closed the app while the save was still writing.
+- A Windows restart, shutdown or log-off never reaches `closeEvent` at all: Qt 6 emits `commitDataRequest`, then
+  `aboutToQuit`, and the process ends.
+
+Herb's decisions, the same day (recorded under "Decided, not built" in the 2026-10-21 entry):
+- Closing with unsaved work asks **Save / Close Without Saving / Cancel**, the same answers New Experiment gives.
+- Save saves, waits until the save has landed, then closes. A clean session closes without asking.
+- While a background job runs, the close is refused and the job is named.
+- A Windows restart, shutdown or log-off is blocked while there is unsaved work.
+- There is no File ▸ Exit entry; the X is enough.
+
+### What was implemented
+
+**The guard** (`raman.app.exit_guard`, installed by one line in `main()`) is an event filter on napari's main
+window.
+- **Which closes it takes.** It takes the *spontaneous* Close events, which are the ones Windows delivers for the
+  X, Alt+F4 and the taskbar. A close made by code goes through untouched. That matters because napari's
+  `Window.close()` tears the viewer down *before* it closes the window, and the test suite's teardown closes
+  windows the same way.
+- **When nothing needs asking,** the event goes on to napari, which closes the window as before.
+- **Otherwise** the event is ignored and the question is asked a moment later from the event loop, not from inside
+  the close. A Save can wait minutes for a large well to land, and that wait should not run nested inside
+  Windows' WM_CLOSE. When everything is settled, the guard closes the window itself, by code.
+- A Qt detail decided part of the design: a close event starts out *accepted*. A filter that only swallows it
+  still lets the window close, so the guard also calls `ignore()`.
+
+**What counts as unsaved** is New Experiment's definition, `work_on_screen.classify`, plus a failed index write:
+- *never named*: no experiment open, and either an image in no file or typed plate parameters;
+- *modified*: an experiment open, and its image edited;
+- *index failed*: the experiment's index did not write (the title's "NOT SAVED").
+
+The answers reuse New Experiment's paths, worded for closing:
+- **Never-named work.** Save names it as an experiment through the same route: the folder, then which well the
+  image is, with nothing preset. It then waits for the write to land.
+- **Modified work.** Save presses the floppy and waits for the save to land. The wait has no time limit and shows
+  its own Cancel; a Cancel keeps the window and says nothing.
+- **A failed index write.** It is first written once more without a question, then asked about. Save retries.
+- **When the save does not happen.** If a save is refused, fails or does not land, the window stays open and a box
+  says so. Close Without Saving closes.
+- **The wording.** The shared sentences now live in one place: `work_on_screen.Route` (`NEW_EXPERIMENT`,
+  `CLOSING`), `refusal(job, route)` and `never_named_question(work, route)`. `_save_never_named` takes the route,
+  and `well_swap.keep_unsaved_work_before_closing` shares the body of the Open and New Experiment questions.
+
+**A running job refuses the close by name**, e.g. "Exporting the cell spectra figure is still running. Wait for
+it to finish, then close the window." Jobs are recognised in three ways:
+- **By their own flags:** cell segmentation (read against its worker thread), Segment Nuclei, and a save
+  (`_saving`). The save flag also covers the moment between the file landing and the save's main-thread finish,
+  which adopts the bundle and clears the unsaved flag.
+- **As a worker whose thread is still running,** named by its task name (`exit_guard.JOB_NAMES`, 18 jobs).
+- **A job that was cancelled after being superseded** delivers nothing, so it does not hold the window.
+
+Jobs whose results are only drawn, or kept in a panel until a button of their own saves them, do *not* refuse
+(`LEAVES_NOTHING`, 15 jobs): Ask, group statistics, cell-shape clusters, the figure board's and trends' reads, well
+comparison, the cell field map, the perplexity sweep, the figure preview, and Open's network check. Neither does
+the UMAP/t-SNE precompute. It writes a cache that is refitted when it cannot be read. It also starts by itself
+after every band load and takes 5–30 s per method, so refusing on it would refuse most closes made soon after
+opening a well, and the exit already waits up to 20 s for it to finish writing.
+
+A test reads every `run_task` name in the source and fails on one that is in neither list, so a new job has to be
+decided. A job that slips past anyway is refused under its own task name.
+
+**Windows ending the session.** The guard answers `commitDataRequest`. With unsaved work or a job running, it
+cancels the end of the session. Windows then lists Raman Cell Explorer as preventing shutdown, with the reason
+(`ShutdownBlockReasonCreate`: "There is unsaved work." or the job). The same question is put up for when Herb comes
+back, and the reason is taken back once it is answered.
+
+**No File ▸ Exit**: nothing to change. napari's Exit (Ctrl+Q) and Close Window (Ctrl+W) stay hidden by the
+File-menu prune, which in Qt also disables them. The new flow checks this on the real menu.
+
+**Flows.** `gui_flows --flow close_with_unsaved_work` (6 steps) and `--flow close_a_clean_session` (2 steps). They
+drive napari's real window on the native platform and send it the real messages: WM_CLOSE (the X),
+WM_SYSCOMMAND/SC_CLOSE (Alt+F4 and the taskbar), and WM_QUERYENDSESSION/WM_ENDSESSION (a log-off query).
+`MessageBoxDriver` now also records each box's button labels.
+
+### Methodological decisions
+
+Nothing here changes how any quantity is measured or stored. A Save from the close question writes exactly what
+the floppy writes (it *is* the floppy), and the never-named Save is New Experiment's route. Rulings made while
+building, each easy to change:
+- **Two labels and one wording.**
+  - Both kinds of unsaved work use the same labels: Save / Close Without Saving / Cancel, with Cancel the default.
+    For never-named work, Save then asks for the folder, as an untitled document's Save does.
+  - The modified-work question names the work ("Well B5 has unsaved changes…"). New Experiment's question still
+    says "The current well…" even when no well is open.
+- **Which jobs refuse.**
+  - Display-only jobs and the embedding cache do not refuse; everything that writes a file or lands in the session
+    does. Moving a name between `JOB_NAMES` and `LEAVES_NOTHING` flips this.
+  - A save already writing refuses the close (decision 2) rather than waiting for it. A save started *by* the
+    close question is waited for (decision 1).
+- **When the check itself fails.** If the unsaved-work check raises, the close asks "Could not check for unsaved
+  work… Close the window anyway?" (No is the default) instead of closing on a guess.
+- **Two questions in a row.** An index that failed to write and a modified well can ask two questions in a row,
+  the same order New Experiment uses.
+
+### Verification
+
+- **Unit tests first.** 29 tests in `src/raman/app/test_ask_before_closing.py` were written first, against a stub.
+  22 failed for the expected reasons; the 6 that already passed are the controls (nothing must be asked).
+  - The "modified well" tests first failed in their setup. Run again against the stub, they failed as intended:
+    "the window closed before the save landed", "the X closed the app mid-save", "the retry did not write the
+    index".
+  - The tests drive the real Targeting Setup window offscreen, the real experiment controller, the real floppy and
+    session writer, and real folders.
+  - The main window is a plain `QMainWindow`, because napari's own window needs an OpenGL context the offscreen
+    platform cannot create (`test_targeting_docks` skips for the same reason). The X is a `QCloseEvent` marked
+    spontaneous and sent through Qt's own dispatch. `windowHandle().close()` is *not* spontaneous (measured), and
+    Windows' session manager cannot be built from Python, so the guard's slot is called directly and the signal
+    wiring is checked by counting receivers.
+  - Save on a modified well runs with the background writer on, and the window is checked to close only once the
+    save has landed and the state is clean.
+- **Flows on napari's real window.** `close_with_unsaved_work` passed 6/6, including the log-off query answered 0
+  (blocked) and Save closing only after `wells/B5.zip` landed. `close_a_clean_session` passed 2/2 (query answered
+  1, the X closes, nothing asked). With the guard disabled the first flow passes 1/6 and step 2 reproduces the
+  original fault: closed, with no question.
+- **Targeted suites.** The suites around this change and the repo guards (the function-length ceiling, `main()`
+  now at 800 of 801 lines; the state-subscript budget; conditional state restore; the targeting surface; the
+  wording scanner) passed: 620 passed, 13 skipped.
+
+### Not covered
+
+- **Losing in-memory work without a close.** A crash, a power cut, Task Manager, or Windows' "Shut down anyway"
+  still loses work that exists only in memory. Only an autosave could cover those, and that is not decided.
+- **The Esc box itself.** Esc still dismisses the save's Busy box; the close is refused while the save writes,
+  which is what was asked.
+- **The title and the question can disagree.** The title can say "Unsaved changes" where closing does not ask:
+  for example, dirty with no image, or an image on screen with an experiment open but not dirty and in no slide
+  session. Closing follows New Experiment's definition, as decided.
 
 ## 2026-10-21 — Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope
 
