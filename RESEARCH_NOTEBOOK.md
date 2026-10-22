@@ -644,7 +644,44 @@ P4 D1 and P9 D3 have no circle, so they show "—". Every circle was placed by h
 
 ### Verification
 
-VERIFICATION_PLACEHOLDER
+- **Tests first.** Every new test was watched failing before the code it tests was written. There are 116 new
+  tests: test_plate_layout 18, test_experiment_layout 22, test_experiment_store_layout 9,
+  test_well_tags_beyond_d6 18, test_well_area 11, test_experiment_panel_layout 19 and
+  test_a_new_experiment_starts_on_six_by_three 4, plus 15 added to test_open_target, test_image_layout_dialog,
+  test_work_in_an_experiment, test_capture_split, test_one_well_is_named_after_its_filed_well,
+  test_work_on_screen and test_gui_flows.
+  - An experiment on 6 × 3 and on 8 × 12 opens, draws and names its wells.
+  - Points tagged E1 and A10 are filed under those wells.
+  - A shrink past a well with data is refused by name.
+  - An index with no grid is 4 × 6 and is rewritten byte for byte.
+  - Cells/cm² is the kept cells over the measured circle.
+- **Tests changed, and why.**
+  - Three time-course tests used E9 as "not a well". E9 is a well on a 5-row grid now, and dropping it was the
+    hazard, so they use Z9.
+  - Tests and GUI flows that used B4, B5, B6, C4, C5, A5 or D6 as arbitrary wells of a NEW experiment use wells
+    of its 6 × 3 grid instead.
+  - The floppy-filing test rig and the two whole-slide flows put their experiment on the 24-well plate, as
+    Herb's Doxo slide experiments are. The full suite at d9e28d6 had failed 24 tests in the four files that
+    share that rig, because they file B5, D4 and D6.
+- **Full suite** on a frozen clone of ea4ba90: 7324 passed, 54 skipped, 0 failed (32 min).
+- **Real-app GUI flows** at d9e28d6:
+  - `plate_layout` (new) 8/8: a new experiment opens on 6 × 3; well E1 is saved; Layout … Change to 8 × 12
+    goes through the real dialog; well A10 is saved; a change back to 6 × 3 is refused, naming A10; and the
+    experiment read back from disk is 8 × 12.
+  - The other flows: `file_new_experiment` 6/6, `new_experiment` 18/18, `one_image_is_one_well` 81/81,
+    `loose_sessions` 27/27, `well_tracking` 38/38, `save_as_filed_well` 12/12, `open_recent` 6/6 and
+    `slide_regions` 18/18.
+  - `slide_wells` stops at 2/3 ("an operator can SEE a 'Find Wells' button — found 0"), and fails identically
+    on main 75eb4e9. That is a whole-slide path Herb no longer uses, and it was not changed here.
+- **Independent review** of the branch found no data-integrity defect. It found four smaller defects, all fixed
+  with tests (a5e7265):
+  - After a change that dropped the selected empty well, the window still remembered that well.
+  - A change lost the wells chosen to compare.
+  - A failed index write after a change was not shown.
+  - Whole-slide naming gave the wrong reason for a position the plate lacks.
+- **Herb's data was read only.** Every `experiment.json` under `data\` has no `plate` key, so every existing
+  experiment opens as the 24-well plate it was. The table above was computed from read copies of the bundles
+  and comparison records.
 
 ## 2026-10-21 — Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope
 
