@@ -650,8 +650,15 @@ key; a log that fails to extract being dropped at the next save (old behaviour).
   2026-09-14 LaminB1 exports (load, readouts, alignment, gate, remove, save, reopen).
 - **Repair dry run** on Herb's data (read-only): 11 wells to rewrite — passage 4 A3, B3, C2, C3, D1; passage 9 B3,
   C3, D3; Plate A A3, A5, B1 — every foreign row still in its owner's own log, every well's own rows replaying to
-  its saved exclusions; Test of Export Quality B2 and D1 refused. The rewrite itself runs only with the app closed
-  and Herb's go.
+  its saved exclusions; Test of Export Quality B2 and D1 refused.
+- **Repair run** (2026-10-22, at d33c587, the app closed, on Herb's go): `tools/repair_exclusions_logs.py --write`
+  over the three experiments rewrote the 11 wells — passage 4 A3 (177 own / 63 moved), B3 (0/63), C2 (13/63), C3
+  (0/63), D1 (0/76); passage 9 B3 (26/26), C3 (0/52), D3 (0/52); Plate A A3 (14/5), A5 (1/5), B1 (0/22) — each
+  original kept as `wells\_originals_2026-10-21\<well>.zip`. Checked independently afterwards: every well's
+  original rows are exactly its own rows plus the moved rows, each in their original order; every other member is
+  byte-identical (SHA-256) to the original; every bundle passes its CRC check; a fresh dry run finds nothing to
+  repair. Until this branch is in the app Herb runs, saving one of these wells there would drop
+  `exclusions_log_foreign.csv` (the rows stay in the kept original).
 
 ### Decided, not built
 
