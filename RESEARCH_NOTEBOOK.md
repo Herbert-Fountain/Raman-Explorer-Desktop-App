@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-506 entries across 5 months, newest first — the same order as the notebook itself.
+507 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 26 entries
+### 2026-10 — 27 entries
 
+- 2026-10-21 — [Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope](#2026-10-21--herbs-feedback-of-2026-10-21-the-last-wells-raman-a-hoechst-file-the-accuracy-limit-the-audit-trail-and-the-export-scope)
 - 2026-10-20 — [WITec export: all cells by default, and only the coordinate file in For WITec](#2026-10-20--witec-export-all-cells-by-default-and-only-the-coordinate-file-in-for-witec)
 - 2026-10-20 — [File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts](#2026-10-20--file--new-experiment-the-open-experiment-is-saved-and-closed-and-a-blank-one-starts)
 - 2026-10-20 — [A well the finder cannot place gets a red circle to place by hand](#2026-10-20--a-well-the-finder-cannot-place-gets-a-red-circle-to-place-by-hand)
@@ -543,6 +544,123 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-21 — Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope
+
+### Motivation
+
+Herb sent seven notes with screenshots after a day of imaging passage-4 and passage-9 wells. Five are fixed here
+(the data fixes first, then the export change, as he approved); two (exit with unsaved work, segmentation progress)
+and plate layouts are separate designs, decided below but not built. His notes, in his words:
+
+- "only the cell fluorescence data should have been available. I think the app is pulling Raman data from other
+  wells here" (well C3 opened in Explore after A3).
+- "I am trying to add the hoechst channel and the app seems to not let me add anymore images" (well D1).
+- "Bug where error circle (smaller red outline) does not go away when deselected or updated. Cells within the
+  circle are turned green after inputting the Raman results" (well A3).
+- "Export of coordinates should only ever be for the well the user is currently on."
+
+The audit-log fault was found while investigating the C3 note, not reported by him.
+
+### What was implemented
+
+**1. Explore forgets the previous well** (ce4602d). The cells build wrote the new well's cell ids but never cleared
+the Raman layers a band build adds; the data-integrity check refused the mix with A3's 67 cells, 134 spectra and 10
+blanks still on screen. The analysis is now reset in place before every cells build (the Results window holds it by
+identity), a refused build clears the Raman display, a well with nothing to build forgets the last one, every swap
+forgets it before rebuilding, and the session save refuses a results snapshot not built for the well on screen.
+
+**2. A fluorescence file a few percent off the bright field is placed on confirmation** (5305d43). D1's Hoechst
+export was 8908 x 10088 px against its DIC's 9216 x 10199 — the same well, 3.3% fewer rows (another stitch margin)
+— and was refused (2% allowed) in one red log line that suggested the rotate control. Up to 10% per axis the app
+now states both sizes and asks "Place it pixel-for-pixel and align it?"; the answer is saved with the colour
+(`canvas_confirmed`) and honoured on reopen and by the record repair. Further off: refused in a pop-up with the
+sizes, the rotate hint only when a quarter turn would fit.
+
+**3. The accuracy limit** (df22dfe). The red disc in A3 was not the error circle but the accuracy-limit outline: a
+second red circle no control hid and only a landmark click redrew. Compute Bands had used it to leave 64 of A3's 131
+cells out of the focal bands without a word, and A3's band manifest said 0 dropped.
+- The rule (core.landmarks), validated on 13 real landmark sets, up to 300 random subsets of 3-8 landmarks each:
+  the exact small-sample 95% factor q(n) = sqrt(nu (20^(2/nu) - 1)), nu = 2n - 4 (6.16 at 3 landmarks, 3.73 at 4,
+  2.79 at 8); the distance term doubled; a 0.5 um per-point floor in place of 2 um. Held-out landmarks inside their
+  r95: 98.5, 97.7, 96.8, 96.6 and 95.3% for 3, 4, 5, 6 and 8 landmarks. With the floor alone lowered, coverage
+  fell to 70-90%.
+- Herb's choices: a settable limit, default 5 um (Fit Accuracy & Laser Spot, saved with the acquisition settings);
+  the outline dashed amber with its own Show/Hide (on by default) and a readout ("Accuracy limit 5 µm: within … of
+  the landmarks' centre. N of M cells inside, K left out", or the best the fit reaches and "Add landmarks…"); the
+  error circle kept, in cyan, and taken down with the fit and on a new bright field.
+- Compute Bands states the cells beyond the limit and asks "Include them anyway?"; the answer is recorded with the
+  bands (`band_accuracy`, saved) and in each band's export manifest (`cells_beyond_limit_at_compute_bands`). A
+  reopened well is re-banded under its recorded setting; a round exported before this change is re-banded under
+  the rule of 2026-10-02 at 10 um, so its cells do not move (the precedent of the A–G layout).
+
+**4. Each well keeps its own exclusions audit trail** (commit below). Ten bundles carried other wells' rows:
+passage 4 A3 (63 of A2's), B3 and C3 (A2's 63 only), C2 (A2's 63 + its 13), D1 (no cells; A2's 63 + C2's 13);
+passage 9 B3 (A2's 26 + its 26), C3 and D3 (52 foreign); Plate A A3 (A1's 5), A5 (A1's 5), B1 (A2's 22). The
+exclusions themselves were right in every well — each well's own rows replay to exactly its saved exclusions — and
+no analysis reads the log. Cause: one working log per process, reset only by a session load. The log and the
+Results embedding cache (same fault, named for the last session loaded) are now the well's state.
+`tools/repair_exclusions_logs.py` divides a mixed log: a dry run on Herb's data reproduces the investigation row
+for row; the rewrite keeps each well's own rows as `exclusions_log.csv` and moves the others verbatim into
+`exclusions_log_foreign.csv` (which the app carries through later saves), keeping the originals under
+`wells\_originals_2026-10-21`.
+
+**5. An export writes the well on screen** (c79b409). The "Wells to export" row is gone; every export writes one
+file of the cells on the image, which is what its default wrote. The planner keeps its per-well options, unused.
+
+**6. Review fixes** (abe0287). A whole-branch review — four area reviewers, each finding then verified against the
+code by a second agent that tried to refute it — confirmed 20 of its 22 claims. Fixed, each with a test that failed
+first:
+- *Padding is not fluorescence.* A file placed on a wider canvas is zero-padded, and the per-cell readouts, the
+  saturation share and the per-image flat-field fit took the padding for signal: a cell on D1's short band would
+  have read 0, one across its edge a diluted mean. The colour now records its file's own pixels
+  (`fl_channels.canvas_valid_box`, following the colour's rotation) and every readout samples only there; a cell
+  wholly on the padding reads NaN. This also corrects the automatic 2% canvas placed since 2026-10-01.
+- *A uniform margin is asked about.* 3% fewer rows and columns has the bright field's aspect and was stretched as
+  "another resolution" unasked; a factor within 10% of 1 is now a canvas to confirm.
+- *A quarter-turned file* is refused as turned, with how to fix it.
+- *Accuracy:* a reopen's unasked default no longer stands in for an answer (`answered` in the record and the band
+  manifest); a new limit marks the well unsaved; with every cell beyond the limit, Export asks instead of
+  refusing; a band plan withdrawn mid-round keeps its layout through a save, so per-band marks are still audited;
+  the readout follows segmentation and exclusions; the sensor grid states and records its limit.
+- *Audit trail:* a different image drops the moved-aside rows and gets a new embedding cache key; a damaged
+  moved-aside member costs only itself. The repair puts the original back if its second rename fails, removes a
+  partial copy, refuses a bundle changed during the copy or while another process has a session open, reports a
+  failing well and goes on, and no longer refuses a well that used Exclude No Nucleus (which logs no row).
+
+Deferred (minor, recorded): the size check for a colour row with an odd rotation; `canvas_confirmed` and the file
+region for wells cut from a slide (Herb does not cut slides); moving a first-saved well's cache key to its file's
+key; a log that fails to extract being dropped at the next save (old behaviour).
+
+### Verification
+
+- **Full suite** on abe0287 (a frozen copy, 4 h 44 min on a machine at 100% CPU from other analysis jobs): 7,196
+  passed, 55 skipped, 14 failed. Seven pinned behaviour this branch changed on purpose (the read-time cache merge,
+  the dirty mark at the Add press, the restore order, a helper's signature) and were updated in the next commit
+  (their files: 56 passed). Five fail identically on main because `zarr` is not installed in the venv though
+  `requirements.txt` lists it (`test_well_detection` x4, `test_capture_split_dialog` x1: the lazy strided TIFF
+  read falls back). Two are timing-sensitive under that load and pass alone on the branch and on main
+  (`calibration/test_harness`, the perplexity GIF viewer).
+- **New tests:** test_accuracy_limit 26, test_exclusions_log_per_well 16, test_exclusion_log_repair 15,
+  test_fl_size_mismatch_asks 18, test_export_is_the_current_well 3, test_explore_forgets_the_last_well 7; every
+  fix's test watched failing first, except the flat-field region test (a pin of code written with the readout
+  fix). The repair tool's tests were also checked by breaking the module four ways: each break failed a test.
+- **GUI flows** on abe0287: `extrapolated_export` 6/6 on a copy of Doxo A5 (369 of 828 cells beyond 5 µm with
+  three central landmarks; asked, included, recorded with rule 2026-10-21); `fl_channels` 114/114 on the
+  2026-09-14 LaminB1 exports (load, readouts, alignment, gate, remove, save, reopen).
+- **Repair dry run** on Herb's data (read-only): 11 wells to rewrite — passage 4 A3, B3, C2, C3, D1; passage 9 B3,
+  C3, D3; Plate A A3, A5, B1 — every foreign row still in its owner's own log, every well's own rows replaying to
+  its saved exclusions; Test of Export Quality B2 and D1 refused. The rewrite itself runs only with the app closed
+  and Herb's go.
+
+### Decided, not built
+
+- Exit with unsaved work: Save / Close Without Saving / Cancel; refuse and name a running job; block a Windows
+  shutdown; no File ▸ Exit.
+- Segmentation progress: only the no-freeze version, with the named step and a busy bar.
+- Plate layouts: a "Layout… Change" control on the plate panel at any time, up to 8 x 12, refusing to shrink past
+  wells that hold data, never renaming; well area from the measured well circle.
+- Later: one Excel export of several wells of a slide.
 
 ## 2026-10-20 — WITec export: all cells by default, and only the coordinate file in For WITec
 

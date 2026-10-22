@@ -94,7 +94,9 @@ def test_appstate_suspend_dirty_suppresses_then_restores():
 # ---- static coverage guards: the edit surface marks dirty; save/load clear it -------------------
 
 _DIRTY_HANDLERS = {
-    "targeting_display.py": ["_load_bf_async", "_on_load_fl_channel", "_remove_fl_channel", "_on_rotate_fl",
+    # A colour is a saved change once its image is ON its row (_load_fl_channel_async's apply), never at the
+    # Add press — a refused or declined file used to mark the well unsaved (2026-10-21, well D1).
+    "targeting_display.py": ["_load_bf_async", "_load_fl_channel_async", "_remove_fl_channel", "_on_rotate_fl",
                              "_nudge_fl"],
     "targeting_segmentation.py": ["_on_segment_mosaic", "_on_segment_nuclei", "_on_compute_readouts"],
     "targeting_registration.py": ["_add_landmark", "_clear_all_landmarks", "_click_landmark",

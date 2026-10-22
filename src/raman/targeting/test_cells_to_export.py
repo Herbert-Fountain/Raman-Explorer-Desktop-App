@@ -55,7 +55,7 @@ def _band_only(win):
 def _spread_win(tmp_path, tol):
     """The two-well band fixture with a focus that tilts 0.05 µm per pixel down the image."""
     from raman.targeting.test_export_per_well import _band_win
-    st, win = _band_win(tmp_path, None)
+    st, win = _band_win(tmp_path)
     for lm in st["landmarks"]:
         lm["z"] = 0.05 * float(lm["pixel"][1])
     win._band_tol_spin = _Spin(tol)
