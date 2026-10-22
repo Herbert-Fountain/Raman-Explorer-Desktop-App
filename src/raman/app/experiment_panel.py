@@ -1,6 +1,7 @@
-"""experiment_panel.py — the Experiment tab: a 24-well plate + a FUNCTIONAL parameter editor.
+"""experiment_panel.py — the Experiment tab: the experiment's well plate + a FUNCTIONAL parameter editor.
 
-A two-pane instrument (plate-architecture design §4–§7): the LEFT pane is the 24-well plate (click to
+A two-pane instrument (plate-architecture design §4–§7): the LEFT pane is the plate, drawn on the
+experiment's own grid (4 x 6 unless Layout … Change set another, up to 8 x 12 — 2026-10-21) (click to
 select, double-click to open), a "Color wells by" selector that paints the plate by any recorded variable,
 a status/variable legend, the acquired-count progress, and the Open-in-Targeting action. The RIGHT pane is
 a scrollable, typed **parameter editor** — every field in the design's field catalog (§4.2), grouped into

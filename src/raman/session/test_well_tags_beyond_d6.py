@@ -39,3 +39,11 @@ def test_a_gate_group_shaped_like_a_well_is_still_a_group():
     # is group "E1" with no well tag, as A2_c17_p0 always was.
     parsed = parse_point_name("E1_c17_p0")
     assert (parsed.group, parsed.well) == ("E1", None)
+
+
+def test_blanks_left_out_of_a_well_are_listed_in_reading_order():
+    """The note an opened well's load gives for other wells' blanks lists A2 before A10, as a person reads."""
+    from raman.targeting.targeting_acquisition import _blanks_left_out_message
+    parts = {"A1": {"blank_000": 1}, "A10": {"blank_001": 1}, "A2": {"blank_002": 1}}
+    said = _blanks_left_out_message("A1", parts)
+    assert said.index("A2: 1") < said.index("A10: 1"), said
