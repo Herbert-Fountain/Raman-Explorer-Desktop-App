@@ -1554,14 +1554,14 @@ class TestSaveAsRoundTrip:
         ctrl, _calls = _cold_start_controller(monkeypatch)
         held = ctrl.get_experiment()
         held.set_field("", "cell_type", "Huh7", scope="plate")
-        held.set_field("B4", "dose_uM", "200", scope="well")
+        held.set_field("B3", "dose_uM", "200", scope="well")     # B3: the plate on screen is 6 x 3
         dest = str(tmp_path / "Held.rexp")
         monkeypatch.setattr(dialogs, "get_save_file", lambda *a, **k: dest)
         self._menu(monkeypatch, ctrl)["Save As"].handler()
 
         raw = _read_index(dest)
         assert raw["plate_meta"]["cell_type"] == "Huh7", raw
-        assert raw["wells"]["B4"]["metadata"]["dose_uM"] == "200", raw["wells"]
+        assert raw["wells"]["B3"]["metadata"]["dose_uM"] == "200", raw["wells"]
         # the typed FOLDER name wins over the placeholder the bootstrap carried
         assert raw["name"] == "Held" and ctrl.get_experiment().name == "Held"
 

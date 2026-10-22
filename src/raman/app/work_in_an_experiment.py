@@ -360,7 +360,7 @@ def well_of_bundle(exp, path):
     if exp is None or getattr(exp, "folder", None) is None or not path:
         return None
     wells = getattr(exp, "wells", None) or {}
-    for wid in plate_well_ids():
+    for wid in plate_well_ids(exp):
         if (_same_path(path, _store.bundle_path_for(exp, wid))
                 or _same_path(path, getattr(wells.get(wid), "bundle_path", None))):
             return wid

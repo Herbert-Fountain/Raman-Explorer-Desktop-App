@@ -85,11 +85,14 @@ class WorkOnScreen:
 
 def parameters_are_held(meta: dict) -> bool:
     """Has anyone typed plate parameters into this ``experiment_meta_dict``? A fresh bootstrap's dict always
-    carries a name and an empty timeline, so "non-empty" is not the test — content is."""
+    carries a name, an empty timeline and the grid a new experiment starts on, so "non-empty" is not the test
+    — content is. A grid other than that one was chosen (Layout … Change), so it counts."""
+    from raman.session.plate_layout import NEW_EXPERIMENT_LAYOUT, layout_to_dict
     meta = meta or {}
     return bool(meta.get("plate_meta") or meta.get("wells")
                 or (meta.get("timeline") or {}).get("days")
                 or "gate" in meta
+                or meta.get("plate") not in (None, layout_to_dict(NEW_EXPERIMENT_LAYOUT))
                 or str(meta.get("name") or "") not in _UNTYPED_NAMES)
 
 

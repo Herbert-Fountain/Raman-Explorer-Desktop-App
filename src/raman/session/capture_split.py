@@ -113,7 +113,7 @@ def plan_slide_regions(exp, *, bf: str, fl: str | None = None, fl_channels: dict
     A refused assignment (overlapping rectangles, an acquired well) raises out of :func:`commit_capture`
     so the operator sees the reason rather than a silent no-op.
     """
-    eligible = [w for w in plate_well_ids() if exp.well_status_of(w) != "acquired"]
+    eligible = [w for w in plate_well_ids(exp) if exp.well_status_of(w) != "acquired"]
     regions = split(bf, eligible)
     if not regions:
         return None
@@ -260,11 +260,11 @@ def assign_regions(exp, capture_id: str, regions: dict, shapes: dict | None = No
     shapes = normalize_well_shapes(shapes)
     if capture_id not in (exp.captures or {}):
         raise ValueError(f"unknown capture {capture_id!r}")
-    valid = set(plate_well_ids())
+    valid = set(plate_well_ids(exp))
     checked = {}
     for well_id, roi in regions.items():
         if well_id not in valid:
-            raise ValueError(f"{well_id!r} is not a 24-well plate id (A1..D6)")
+            raise ValueError(f"{well_id!r} is not a well on this plate ({exp.layout.describe()})")
         x, y, w, h = (int(v) for v in roi)
         if w <= 0 or h <= 0:
             raise ValueError(f"region for {well_id} has no area: {w}x{h}")

@@ -389,7 +389,7 @@ def test_every_registered_flow_accepts_the_options_main_passes():
                                     "one_image_is_one_well", "nucleus_seeded", "extrapolated_export",
                                     "well_tracking", "loose_sessions", "save_as_filed_well",
                                     "open_recent", "file_new_experiment", "close_with_unsaved_work",
-                                    "close_a_clean_session"}
+                                    "close_a_clean_session", "plate_layout"}
     for fn in gui_flows.FLOWS.values():
         inspect.signature(fn).bind({}, "workdir", slide=None, bf=None, fl={}, save_wells=False,
                                    segment=False, wells=None, session=None, shot=None, rss={})
@@ -773,3 +773,19 @@ def test_answer_the_picker_fails_on_what_the_window_would_not_open(_app, tmp_pat
         got = dialogs.get_experiment_or_session(None, start_dir=str(tmp_path), sessions_dir=str(tmp_path))
     assert drv.error and "would not open" in drv.error, drv.error
     assert got == ""
+
+
+def test_the_plate_layout_flow_drives_each_experiments_own_grid():
+    """``--flow plate_layout`` drives the well grid in the real app (Herb, 2026-10-21/22): a new experiment
+    on 6 x 3, a saved well in row E, Layout … Change to 8 x 12 through the real dialog, a saved A10, a shrink
+    refused by name, and the grid read back from disk."""
+    assert gui_flows.FLOWS["plate_layout"] is gui_flows.flow_plate_layout
+    params = inspect.signature(gui_flows.flow_plate_layout).parameters
+    assert any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    src = inspect.getsource(gui_flows.flow_plate_layout)
+    for step_text in ("a new experiment opens on 6 x 3",
+                      'Save files the image under {well}', '_file_a_well("E1")', '_file_a_well("A10")',
+                      "Layout … Change to 8 x 12 redraws the plate",
+                      "a change back to 6 x 3 is refused, naming A10",
+                      "the experiment read back from disk is 8 x 12"):
+        assert step_text in src, f"the flow no longer checks: {step_text}"

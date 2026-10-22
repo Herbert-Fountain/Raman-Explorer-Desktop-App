@@ -101,3 +101,14 @@ def test_the_callers_words_replace_the_default_ones(_app):
     words = " ".join(lbl.text() for lbl in dlg.findChildren(QLabel))
     assert _ild.WHICH_WELL_PROMPT in words and _ild.NO_EXPERIMENT_HINT in words
     assert _ild.PROMPT not in words and _ild.WELL_HINT not in words
+
+
+def test_the_well_picker_offers_the_experiments_own_grid(_app):
+    """2026-10-22: a 6 x 3 experiment's picker lists A1 to F3, and nothing in column 4 or beyond."""
+    from raman.session.experiment import new_experiment
+    from raman.session.plate_layout import PlateLayout
+    exp = new_experiment(experiment_id="e", layout=PlateLayout(6, 3))
+    exp.folder = "/some/Plate.rexp"
+    offered = _ild._wells_to_offer(exp, None)
+    assert offered[0] == "A1" and offered[-1] == "F3" and len(offered) == 18
+    assert "A4" not in offered

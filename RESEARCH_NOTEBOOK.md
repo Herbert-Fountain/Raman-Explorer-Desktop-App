@@ -19,11 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-508 entries across 5 months, newest first — the same order as the notebook itself.
+509 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 28 entries
+### 2026-10 — 29 entries
 
 - 2026-10-22 — [Closing the window asks about unsaved work, a running job refuses it, and a Windows shutdown waits](#2026-10-22--closing-the-window-asks-about-unsaved-work-a-running-job-refuses-it-and-a-windows-shutdown-waits)
+- 2026-10-22 — [Each experiment has its own well grid, and Cells/cm² is counted in the measured well circle](#2026-10-22--each-experiment-has-its-own-well-grid-and-cellscm-is-counted-in-the-measured-well-circle)
 - 2026-10-21 — [Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope](#2026-10-21--herbs-feedback-of-2026-10-21-the-last-wells-raman-a-hoechst-file-the-accuracy-limit-the-audit-trail-and-the-export-scope)
 - 2026-10-20 — [WITec export: all cells by default, and only the coordinate file in For WITec](#2026-10-20--witec-export-all-cells-by-default-and-only-the-coordinate-file-in-for-witec)
 - 2026-10-20 — [File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts](#2026-10-20--file--new-experiment-the-open-experiment-is-saved-and-closed-and-a-blank-one-starts)
@@ -708,6 +709,144 @@ removing the line each protects; both then failed.
 - **The title and the question can disagree.** The title can say "Unsaved changes" where closing does not ask:
   for example, dirty with no image, or an image on screen with an experiment open but not dirty and in no slide
   session. Closing follows New Experiment's definition, as decided.
+## 2026-10-22 — Each experiment has its own well grid, and Cells/cm² is counted in the measured well circle
+
+### Motivation
+
+Herb, 2026-10-21: an experiment should be able to have its own well grid, for example "3 columns (number label)
+by 6 rows (letter label)" — the 18-well PDMS slide stood upright. The app had one grid for every experiment, the
+24-well plate (rows A–D, columns 1–6). It was set in `raman.session.experiment` and copied or checked in about 15
+other places. Experiments could not hold an E1 or an A10. Worse, the returned-spectra router read only
+`^([A-D][1-6])__`, so a point tagged E1 or A10 would have been filed under no well, with no error. On a one-well
+load, `E1__c17_p0` read as cell 17 of a gate group called `E1_`.
+
+His decisions (2026-10-21): a "Layout … Change" control on the plate panel, usable at any time; grids up to
+8 × 12; a change that would leave out wells holding data is refused and names them; wells are never renamed;
+Cells/cm² from the measured well circle, not the 24-well growth area. His answers of 2026-10-22: a new experiment
+starts at 6 rows × 3 columns; Cells/cm² is the nuclei counted inside the well circle ÷ the circle's area (the
+seeded number stays a parameter that can be recorded); the circle is converted with the landmark fit only; the
+number is per well; and whole-slide naming (Find Wells on a picture of several wells) is left as it is, because
+he loads one well per image now.
+
+### What was implemented
+
+- **The grid** (`raman.session.plate_layout`, new): `PlateLayout(rows, cols)` from 1 × 1 to 8 × 12. Rows are
+  letters A–H and columns are numbers 1–12, named row by row (A1, A2, A3, B1 …). It also holds the id format check
+  (any id up to H12) and a natural sort (A2 before A10). Every existing id is one letter and one digit, and the
+  natural sort orders those exactly as text did.
+- **Each experiment carries its grid** (`Experiment.layout`). `add_well` and `ensure_well` check ids against it.
+  `change_layout` refuses, by name, a grid that would leave out a well holding anything. "Anything" means a saved
+  well (in the index or as `wells/<id>.zip` on disk), images, a comparison record, typed parameters, being the
+  open well, the gate's well list, a time-course event or a slide's well list. The refusal names each well and
+  what it holds. An empty well entry outside the new grid is dropped (Herb's passage 4 index has `"D3": {}`).
+  **No well id is ever changed**, because ids are written into the point lists sent to the WITec (`A3__c62_p0`).
+- **On disk**: `experiment.json` gets `"plate": {"rows": R, "cols": C}`, written only when the grid is not 4 × 6.
+  An index without it is the 24-well plate, so all 13 existing indexes open unchanged and are rewritten byte for
+  byte. The index schema stays 1, under the additive-key policy that `slides` and `fl_channels` followed. An
+  older build opens a 6 × 3 experiment whose wells all lie inside A1–D6 as a 24-well plate, and its next index
+  write drops the key; no well is lost, and the grid is set again with Layout … Change. An older build refuses an
+  experiment that names E1 or A10, as it always did for any id outside A1–D6. `load_experiment` reads the grid
+  first and checks every well id against it. A grid it cannot read is refused, never drawn as 4 × 6.
+- **The router changed in the same change**: `pointlist_results` and the Open picker (`open_target`) recognise
+  every id a grid can name (A1 to H12). Every tag in Herb's 40 point-list files (A1, A2, A3, B3, C2 and C3)
+  parses exactly as before. A13, I1 and AA1 still route to no well.
+- **Readers that have no experiment at hand** (the stored gate's well list and the time course) now check an id's
+  format, not the 24-well plate. Before, they dropped an E1 on load with only a log line, and the next index write
+  made the loss permanent.
+- **New experiments start at 6 × 3**: File ▸ New Experiment, Save As with nothing open, and the plate shown
+  before any folder exists (which Save As carries into the new folder). `create_experiment` and `Experiment()`
+  keep 4 × 6 as their default, so code that never asked for a grid behaves as before.
+- **The plate panel**: the plate is drawn on the experiment's grid, with its rows, columns and labels. The body's
+  width ÷ height is columns ÷ rows, held between 1:1 and 2:1. The 24-well plate keeps exactly its old 3:2
+  geometry. A well's name is not drawn inside it when the radius falls below 11 px. Under Plate Name, a row reads
+  "Layout: 6 rows (A–F) × 3 columns (1–3), 18 wells" with a Change… button. The dialog asks for rows (1–8) and
+  columns (1–12). A refusal names the wells, and a change redraws the plate in place and saves. The which-well
+  question and the Well panel's well row offer the experiment's own wells (no A4 on a 6 × 3 plate).
+
+### Methodological decision: Cells/cm²
+
+**Before:** the Derived box showed "live cells seeded per well ÷ 1.9 cm²", the growth area of one 24-well plate
+well. That is several-fold wrong for a PDMS well (a 6 mm well is about 0.28 cm²).
+
+**Now:** Cells/cm² = the cells kept after exclusions in the well ÷ the area of that well's measured circle
+(`raman.session.well_area`).
+- **The count** comes from the well's comparison record (`views/<id>.npz`, written each time the operator comes
+  back to the plate). Debris, cells outside the well circle and cells with no nucleus are already excluded, so
+  each kept cell has a nucleus inside the circle. Cells excluded by hand are not counted either.
+- **The area** is π·(r_px · µm/px)², from the circle in the well's saved bundle (`slide_region_wells`: its own
+  entry, or the bundle's only circle). It is converted by **the bundle's landmark fit only**
+  (`manifest_scale.manifest_fit_detail`, the WITec stage coordinates). The objective's nominal µm/px is not used:
+  on this project a nominal scale was once measured 2× off, which would put an area 4× off.
+- **A well with no circle or no fit shows "—"**, with the reason ("No number: no well circle was placed on its
+  image", or "…has no landmark fit…"). There is no fallback to 1.9 cm².
+- **Per well only.** With "All Wells" chosen, the box asks for a well.
+- **The area is a cached fact**, in the index entry as `well_area`, beside the stamp of the bundle it was read
+  from (the `has_spectra` pattern). A bundle saved again is measured again. An index written before this change
+  is measured on the next return to the plate.
+- **The basis is shown under the number**, for example "115 cells kept in the well circle ÷ 0.172 cm² (circle
+  Ø 4.68 mm, placed by hand; landmark fit 0.5879 µm/px)".
+- **The number is shown only.** It is not written into any export. "Live Cells Seeded Per Well" stays a typed
+  parameter and is no longer divided by anything.
+
+Read from Herb's data (read-only, 2026-10-22):
+
+| Well | Kept cells | Circle Ø (mm) | Area (cm²) | Cells/cm² |
+|---|---|---|---|---|
+| P4 A1 | 115 | 4.68 | 0.172 | 669 |
+| P4 A2 | 101 | 4.76 | 0.178 | 568 |
+| P4 A3 | 131 (of 268; 137 excluded by hand) | 4.87 | 0.187 | 702 |
+| P4 B3 | 126 | 4.50 | 0.159 | 792 |
+| P4 C2 | 85 | 4.53 | 0.161 | 527 |
+| P4 C3 | 164 | 4.45 | 0.156 | 1,052 |
+| P9 A2 | 58 | 5.33 | 0.223 | 260 |
+| P9 B3 | 284 | 5.24 | 0.215 | 1,319 |
+| P9 C3 | 323 | 4.96 | 0.194 | 1,669 |
+
+P4 D1 and P9 D3 have no circle, so they show "—". Every circle was placed by hand, and each fit is about
+0.588 µm/px.
+
+### Verification
+
+- **Tests first.** Every new test was watched failing before the code it tests was written. There are 116 new
+  tests: test_plate_layout 18, test_experiment_layout 22, test_experiment_store_layout 9,
+  test_well_tags_beyond_d6 18, test_well_area 11, test_experiment_panel_layout 19 and
+  test_a_new_experiment_starts_on_six_by_three 4, plus 15 added to test_open_target, test_image_layout_dialog,
+  test_work_in_an_experiment, test_capture_split, test_one_well_is_named_after_its_filed_well,
+  test_work_on_screen and test_gui_flows.
+  - An experiment on 6 × 3 and on 8 × 12 opens, draws and names its wells.
+  - Points tagged E1 and A10 are filed under those wells.
+  - A shrink past a well with data is refused by name.
+  - An index with no grid is 4 × 6 and is rewritten byte for byte.
+  - Cells/cm² is the kept cells over the measured circle.
+- **Tests changed, and why.**
+  - Three time-course tests used E9 as "not a well". E9 is a well on a 5-row grid now, and dropping it was the
+    hazard, so they use Z9.
+  - Tests and GUI flows that used B4, B5, B6, C4, C5, A5 or D6 as arbitrary wells of a NEW experiment use wells
+    of its 6 × 3 grid instead.
+  - The floppy-filing test rig and the two whole-slide flows put their experiment on the 24-well plate, as
+    Herb's Doxo slide experiments are. The full suite at d9e28d6 had failed 24 tests in the four files that
+    share that rig, because they file B5, D4 and D6.
+  - Merging main (the close guard, d545217) brought five tests in test_ask_before_closing and step 6 of the
+    `close_with_unsaved_work` flow that file an image under B5 in a new experiment. They file it under B3.
+- **Full suite** on a frozen clone of ea4ba90: 7324 passed, 54 skipped, 0 failed (32 min).
+- **Real-app GUI flows** at d9e28d6:
+  - `plate_layout` (new) 8/8: a new experiment opens on 6 × 3; well E1 is saved; Layout … Change to 8 × 12
+    goes through the real dialog; well A10 is saved; a change back to 6 × 3 is refused, naming A10; and the
+    experiment read back from disk is 8 × 12.
+  - The other flows: `file_new_experiment` 6/6, `new_experiment` 18/18, `one_image_is_one_well` 81/81,
+    `loose_sessions` 27/27, `well_tracking` 38/38, `save_as_filed_well` 12/12, `open_recent` 6/6 and
+    `slide_regions` 18/18.
+  - `slide_wells` stops at 2/3 ("an operator can SEE a 'Find Wells' button — found 0"), and fails identically
+    on main 75eb4e9. That is a whole-slide path Herb no longer uses, and it was not changed here.
+- **Independent review** of the branch found no data-integrity defect. It found four smaller defects, all fixed
+  with tests (a5e7265):
+  - After a change that dropped the selected empty well, the window still remembered that well.
+  - A change lost the wells chosen to compare.
+  - A failed index write after a change was not shown.
+  - Whole-slide naming gave the wrong reason for a position the plate lacks.
+- **Herb's data was read only.** Every `experiment.json` under `data\` has no `plate` key, so every existing
+  experiment opens as the 24-well plate it was. The table above was computed from read copies of the bundles
+  and comparison records.
 
 ## 2026-10-21 — Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope
 

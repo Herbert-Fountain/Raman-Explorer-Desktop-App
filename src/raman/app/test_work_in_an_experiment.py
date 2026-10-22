@@ -733,3 +733,14 @@ def test_the_folder_question_keeps_its_old_title_by_default(tmp_path, monkeypatc
                         lambda _o, title, **k: (titles.append(title), str(tmp_path / "N"))[1])
     ask_experiment_folder(None)
     assert titles == ["Save experiment as"]
+
+
+def test_a_well_bundle_beyond_d6_is_found_as_its_well(tmp_path):
+    """2026-10-22: ``wells/E1.zip`` of a 6 x 3 experiment is well E1, not a loose session in its folder."""
+    from raman.app.work_in_an_experiment import well_of_bundle
+    from raman.session.experiment_store import create_experiment
+    from raman.session.plate_layout import PlateLayout
+    exp = create_experiment(str(tmp_path / "P.rexp"), layout=PlateLayout(6, 3))
+    assert well_of_bundle(exp, str(tmp_path / "P.rexp" / "wells" / "E1.zip")) == "E1"
+    big = create_experiment(str(tmp_path / "Q.rexp"), layout=PlateLayout(8, 12))
+    assert well_of_bundle(big, str(tmp_path / "Q.rexp" / "wells" / "A10.zip")) == "A10"

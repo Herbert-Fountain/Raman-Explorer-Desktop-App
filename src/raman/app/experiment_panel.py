@@ -1,6 +1,7 @@
-"""experiment_panel.py — the Experiment tab: a 24-well plate + a FUNCTIONAL parameter editor.
+"""experiment_panel.py — the Experiment tab: the experiment's well plate + a FUNCTIONAL parameter editor.
 
-A two-pane instrument (plate-architecture design §4–§7): the LEFT pane is the 24-well plate (click to
+A two-pane instrument (plate-architecture design §4–§7): the LEFT pane is the plate, drawn on the
+experiment's own grid (4 x 6 unless Layout … Change set another, up to 8 x 12 — 2026-10-21) (click to
 select, double-click to open), a "Color wells by" selector that paints the plate by any recorded variable,
 a status/variable legend, the acquired-count progress, and the Open-in-Targeting action. The RIGHT pane is
 a scrollable, typed **parameter editor** — every field in the design's field catalog (§4.2), grouped into
@@ -28,6 +29,8 @@ from qtpy.QtCore import QPoint, QPointF, QRectF, Qt
 from qtpy.QtGui import QColor, QDoubleValidator, QIntValidator, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -38,6 +41,7 @@ from qtpy.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -47,7 +51,8 @@ from raman.app.figure_board_panel import build_figure_board_panel
 from raman.app.gate_panel import build_gate_panel
 from raman.app.trends_panel import build_trends_panel
 from raman.core.app_logging import get_logger as _get_logger
-from raman.session.experiment import PLATE_ROWS, plate_well_ids, well_status
+from raman.session.experiment import LayoutRefused, change_layout, plate_well_ids, well_status
+from raman.session.plate_layout import DEFAULT_LAYOUT, MAX_COLS, MAX_ROWS, PlateLayout
 from raman.session.timeline import (
     EVENT_KIND_LABELS,
     EVENT_KINDS,
@@ -204,8 +209,8 @@ _FL_MEASURED_LEGEND = (("measured", "Fluorescence measured"),
                        ("no cells", "No cells"),
                        ("no record", "Not saved"))
 
-#: 24-well growth area (cm²) — the denominator for the derived cells/cm² (design §4.2). A plate property.
-_WELL_GROWTH_AREA_CM2 = 1.9
+# Cells/cm² is no longer "seeded ÷ the 24-well growth area of 1.9 cm²" (design §4.2): since 2026-10-22 it
+# is the cells kept in the well's MEASURED circle ÷ that circle's area (raman.session.well_area).
 
 #: Editor widths, as a (minimum, maximum) band. The longest real value is a media or buffer name
 #: ("Ammonium formate", "Complete DMEM"); numbers get less, because a wide box for "6" reads as an
@@ -438,10 +443,11 @@ def _pretty(key: str) -> str:
 
 
 class _PlateWidget(QWidget):
-    """A custom-painted 24-well microplate (6 cols x 4 rows, A1..D6), drawn to *read as a real plate*.
+    """A custom-painted microplate on the experiment's own grid (``layout``: 4 x 6, A1..D6, unless the
+    experiment says otherwise — 2026-10-22), drawn to *read as a real plate*.
 
     A plain ``QWidget`` with a ``paintEvent``: a rounded off-white body with a chamfered A1 corner, muted
-    row/column labels, and a 6x4 grid of recessed wells whose base is filled by the ACTIVE colouring. The
+    row/column labels, and a grid of recessed wells whose base is filled by the ACTIVE colouring. The
     colouring is a callable ``color_of(well_id) -> rgba`` — by default the well STATUS (empty/configured/
     acquired), swappable via ``set_color_of`` so the panel can paint by any recorded variable. ``color_for``
     reads whatever is active. Selection gets a high-contrast dark ring; hover gets a subtle blue ring.
@@ -469,15 +475,23 @@ class _PlateWidget(QWidget):
     _COMPARE_RING = QColor(124, 58, 168)
     _COMPARE_RING_INNER = QColor(255, 255, 255, 210)
 
-    _ASPECT = 3.0 / 2.0
+    #: The body's width ÷ height comes from the grid, columns ÷ rows (3:2 for the 24-well plate, exactly
+    #: as it always was), held between these so a 6 x 3 plate is not a tall strip nor a 1 x 12 a ribbon.
+    _ASPECT_RANGE = (1.0, 2.0)
     #: Blank border between the widget's edge and the plate body, in px. Named because the panel
     #: aligns the tool bar's first button to it — the plate DIAGRAM's top edge, not the widget's.
     _MARGIN = 6.0
+    #: Below this well radius (px) the well's name is not drawn inside it: at the 5.5 pt floor "A10"
+    #: stops being readable, and the row and column labels still name every well.
+    _MIN_LABEL_RADIUS = 11.0
 
     def __init__(self, *, well_ids, status_of, cluster_palette, on_select, on_open=None,
-                 on_paint=None, on_paint_end=None, on_compare_pick=None, parent=None):
+                 on_paint=None, on_paint_end=None, on_compare_pick=None, layout=None, parent=None):
         super().__init__(parent)
-        self.well_ids = list(well_ids)
+        self._grid = layout or DEFAULT_LAYOUT
+        lo, hi = self._ASPECT_RANGE
+        self._aspect = min(max(self._grid.cols / self._grid.rows, lo), hi)
+        self.well_ids = [w for w in well_ids if self._grid.contains(w)]
         self._status_of = status_of
         self._palette = list(cluster_palette or [])
         self._on_select = on_select
@@ -509,8 +523,9 @@ class _PlateWidget(QWidget):
 
         self.setMouseTracking(True)
         # Bigger than the first cut (was 360-540): the plate is the primary object on the left pane.
-        self.setMinimumSize(380, 253)
-        self.setMaximumSize(860, 573)
+        # (380 x 253 to 860 x 573 for the 24-well plate's 3:2.)
+        self.setMinimumSize(380, int(380 / self._aspect))
+        self.setMaximumSize(860, int(860 / self._aspect))
         # heightForWidth, so the widget is EXACTLY the plate it draws. It used to carry a 310 px
         # minimum height while the drawn body needed 264 at the pane's real width, which left 29 px
         # of blank widget above and below the diagram — the gap that pushed the legend away from the
@@ -519,11 +534,7 @@ class _PlateWidget(QWidget):
         pol.setHeightForWidth(True)
         self.setSizePolicy(pol)
 
-        self._rc = {}
-        for wid in self.well_ids:
-            r = PLATE_ROWS.index(wid[0])
-            c = int(wid[1:]) - 1
-            self._rc[wid] = (r, c)
+        self._rc = {wid: self._grid.position(wid) for wid in self.well_ids}
 
     # --- colouring ----------------------------------------------------------
     def set_color_of(self, fn):
@@ -544,14 +555,15 @@ class _PlateWidget(QWidget):
     def heightForWidth(self, width):                 # noqa: N802 (Qt naming)
         """The height at which the drawn plate exactly fills the widget.
 
-        ``_plate_rect`` keeps a 3:2 body inside a ``_MARGIN`` border and CENTRES it, so any surplus
+        ``_plate_rect`` keeps the grid's body (3:2 for 4 x 6) inside a ``_MARGIN`` border and CENTRES it,
+        so any surplus
         height becomes blank widget above and below the diagram. Reporting the exact height means
         there is no surplus: the diagram's top edge sits ``_MARGIN`` below the widget's, and its
         bottom edge ``_MARGIN`` above — which is what lets the legend sit against the plate and the
         tool bar line up with it.
         """
         w = max(self.minimumWidth(), min(int(width), self.maximumWidth()))
-        return int(round((w - 2 * self._MARGIN) / self._ASPECT + 2 * self._MARGIN))
+        return int(round((w - 2 * self._MARGIN) / self._aspect + 2 * self._MARGIN))
 
     def sizeHint(self):                              # noqa: N802 (Qt naming)
         from qtpy.QtCore import QSize
@@ -564,12 +576,12 @@ class _PlateWidget(QWidget):
         m = self._MARGIN
         avail_w = max(1.0, w - 2 * m)
         avail_h = max(1.0, h - 2 * m)
-        if avail_w / avail_h > self._ASPECT:
+        if avail_w / avail_h > self._aspect:
             body_h = avail_h
-            body_w = body_h * self._ASPECT
+            body_w = body_h * self._aspect
         else:
             body_w = avail_w
-            body_h = body_w / self._ASPECT
+            body_h = body_w / self._aspect
         x = (w - body_w) / 2.0
         y = (h - body_h) / 2.0
         return QRectF(x, y, body_w, body_h)
@@ -584,8 +596,8 @@ class _PlateWidget(QWidget):
         grid_top = body.top() + pad + gutter_top
         grid_right = body.right() - pad
         grid_bottom = body.bottom() - pad
-        cell_w = (grid_right - grid_left) / 6.0
-        cell_h = (grid_bottom - grid_top) / 4.0
+        cell_w = (grid_right - grid_left) / float(self._grid.cols)
+        cell_h = (grid_bottom - grid_top) / float(self._grid.rows)
         radius = min(cell_w, cell_h) * 0.5 * 0.80
         return body, notch, grid_left, grid_top, cell_w, cell_h, radius
 
@@ -693,6 +705,14 @@ class _PlateWidget(QWidget):
     def refresh(self):
         self.update()
 
+    def axis_labels(self):
+        """``(column labels, row labels)`` as drawn: ``(["1", … "3"], ["A", … "F"])`` on a 6 x 3 plate."""
+        return [str(c) for c in range(1, self._grid.cols + 1)], list(self._grid.row_letters)
+
+    def well_labels_shown(self):
+        """Are the wells big enough at this size to carry their names (A1 …) inside them?"""
+        return self._layout()[-1] >= self._MIN_LABEL_RADIUS
+
     # --- painting -----------------------------------------------------------
     @staticmethod
     def _body_path(rect: QRectF, notch: float) -> QPainterPath:
@@ -730,14 +750,15 @@ class _PlateWidget(QWidget):
         font = p.font()
         font.setPointSizeF(max(6.0, radius * 0.52))
         p.setFont(font)
-        for c in range(6):
+        col_labels, row_labels = self.axis_labels()
+        for c, text in enumerate(col_labels):
             cx = gl + (c + 0.5) * cw
             p.drawText(QRectF(cx - cw / 2.0, body.top(), cw, gt - body.top()),
-                       int(Qt.AlignHCenter | Qt.AlignVCenter), str(c + 1))
-        for r in range(4):
+                       int(Qt.AlignHCenter | Qt.AlignVCenter), text)
+        for r, text in enumerate(row_labels):
             cy = gt + (r + 0.5) * ch
             p.drawText(QRectF(body.left(), cy - ch / 2.0, gl - body.left(), ch),
-                       int(Qt.AlignHCenter | Qt.AlignVCenter), PLATE_ROWS[r])
+                       int(Qt.AlignHCenter | Qt.AlignVCenter), text)
 
         for wid in self.well_ids:
             cx, cy = self._center_xy(wid, gl, gt, cw, ch)
@@ -784,6 +805,8 @@ class _PlateWidget(QWidget):
             p.setPen(QPen(self._COMPARE_RING, 3.0))
             p.drawEllipse(center, radius + 6.5, radius + 6.5)
 
+        if radius < self._MIN_LABEL_RADIUS:
+            return                                     # too small to read; the axis labels name it
         p.setPen(self._WELL_ID_COLOR)
         lab = p.font()
         lab.setPointSizeF(max(5.5, radius * 0.55))
@@ -886,14 +909,64 @@ class _PlateWidget(QWidget):
         super().leaveEvent(ev)
 
 
+class _LayoutDialog(QDialog):
+    """Layout … Change's question: rows (letters, 1 to 8) and columns (numbers, 1 to 12), starting on the
+    plate's current grid, with a line saying what the grid would be. ``chosen()`` is the grid set."""
+
+    def __init__(self, parent=None, *, current=DEFAULT_LAYOUT):
+        super().__init__(parent)
+        self.setWindowTitle("Plate Layout")
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel("How many rows (letters) and columns (numbers) does this plate have?\n"
+                           "Wells keep their names, so a well that holds anything must stay inside."))
+        form = QFormLayout()
+        self._rows = QSpinBox()
+        self._rows.setRange(1, MAX_ROWS)
+        self._rows.setValue(current.rows)
+        self._cols = QSpinBox()
+        self._cols.setRange(1, MAX_COLS)
+        self._cols.setValue(current.cols)
+        form.addRow("Rows:", self._rows)
+        form.addRow("Columns:", self._cols)
+        v.addLayout(form)
+        self._preview = QLabel()
+        v.addWidget(self._preview)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        v.addWidget(buttons)
+        self._rows.valueChanged.connect(self._show_preview)
+        self._cols.valueChanged.connect(self._show_preview)
+        self._show_preview()
+
+    def chosen(self):
+        return PlateLayout(int(self._rows.value()), int(self._cols.value()))
+
+    def _show_preview(self, *_):
+        grid = self.chosen()
+        self._preview.setText(f"{grid.describe()}: A1 to {grid.last_well()}")
+
+
+def _ask_for_a_layout(owner, current):
+    """Put the rows/columns question; the grid chosen, or None on Cancel."""
+    from raman.app import dialogs
+    dlg = _LayoutDialog(dialogs.main_parent(owner), current=current)
+    dialogs.style_dialog(dlg, owner)
+    return dlg.chosen() if dlg.exec_() == QDialog.DialogCode.Accepted else None
+
+
 class _ExperimentPanel:
     """The Experiment tab controller (class-wrap convention). Left pane = the plate + colouring + legend +
     progress + Open action; right pane = the typed parameter editor writing into the ``Experiment``
     container. Everything reads the container fresh through ``self._get_experiment()``."""
 
     def __init__(self, *, get_experiment, on_open_well, cluster_palette, on_dirty=None,
-                 pick_images=None, probe_shape=None, on_select_well=None, on_open_slide=None):
+                 pick_images=None, probe_shape=None, on_select_well=None, on_open_slide=None,
+                 choose_layout=None):
         self._get_experiment = get_experiment
+        # Layout … Change asks for the new grid through this, ``(owner, current) -> PlateLayout | None``.
+        # Injected for the same reason as the picker below; the default is the rows/columns dialog.
+        self._choose_layout = choose_layout if choose_layout is not None else _ask_for_a_layout
         self._on_open_well = on_open_well
         # Open Slide: a slide's whole session kept in the experiment (slides/<capture id>.zip). None
         # (a test double, the legacy bootstrap) builds no slides list.
@@ -909,7 +982,7 @@ class _ExperimentPanel:
         self._on_select_well = on_select_well
         self.root = None
         self._selected = None
-        self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all 24)
+        self._edit_scope = "well"          # 'well' (per-well override) or 'plate' (default for all wells)
         self._color_by = "Status"          # 'Status' or a categorical field key
         self._tool = "select"              # 'select' | 'paint' | 'erase' | 'compare' — what a click does
         self._paint_source = None          # the parameters the brush picked up at the stroke's start
@@ -1518,7 +1591,7 @@ class _ExperimentPanel:
         """
         exp = self._get_experiment()
         found = {}
-        for wid in plate_well_ids():
+        for wid in plate_well_ids(exp):
             handle = exp.wells.get(wid)
             path = getattr(handle, "view_path", None) if handle is not None else None
             if path and os.path.exists(str(path)):
@@ -1645,7 +1718,7 @@ class _ExperimentPanel:
         exp = self._get_experiment()
         plate = getattr(self, "_plate", None)
         wanted = (list(plate.selected_wells) if selected_only and plate is not None
-                  else list(plate_well_ids()))
+                  else list(plate_well_ids(exp)))
         out = []
         for wid in wanted:
             handle = exp.wells.get(wid)
@@ -2198,6 +2271,20 @@ class _ExperimentPanel:
         v.addWidget(name_row)
         self._title_lbl = title
 
+        # The plate's well grid (2026-10-21), changeable at any time; a change never renames a well.
+        layout_row = QWidget()
+        lr = QHBoxLayout(layout_row)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.setSpacing(6)
+        self._layout_lbl = QLabel(self._layout_text(exp))
+        lr.addWidget(self._layout_lbl, 1)
+        self._layout_btn = QPushButton("Change…")
+        self._layout_btn.setToolTip("Set how many rows (letters) and columns (numbers) this plate has. "
+                                    "Wells keep their names.")
+        self._layout_btn.clicked.connect(self._on_change_layout)
+        lr.addWidget(self._layout_btn, 0)
+        v.addWidget(layout_row)
+
         # The save hint and the acquired-progress line both lived here and are gone on request: the
         # index is written on every edit, so "saving to …" said the same thing forever, and the
         # progress count duplicated what the plate itself shows in colour.
@@ -2224,16 +2311,7 @@ class _ExperimentPanel:
         v.addWidget(cby)
 
 
-        self._plate = _PlateWidget(
-            well_ids=plate_well_ids(),
-            status_of=self._status_of,
-            cluster_palette=self._cluster_palette,
-            on_select=self._on_well_selected,
-            on_open=self._maybe_open,
-            on_paint=self._on_paint_well,
-            on_paint_end=self._on_paint_stroke_end,
-            on_compare_pick=self._on_compare_pick,
-        )
+        self._plate = self._make_plate(exp)
         # NO minimum height here any more. It was 310 px while the drawn plate needed 264 at this
         # pane's real width, and _plate_rect centres what it draws — so 46 px became blank widget,
         # split above and below the diagram. The widget now reports heightForWidth and is exactly the
@@ -2247,6 +2325,7 @@ class _ExperimentPanel:
         wt.setSpacing(6)
         wt.addWidget(self._plate, 1)
         wt.addWidget(self._build_tool_bar(), 0, Qt.AlignmentFlag.AlignTop)
+        self._plate_row = wt                         # where Layout … Change swaps in the new plate
 
         # The plate and its legend are ONE block, tight, with the slack pushed below them. The legend
         # is read against the plate, so it belongs to the plate; before this it sat 37 px under the
@@ -2280,6 +2359,77 @@ class _ExperimentPanel:
         # explain. The setup button's guards live on in _on_setup_well for the menu path.
         v.addStretch(1)                              # all vertical slack in ONE place, below the group
         return pane
+
+    def _make_plate(self, exp):
+        """The plate widget on ``exp``'s grid, wired to this panel."""
+        return _PlateWidget(
+            well_ids=plate_well_ids(exp),
+            layout=exp.layout,
+            status_of=self._status_of,
+            cluster_palette=self._cluster_palette,
+            on_select=self._on_well_selected,
+            on_open=self._maybe_open,
+            on_paint=self._on_paint_well,
+            on_paint_end=self._on_paint_stroke_end,
+            on_compare_pick=self._on_compare_pick,
+        )
+
+    @staticmethod
+    def _layout_text(exp):
+        return f"Layout: {exp.layout.describe()}"
+
+    def _well_ids(self):
+        """The open experiment's wells, row-major — the plate's reading order."""
+        return plate_well_ids(self._get_experiment())
+
+    def _on_change_layout(self):
+        """Layout … Change: ask for a grid, refuse by name if it would leave out a well that holds
+        anything (raman.session.experiment.change_layout), else redraw the plate on it and save."""
+        exp = self._get_experiment()
+        chosen = self._choose_layout(self.root, exp.layout)
+        if chosen is None or chosen == exp.layout:
+            return
+        try:
+            change_layout(exp, chosen)
+        except LayoutRefused as exc:
+            from raman.app import dialogs
+            dialogs.warn(self.root, str(exc))
+            return
+        self._layout_lbl.setText(self._layout_text(exp))
+        self._replace_plate(exp)
+        self._fire_dirty()                           # a failed index write is shown, as for any edit
+
+    def _replace_plate(self, exp):
+        """Swap in a plate drawn on ``exp``'s grid, carrying across what the old one held wherever the new
+        grid has it: the tool, the colouring, the selection (its primary well last) and the wells chosen to
+        compare. When the selected well is gone the owner is told, so it does not go on opening it."""
+        old = self._plate
+        on_grid = set(plate_well_ids(exp))
+        selected = [w for w in old.selected_wells if w in on_grid]
+        primary = old.selected if old.selected in selected else (selected[-1] if selected else None)
+        compare = [w for w in old.compare_wells if w in on_grid]
+        new = self._make_plate(exp)
+        self._plate_row.replaceWidget(old, new)
+        old.setParent(None)
+        old.deleteLater()
+        self._plate = new
+        new.set_tool(self._tool)
+        self._apply_color_by()
+        for w in compare:
+            new.toggle_compare_well(w)
+        self._on_compare_pick(new.compare_wells)    # the Compare tab restates the set, drawn or not
+        if primary is None:
+            self._on_well_selected(None)
+            if self._on_select_well is not None:
+                try:
+                    self._on_select_well(None)
+                except Exception:                    # a listener must never break the change
+                    _logger.debug("on_select_well listener raised", exc_info=True)
+            return
+        order = [w for w in selected if w != primary] + [primary]
+        new.select(order[0])
+        for w in order[1:]:
+            new._apply_click_selection(w, ctrl=True, shift=False)
 
     def _build_slides_list(self):
         """The experiment's slides — each slide's whole session the floppy kept — each with Open Slide.
@@ -2541,7 +2691,7 @@ class _ExperimentPanel:
         if getattr(self, "_color_by", "Status") != "Status":
             return
         exp = self._get_experiment()
-        present = {exp.well_status_of(w) for w in plate_well_ids()}
+        present = {exp.well_status_of(w) for w in plate_well_ids(exp)}
         self._set_legend([(text, _status_color(state)) for state, text in _STATUS_LEGEND
                           if state in present])
 
@@ -2609,7 +2759,7 @@ class _ExperimentPanel:
         ov.addWidget(scope_bar)
 
         # Shown ONLY in plate scope — an unmistakable amber banner so a plate-wide edit is never a surprise.
-        self._scope_banner = QLabel("Editing PLATE DEFAULTS. Every entry here applies to all 24 wells. "
+        self._scope_banner = QLabel("Editing PLATE DEFAULTS. Every entry here applies to every well. "
                                     "Switch to “This Well” to override a single well.")
         self._scope_banner.setWordWrap(True)
         self._scope_banner.setStyleSheet("background:#FBF3DD; border-left:3px solid #C99A2E; "
@@ -2743,7 +2893,11 @@ class _ExperimentPanel:
         self._derived_density = QLabel("—")
         self._derived_density.setStyleSheet(f"color:{_MUTED};")
         form.addRow("Cells / cm²:", self._derived_density)
-        form.addRow("", QLabel(f"seeded live cells ÷ {_WELL_GROWTH_AREA_CM2} cm² (24-well growth area)"))
+        # What the number was divided from, or why there is none (raman.session.well_area).
+        self._derived_basis = QLabel("cells kept in the well circle ÷ the circle's measured area")
+        self._derived_basis.setWordWrap(True)
+        self._derived_basis.setStyleSheet(f"color:{_MUTED}; font-size:11px;")
+        form.addRow("", self._derived_basis)
         return box
 
     # --- field read/write ---------------------------------------------------
@@ -2799,7 +2953,7 @@ class _ExperimentPanel:
         text = ""
         if mode == "plate":
             if info:
-                text, pal, tip = "set", _BADGE_PLATE, "Set as a plate default (all 24 wells)"
+                text, pal, tip = "set", _BADGE_PLATE, "Set as a plate default (all wells)"
         elif info == "well":
             text, pal, tip = "well", _BADGE_WELL, "This well's own override"
         elif info == "plate":
@@ -2868,19 +3022,20 @@ class _ExperimentPanel:
         self._set_source_badge(key, mode, info)
 
     def _refresh_derived(self):
-        """Cells/cm² from the seeding density in the ACTIVE scope (all wells / the selected well)."""
-        exp = self._get_experiment()
-        if self._edit_scope == "plate":
-            value = exp.plate_meta.get("seeding_density")
-        elif self._selected is not None:
-            value, _s = self._resolve(self._selected, "seeding_density")
+        """Cells/cm² of the SELECTED well: its kept cells ÷ its measured circle's area (Herb, 2026-10-22).
+
+        Per well only. Each well has its own circle, so "All Wells" has no one area to divide by, and Herb
+        saw no use for a plate figure; the box asks for a well instead."""
+        from raman.session.well_area import density_words, kept_cells
+        if self._edit_scope == "plate" or self._selected is None:
+            value, basis = "—", "Select a well to see its cells per cm²."
         else:
-            value = None
-        try:
-            n = float(value)
-            self._derived_density.setText(f"{n / _WELL_GROWTH_AREA_CM2:,.0f}")
-        except (TypeError, ValueError):
-            self._derived_density.setText("—")
+            h = self._get_experiment().wells.get(self._selected)
+            fact = getattr(h, "well_area", None)
+            n = kept_cells(getattr(h, "view_path", None)) if fact and fact.get("cm2") else None
+            value, basis = density_words(n, fact)
+        self._derived_density.setText(value)
+        self._derived_basis.setText(basis)
 
     def _on_field_edit(self, key):
         scope = self._edit_scope
@@ -2893,7 +3048,7 @@ class _ExperimentPanel:
             return
         exp = self._get_experiment()
         if scope == "plate":
-            exp.set_field(plate_well_ids()[0], key, value, scope="plate")   # well arg ignored for plate
+            exp.set_field(plate_well_ids(exp)[0], key, value, scope="plate")   # well arg ignored for plate
         else:
             for w in self._plate.selected_wells:     # BULK: the edit applies to EVERY selected well
                 exp.set_field(w, key, value, scope="well")
@@ -2969,8 +3124,9 @@ class _ExperimentPanel:
         # Make the active scope UNMISTAKABLE: change the heading and show a mode banner, so a scientist
         # can never be unsure whether an edit lands on this well or on every well.
         if plate:
-            self._editor_heading.setText("Plate defaults, all 24 wells")
-            self._scope_banner.setText("Editing PLATE DEFAULTS. Every entry here applies to all 24 wells. "
+            n_wells = len(self._well_ids())
+            self._editor_heading.setText(f"Plate defaults, all {n_wells} wells")
+            self._scope_banner.setText(f"Editing PLATE DEFAULTS. Every entry here applies to all {n_wells} wells. "
                                        "Switch to “This well” to override a single well.")
         else:
             n = len(self._plate.selected_wells)
@@ -3164,7 +3320,7 @@ class _ExperimentPanel:
         hold readouts long before it is measured on the Raman. Gating across wells needs the second
         question, so it gets its own variable rather than a fifth rung on the first.
         """
-        states = {wid: self._fl_measured_of(wid) for wid in plate_well_ids()}
+        states = {wid: self._fl_measured_of(wid) for wid in self._well_ids()}
         self._plate.set_color_of(lambda wid: _FL_MEASURED_COLORS.get(
             states.get(wid, "no record"), _MISSING_COLOR))
         shown = [s for s in _FL_MEASURED_LEGEND if any(v == s[0] for v in states.values())]
@@ -3179,7 +3335,7 @@ class _ExperimentPanel:
         """One hue per distinct level; missing renders neutral grey (so 'missing' never reads as a level)."""
         exp = self._get_experiment()
         values = []
-        for wid in plate_well_ids():
+        for wid in plate_well_ids(exp):
             v, _s = exp.resolve_field(wid, key)
             if v not in (None, "") and v not in values:
                 values.append(v)
@@ -3209,7 +3365,7 @@ class _ExperimentPanel:
         """Paint wells on a sequential ramp between the min and max recorded value; unset wells stay grey."""
         exp = self._get_experiment()
         vals = {}
-        for wid in plate_well_ids():
+        for wid in plate_well_ids(exp):
             v, _s = exp.resolve_field(wid, key)
             try:
                 vals[wid] = float(v)
@@ -3244,7 +3400,7 @@ class _ExperimentPanel:
         The drug is named when the plate agrees on one, because "500 nM" alone does not say of what.
         """
         first_seen = {}
-        for wid in plate_well_ids():              # plate_well_ids is row-major: the reading order
+        for wid in self._well_ids():              # row-major: the reading order
             v = vals.get(wid)
             if v is not None and v not in first_seen:
                 first_seen[v] = len(first_seen)
@@ -3255,7 +3411,7 @@ class _ExperimentPanel:
         agent = self._legend_agent(key)
         if agent:
             entries.insert(0, (agent, None))      # a heading, not a swatch
-        if any(wid not in vals for wid in plate_well_ids()):
+        if any(wid not in vals for wid in self._well_ids()):
             entries.append(("Unset", _MISSING_COLOR))
         return entries
 
@@ -3270,7 +3426,7 @@ class _ExperimentPanel:
             return ""
         exp = self._get_experiment()
         agents = set()
-        for wid in plate_well_ids():
+        for wid in plate_well_ids(exp):
             value, _s = exp.resolve_field(wid, key)
             try:
                 float(value)
@@ -3297,7 +3453,7 @@ class _ExperimentPanel:
             return ""
         exp = self._get_experiment()
         units = set()
-        for wid in plate_well_ids():
+        for wid in plate_well_ids(exp):
             value, _s = exp.resolve_field(wid, key)
             try:
                 float(value)

@@ -1388,7 +1388,8 @@ def _start_new_experiment(*, controller, owner=None, router=None) -> bool:
                             "so nothing was closed. Choose New Experiment again.")
         return False
     try:
-        _store.create_experiment(folder, name=name)
+        from raman.session.plate_layout import NEW_EXPERIMENT_LAYOUT
+        _store.create_experiment(folder, name=name, layout=NEW_EXPERIMENT_LAYOUT)   # Herb, 2026-10-22
     except FileExistsError:
         dialogs.error(owner, _already_an_experiment(folder))
         return False
@@ -1637,6 +1638,24 @@ def _say_well_not_opened(targeting_window, well_id, exc):
     dialogs.warn(targeting_window, f"Well {well_id} was not opened.\n\n{exc}")
 
 
+def _plate_before_any_folder(path, state):
+    """The plate the Experiment page shows while no experiment folder is open: the loaded session read as
+    well A1 (or an empty plate), with whatever was typed there re-hydrated from the session.
+
+    On the grid a NEW experiment starts on (Herb, 2026-10-22), because this is the plate Save As turns
+    into a new experiment, carrying its grid (``new_experiment_folder``). The rung comes from what the
+    bundle HOLDS: an image-only session is 'imaged', not 'acquired'."""
+    from raman.session import experiment as _exp_mod
+    from raman.session import experiment_store as _store
+    from raman.session.plate_layout import NEW_EXPERIMENT_LAYOUT
+    exp = (_exp_mod.import_legacy_session(path, well_id="A1", has_spectra=_store.bundle_has_spectra(path),
+                                          layout=NEW_EXPERIMENT_LAYOUT) if path
+           else _exp_mod.new_experiment(name="Experiment", layout=NEW_EXPERIMENT_LAYOUT))
+    if state is not None:                          # re-hydrate entered metadata from the loaded session
+        _exp_mod.apply_experiment_meta(exp, state.get("experiment_meta") or {})
+    return exp
+
+
 def _make_experiment_controller(*, cluster_palette, show_central_override, set_active_mode_style,
                                 open_targeting_setup_window, open_explore_window, router,
                                 targeting_window, explore_window):
@@ -1684,14 +1703,7 @@ def _make_experiment_controller(*, cluster_palette, show_central_override, set_a
         from raman.session import session_io as _sio
         path = getattr(_sio, "_current_session_path", None)
         if _holder["exp"] is None or _holder["path"] != path:
-            # The rung from what the bundle HOLDS: an image-only session is 'imaged', not 'acquired'.
-            exp = (_exp_mod.import_legacy_session(path, well_id="A1",
-                                                  has_spectra=_store.bundle_has_spectra(path)) if path
-                   else _exp_mod.new_experiment(name="Experiment"))
-            st = _state()
-            if st is not None:                     # re-hydrate entered metadata from the loaded session
-                _exp_mod.apply_experiment_meta(exp, st.get("experiment_meta") or {})
-            _holder["exp"] = exp
+            _holder["exp"] = _plate_before_any_folder(path, _state())
             _holder["path"] = path
         return _holder["exp"]
 

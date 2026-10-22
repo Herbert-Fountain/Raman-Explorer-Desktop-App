@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.session.plate_layout import WELL_ID_PATTERN, well_sort_key
 
 _logger = _get_logger("pointlist")
 
@@ -24,7 +25,11 @@ _CELL_RE = re.compile(r"c(\d+)_p(\d+)$")
 # a SINGLE '_' (see targeting_export._safe), so a '__' after a plate id can only be a well tag, never
 # part of a group. A cell id is unique only within one coverslip's segmentation, so this token is what
 # routes id 17 on A2 apart from id 17 on A4 when they share one exported point list and one result.
-_WELL_RE = re.compile(r"^([A-D][1-6])__(.+)$")
+# Every id ANY grid can name (A1 to H12, raman.session.plate_layout), not one experiment's: this reads a
+# file with no experiment to hand. It was ^([A-D][1-6])__ until 2026-10-22, when experiments got their own
+# grids, and an E1 or A10 point would have been filed under no well with no error. Every tag in Herb's
+# files (A1, A2, A3, B3, C2, C3) reads exactly as before.
+_WELL_RE = re.compile(rf"^({WELL_ID_PATTERN})__(.+)$")
 _BLANK_RE = re.compile(r"blank_(\d+)$", re.IGNORECASE)
 _SIMPLE_CELL_RE = re.compile(r"cell_(\d+)$", re.IGNORECASE)
 
@@ -359,7 +364,7 @@ def merge_band_results_by_well(paths, *, reader=None, laser_nm: float = 532.0) -
         for name in names_spec:
             wells.add(strip_well(name)[0])
     out: dict = {}
-    for well in sorted(wells, key=lambda w: (w is None, w or "")):
+    for well in sorted(wells, key=lambda w: (w is None, well_sort_key(w or ""))):   # A2 before A10
         def _well_reader(path, _well=well):
             names_spec, wn = cache[path]
             return partition_result_by_well(names_spec).get(_well, {}), wn

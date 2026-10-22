@@ -167,7 +167,8 @@ def rig(_app, tmp_path, monkeypatch):
     for kind in ("warn", "info", "error"):
         monkeypatch.setattr(dialogs, kind, _notice(kind))
     monkeypatch.setattr(dialogs, "get_save_file", _save_file)
-    monkeypatch.setattr(_ild, "ask_layout", lambda owner, **kw: (_il.ONE_WELL, "B5"))
+    # B3: a new experiment is 6 x 3 since 2026-10-22 (plate layouts), which has no B5.
+    monkeypatch.setattr(_ild, "ask_layout", lambda owner, **kw: (_il.ONE_WELL, "B3"))
 
     tw = _real_window()
     tw._settle_launch_state()                      # as main() does: construction defaults are not edits
@@ -199,19 +200,19 @@ def _load_a_never_saved_image(rig):
 
 
 def _a_modified_well(rig):
-    """An experiment open, well B5 on screen, its image edited since it was last saved."""
+    """An experiment open, well B3 on screen, its image edited since it was last saved."""
     from raman.core.qt_wait import wait_for
     rig.ctrl.new_experiment(str(rig.tmp / "Plate.rexp"), name="Plate")
-    rig.ctrl.on_open_well("B5")                    # a well opened from the plate
-    assert rig.ctrl.get_experiment().active_well_id == "B5", rig.asked
+    rig.ctrl.on_open_well("B3")                    # a well opened from the plate
+    assert rig.ctrl.get_experiment().active_well_id == "B3", rig.asked
     _load_a_never_saved_image(rig)
     rig.floppy()                                   # the well's own bundle
     assert wait_for(lambda: not rig.st.get("_saving"), timeout_s=60), "the first save never landed"
-    assert (rig.tmp / "Plate.rexp" / "wells" / "B5.zip").is_file(), os.listdir(rig.tmp / "Plate.rexp")
-    assert not rig.st.get("_dirty"), "control: B5 was saved"
+    assert (rig.tmp / "Plate.rexp" / "wells" / "B3.zip").is_file(), os.listdir(rig.tmp / "Plate.rexp")
+    assert not rig.st.get("_dirty"), "control: B3 was saved"
     rig.st["blank_px"] = [[3.0, 3.0]]              # one blank placed after that save: a savable edit
-    assert rig.st.get("_dirty"), "control: B5 now has unsaved changes"
-    return rig.tmp / "Plate.rexp" / "wells" / "B5.zip"
+    assert rig.st.get("_dirty"), "control: B3 now has unsaved changes"
+    return rig.tmp / "Plate.rexp" / "wells" / "B3.zip"
 
 
 def _three_way_questions(rig):
@@ -267,7 +268,7 @@ def test_save_keeps_the_image_in_a_new_experiment_then_closes(rig):
     press_the_x(rig.main)
     assert wait_for(lambda: not rig.main.isVisible(), timeout_s=60), (rig.asked, rig.said)
     assert rig.titles == ["Save experiment as"]
-    assert (kept / "wells" / "B5.zip").is_file(), os.listdir(kept)
+    assert (kept / "wells" / "B3.zip").is_file(), os.listdir(kept)
     assert rig.at_close == {"saving": False, "dirty": False}
 
 
@@ -304,7 +305,7 @@ def test_a_modified_well_is_asked_about_and_cancel_keeps_it(rig):
     assert rig.main.isVisible()
     asked = _three_way_questions(rig)
     assert [(a.save, a.discard) for a in asked] == [("Save", "Close Without Saving")], rig.asked
-    assert "B5" in asked[0].text
+    assert "B3" in asked[0].text
     assert rig.st.get("_dirty")
 
 
@@ -331,7 +332,7 @@ def test_save_waits_until_the_well_has_landed_then_closes(rig):
     finally:
         qt_worker.set_synchronous(previous)
     assert rig.at_close == {"saving": False, "dirty": False}, "the window closed before the save landed"
-    assert bundle.read_bytes() != before, "B5 was not re-saved"
+    assert bundle.read_bytes() != before, "B3 was not re-saved"
 
 
 def test_a_modified_well_whose_save_did_not_land_keeps_the_window_open(rig):
