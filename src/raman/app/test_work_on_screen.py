@@ -174,3 +174,14 @@ def test_refusal_reuses_opens_sentence_for_segmentation_and_offers_no_cancel_els
     assert other == "Segment Nuclei is still running. Wait for it to finish, then choose New Experiment again."
     assert "cancel" not in other.lower()
     assert "File ▸" not in other
+
+
+def test_a_grid_changed_before_any_folder_exists_is_held_work_and_the_starting_grid_is_not():
+    """2026-10-22: the plate before any folder exists starts at 6 x 3, which nobody chose, so it is not work to
+    keep. A grid the operator changed there IS (Layout … Change, carried into the folder by Save As)."""
+    from raman.session.experiment import change_layout, experiment_meta_dict, new_experiment
+    from raman.session.plate_layout import NEW_EXPERIMENT_LAYOUT, PlateLayout
+    fresh = new_experiment(name="Experiment", layout=NEW_EXPERIMENT_LAYOUT)
+    assert not wos.parameters_are_held(experiment_meta_dict(fresh))
+    change_layout(fresh, PlateLayout(8, 12))
+    assert wos.parameters_are_held(experiment_meta_dict(fresh))

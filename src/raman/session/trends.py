@@ -184,7 +184,8 @@ def timeline_axes(experiment) -> tuple:
     if tl is None or not tl.days:
         return ()
     axes = [DAY_AXIS]
-    if tl.harvested_wells():
+    from raman.session.experiment import plate_well_ids
+    if tl.harvested_wells(plate_well_ids(experiment)):
         axes.append(HARVEST_DAY_AXIS)
     axes.append(ELAPSED_DAYS_AXIS)
     return tuple(axes)

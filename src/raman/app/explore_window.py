@@ -721,9 +721,9 @@ class ExploreWindow:
 
     @staticmethod
     def _well_sort_key(well):
-        """Natural order for the chooser: A2 before A10."""
-        import re
-        return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", str(well))]
+        """Natural order for the chooser: A2 before A10 (the one rule, raman.session.plate_layout)."""
+        from raman.session.plate_layout import well_sort_key
+        return well_sort_key(well)
 
     def _cell_wells(self):
         """Object array over ``art['ids']``: each cell's well id, or None for a cell in no well; None when

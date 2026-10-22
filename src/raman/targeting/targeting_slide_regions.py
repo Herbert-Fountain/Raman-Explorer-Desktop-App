@@ -379,11 +379,13 @@ def misnamed_one_well_reason(win):
             f"under. Then export.")
 
 
-def grid_well_ids(found, carried, offered):
+def grid_well_ids(found, carried, offered, plate=None):
     """Each found circle's well: the one the operator chose, else the one at its GRID POSITION.
 
     ``found`` is the new records, each with the detector's 0-based ``row``/``col``; ``carried`` is
-    :func:`carry_well_ids`' ``{index: well_id}``; ``offered`` is what a row's combo lists. Returns
+    :func:`carry_well_ids`' ``{index: well_id}``; ``offered`` is what a row's combo lists; ``plate`` is every
+    well the experiment's grid has (2026-10-22), so a position it lacks is said as that rather than as an
+    acquired well. Returns
     ``({index: well_id}, [(index, why)])`` — every circle left unnamed, with the reason in words.
 
     Why this exists: a circle joins ``slide_regions`` only once its well is named, and "Segment each well
@@ -418,6 +420,8 @@ def grid_well_ids(found, carried, offered):
             unnamed.append((i, f"its position is {wid}, which you had already chosen for another circle"))
         elif shared.count(wid) > 1:
             unnamed.append((i, f"another circle sits at the same position, {wid}"))
+        elif plate is not None and wid not in plate:
+            unnamed.append((i, f"its position is {wid}, and this experiment's plate has no well {wid}"))
         elif wid not in offered:
             unnamed.append((i, f"its position is {wid}, and {wid} is already acquired in this experiment"))
         else:
@@ -1648,8 +1652,10 @@ class SlideRegionsMixin(_Base):
         if one is not None:
             named, unnamed, automatic, named_how = one
         else:
+            from raman.session.experiment import plate_well_ids
             named, unnamed = ((dict(carried), []) if unfit
-                              else grid_well_ids(shown, carried, self._slide_region_wells()))
+                              else grid_well_ids(shown, carried, self._slide_region_wells(),
+                                                 plate=plate_well_ids(self._plate_on_the_bus())))
             automatic = {i: w for i, w in named.items() if i not in carried}
             named_how = "" if unfit else (
                 " Each circle is given the well at its position, row A at the top and column 1 at the left, "
@@ -2129,13 +2135,11 @@ class SlideRegionsMixin(_Base):
         gone. A well already named by a row is therefore always in its own combo, and in no other's.
         """
         from raman.session.capture_split import plate_well_ids
-        exp_of = (self._targeting_shared or {}).get("get_experiment")
-        exp = None
-        try:
-            exp = exp_of() if callable(exp_of) else None
-        except Exception:
-            _logger.debug("experiment unavailable while listing wells", exc_info=True)
-        ids = list(plate_well_ids())
+        exp = self._plate_on_the_bus()
+        # The experiment's OWN grid (2026-10-22): a 6 x 3 plate has no A4 to offer. A whole-slide grid is
+        # still NAMED by position on the 24-well plate (grid_well_ids), so a position this grid lacks is
+        # left unnamed, as a position whose well is acquired already is.
+        ids = list(plate_well_ids(exp))
         # Only an experiment FOLDER has acquired wells to protect. With none open the bus hands back the
         # derived bootstrap — the loaded session read as "A1" by fiat — and filtering on it refused the next
         # image's circle the name A1 because "A1 is already acquired in this experiment", with no experiment
@@ -2146,8 +2150,18 @@ class SlideRegionsMixin(_Base):
             except Exception:
                 _logger.debug("well status unavailable; offering every well", exc_info=True)
         if include and include not in ids:
-            ids = sorted([*ids, str(include)])
+            from raman.session.plate_layout import sorted_well_ids
+            ids = sorted_well_ids([*ids, str(include)])          # A9, A10, A11: reading order
         return ids
+
+    def _plate_on_the_bus(self):
+        """The experiment the Experiment page shows (folder or not), or None: whose grid names the wells."""
+        exp_of = (self._targeting_shared or {}).get("get_experiment")
+        try:
+            return exp_of() if callable(exp_of) else None
+        except Exception:
+            _logger.debug("experiment unavailable while listing wells", exc_info=True)
+            return None
 
     def _renumber_region_rows(self):
         """Label rows from their CURRENT position, with a swatch matching the outline on the image.

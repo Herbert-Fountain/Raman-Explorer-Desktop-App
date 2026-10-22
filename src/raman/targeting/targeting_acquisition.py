@@ -270,8 +270,9 @@ def _blanks_left_out_message(active_well, parts):
     def _n_blanks(spec):
         return sum(1 for k in _plr.classify_point_names(list(spec or {}))[0].values() if k == "blank")
 
+    from raman.session.plate_layout import sorted_well_ids
     other = {w: _n_blanks(s) for w, s in parts.items() if w not in (None, active_well)}
-    other = {w: n for w, n in sorted(other.items()) if n}
+    other = {w: other[w] for w in sorted_well_ids(other) if other[w]}          # A2 before A10
     untagged = _n_blanks(parts.get(None))
     n = sum(other.values()) + untagged
     if not n:

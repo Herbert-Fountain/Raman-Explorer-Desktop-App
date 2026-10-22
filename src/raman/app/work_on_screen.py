@@ -1,5 +1,7 @@
 """What the work on screen is, and which job is still running — the two facts New Experiment decides on
 before it asks anything (spec ``docs/superpowers/specs/2026-10-20-new-experiment-design.md`` §3.2 steps 1, 3).
+Closing the window decides on the same facts (:mod:`raman.app.exit_guard`, Herb 2026-10-21), and :class:`Route`
+holds the words in which each of the two routes speaks of itself.
 
 HERB, 2026-10-20: "When a user starts a new experiment … the currently open one should be saved and closed."
 And, asked how: "If the file has already been saved then don't ask before closing. If the open file needs to be
@@ -51,6 +53,25 @@ JOB_TASKS = (("perp-gif-save", "Saving a t-SNE animation"),)
 
 
 @dataclass(frozen=True)
+class Route:
+    """How a route that settles the work on screen names itself in what it says, so New Experiment and closing
+    the window (Herb, 2026-10-21: closing asks "the same as New Experiment") share one set of questions, waits
+    and stops and differ only in these words."""
+    before: str          #: ends the never-named question: "Save it as an experiment before …?"
+    while_saving: str    #: ends the wait's sentence: "Saving A5 into B … before …"
+    stopped: str         #: a stop said as its own sentence
+    so_stopped: str      #: the same stop inside a sentence: "…, so … and nothing was discarded"
+    again: str           #: what to do once a running job has finished
+
+
+NEW_EXPERIMENT = Route(before="before starting a new one", while_saving="before starting the new experiment",
+                       stopped="New Experiment was stopped", so_stopped="so New Experiment stopped",
+                       again="choose New Experiment again")
+CLOSING = Route(before="before closing", while_saving="before closing", stopped="The window was not closed",
+                so_stopped="so the window was not closed", again="close the window")
+
+
+@dataclass(frozen=True)
 class WorkOnScreen:
     """What :func:`classify` found. ``image`` / ``parameters`` say what is held (never-named work);
     ``image_name`` names the image for the question; ``well`` is the open well (modified work)."""
@@ -64,11 +85,14 @@ class WorkOnScreen:
 
 def parameters_are_held(meta: dict) -> bool:
     """Has anyone typed plate parameters into this ``experiment_meta_dict``? A fresh bootstrap's dict always
-    carries a name and an empty timeline, so "non-empty" is not the test — content is."""
+    carries a name, an empty timeline and the grid a new experiment starts on, so "non-empty" is not the test
+    — content is. A grid other than that one was chosen (Layout … Change), so it counts."""
+    from raman.session.plate_layout import NEW_EXPERIMENT_LAYOUT, layout_to_dict
     meta = meta or {}
     return bool(meta.get("plate_meta") or meta.get("wells")
                 or (meta.get("timeline") or {}).get("days")
                 or "gate" in meta
+                or meta.get("plate") not in (None, layout_to_dict(NEW_EXPERIMENT_LAYOUT))
                 or str(meta.get("name") or "") not in _UNTYPED_NAMES)
 
 
@@ -129,8 +153,21 @@ def background_job(window, explore_window=None) -> str | None:
     return None
 
 
-def refusal(job: str) -> str:
-    """What New Experiment says when ``job`` is running. Only cell segmentation has a Cancel button."""
+def refusal(job: str, route: Route = NEW_EXPERIMENT) -> str:
+    """What ``route`` says when ``job`` is running. Only cell segmentation has a Cancel button."""
     if job == CELL_SEGMENTATION:
         return _SEGMENTATION_REFUSAL
-    return f"{job} is still running. Wait for it to finish, then choose New Experiment again."
+    return f"{job} is still running. Wait for it to finish, then {route.again}."
+
+
+def never_named_question(work: WorkOnScreen, route: Route = NEW_EXPERIMENT) -> str:
+    """The question about never-named work: what is in no file, and the offer to save it as an experiment
+    ``route.before``. "Them" whenever typed parameters are part of it (Herb counted those)."""
+    image = f"The image on screen, “{work.image_name}”," if work.image_name else "The image on screen"
+    if work.image and work.parameters:
+        return (f"{image} and the plate parameters you typed are not in an experiment yet. Save them as an "
+                f"experiment {route.before}?")
+    if work.image:
+        return f"{image} is not in an experiment yet. Save it as an experiment {route.before}?"
+    return (f"The plate parameters you typed are not in an experiment yet. Save them as an experiment "
+            f"{route.before}?")

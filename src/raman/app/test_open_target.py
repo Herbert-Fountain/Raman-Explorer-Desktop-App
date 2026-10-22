@@ -210,3 +210,18 @@ def test_a_wells_and_a_slides_own_bundles_open_their_experiment(tmp_path):
     own_slide = _zip(f / "slides" / "cap_0123456789abcdef.zip", {"manifest.json": "{}"})
     for p in (own_well, own_slide):
         assert _ot.classify(str(p)) == (_ot.EXPERIMENT, os.path.abspath(str(f))), p
+
+
+# ---- 2026-10-22: a well on any grid up to 8 x 12 is the experiment's own bundle ------------------
+
+@pytest.mark.parametrize("rel", ["wells/E1.zip", "wells/A10.zip", "wells/H12.zip", "wells/f3.zip"])
+def test_a_well_bundle_beyond_d6_is_the_experiments_own(tmp_path, rel):
+    """Before grids, ``wells/E1.zip`` was read as a loose session INSIDE the experiment, not its well."""
+    from raman.app.open_target import is_experiments_own_bundle
+    assert is_experiments_own_bundle(tmp_path, tmp_path / rel)
+
+
+@pytest.mark.parametrize("rel", ["wells/A13.zip", "wells/I1.zip", "wells/notes.zip"])
+def test_a_file_no_grid_can_name_is_still_not_a_well_bundle(tmp_path, rel):
+    from raman.app.open_target import is_experiments_own_bundle
+    assert not is_experiments_own_bundle(tmp_path, tmp_path / rel)

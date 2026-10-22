@@ -106,6 +106,32 @@ def keep_unsaved_work_before_a_new_experiment(window, *, waiting_label: str, own
         say=_say, choose=choose, confirm=confirm)
 
 
+def keep_unsaved_work_before_closing(window, *, what: str, waiting_label: str, owner=None, choose=None,
+                                     confirm=None) -> bool:
+    """Closing the window's unsaved-work question (:mod:`raman.app.exit_guard`). True = close.
+
+    Herb, 2026-10-21: closing with unsaved work asks Save / Close Without Saving / Cancel — "the same as New
+    Experiment" — and Save "saves, waits until the save has landed, then closes". So it is New Experiment's
+    question in closing's words: the wait has no time limit and its Cancel keeps the window and says nothing; a
+    save that did not land keeps the window and says so in a box, because closing is often asked from a page
+    where the Targeting log is not on screen.
+
+    ``what`` names the work, e.g. "Well A5" — the question says what has unsaved changes rather than assuming
+    a well is open. ``waiting_label`` is the wait's sentence, e.g. "Saving A5 before closing…".
+    """
+    def _say(_window, line):
+        from raman.app import dialogs
+        dialogs.warn(owner, line)
+    return _keep_unsaved_work(
+        window, question=f"{what} has unsaved changes. Save them before closing?",
+        save_label="Save", discard_label="Close Without Saving",
+        two_way_question=f"{what} has unsaved changes. Close and discard them?",
+        not_saved_line=("The save did not finish, so the window was not closed and nothing was discarded. "
+                        "The log on the Targeting Setup page says why."),
+        cancel_is_silent=True, wait=lambda w: wait_until_saved(w, waiting_label, owner=owner),
+        say=_say, choose=choose, confirm=confirm)
+
+
 def _keep_unsaved_work(window, *, question, save_label, discard_label, two_way_question, not_saved_line,
                        cancel_is_silent, wait, say=None, choose=None, confirm=None) -> bool:
     """The body both unsaved-work questions share, with every sentence, the wait and the way of saying a

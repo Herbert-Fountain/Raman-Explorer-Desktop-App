@@ -19,11 +19,13 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-508 entries across 5 months, newest first — the same order as the notebook itself.
+510 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 28 entries
+### 2026-10 — 30 entries
 
 - 2026-10-22 — [Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step](#2026-10-22--segment-cells-never-freezes-the-window-the-finishing-work-moves-to-the-worker-and-the-dialog-names-each-step)
+- 2026-10-22 — [Closing the window asks about unsaved work, a running job refuses it, and a Windows shutdown waits](#2026-10-22--closing-the-window-asks-about-unsaved-work-a-running-job-refuses-it-and-a-windows-shutdown-waits)
+- 2026-10-22 — [Each experiment has its own well grid, and Cells/cm² is counted in the measured well circle](#2026-10-22--each-experiment-has-its-own-well-grid-and-cellscm-is-counted-in-the-measured-well-circle)
 - 2026-10-21 — [Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope](#2026-10-21--herbs-feedback-of-2026-10-21-the-last-wells-raman-a-hoechst-file-the-accuracy-limit-the-audit-trail-and-the-export-scope)
 - 2026-10-20 — [WITec export: all cells by default, and only the coordinate file in For WITec](#2026-10-20--witec-export-all-cells-by-default-and-only-the-coordinate-file-in-for-witec)
 - 2026-10-20 — [File ▸ New Experiment: the open experiment is saved and closed, and a blank one starts](#2026-10-20--file--new-experiment-the-open-experiment-is-saved-and-closed-and-a-blank-one-starts)
@@ -660,6 +662,306 @@ of the first version found that the last step and the hand-over were not covered
   one well, builds a float32 bright-field copy and a 2-channel stack that nucleus-seeded never uses, and takes the
   stain plane twice. That cost 0.8 s on a quiet machine in the 2026-10-21 investigation and 1.1-1.4 s on today's
   lighter loads. Under heavy load it was 5.1-5.6 s, on main and this branch alike. It is a follow-up.
+## 2026-10-22 — Closing the window asks about unsaved work, a running job refuses it, and a Windows shutdown waits
+
+### Motivation
+
+On 2026-10-21 Herb asked what happens when he closes the app with work that is not saved. The investigation found
+that **nothing intercepted a close**. The app is one napari window: Targeting Setup, Explore and Results are pages
+swapped inside it, so the title-bar X, Alt+F4 and the taskbar's "Close window" all reach napari's own `closeEvent`.
+That code asks only when napari holds image layers (this app adds none) and only with napari's "confirm close"
+setting on (off on the lab PC). In a headless probe of the real app, a bright field loaded from a TIFF and never
+saved was dropped without a question, and the window was gone in 0.41 s. Two more gaps:
+- Esc dismisses the save's "Saving …" box, and the X then closed the app while the save was still writing.
+- A Windows restart, shutdown or log-off never reaches `closeEvent` at all: Qt 6 emits `commitDataRequest`, then
+  `aboutToQuit`, and the process ends.
+
+Herb's decisions, the same day (recorded under "Decided, not built" in the 2026-10-21 entry):
+- Closing with unsaved work asks **Save / Close Without Saving / Cancel**, the same answers New Experiment gives.
+- Save saves, waits until the save has landed, then closes. A clean session closes without asking.
+- While a background job runs, the close is refused and the job is named.
+- A Windows restart, shutdown or log-off is blocked while there is unsaved work.
+- There is no File ▸ Exit entry; the X is enough.
+
+### What was implemented
+
+**The guard** (`raman.app.exit_guard`, installed by one line in `main()`) is an event filter on napari's main
+window.
+- **Which closes it takes.** It takes the *spontaneous* Close events, which are the ones Windows delivers for the
+  X, Alt+F4 and the taskbar. A close made by code goes through untouched. That matters because napari's
+  `Window.close()` tears the viewer down *before* it closes the window, and the test suite's teardown closes
+  windows the same way.
+- **When nothing needs asking,** the event goes on to napari, which closes the window as before.
+- **Otherwise** the event is ignored and the question is asked a moment later from the event loop, not from inside
+  the close. A Save can wait minutes for a large well to land, and that wait should not run nested inside
+  Windows' WM_CLOSE. When everything is settled, the guard closes the window itself, by code.
+- A Qt detail decided part of the design: a close event starts out *accepted*. A filter that only swallows it
+  still lets the window close, so the guard also calls `ignore()`.
+
+**What counts as unsaved** is New Experiment's definition, `work_on_screen.classify`, plus a failed index write:
+- *never named*: no experiment open, and either an image in no file or typed plate parameters;
+- *modified*: an experiment open, and its image edited;
+- *index failed*: the experiment's index did not write (the title's "NOT SAVED").
+
+The answers reuse New Experiment's paths, worded for closing:
+- **Never-named work.** Save names it as an experiment through the same route: the folder, then which well the
+  image is, with nothing preset. It then waits for the write to land.
+- **Modified work.** Save presses the floppy and waits for the save to land. The wait has no time limit and shows
+  its own Cancel; a Cancel keeps the window and says nothing.
+- **A failed index write.** It is first written once more without a question, then asked about. Save retries.
+- **When the save does not happen.** If a save is refused, fails or does not land, the window stays open and a box
+  says so. Close Without Saving closes.
+- **The wording.** The shared sentences now live in one place: `work_on_screen.Route` (`NEW_EXPERIMENT`,
+  `CLOSING`), `refusal(job, route)` and `never_named_question(work, route)`. `_save_never_named` takes the route,
+  and `well_swap.keep_unsaved_work_before_closing` shares the body of the Open and New Experiment questions.
+
+**A running job refuses the close by name**, e.g. "Exporting the cell spectra figure is still running. Wait for
+it to finish, then close the window." Jobs are recognised in three ways:
+- **By their own flags:** cell segmentation (read against its worker thread), Segment Nuclei, and a save
+  (`_saving`). The save flag also covers the moment between the file landing and the save's main-thread finish,
+  which adopts the bundle and clears the unsaved flag.
+- **As a worker whose thread is still running,** named by its task name (`exit_guard.JOB_NAMES`, 18 jobs).
+- **A job that was cancelled after being superseded** delivers nothing, so it does not hold the window.
+
+Jobs whose results are only drawn, or kept in a panel until a button of their own saves them, do *not* refuse
+(`LEAVES_NOTHING`, 15 jobs): Ask, group statistics, cell-shape clusters, the figure board's and trends' reads, well
+comparison, the cell field map, the perplexity sweep, the figure preview, and Open's network check. Neither does
+the UMAP/t-SNE precompute. It writes a cache that is refitted when it cannot be read. It also starts by itself
+after every band load and takes 5–30 s per method, so refusing on it would refuse most closes made soon after
+opening a well, and the exit already waits up to 20 s for it to finish writing.
+
+A test reads every `run_task` name in the source and fails on one that is in neither list, so a new job has to be
+decided. A job that slips past anyway is refused under its own task name.
+
+**Windows ending the session.** The guard answers `commitDataRequest`. With unsaved work or a job running, it
+cancels the end of the session. Windows then lists Raman Cell Explorer as preventing shutdown, with the reason
+(`ShutdownBlockReasonCreate`: "There is unsaved work." or the job). The same question is put up for when Herb comes
+back, and the reason is taken back once it is answered.
+
+**No File ▸ Exit**: nothing to change. napari's Exit (Ctrl+Q) and Close Window (Ctrl+W) stay hidden by the
+File-menu prune, which in Qt also disables them. The new flow checks this on the real menu.
+
+**Flows.** `gui_flows --flow close_with_unsaved_work` (6 steps) and `--flow close_a_clean_session` (2 steps). They
+drive napari's real window on the native platform and send it the real messages: WM_CLOSE (the X),
+WM_SYSCOMMAND/SC_CLOSE (Alt+F4 and the taskbar), and WM_QUERYENDSESSION/WM_ENDSESSION (a log-off query).
+`MessageBoxDriver` now also records each box's button labels.
+
+### Methodological decisions
+
+Nothing here changes how any quantity is measured or stored. A Save from the close question writes exactly what
+the floppy writes (it *is* the floppy), and the never-named Save is New Experiment's route. Rulings made while
+building, each easy to change:
+- **Two labels and one wording.**
+  - Both kinds of unsaved work use the same labels: Save / Close Without Saving / Cancel, with Cancel the default.
+    For never-named work, Save then asks for the folder, as an untitled document's Save does.
+  - The modified-work question names the work ("Well B5 has unsaved changes…"). New Experiment's question still
+    says "The current well…" even when no well is open.
+- **Which jobs refuse.**
+  - Display-only jobs and the embedding cache do not refuse; everything that writes a file or lands in the session
+    does. Moving a name between `JOB_NAMES` and `LEAVES_NOTHING` flips this.
+  - A save already writing refuses the close (decision 2) rather than waiting for it. A save started *by* the
+    close question is waited for (decision 1).
+- **When the check itself fails.** If the unsaved-work check raises, the close asks "Could not check for unsaved
+  work… Close the window anyway?" (No is the default) instead of closing on a guess.
+- **Two questions in a row.** An index that failed to write and a modified well can ask two questions in a row,
+  the same order New Experiment uses.
+
+### Verification
+
+- **Unit tests first.** 29 tests in `src/raman/app/test_ask_before_closing.py` were written first, against a stub.
+  22 failed for the expected reasons; the 6 that already passed are the controls (nothing must be asked). The
+  review below added 6 more (35 in all).
+  - The "modified well" tests first failed in their setup. Run again against the stub, they failed as intended:
+    "the window closed before the save landed", "the X closed the app mid-save", "the retry did not write the
+    index".
+  - The tests drive the real Targeting Setup window offscreen, the real experiment controller, the real floppy and
+    session writer, and real folders.
+  - The main window is a plain `QMainWindow`, because napari's own window needs an OpenGL context the offscreen
+    platform cannot create (`test_targeting_docks` skips for the same reason). The X is a `QCloseEvent` marked
+    spontaneous and sent through Qt's own dispatch. `windowHandle().close()` is *not* spontaneous (measured), and
+    Windows' session manager cannot be built from Python, so the guard's slot is called directly and the signal
+    wiring is checked by counting receivers.
+  - Save on a modified well runs with the background writer on, and the window is checked to close only once the
+    save has landed and the state is clean.
+- **Flows on napari's real window.** `close_with_unsaved_work` passed 6/6, including the log-off query answered 0
+  (blocked) and Save closing only after `wells/B5.zip` landed. `close_a_clean_session` passed 2/2 (query answered
+  1, the X closes, nothing asked). With the guard disabled the first flow passes 1/6 and step 2 reproduces the
+  original fault: closed, with no question.
+- **Targeted suites.** The suites around this change and the repo guards (the function-length ceiling, `main()`
+  now at 800 of 801 lines; the state-subscript budget; conditional state restore; the targeting surface; the
+  wording scanner) passed: 620 passed, 13 skipped.
+- **Full suite** on a `git archive` copy of e80b77a: 7252 passed, 54 skipped and 1 failed, in 46 min. The failure
+  is `calibration/test_harness`, which records the git commit: the archive copy has no git metadata
+  (`commit=''`), and the test passes in the worktree. After the review fixes (b5d64a1), the guard's tests, the
+  flows and the suites around them passed again: 382 passed.
+
+### Review and what it changed
+
+A code review of the commit found no data-loss path and no way to strand the guard's own state. It found two real
+problems, both fixed with tests that failed first:
+- **The guard's boxes had no parent window.** The guard passed napari's main window as the dialogs' owner, but
+  `dialogs.main_parent` resolves an owner only through `_viewer.window._qt_window`, `root` or `_central`, which the
+  main window itself does not have. The question, the folder picker, the refusal and the wait dialog would then
+  open with no parent and could sit behind the maximized window, so the app would look frozen. The guard now
+  passes the Targeting window, as every other caller does. The flow checks on the real window that the boxes
+  belong to napari's main window.
+- **A job flag left set could make the app impossible to close.** Segment Nuclei (`_nuc_seg_running`) and the
+  save (`_saving`) set their flag *before* their worker starts, so an error in between leaves the flag set with
+  nothing running. Trusted alone, that flag would refuse every close for the rest of the session, and the only way
+  out, Task Manager, loses the very work the refusal protects. A flag now counts only while its task is still
+  registered with the worker module.
+
+The review also listed paths with no test. Each now has one: a second X while the question is up, Windows asking
+while the question is up, and an unsaved-work check that raises. The two re-entrancy tests were checked by
+removing the line each protects; both then failed.
+
+### Not covered
+
+- **Losing in-memory work without a close.** A crash, a power cut, Task Manager, or Windows' "Shut down anyway"
+  still loses work that exists only in memory. Only an autosave could cover those, and that is not decided.
+- **The Esc box itself.** Esc still dismisses the save's Busy box; the close is refused while the save writes,
+  which is what was asked.
+- **The title and the question can disagree.** The title can say "Unsaved changes" where closing does not ask:
+  for example, dirty with no image, or an image on screen with an experiment open but not dirty and in no slide
+  session. Closing follows New Experiment's definition, as decided.
+## 2026-10-22 — Each experiment has its own well grid, and Cells/cm² is counted in the measured well circle
+
+### Motivation
+
+Herb, 2026-10-21: an experiment should be able to have its own well grid, for example "3 columns (number label)
+by 6 rows (letter label)" — the 18-well PDMS slide stood upright. The app had one grid for every experiment, the
+24-well plate (rows A–D, columns 1–6). It was set in `raman.session.experiment` and copied or checked in about 15
+other places. Experiments could not hold an E1 or an A10. Worse, the returned-spectra router read only
+`^([A-D][1-6])__`, so a point tagged E1 or A10 would have been filed under no well, with no error. On a one-well
+load, `E1__c17_p0` read as cell 17 of a gate group called `E1_`.
+
+His decisions (2026-10-21): a "Layout … Change" control on the plate panel, usable at any time; grids up to
+8 × 12; a change that would leave out wells holding data is refused and names them; wells are never renamed;
+Cells/cm² from the measured well circle, not the 24-well growth area. His answers of 2026-10-22: a new experiment
+starts at 6 rows × 3 columns; Cells/cm² is the nuclei counted inside the well circle ÷ the circle's area (the
+seeded number stays a parameter that can be recorded); the circle is converted with the landmark fit only; the
+number is per well; and whole-slide naming (Find Wells on a picture of several wells) is left as it is, because
+he loads one well per image now.
+
+### What was implemented
+
+- **The grid** (`raman.session.plate_layout`, new): `PlateLayout(rows, cols)` from 1 × 1 to 8 × 12. Rows are
+  letters A–H and columns are numbers 1–12, named row by row (A1, A2, A3, B1 …). It also holds the id format check
+  (any id up to H12) and a natural sort (A2 before A10). Every existing id is one letter and one digit, and the
+  natural sort orders those exactly as text did.
+- **Each experiment carries its grid** (`Experiment.layout`). `add_well` and `ensure_well` check ids against it.
+  `change_layout` refuses, by name, a grid that would leave out a well holding anything. "Anything" means a saved
+  well (in the index or as `wells/<id>.zip` on disk), images, a comparison record, typed parameters, being the
+  open well, the gate's well list, a time-course event or a slide's well list. The refusal names each well and
+  what it holds. An empty well entry outside the new grid is dropped (Herb's passage 4 index has `"D3": {}`).
+  **No well id is ever changed**, because ids are written into the point lists sent to the WITec (`A3__c62_p0`).
+- **On disk**: `experiment.json` gets `"plate": {"rows": R, "cols": C}`, written only when the grid is not 4 × 6.
+  An index without it is the 24-well plate, so all 13 existing indexes open unchanged and are rewritten byte for
+  byte. The index schema stays 1, under the additive-key policy that `slides` and `fl_channels` followed. An
+  older build opens a 6 × 3 experiment whose wells all lie inside A1–D6 as a 24-well plate, and its next index
+  write drops the key; no well is lost, and the grid is set again with Layout … Change. An older build refuses an
+  experiment that names E1 or A10, as it always did for any id outside A1–D6. `load_experiment` reads the grid
+  first and checks every well id against it. A grid it cannot read is refused, never drawn as 4 × 6.
+- **The router changed in the same change**: `pointlist_results` and the Open picker (`open_target`) recognise
+  every id a grid can name (A1 to H12). Every tag in Herb's 40 point-list files (A1, A2, A3, B3, C2 and C3)
+  parses exactly as before. A13, I1 and AA1 still route to no well.
+- **Readers that have no experiment at hand** (the stored gate's well list and the time course) now check an id's
+  format, not the 24-well plate. Before, they dropped an E1 on load with only a log line, and the next index write
+  made the loss permanent.
+- **New experiments start at 6 × 3**: File ▸ New Experiment, Save As with nothing open, and the plate shown
+  before any folder exists (which Save As carries into the new folder). `create_experiment` and `Experiment()`
+  keep 4 × 6 as their default, so code that never asked for a grid behaves as before.
+- **The plate panel**: the plate is drawn on the experiment's grid, with its rows, columns and labels. The body's
+  width ÷ height is columns ÷ rows, held between 1:1 and 2:1. The 24-well plate keeps exactly its old 3:2
+  geometry. A well's name is not drawn inside it when the radius falls below 11 px. Under Plate Name, a row reads
+  "Layout: 6 rows (A–F) × 3 columns (1–3), 18 wells" with a Change… button. The dialog asks for rows (1–8) and
+  columns (1–12). A refusal names the wells, and a change redraws the plate in place and saves. The which-well
+  question and the Well panel's well row offer the experiment's own wells (no A4 on a 6 × 3 plate).
+
+### Methodological decision: Cells/cm²
+
+**Before:** the Derived box showed "live cells seeded per well ÷ 1.9 cm²", the growth area of one 24-well plate
+well. That is several-fold wrong for a PDMS well (a 6 mm well is about 0.28 cm²).
+
+**Now:** Cells/cm² = the cells kept after exclusions in the well ÷ the area of that well's measured circle
+(`raman.session.well_area`).
+- **The count** comes from the well's comparison record (`views/<id>.npz`, written each time the operator comes
+  back to the plate). Debris, cells outside the well circle and cells with no nucleus are already excluded, so
+  each kept cell has a nucleus inside the circle. Cells excluded by hand are not counted either.
+- **The area** is π·(r_px · µm/px)², from the circle in the well's saved bundle (`slide_region_wells`: its own
+  entry, or the bundle's only circle). It is converted by **the bundle's landmark fit only**
+  (`manifest_scale.manifest_fit_detail`, the WITec stage coordinates). The objective's nominal µm/px is not used:
+  on this project a nominal scale was once measured 2× off, which would put an area 4× off.
+- **A well with no circle or no fit shows "—"**, with the reason ("No number: no well circle was placed on its
+  image", or "…has no landmark fit…"). There is no fallback to 1.9 cm².
+- **Per well only.** With "All Wells" chosen, the box asks for a well.
+- **The area is a cached fact**, in the index entry as `well_area`, beside the stamp of the bundle it was read
+  from (the `has_spectra` pattern). A bundle saved again is measured again. An index written before this change
+  is measured on the next return to the plate.
+- **The basis is shown under the number**, for example "115 cells kept in the well circle ÷ 0.172 cm² (circle
+  Ø 4.68 mm, placed by hand; landmark fit 0.5879 µm/px)".
+- **The number is shown only.** It is not written into any export. "Live Cells Seeded Per Well" stays a typed
+  parameter and is no longer divided by anything.
+
+Read from Herb's data (read-only, 2026-10-22):
+
+| Well | Kept cells | Circle Ø (mm) | Area (cm²) | Cells/cm² |
+|---|---|---|---|---|
+| P4 A1 | 115 | 4.68 | 0.172 | 669 |
+| P4 A2 | 101 | 4.76 | 0.178 | 568 |
+| P4 A3 | 131 (of 268; 137 excluded by hand) | 4.87 | 0.187 | 702 |
+| P4 B3 | 126 | 4.50 | 0.159 | 792 |
+| P4 C2 | 85 | 4.53 | 0.161 | 527 |
+| P4 C3 | 164 | 4.45 | 0.156 | 1,052 |
+| P9 A2 | 58 | 5.33 | 0.223 | 260 |
+| P9 B3 | 284 | 5.24 | 0.215 | 1,319 |
+| P9 C3 | 323 | 4.96 | 0.194 | 1,669 |
+
+P4 D1 and P9 D3 have no circle, so they show "—". Every circle was placed by hand, and each fit is about
+0.588 µm/px.
+
+### Verification
+
+- **Tests first.** Every new test was watched failing before the code it tests was written. There are 116 new
+  tests: test_plate_layout 18, test_experiment_layout 22, test_experiment_store_layout 9,
+  test_well_tags_beyond_d6 18, test_well_area 11, test_experiment_panel_layout 19 and
+  test_a_new_experiment_starts_on_six_by_three 4, plus 15 added to test_open_target, test_image_layout_dialog,
+  test_work_in_an_experiment, test_capture_split, test_one_well_is_named_after_its_filed_well,
+  test_work_on_screen and test_gui_flows.
+  - An experiment on 6 × 3 and on 8 × 12 opens, draws and names its wells.
+  - Points tagged E1 and A10 are filed under those wells.
+  - A shrink past a well with data is refused by name.
+  - An index with no grid is 4 × 6 and is rewritten byte for byte.
+  - Cells/cm² is the kept cells over the measured circle.
+- **Tests changed, and why.**
+  - Three time-course tests used E9 as "not a well". E9 is a well on a 5-row grid now, and dropping it was the
+    hazard, so they use Z9.
+  - Tests and GUI flows that used B4, B5, B6, C4, C5, A5 or D6 as arbitrary wells of a NEW experiment use wells
+    of its 6 × 3 grid instead.
+  - The floppy-filing test rig and the two whole-slide flows put their experiment on the 24-well plate, as
+    Herb's Doxo slide experiments are. The full suite at d9e28d6 had failed 24 tests in the four files that
+    share that rig, because they file B5, D4 and D6.
+  - Merging main (the close guard, d545217) brought five tests in test_ask_before_closing and step 6 of the
+    `close_with_unsaved_work` flow that file an image under B5 in a new experiment. They file it under B3.
+- **Full suite** on a frozen clone of ea4ba90: 7324 passed, 54 skipped, 0 failed (32 min).
+- **Real-app GUI flows** at d9e28d6:
+  - `plate_layout` (new) 8/8: a new experiment opens on 6 × 3; well E1 is saved; Layout … Change to 8 × 12
+    goes through the real dialog; well A10 is saved; a change back to 6 × 3 is refused, naming A10; and the
+    experiment read back from disk is 8 × 12.
+  - The other flows: `file_new_experiment` 6/6, `new_experiment` 18/18, `one_image_is_one_well` 81/81,
+    `loose_sessions` 27/27, `well_tracking` 38/38, `save_as_filed_well` 12/12, `open_recent` 6/6 and
+    `slide_regions` 18/18.
+  - `slide_wells` stops at 2/3 ("an operator can SEE a 'Find Wells' button — found 0"), and fails identically
+    on main 75eb4e9. That is a whole-slide path Herb no longer uses, and it was not changed here.
+- **Independent review** of the branch found no data-integrity defect. It found four smaller defects, all fixed
+  with tests (a5e7265):
+  - After a change that dropped the selected empty well, the window still remembered that well.
+  - A change lost the wells chosen to compare.
+  - A failed index write after a change was not shown.
+  - Whole-slide naming gave the wrong reason for a position the plate lacks.
+- **Herb's data was read only.** Every `experiment.json` under `data\` has no `plate` key, so every existing
+  experiment opens as the 24-well plate it was. The table above was computed from read copies of the bundles
+  and comparison records.
 
 ## 2026-10-21 — Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope
 

@@ -60,6 +60,14 @@ def _bf_gray_f32(img):
     return out
 
 
+def _wells_of_a_plate(plate):
+    """The well ids ``plate`` is drawn on, row-major; the grid a new experiment starts on when there is no
+    plate at all (a window with no controller), since that is the experiment the answer would be filed in."""
+    from raman.session.experiment import plate_well_ids
+    from raman.session.plate_layout import NEW_EXPERIMENT_LAYOUT
+    return plate_well_ids(plate) if plate is not None else NEW_EXPERIMENT_LAYOUT.well_ids()
+
+
 class DisplayMixin(_Base):
     def _update_dot_sizes(self, *_args):
         vb = self._plot.getViewBox()
@@ -2289,12 +2297,15 @@ class DisplayMixin(_Base):
         reason says that and not "it was not answered" (review 2026-10-02)."""
         from raman.app import image_layout_dialog as _ild
         from raman.session import image_layout as _il
-        from raman.session.experiment import plate_well_ids
         exp = self._experiment_on_the_bus()
         current = _il.answer_in(self._state)
         try:
+            # The wells of the plate ON SCREEN, folder or not: with none, that is the plate Save As turns
+            # into a new experiment, so a well picked here is one that experiment will have (2026-10-22).
+            get = (getattr(self, "_targeting_shared", None) or {}).get("get_experiment")
+            plate = exp if exp is not None else (get() if callable(get) else None)
             answer, well_id = _ild.ask_layout(self, exp=exp, preset=current if current in _il.ANSWERS else None,
-                                              wells=plate_well_ids(), prompt=_ild.WHICH_WELL_PROMPT,
+                                              wells=_wells_of_a_plate(plate), prompt=_ild.WHICH_WELL_PROMPT,
                                               hint=None if exp is not None else _ild.NO_EXPERIMENT_HINT)
         except Exception as exc:
             _logger.exception("the which-well question could not be put")
