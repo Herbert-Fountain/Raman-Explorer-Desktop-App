@@ -54,6 +54,12 @@ class ExploreDataSource:
         op = self._ops.get("get_art")
         return op() if op is not None else None
 
+    def art_is_current(self):
+        """Was the analysis built from the well now on screen? True when the op is not published (a stand-in
+        source), so callers behave as before there."""
+        op = self._ops.get("art_is_current")
+        return True if op is None else bool(op())
+
     def get_groups(self):
         """A copy of the current ``{cid: group name}`` map; ``{}`` when unbuilt."""
         op = self._ops.get("get_groups")

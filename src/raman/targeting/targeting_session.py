@@ -9,7 +9,7 @@ from raman.targeting.targeting_common import (
     default_opacity,
     _logger,
     _SESSION_SCHEMA_VERSION,
-    _exclusions_log_path,
+    _exclusions_log_bytes,
     SPREAD_MAX_POINTS_PER_CELL,
 )
 
@@ -51,6 +51,9 @@ def acquisition_settings(window) -> dict:
         # retyping the number once per coverslip, and the session would hold no record that a
         # bound was ever in force.
         "max_cells_per_well": int(window._max_per_well_spin.value()),
+        # The targeting accuracy limit (um) cells are held back by (2026-10-21, the operator's since then):
+        # what the exports of this well were bounded by, kept with the other settings that bound a run.
+        "accuracy_limit_um": float(window._accuracy_limit_spin.value()),
         # Acquisition provenance + time-estimate inputs (Target Setup
         # "Acquisition & time estimate" section).
         "laser_power_mw": float(window._laser_power_spin.value()),
@@ -58,6 +61,37 @@ def acquisition_settings(window) -> dict:
         "acq_integration_s": float(window._integration_spin.value()),
         "acq_accumulations": int(window._accum_spin.value()),
     }
+
+
+def withdrawn_band_plan_sig(state):
+    """The layout signature of a focal-band plan WITHDRAWN (a new accuracy limit or per-well sample) while its
+    round has bands exported or collected — saved, so the next Compute Bands after a reopen still compares the
+    new layout with it and audits and clears the per-band marks if the bands moved (review of 2026-10-21; the
+    reopen used to lose it, and a band could then read as collected with other cells in it). None otherwise."""
+    sig = state.get("_band_plan_sig")
+    if state.get("band_plan") is not None or not sig:
+        return None
+    if not (state.get("bands_exported") or state.get("bands_collected") or state.get("band_npts")):
+        return None
+    return list(sig)
+
+
+def _restored_band_accuracy(raw):
+    """A saved ``band_accuracy`` record as the band plan writes it, or None when absent or not one: a rule this
+    version knows, a positive finite limit, a yes/no answer and the held-back cell ids. Anything else reads as
+    no record, which re-bands the well as one saved before the record was."""
+    from raman.core import landmarks as _lmk_ba
+    if not isinstance(raw, dict) or raw.get("rule") not in (_lmk_ba.ACCURACY_RULE, _lmk_ba.LEGACY_ACCURACY_RULE):
+        return None
+    try:
+        lim = float(raw.get("limit_um"))
+        held = sorted({int(i) for i in (raw.get("held_back") or [])})
+    except (TypeError, ValueError):
+        return None
+    if not (0 < lim < float("inf")) or not isinstance(raw.get("include_low"), bool):
+        return None
+    return {"rule": raw["rule"], "limit_um": lim, "include_low": raw["include_low"],
+            "answered": raw.get("answered") is True, "held_back": held}
 
 
 def _with_per_well_records(parsed, rec):
@@ -463,6 +497,12 @@ class SessionMixin(_Base):
             # live band list. Kept off the acquisition-session path so it never reclassifies the well as
             # committed (which would invalidate calibration + make orphan cells fatal in analysis ingest).
             "collected_band_snapshot": self._state.get("collected_band_snapshot") or None,
+            # The accuracy setting the focal bands were banded under — rule, limit, the operator's answer to
+            # "Include them anyway?" and the cells the limit held back (2026-10-21) — so a reopen re-bands the
+            # same cells without asking again.
+            "band_accuracy": self._state.get("band_accuracy") or None,
+            # The layout of a band plan withdrawn mid-round, so a reopen's next Compute Bands still checks it.
+            "withdrawn_band_plan_sig": withdrawn_band_plan_sig(self._state),
         }
 
         # The image scale IN FORCE, and where it came from — saved so a reopen puts back that scale and
@@ -659,8 +699,11 @@ class SessionMixin(_Base):
             "nucleus_manual_mask": self._state.get("nucleus_manual_mask"),
             "point_list_path": (_plp if (_plp and _os.path.exists(_plp)) else None),
             "scan_path": (_sp if (_sp and _os.path.exists(_sp)) else None),
-            "exclusions_log_path": (_exclusions_log_path()
-                if _os.path.exists(_exclusions_log_path()) else None),
+            # This well's audit trail as it is now — read here, on the main thread, so the save bundles the
+            # rows written before it was pressed and none written while its worker runs (2026-10-21).
+            "exclusions_log_bytes": _exclusions_log_bytes(self._state),
+            # ...and the other wells' rows a repair moved out of it, kept verbatim (exclusion_log_repair).
+            "exclusions_log_foreign_bytes": self._state.get("exclusions_log_foreign"),
             "stitch_plan": (self._state.get("stitch")
                             if (self._state.get("stitch")
                                 and self._state["stitch"].get("plan")) else None),
@@ -979,6 +1022,26 @@ class SessionMixin(_Base):
                                 else dict(val) if key == "experiment_meta" and val
                                 else (val if val else default))
 
+    def _band_accuracy_on_reopen(self):
+        """The accuracy setting a reopened well's focal bands are re-banded under: the one recorded with them,
+        so its band membership is the one that was exported and the operator is not asked again (2026-10-21).
+        A session saved before the record, whose bands were already exported or collected, was banded under the
+        rule of 2026-10-02 at 10 um and keeps it, said in the log — the precedent of the A–G layout
+        (``_drop_cells_the_layout_skips``): a round in progress does not have its band membership moved on
+        reopen. With nothing exported there is nothing to keep, and the limit in the box applies (None)."""
+        from raman.core import landmarks as _lmk_ro
+        rec = self._state.get("band_accuracy")
+        if rec:
+            return rec
+        if self._state.get("bands_exported") or self._state.get("bands_collected"):
+            self._log(f"[bands] This round's focal bands were exported under the accuracy rule of "
+                      f"{_lmk_ro.LEGACY_ACCURACY_RULE} ({_lmk_ro.LEGACY_ACCURACY_LIMIT_UM:g} µm), so they are "
+                      f"re-banded under it and their cells do not move. Press Compute Bands to band under the "
+                      f"limit set now.", color="gray")
+            return {"rule": _lmk_ro.LEGACY_ACCURACY_RULE, "limit_um": _lmk_ro.LEGACY_ACCURACY_LIMIT_UM,
+                    "include_low": False, "answered": False}
+        return None
+
     def _restore_display(self, bundle, manifest, names, path):
         import numpy as _np
         import os as _os
@@ -1118,7 +1181,10 @@ class SessionMixin(_Base):
                              and isinstance(_disp["last_point_list"].get("file"), str) else None),
             exported_cell_files=_er.restored(_disp),
             cells_measured_at_one_focus=_er.id_set(_disp.get("cells_measured_at_one_focus")),
-            cell_collect_z=_er.collect_z(_disp.get("cell_collect_z")))
+            cell_collect_z=_er.collect_z(_disp.get("cell_collect_z")),
+            # Unconditional too: an opened well without a record must not be re-banded under the previous
+            # well's answer about cells beyond the accuracy limit.
+            band_accuracy=_restored_band_accuracy(_disp.get("band_accuracy")))
         try:
             self._lbl_fb_status.setText("Bands: click “Compute Bands”.")
             self._refresh_focus_accuracy(None)
@@ -1161,11 +1227,18 @@ class SessionMixin(_Base):
                     set(self._state.get("measured_ids") or set()) | _mids)
             # Display-only collected-band snapshot (single-round / legacy wells); None -> live band list.
             self._state["collected_band_snapshot"] = _disp.get("collected_band_snapshot") or None
+            # A plan withdrawn mid-round comes back as its layout only, so the next Compute Bands compares the
+            # new layout with it (audit + clear if the bands moved); a plan that was computed is recomputed below
+            # with the signature None, which keeps the restored tracking (review of 2026-10-21).
+            _wsig = _disp.get("withdrawn_band_plan_sig")
+            self._state.update(_band_plan_sig=(
+                tuple(_wsig) if isinstance(_wsig, list) and len(_wsig) == 3
+                and not _disp.get("focal_bands_computed") else None))
             if _disp.get("focal_bands_computed"):
                 # None → the layout-change clear inside _compute_band_plan is
                 # skipped, so it can't wipe the lifecycle state restored above.
                 self._state["_band_plan_sig"] = None
-                _ok_b, _note_b = self._compute_band_plan()
+                _ok_b, _note_b = self._compute_band_plan(accuracy=self._band_accuracy_on_reopen())
                 self._lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
             self._chk_show_bands.blockSignals(True)
             self._chk_show_bands.setChecked(bool(_disp.get("show_bands")))
@@ -1720,6 +1793,24 @@ class SessionMixin(_Base):
             self._max_per_well_spin.setValue(int(manifest.get("max_cells_per_well") or 0))
         except (TypeError, ValueError):
             self._max_per_well_spin.setValue(0)
+        # The accuracy limit, unconditional for the same reason: a session saved before the box opens at the
+        # default, not at the previous well's limit. Signals blocked, so restoring it does not withdraw a band
+        # plan (this well's is re-banded below under the setting recorded with it); the landmarks were restored
+        # above, so the outline is redrawn here at the restored limit.
+        from raman.core import landmarks as _lmk_rp
+        try:
+            _lim = float(manifest.get("accuracy_limit_um") or _lmk_rp.TARGET_ACCURACY_LIMIT_UM)
+        except (TypeError, ValueError):
+            _lim = _lmk_rp.TARGET_ACCURACY_LIMIT_UM
+        if not (0 < _lim < float("inf")):
+            _lim = _lmk_rp.TARGET_ACCURACY_LIMIT_UM
+        self._accuracy_limit_spin.blockSignals(True)
+        self._accuracy_limit_spin.setValue(_lim)
+        self._accuracy_limit_spin.blockSignals(False)
+        try:
+            self._redraw_accuracy_limit()
+        except Exception:
+            _logger.debug("accuracy-limit outline redraw after restore skipped", exc_info=True)
         # Acquisition provenance + time-estimate inputs (setters' valueChanged
         # refresh the estimate; the objective combo does not, so refresh once).
         if manifest.get("laser_power_mw") is not None:
@@ -2277,7 +2368,7 @@ class SessionMixin(_Base):
         _rec = _fls.ensure_channel(_fl, _st.cid)
         _rec.update(name=_st.name, mode=_st.mode, rot=_st.rot, offset=list(_st.offset),
                     orig_name=_st.orig_name, collapse=_st.collapse, file_missing=not _ok,
-                    shared=_shared)
+                    shared=_shared, canvas_confirmed=_st.canvas_confirmed)
         _shown = _st.name or _label
         if _ok:
             self._place_fl_channel_items(_st.cid)
@@ -2312,13 +2403,30 @@ class SessionMixin(_Base):
             path, read_bf_arrays=self._read_bf_arrays,
             read_fl_arrays=self._read_fl_channel_legacy,     # a "max" color (a v3 session's image)
             read_fl_channel=self._read_fl_channel,           # a "plane" color (every v4 load)
-            exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path,
             progress_cb=progress_cb)
         # Only once the read has SUCCEEDED: a refused read (a well whose kept capture file is missing
         # or altered, a frozen-labels mismatch) leaves the session that is still open — and a later
         # Save must go to ITS file, not to the one that could not be opened.
         self._state["session_path"] = path
         return bundle
+
+    def _restore_well_working_files(self, bundle, manifest, names, path):
+        # 6b. The well's own working files (2026-10-21): its exclusions audit trail, extracted by the read into
+        # this load's scratch, and the key its Results embedding cache is named by. UNCONDITIONAL, like the
+        # point list: a well whose bundle holds no log starts with none, never the previous well's. Then the
+        # bundled embedding cache is MERGED into this well's cache file — after the key is this well's, which
+        # is why the read no longer writes it.
+        from raman.core.app_state import new_results_cache_key
+        self._state.update(exclusions_log_path=bundle.get("exclusions_log_path") or None,
+                           exclusions_log_foreign=bundle.get("exclusions_log_foreign_bytes") or None,
+                           results_cache_key=bundle.get("results_cache_key") or new_results_cache_key())
+        _emb = bundle.get("results_emb_bytes")
+        if _emb:
+            try:
+                from raman.analysis import embedding_cache as _ec
+                _ec.merge_cache_bytes(self._results_embcache_path(), _emb)
+            except Exception as _re:
+                _logger.warning(f"[session] results embedding cache restore skipped: {_re}")
 
     def _restore_scan(self, bundle, manifest, names, path):
         # 7. Raman scan (re-applies the coverage overlay).
@@ -2417,6 +2525,7 @@ class SessionMixin(_Base):
         self._restore_params(bundle, manifest, names, path)
         self._restore_labels(bundle, manifest, names, path)
         self._restore_point_list(bundle, manifest, names, path)
+        self._restore_well_working_files(bundle, manifest, names, path)
         self._restore_scan(bundle, manifest, names, path)
         self._restore_stitch(bundle, manifest, names, path)
         self._restore_cells(bundle, manifest, names, path)

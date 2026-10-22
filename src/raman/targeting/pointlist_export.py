@@ -56,8 +56,8 @@ def default_point_list_path(session_path) -> str:
 def written_point_lists(point_list_path):
     """Every point-list CSV the round's export actually wrote, given the path recorded in the state.
 
-    One export can write MANY files — one per well ("Wells to export"), one per gate group, one per
-    focal tile — and then nothing exists at the base path the operator typed. The two features that read
+    One export can write MANY files — one per well (a planner split; the app's "Wells to export" choice
+    made them until 2026-10-21), one per gate group, one per focal tile — and then nothing exists at the base path the operator typed. The two features that read
     "the targets of this round" (the Coverage view and "Export remaining targets") must see ALL of them
     or they answer for a fraction of the run: with one well's file standing for a six-well round,
     coverage reads 100 % measured and the remaining-targets list comes out empty, and neither says so.

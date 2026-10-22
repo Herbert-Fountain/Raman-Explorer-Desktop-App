@@ -1423,6 +1423,14 @@ class SegmentationMixin(_Base):
         if _acb:
             _acb()
 
+        # The accuracy limit's readout counts these cells (review of 2026-10-21): it went stale after a
+        # segmentation or an exclusion, because it was redrawn only on a refit.
+        _redraw_acc = getattr(self, "_redraw_accuracy_limit", None)
+        if callable(_redraw_acc):
+            try:
+                _redraw_acc()
+            except Exception:
+                _logger.debug("accuracy-limit readout refresh after the cells changed skipped", exc_info=True)
     def _refresh_segment_lock(self):
         """Reflect the cross-session HARD-LOCK in the UI (P1-1): disable 'Segment cells' for a
         COMMITTED well (its masks/IDs are frozen; re-segmenting would orphan every prior round's
@@ -2313,7 +2321,7 @@ class SegmentationMixin(_Base):
                            _fls.shift_plane_to_bf(cmask, (-int(round(_off[0])), -int(round(_off[1])))))
                     raw, active, prov = _flc.compute_readouts_dual(
                         cells, ch["plane"], flatfield_on=flatfield_on, cell_mask=_cm, method=method,
-                        field=ch.get("capture_field"), offset=_off)
+                        field=ch.get("capture_field"), offset=_off, valid_box=ch.get("valid_box"))
                 except Exception as _exc:
                     # Per color: earlier readouts (if any) stay, but the color is marked failed so the
                     # indicator and the export preview never present them as a current ✓.

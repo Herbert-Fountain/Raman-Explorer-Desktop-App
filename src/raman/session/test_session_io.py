@@ -24,9 +24,14 @@ def test_read_session_injects_the_four_helpers_as_kwonly():
     params = inspect.signature(session_io.read_session).parameters
     assert set(params) == {"path", "read_bf_arrays", "read_fl_arrays", "read_fl_channel",
                            "exclusions_log_path", "results_embcache_path", "progress_cb"}
-    for k in ("read_bf_arrays", "read_fl_arrays", "exclusions_log_path", "results_embcache_path"):
+    for k in ("read_bf_arrays", "read_fl_arrays"):
         assert params[k].kind == inspect.Parameter.KEYWORD_ONLY
-        assert params[k].default is inspect.Parameter.empty          # the four stay REQUIRED
+        assert params[k].default is inspect.Parameter.empty          # the two readers stay REQUIRED
+    # The log and cache helpers are accepted and unused since 2026-10-21: the read writes neither file, it
+    # carries the well's own in the bundle for the apply to install (test_exclusions_log_per_well).
+    for k in ("exclusions_log_path", "results_embcache_path"):
+        assert params[k].kind == inspect.Parameter.KEYWORD_ONLY
+        assert params[k].default is None
     # read_fl_channel (session schema v4, 2026-09-14) is the per-color reader for a color whose file
     # became one plane by taking that color's own RGB plane (collapse "plane"); read_fl_arrays keeps
     # its role as the per-file max-merge reader, now called once per "max" color (a v3 session's
@@ -140,8 +145,6 @@ def _read_helpers(tmp_path):
     return dict(
         read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 2))},
         read_fl_arrays=lambda *a, **k: None,
-        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
-        results_embcache_path=lambda: tmp_path / "emb.npz",
     )
 
 
@@ -330,22 +333,17 @@ def test_read_session_without_labels_is_fine(tmp_path):
     assert bundle["manifest"]["bright_field"]["stored_as"] == "bf.png"
 
 
-def test_read_session_merges_the_bundled_embedding_cache_instead_of_clobbering(tmp_path):
-    """B4 regression: the Results embedding cache is a LIVE working file. Loading a session used to
-    write the zip's copy over it byte-for-byte, so every UMAP/t-SNE computed since that session was
-    last saved was silently discarded and had to be refit (5-30 s each) on the next visit.
-
-    The load must MERGE. Distinct coordinate values per entry so a wrong binding can't hide."""
+def test_read_session_carries_the_bundled_embedding_cache_and_writes_no_cache_file(tmp_path):
+    """B4 regression, under the per-well contract (2026-10-21). Loading a session used to write the zip's copy
+    over the live cache byte-for-byte, discarding every UMAP/t-SNE computed since the last save; then it merged
+    into the cache of the session being READ — before the load was applied, while the open well was still the
+    previous one. The read now writes no cache file: it carries the bytes and the well's key, and the apply
+    merges them into the cache of the well it installs (test_exclusions_log_per_well pins the merge keeping
+    what was computed since)."""
     from raman.analysis import embedding_cache as ec
 
     spec = np.arange(160, dtype=np.float32).reshape(40, 4)
-    other = spec + 1.0
-    k_live = ec.cache_key("umap", "p", other)     # computed after the last save -> only on disk
     k_bundle = ec.cache_key("tsne", "q", spec)    # only in the session zip
-
-    cache = tmp_path / "emb.npz"
-    np.savez(cache, **{k_live: np.full((40, 2), 11.0, dtype=np.float32)})
-
     buf = io.BytesIO()
     np.savez(buf, **{k_bundle: np.full((40, 2), 22.0, dtype=np.float32)})
     zp = tmp_path / "s.zip"
@@ -354,34 +352,25 @@ def test_read_session_merges_the_bundled_embedding_cache_instead_of_clobbering(t
             "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
         z.writestr("bf.png", b"FAKE-BF-BYTES")
         z.writestr("results_embeddings.npz", buf.getvalue())
+    before = sorted(p.name for p in tmp_path.iterdir())
 
     bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
 
-    got = np.load(cache, allow_pickle=False)
-    assert got[k_live][0, 0] == 11.0, "the load destroyed an embedding computed since the last save"
-    assert got[k_bundle][0, 0] == 22.0, "the bundled embedding was not restored"
+    assert bundle["results_emb_bytes"] == buf.getvalue()
+    assert bundle["results_cache_key"] == session_io.session_key_for(str(zp))
+    assert sorted(p.name for p in tmp_path.iterdir()) == before, "the read wrote a file"
     assert bundle["skipped"] == []
 
 
-def test_load_without_exclusions_log_clears_prior_session_carryover(tmp_path):
-    """Regression: the exclusions audit log is a single PER-PROCESS working file, so
-    loading session A (with exclusions) then session B (without one) must CLEAR A's
-    rows from the working file — otherwise saving B bakes A's audit trail into B's zip.
-    Mirrors the band_results / tsne_gif_store carryover-clears: the load path must clear
-    the working log BEFORE its conditional restore."""
+def test_a_load_without_an_exclusions_log_carries_none_and_leaves_the_previous_wells_alone(tmp_path):
+    """Regression, under the per-well contract (2026-10-21): the read used to write ONE per-process working log
+    (and to delete it for a session with none). It now extracts the well's own log into the load's scratch, or
+    gives None — so loading A then B leaves B with no log and A's extract as it was, and a save of B bundles
+    nothing of A's (the full swap story is test_exclusions_log_per_well)."""
     import csv
     from raman.core import exclusion_log as _elog
 
-    # One shared working path == the per-process temp file in production.
-    work = tmp_path / "excl.csv"
-    helpers = dict(
-        read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 3))},
-        read_fl_arrays=lambda *a, **k: None,
-        exclusions_log_path=lambda: str(work),
-        results_embcache_path=lambda: tmp_path / "emb.npz",
-    )
-
-    # Session A: a zip bundling an exclusions log with a distinctive row (cell 999).
+    helpers = dict(read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 3))}, read_fl_arrays=lambda *a, **k: None)
     a_buf = io.StringIO()
     csv.writer(a_buf).writerows([
         _elog.HEADER,
@@ -394,21 +383,17 @@ def test_load_without_exclusions_log_clears_prior_session_carryover(tmp_path):
             "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
         z.writestr("bf.png", b"FAKE-BF-BYTES")
         z.writestr("exclusions_log.csv", a_buf.getvalue())
-
-    # Session B: NO exclusions log bundled.
     zip_b = tmp_path / "B.zip"
     _minimal_session_zip(zip_b, labels=np.array([[0, 1], [1, 0]], dtype=np.int32))
 
-    # Load A → working log holds A's rows; load B → must clear the carryover.
-    session_io.read_session(str(zip_a), **helpers)
-    assert "999" in work.read_text()                       # precondition: A's row is present
-    session_io.read_session(str(zip_b), **helpers)
+    a = session_io.read_session(str(zip_a), **helpers)
+    with open(a["exclusions_log_path"], encoding="utf-8") as f:
+        assert "999" in f.read()                           # precondition: A's row is A's
+    b = session_io.read_session(str(zip_b), **helpers)
+    assert b["exclusions_log_path"] is None, "B was given a log it does not have"
+    with open(a["exclusions_log_path"], encoding="utf-8") as f:
+        assert "999" in f.read(), "reading B changed A's log"
 
-    # Root cause: loading B (no bundled log) must not leave A's rows in the working file.
-    residual = work.read_text() if work.exists() else ""
-    assert "999" not in residual, "prior session's exclusion rows carried over"
-
-    # End-to-end guarantee: saving B must not bundle A's exclusion rows.
     bf = tmp_path / "bf.png"; bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
     out_b = tmp_path / "B_saved.zip"
     session_io.write_session_zip({
@@ -417,12 +402,10 @@ def test_load_without_exclusions_log_clears_prior_session_carryover(tmp_path):
         "bf_path": str(bf), "bf_stored": "bf.png",
         "labels": np.array([[0, 1], [1, 0]], dtype=np.int32),
         "zip_path": str(out_b),
-        "exclusions_log_path": str(work),
+        "exclusions_log_bytes": None,                      # what B's gather finds: no log of its own
     })
     with zipfile.ZipFile(out_b) as z:
-        bundled = (z.read("exclusions_log.csv").decode()
-                   if "exclusions_log.csv" in z.namelist() else "")
-    assert "999" not in bundled, "prior session's exclusion rows leaked into B's saved zip"
+        assert "exclusions_log.csv" not in z.namelist()
 
 
 def test_read_session_parses_tsne_animation_block(tmp_path):

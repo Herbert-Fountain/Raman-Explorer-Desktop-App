@@ -306,61 +306,43 @@ def _embcache_marker(path):
     return float(np.load(path, allow_pickle=False)[_EMBCACHE_KEY][0, 0])
 
 
-def test_read_session_records_the_session_before_placing_the_cache(scratch, tmp_path, monkeypatch):
-    """`read_session` must set the current session BEFORE it calls the injected `results_embcache_path`,
-    or the restored cache lands under the *previous* session's key — the very bug being fixed."""
+def test_read_session_carries_the_new_sessions_cache_and_places_none(scratch, tmp_path, monkeypatch):
+    """The restored cache must go under the NEW session's key, never the previous one's — the bug of 2026-07-10.
+    Since 2026-10-21 the read places no cache file at all: it carries the bytes and the new session's key, and
+    the apply merges them into the cache of the well it installs (test_exclusions_log_per_well), because during
+    the read the open well is still the previous one."""
     monkeypatch.setattr(session_io, "_current_session_path", str(tmp_path / "OLD.zip"))
-    seen_keys = []
-
     zp = tmp_path / "NEW.zip"
     _session_zip(zp)
-    import io as _io, zipfile as _zf
+    import zipfile as _zf
     with _zf.ZipFile(zp, "a") as z:                       # give it an embedding cache to restore
         z.writestr("results_embeddings.npz", _embcache_bytes(1.0))
-
-    def _embcache_path():
-        seen_keys.append(session_io.current_session_key())
-        return tmp_path / f"cache_{session_io.current_session_key()}.npz"
-
+    asked = []
     helpers = _helpers(tmp_path, [])
-    helpers["results_embcache_path"] = _embcache_path
-    session_io.read_session(str(zp), **helpers)
-
-    assert seen_keys, "read_session never asked for the embedding-cache path"
-    monkeypatch.setattr(session_io, "_current_session_path", str(zp))
-    assert seen_keys[0] == session_io.current_session_key(), \
-        "the cache was placed under the PREVIOUS session's key"
-    assert _embcache_marker(tmp_path / f"cache_{seen_keys[0]}.npz") == 1.0
+    helpers["results_embcache_path"] = lambda: asked.append(1) or tmp_path / "never.npz"
+    bundle = session_io.read_session(str(zp), **helpers)
+    assert not asked and not (tmp_path / "never.npz").exists(), "the read placed a cache file"
+    assert bundle["results_cache_key"] == session_io.session_key_for(str(zp)) != session_io.session_key_for(
+        str(tmp_path / "OLD.zip")), "the cache was keyed to the PREVIOUS session"
+    assert bundle["results_emb_bytes"] == _embcache_bytes(1.0)
 
 
 def test_a_session_without_a_cache_cannot_inherit_the_previous_ones(scratch, tmp_path):
-    """THE defect. Session A writes its embedding cache; session B has none. Under the old shared
-    filename B would read A's file. Now each session's cache is named for it, so B's simply is not there.
-
-    (`read_session` only asks for the cache path when the zip HAS a cache, so B never calls the callable
-    at all — the assertion is on the file B *would* resolve to.)"""
+    """THE defect. Session A has an embedding cache; session B has none. Under the old shared filename B would
+    read A's file. Each session's cache is named for it, so B's simply is not there."""
     import zipfile as _zf
     a_zip, b_zip = tmp_path / "A.zip", tmp_path / "B.zip"
     _session_zip(a_zip)
     _session_zip(b_zip)
     with _zf.ZipFile(a_zip, "a") as z:
         z.writestr("results_embeddings.npz", _embcache_bytes(7.0))
-
-    def _cache_path():
-        return tmp_path / f"cache_{session_io.current_session_key()}.npz"
-
-    ha = _helpers(tmp_path, []); ha["results_embcache_path"] = _cache_path
-    session_io.read_session(str(a_zip), **ha)
-    a_cache = _cache_path()                      # resolved while A is the current session
-    assert a_cache.exists() and _embcache_marker(a_cache) == 7.0
-
-    hb = _helpers(tmp_path, []); hb["results_embcache_path"] = _cache_path
-    session_io.read_session(str(b_zip), **hb)
-    b_cache = _cache_path()                      # resolved while B is the current session
-
+    a = session_io.read_session(str(a_zip), **_helpers(tmp_path, []))
+    b = session_io.read_session(str(b_zip), **_helpers(tmp_path, []))
+    assert a["results_emb_bytes"] == _embcache_bytes(7.0) and b["results_emb_bytes"] is None
+    a_cache = session_io.results_cache_file(tmp_path, {"results_cache_key": a["results_cache_key"]})
+    b_cache = session_io.results_cache_file(tmp_path, {"results_cache_key": b["results_cache_key"]})
     assert b_cache != a_cache, "both sessions resolved to the SAME cache file"
     assert not b_cache.exists(), "session B inherited session A's cached coordinates"
-    assert a_cache.exists(), "session A's cache was clobbered by loading B"
 
 
 # --- a FAILED load must not steal the live session's key (2026-07-10 dual-review finding) ----------

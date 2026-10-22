@@ -3035,8 +3035,15 @@ class _ExperimentPanel:
         # resamples it). A different-shaped / rotated FL fails all three and is refused here.
         if (not fl_fits_bf(bf_shape[:2], fl_shape) and not canvas_fits_bf(bf_shape[:2], fl_shape)
                 and same_field_scale(bf_shape[:2], fl_shape) is None):
-            return (f"the fluorescence image {tuple(fl_shape)} does not match the bright field "
-                    f"{tuple(bf_shape[:2])}. They must cover the same field of view")
+            from raman.imaging.fl_channels import canvas_needs_confirmation, size_difference_text
+            if canvas_needs_confirmation(bf_shape[:2], fl_shape):
+                # The same well with a different stitch margin, possibly (Herb, D1, 2026-10-21): Targeting
+                # Setup's colour row asks before placing it, and remembers the answer.
+                return (f"the fluorescence image is {size_difference_text(bf_shape[:2], fl_shape)}. Add the bright "
+                        f"field here, then add this fluorescence from its colour row in Targeting Setup, which "
+                        f"asks whether to place it pixel-for-pixel")
+            return (f"the fluorescence image is {size_difference_text(bf_shape[:2], fl_shape)}, so it does "
+                    f"not match this bright field")
         return None
 
     def _on_setup_well(self):

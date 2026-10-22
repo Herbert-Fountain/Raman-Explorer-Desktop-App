@@ -736,8 +736,8 @@ class SensorPlacementMixin(_Base):
         if not plan.summary.n_cells_exported:
             if (plan.summary.n_matched
                     and plan.summary.n_dropped_outside_hull == plan.summary.n_matched):
-                return ("ERROR: every selected cell is beyond the targeting accuracy limit — add "
-                        "landmarks nearer them.")
+                return (f"ERROR: every selected cell is beyond the {self._accuracy_limit_um():g} µm targeting "
+                        f"accuracy limit — add landmarks nearer them, or raise the limit.")
             return "ERROR: all selected cells were dropped — nothing to export."
         if _enc(plan.summary):
             from raman.app import dialogs
@@ -745,8 +745,8 @@ class SensorPlacementMixin(_Base):
             # whenever a cell was dropped, so this confirm could never be answered.
             if not dialogs.confirm(
                     self._central,
-                    f"{plan.summary.n_dropped_outside_hull} selected cell(s) are beyond the targeting "
-                    f"accuracy limit and will be DROPPED. Export the rest?",
+                    f"{plan.summary.n_dropped_outside_hull} selected cell(s) are beyond the "
+                    f"{self._accuracy_limit_um():g} µm targeting accuracy limit and will be DROPPED. Export the rest?",
                     destructive=True):
                 return "Cancelled — no coordinates written."
 
@@ -810,6 +810,8 @@ class SensorPlacementMixin(_Base):
                 output_files=[_os.path.basename(grid_csv)],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp(),
                 sensor_placement=block)
+            # The limit the grid was clipped at, now that it is a setting (review of 2026-10-21).
+            manifest["targeting_accuracy"] = self._accuracy_manifest()
             with open(f"{base}_sensor_grid.manifest.json", "w", encoding="utf-8") as _mf:
                 _json.dump(manifest, _mf, indent=2)
         except Exception:

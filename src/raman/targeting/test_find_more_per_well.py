@@ -61,7 +61,7 @@ def _window(tmp_path, monkeypatch):
     from raman.targeting import targeting_gating
     from raman.targeting.test_segment_inside_the_wells import _well_slide_window
     monkeypatch.setattr(targeting_gating, "_exclusions_log_path",
-                        lambda: str(tmp_path / "exclusions_log.csv"))
+                        lambda _state: str(tmp_path / "exclusions_log.csv"))
     tw, logged = _well_slide_window(tmp_path, monkeypatch)
     assert sorted(tw._state.get("slide_regions") or {}) == _ALL, "control: Find Wells named A1 to B3"
     tw._debris_decide = lambda metrics, policy: True       # a verdict on record stays debris

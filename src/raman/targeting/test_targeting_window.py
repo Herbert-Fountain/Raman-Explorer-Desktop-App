@@ -345,7 +345,7 @@ def _region_log_rows(tmp_path, monkeypatch, action, verts):
     from raman.targeting import targeting_window as _tw
     from raman.targeting import targeting_gating as _gating   # _append_region_log lives here (E14); it looks the log helpers
     log = tmp_path / "exclusions_log.csv"  # up in ITS module namespace, so patch there, not targeting_window
-    monkeypatch.setattr(_gating, "_exclusions_log_path", lambda: str(log))
+    monkeypatch.setattr(_gating, "_exclusions_log_path", lambda _state: str(log))
     monkeypatch.setattr(_gating, "_exclusion_log_now", lambda: "T0")
     monkeypatch.setattr(_gating, "_exclusion_log_user", lambda: "tester")
     _tw.TargetingWindow._append_region_log(MagicMock(), action, verts)
@@ -1446,7 +1446,8 @@ def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeyp
     order = [c[0] for c in ns.mock_calls if c[0].startswith("_restore_")]
     assert order == ["_restore_bf", "_restore_landmarks", "_restore_acquisition_sessions",
                      "_restore_params", "_restore_labels",
-                     "_restore_point_list", "_restore_scan", "_restore_stitch", "_restore_cells",
+                     "_restore_point_list", "_restore_well_working_files", "_restore_scan",
+                     "_restore_stitch", "_restore_cells",
                      "_restore_gates_and_overlays", "_restore_sensor_placement",
                      "_restore_fl", "_restore_display"], "documented restore order"
     _sio.commit_session_scratch.assert_called_once()   # exactly one commit after a successful restore

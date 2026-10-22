@@ -1002,9 +1002,10 @@ def test_failed_cells_validation_leaves_no_built_from_that_satisfies_the_autobui
     ew, _, _ = _mk(st)
     ew.open()
     # Seed a DISTINCT sentinel rather than leaving `built_from` at None: `!= _expect` is a weak probe
-    # when the actual value is None (a wrong binding that happens to yield None passes it), and the
-    # sentinel additionally pins real behaviour — a failed build must leave the PREVIOUS well's
-    # fingerprint untouched, not clobber it. (Guards check bindings, not values.)
+    # when the actual value is None (a wrong binding that happens to yield None passes it). Since
+    # 2026-10-21 the cells build starts from an EMPTY analysis (Herb: a fluorescence-only well after a
+    # Raman well showed the previous well's spectra under the refusal), so a refused build leaves NO
+    # fingerprint — never the previous well's, never the current one.
     ew._art["built_from"] = "prev-well-sig"
     ew._build_cells()
     # The build reached the validate site (ids were written) and then refused — not an earlier bail-out.
@@ -1012,9 +1013,9 @@ def test_failed_cells_validation_leaves_no_built_from_that_satisfies_the_autobui
     assert "integrity" in ew._lbl_status.text().lower()
     from raman.analysis.build_recipe import recipe_from_explore_state
     _expect = recipe_from_explore_state(st, ew._cfg).signature()
-    assert ew._art.get("built_from") == "prev-well-sig", (
-        "a validation-FAILED cells build must not touch `built_from` at all — the previous well's "
-        "fingerprint was overwritten by a refused build")
+    assert ew._art.get("built_from") is None, (
+        "a validation-FAILED cells build left a fingerprint — the previous well's analysis was not cleared, "
+        "or the refused one was stamped")
     assert ew._art.get("built_from") != _expect, (
         "a validation-FAILED cells build stamped the current signature — _maybe_autobuild will now "
         "treat the half-applied art as current and never rebuild it")

@@ -866,7 +866,13 @@ class WellSwapDriver:
         """Force the Explore art to (re)build synchronously for the just-loaded well, so it is fully
         built on return. ``_maybe_autobuild(sync=True)`` rebuilds when the build signature changed
         (band-results OR the cell/FL dot-plot path) and is a cheap no-op when it did not — either way
-        the art is current and no async band-build is left pending."""
+        the art is current and no async band-build is left pending.
+
+        The previous well's analysis is forgotten first (Herb, 2026-10-21): every well change builds from an
+        empty Explore, so nothing of the well just left can be shown, offered to Results or saved here."""
+        forget = getattr(self._ew, "forget_built_data", None)
+        if callable(forget):
+            forget()
         self._ew._maybe_autobuild(sync=True)
 
     # ---- progress indicator -----------------------------------------------------------------------

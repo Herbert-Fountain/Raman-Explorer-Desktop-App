@@ -29,39 +29,6 @@ else:
     _Base = object
 
 
-#: What the "Wells to export" chooser stores. The two slide-wide choices are sentinels rather than well
-#: ids, and a single well is stored PREFIXED, so a well that happens to be named "each" can never be
-#: read as "one file each".
-EXPORT_SCOPE_ALL = ""
-EXPORT_SCOPE_EACH = "@each"
-EXPORT_SCOPE_WELL = "well:"
-
-EXPORT_SCOPE_TOOLTIP = (
-    "Which wells this export writes. All wells — one file: every well's cells in one point list, as "
-    "before. All wells — one file each: one point list per well, named after the well, so each "
-    "coverslip is its own WITec run. Only well A1 (and so on): that well alone.\n\n"
-    "Splitting the files never changes which cells are targeted — a well's file holds exactly the rows "
-    "that well has in the all-wells file. Each well's file carries the blanks placed in that well.")
-
-
-def export_scope_choice(win):
-    """``(split_by_well, only_well)`` for the "Wells to export" choice — the ONE reader of that combo.
-
-    ``getattr`` and a plain default, like ``targeting_segmentation.chosen_well``: the headless export
-    harnesses stand a window up from the widgets the export path reads, and a window with no chooser
-    exports the way the app always has (every well, one file)."""
-    combo = getattr(win, "_export_scope_combo", None)
-    try:
-        data = combo.currentData() if combo is not None else None
-    except Exception:                      # a stand-in with no choice is not a choice of nothing
-        return False, None
-    if data == EXPORT_SCOPE_EACH:
-        return True, None
-    if isinstance(data, str) and data.startswith(EXPORT_SCOPE_WELL):
-        return False, data[len(EXPORT_SCOPE_WELL):] or None
-    return False, None
-
-
 #: What the "Cells to export" chooser stores (Herb, 2026-10-20: "I want the default to be to collect all cells per
 #: well with the option to choose only within a focal band if the user feels it is necessary"). A sentinel for the
 #: band choice, so anything that is not exactly it — a missing chooser, a stand-in — is the default, All cells.
@@ -174,10 +141,16 @@ def _remaining_entry(st, src, kind, band, name, rows, base):
         return _er.entry(name, _er.BAND, cells, band=band, set_z=None if z is None else float(z))
     return _er.entry(name, _er.SENSOR if kind == "sensor" else _er.ALL, cells)
 
+#: What every export's scope is called in the preview, the log and the provenance manifest. There is no "Wells to
+#: export" choice any more (Herb, 2026-10-21: "Export of coordinates should only ever be for the well the user is
+#: currently on"): one image is one well, and an export writes its cells in one file.
+EXPORT_SCOPE_TEXT = "all gated cells"
+
+
 def export_cells_band_only(win):
-    """Is "Only the selected focal band" chosen? The ONE reader of the "Cells to export" combo, read like
-    :func:`export_scope_choice`: no chooser, an unknown value or a stand-in that answers anything else means the
-    default, All cells in the well."""
+    """Is "Only the selected focal band" chosen? The ONE reader of the "Cells to export" combo. ``getattr`` and a
+    plain default: no chooser (the headless export harnesses stand a window up from the widgets the export path
+    reads), an unknown value or a stand-in that answers anything else means the default, All cells in the well."""
     combo = getattr(win, "_export_cells_combo", None)
     try:
         data = combo.currentData() if combo is not None else None
@@ -782,10 +755,25 @@ class AcquisitionMixin(_Base):
             return str(zc[k].get("label") or f"#{k + 1}")
         return f"#{k + 1}"
 
-    def _accuracy_region(self, cal=None):
+    def _accuracy_limit_um(self):
+        """The accuracy limit (um) in the Fit Accuracy box — the operator's since 2026-10-21. ``getattr`` because
+        the headless export harnesses stand a window up without the box, and those have the default."""
+        from raman.core import landmarks as _lmk
+        spin = getattr(self, "_accuracy_limit_spin", None)
+        return float(spin.value()) if spin is not None else _lmk.TARGET_ACCURACY_LIMIT_UM
+
+    def _live_accuracy_setting(self, include_low=False):
+        """The accuracy setting in force now: today's rule at the limit in the box. The form a band plan records
+        (``band_plan["accuracy"]``, saved as ``band_accuracy``), with the cells it held back added there."""
+        from raman.core import landmarks as _lmk
+        return {"rule": _lmk.ACCURACY_RULE, "limit_um": self._accuracy_limit_um(), "include_low": bool(include_low),
+                "answered": False}
+
+    def _accuracy_region(self, cal=None, setting=None):
         """The targeting trust region for the complete landmarks (core.landmarks.AccuracyRegion), or
         None below 3 complete landmarks. ``cal`` is a fit already in hand (its RMS sets the scatter);
-        otherwise the landmarks are fitted here. Carries the operator's export override
+        otherwise the landmarks are fitted here. ``setting`` is a band plan's recorded accuracy setting (rule,
+        limit, include) — None for the live limit in the box. Carries the operator's export override
         (``_export_include_low_accuracy``) while an export that chose it is running."""
         import numpy as _np_ar
         from raman.core import landmarks as _lmk
@@ -804,17 +792,32 @@ class AcquisitionMixin(_Base):
                            source_size=self._state.get("bf_img").shape, auto_flip=True)
             except Exception:
                 return None
-        return _lmk.AccuracyRegion(pix, float(cal.rms_residual_um),
-                                   include_all=bool(getattr(self, "_export_include_low_accuracy", False)))
+        _s = setting or {}
+        return _lmk.AccuracyRegion(
+            pix, float(cal.rms_residual_um),
+            limit_um=float(_s.get("limit_um", self._accuracy_limit_um())),
+            rule=_s.get("rule", _lmk.ACCURACY_RULE),
+            include_all=bool(_s.get("include_low")) or bool(getattr(self, "_export_include_low_accuracy", False)))
 
-    def _gated_cells_for_banding(self):
+    def _banding_candidates(self):
+        """The cells Compute Bands chooses among, before the accuracy limit, the gate and the per-well sample:
+        segmented, not excluded, and not measured in an earlier round (acquisition_session.banding_candidates)."""
+        from raman.core.acquisition_session import banding_candidates as _band_cand
+        return [c for c in _band_cand(self._state.get("mosaic_cells") or [],
+                                      self._state.get("acquisition_sessions") or [],
+                                      self._state.get("draft_round") is not None)
+                if not c.get("excluded")]
+
+    def _gated_cells_for_banding(self, accuracy=None, held_back=None):
         """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
         CURRENT gated selection — the SAME cells the gated export would produce:
-        excluded cells dropped, FL target-gates applied (capped), clipped to the
-        landmark hull, mapped to stage µm. `cell_group` maps cell_id -> sanitized
+        excluded cells dropped, FL target-gates applied (capped), held to the
+        accuracy limit, mapped to stage µm. `cell_group` maps cell_id -> sanitized
         gate label (present only for target-gate cells) so the export bakes the
         gate into each point name and the collected Raman keeps that label. None
-        on any precondition failure."""
+        on any precondition failure. ``accuracy`` is the setting to band under (None: the box's limit, no
+        cell beyond it included); the ids of the cells beyond its limit are appended to ``held_back`` when a
+        list is given, whether or not they were included — they used to be counted and thrown away."""
         from raman.core import landmarks as _lmk
         import numpy as _np_gc, re as _re_gc
         cells_all = self._state.get("mosaic_cells") or []
@@ -835,16 +838,18 @@ class AcquisitionMixin(_Base):
         except Exception:
             return None
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        from raman.core.acquisition_session import banding_candidates as _band_cand
-        _has_draft = self._state.get("draft_round") is not None
-        cells = [c for c in _band_cand(
-            cells_all, self._state.get("acquisition_sessions") or [], _has_draft)
-            if not c.get("excluded")]
+        cells = self._banding_candidates()
         # The accuracy region, not the hull (2026-10-02): cells beyond the landmarks are banded too, unless
-        # their expected targeting error exceeds the limit.
-        _region = self._accuracy_region(cal)
+        # their expected targeting error exceeds the limit — and then too, when the operator chose to include
+        # them at Compute Bands (2026-10-21).
+        _region = self._accuracy_region(cal, setting=accuracy)
         if _region is not None and cells:
-            cells, _ = _region.filter_cells(cells, fac)
+            _beyond = _region.beyond_limit(cells, fac)
+            if held_back is not None:
+                held_back.extend(int(c.get("id", -1)) for c in _beyond)
+            if _beyond and not _region.include_all:
+                _out = {id(c) for c in _beyond}
+                cells = [c for c in cells if id(c) not in _out]
         # ONLY the gate chosen in "Gate used for targeting" — other colors' gates never select or exclude
         # cells (one color at a time, so a cell is never targeted twice under two colors' labels).
         from raman.imaging import fl_slots as _fls_gc
@@ -970,22 +975,45 @@ class AcquisitionMixin(_Base):
         self._state["band_plan"] = None
         self._state["_band_plan_sig"] = None
         self._state["band_fill_rgba"] = None
+        self._state.update(band_accuracy=None)    # the last round's answer about cells beyond the limit
         # The record of files exported for the previous mount: a result of the new round must not be matched to
         # them (2026-10-20). Cells measured then are not in the new round.
         self._state.update(exported_cell_files=[])
 
-    def _compute_band_plan(self):
+    def _compute_band_plan(self, accuracy=None):
         """Fit the surface + assign bands for the gated cells; store in
-        _state['band_plan']. Returns (True, note) or (False, reason)."""
+        _state['band_plan']. Returns (True, note) or (False, reason). ``accuracy`` is the setting to band
+        under — the operator's answer at Compute Bands, or a reopened well's recorded one; None is the box's
+        limit with no cell beyond it included. The plan records it with the cells it held back
+        (``band_plan["accuracy"]``, saved as ``band_accuracy``)."""
         import numpy as _np
         from raman.imaging import focal_bands as _fbx
+        _acc = dict(accuracy) if accuracy else self._live_accuracy_setting()
+        _held = []
         # Get THIS visit's pixel→stage transform first — the pixel-frame focus surface (P1-6b) is
         # presented in stage µm through it, so the surface build needs the transform in hand.
-        sel = self._gated_cells_for_banding()
+        sel = self._gated_cells_for_banding(_acc, _held)
+        # ``answered``: whether include_low is the operator's answer at Compute Bands, or only the default of a
+        # plan banded without asking (a reopen, a legacy round) — which must never stand in for an answer.
+        _acc = {"rule": str(_acc.get("rule")), "limit_um": float(_acc.get("limit_um")),
+                "include_low": bool(_acc.get("include_low")), "answered": bool(_acc.get("answered")),
+                "held_back": sorted(set(_held))}
+        _beyond_note = ""
+        if _acc["held_back"]:
+            _n_b = len(_acc["held_back"])
+            if _acc["include_low"]:
+                self._log(f"[bands] {_n_b} cell(s) beyond the {_acc['limit_um']:g} µm accuracy limit are banded "
+                          f"too, as chosen.", color="orange")
+            else:
+                self._log(f"[bands] {_n_b} cell(s) beyond the {_acc['limit_um']:g} µm accuracy limit are left out "
+                          f"of the focal bands.", color="gray")
+            _beyond_note = (f" · {_n_b} beyond the accuracy limit "
+                            + ("included" if _acc["include_low"] else "left out"))
         if sel is None:
             self._state["band_plan"] = None
+            self._state.update(band_accuracy=None)
             self._refresh_focus_accuracy(None)   # no fit -> clear the readout (don't leave a stale green one)
-            return False, "no gated cells / calibration not ready"
+            return False, "no gated cells / calibration not ready" + _beyond_note
         cells, stg, ids, transform, cell_group = sel
         surf, note = self._focus_surface_or_none(transform)
         self._refresh_focus_accuracy(getattr(surf, "_hm", None))   # surface reliability readout + worst-landmark flag
@@ -1129,11 +1157,16 @@ class AcquisitionMixin(_Base):
             # The per-well sample size these cells were drawn under, so a later change to it can be
             # recognised as making this plan stale (_on_max_per_well_changed).
             "max_per_well": self._max_cells_per_well(),
+            # The accuracy setting the cells were banded under, and the cells it held back (2026-10-21): a
+            # reopen re-bands under it, a later change of the limit is recognised as making the plan stale, and
+            # each band's export manifest records it.
+            "accuracy": _acc,
         }
+        self._state.update(band_accuracy=dict(_acc))
         self._state.analysis.invalidate()     # plan/transform changed → drop field + fill cache
         self._state["selected_band"] = None
         return True, (f"{plan.n_bands} bands · {note} · "
-                      f"{len(plan.extrapolated_indices)} cells outside hull")
+                      f"{len(plan.extrapolated_indices)} with extrapolated focus" + _beyond_note)
 
     def _plan_targets(self, transform, blanks=(), *, design_detail=False):
         """Plan the WITec targets for the current gated cells through the ONE
@@ -1203,16 +1236,11 @@ class AcquisitionMixin(_Base):
                 if _c.get("well") is None and not _c.get("excluded"):
                     _c["excluded"] = True
                     _c["excl_reason"] = _OUT
-        # "Wells to export": one file for the slide (as before), one file per well, or one well alone.
-        # Passed to the ONE planner rather than post-processed here, so the preview, the written files
-        # and the manifest are the same plan seen three ways.
-        _split, _only = export_scope_choice(self)
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
                     sampler=self._cached_sample_points, order_seed=_seed,
                     max_per_well=self._max_cells_per_well(),
-                    split_by_well=_split, only_well=_only,
                     # The SAME scale the injected sampler was built with, so the shortfall the
                     # preview and the manifest report names its binding geometry in micrometres
                     # rather than in pixels of an unstated size.
@@ -1252,58 +1280,65 @@ class AcquisitionMixin(_Base):
         self._refresh_band_list()             # -> the time estimate -> the export preview
         self._refresh_band_overlay()
 
-    # --- "Wells to export": all wells in one file, one file each, or one well alone ------------------
-    def _sync_export_scope_combo(self):
-        """List "Wells to export": the two slide-wide choices, then each well named on the slide.
-
-        Runs on every change to the wells (``_refresh_slide_regions_summary``) and on every preview
-        refresh. A choice stands while its well does; a well that is renamed or removed takes the choice
-        back to All wells, and that is SAID, because the next Export then writes every well into one
-        file. The row is hidden on an image with no named wells, where there is nothing to choose
-        between — mirroring the segmentation panel's "Apply to" row. Skipped for a headless stand-in
-        that holds a choice and no item list."""
-        combo = getattr(self, "_export_scope_combo", None)
-        if combo is None or not hasattr(combo, "itemData"):
+    def _on_accuracy_limit_changed(self, *_a):
+        """The accuracy limit box was set. The outline and its readout follow at once, and so does the whole-well
+        export (it plans with the live limit). A focal-band plan banded under another limit or rule is withdrawn
+        and the operator told to press Compute Bands, for the reason ``_on_max_per_well_changed`` gives: the band
+        export writes straight out of the plan, so a stale one would export the cells of the old limit."""
+        try:
+            self._redraw_accuracy_limit()
+        except Exception:
+            _logger.debug("accuracy-limit outline redraw skipped", exc_info=True)
+        from raman.core import landmarks as _lmk
+        bp = self._state.get("band_plan")
+        lim = self._accuracy_limit_um()
+        acc = (bp or {}).get("accuracy") or {}
+        if bp is None or (float(acc.get("limit_um", lim)) == lim
+                          and acc.get("rule", _lmk.ACCURACY_RULE) == _lmk.ACCURACY_RULE):
+            self._refresh_export_preview()
             return
-        wells = sorted((self._state or {}).get("slide_regions") or {})
-        # "One file each" is a choice ABOUT wells, so it is offered only where there are wells. Left in
-        # the list unconditionally it survived onto a single-coverslip image, where the export was then
-        # planned — and audited — as a per-well split of a slide that has no wells.
-        want = ([EXPORT_SCOPE_ALL] + ([EXPORT_SCOPE_EACH] if wells else [])
-                + [f"{EXPORT_SCOPE_WELL}{w}" for w in wells])
-        _split, chosen = export_scope_choice(self)
-        cur = combo.currentData()
-        if [combo.itemData(i) for i in range(combo.count())] != want:
-            combo.blockSignals(True)          # re-listing is not the operator choosing
-            try:
-                combo.clear()
-                combo.addItem("All wells — one file", EXPORT_SCOPE_ALL)
-                if wells:
-                    combo.addItem("All wells — one file each", EXPORT_SCOPE_EACH)
-                for well in wells:
-                    combo.addItem(f"Only well {well}", f"{EXPORT_SCOPE_WELL}{well}")
-                combo.setCurrentIndex(combo.findData(cur) if cur in want else 0)
-            finally:
-                combo.blockSignals(False)
-            # Any non-default choice that no longer exists is SAID, not only dropped, because the next
-            # Export then writes every well into one file.
-            if cur and cur not in want:
-                _why = (f"named well {chosen}, which is no longer one of this slide's wells"
-                        if chosen else "asked for one file per well, and this image has no wells")
-                self._log(f"“Wells to export” {_why}, so it is back to All wells — one file: the next "
-                          f"export writes every cell into one point list.", color="orange")
-        row = getattr(self, "_export_scope_row", None)
-        if row is not None:
-            row.setVisible(bool(wells))
-        combo.setEnabled(bool(wells))
-        combo.setToolTip(EXPORT_SCOPE_TOOLTIP if wells else
-                         "This image has no wells, so there is nothing to export well by well. Draw "
-                         "the wells in the Slide Wells panel and name each one, then choose here.")
+        self._state["band_plan"] = None
+        self._state["selected_band"] = None
+        self._state.analysis.invalidate()     # the band field + fill belonged to the withdrawn plan
+        _msg = (f"The accuracy limit is now {lim:g} µm, but the focal bands were computed with "
+                f"{float(acc.get('limit_um', lim)):g} µm — press Compute Bands again to band the cells within it.")
+        self._lbl_fb_status.setText("⚠ " + _msg)
+        self._log(f"[bands] {_msg}", color="orange")
+        self._refresh_band_list()             # -> the time estimate -> the export preview
+        self._refresh_band_overlay()
 
-    def _on_export_scope_chosen(self, *_a):
-        """The operator chose under "Wells to export": re-plan the preview, which is where the file
-        count, the per-well counts and the blanks rule are stated."""
-        self._refresh_export_preview()
+    def _ask_about_cells_beyond_the_limit(self):
+        """The accuracy setting Compute Bands bands under: the limit in the box, and — when banding candidates
+        are beyond it — the operator's answer to "Include them anyway?". Herb, 2026-10-21: well A3 lost 64 of
+        its 131 cells here without a word, and its band manifest said none were dropped. Asked again only when
+        the cells beyond the limit, the limit or the rule differ from the recorded answer, so a second press or
+        a tolerance change does not ask twice."""
+        acc = self._live_accuracy_setting()
+        region = self._accuracy_region(setting=acc)
+        if region is None:
+            return acc
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        beyond = region.beyond_limit(self._banding_candidates(), fac)
+        if not beyond:
+            return dict(acc, answered=True)          # nothing beyond the limit: nothing to ask
+        ids = sorted({int(c.get("id", -1)) for c in beyond})
+        prev = self._state.get("band_accuracy") or {}
+        # Reused only when it WAS an answer: a reopen re-bands without asking, and that default "No" must not
+        # stand in for the operator's (review of 2026-10-21).
+        if (prev.get("answered") is True and prev.get("rule") == acc["rule"]
+                and prev.get("limit_um") == acc["limit_um"] and list(prev.get("held_back") or []) == ids):
+            return dict(acc, include_low=bool(prev.get("include_low")), answered=True)
+        worst = region.worst_error_um(beyond, fac)
+        from raman.app import dialogs
+        include = dialogs.question(
+            self, f"{len(ids)} candidate cell(s) for the focal bands are beyond the targeting accuracy limit: "
+                  f"their expected error is over {acc['limit_um']:g} µm"
+                  + (f" (up to {worst:.0f} µm)" if worst else "")
+                  + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes bands them too — those "
+                    "the targeting gate and the cells to collect per well select; No leaves them out of the focal "
+                    "bands. The choice is recorded with the bands and in each band's export manifest.",
+            default_no=True)                 # including them is a deliberate choice, never an Enter
+        return dict(acc, include_low=bool(include), answered=True)
 
     def _on_export_cells_chosen(self, *_a):
         """The operator chose under "Cells to export": re-plan the preview, which says which cells the file
@@ -1333,15 +1368,6 @@ class AcquisitionMixin(_Base):
             self._refresh_export_preview()
         except Exception:
             _logger.debug("export preview refresh after the Cells to export reset failed", exc_info=True)
-
-    def _export_scope_text(self):
-        """The export's scope as the preview, the log and the provenance manifest name it."""
-        split, only = export_scope_choice(self)
-        if only:
-            return f"only well {only}"
-        if split:
-            return "all wells — one file each"
-        return "all gated cells"
 
     def _max_cells_per_well(self):
         """The per-well sample size the operator set, or 0 = every cell (the decided default).
@@ -1413,7 +1439,7 @@ class AcquisitionMixin(_Base):
         return paths
 
     def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None, readouts_used=None,
-                               sidecars=None, layout_change=None):
+                               sidecars=None, layout_change=None, band_accuracy=None):
         """Write the {base}.manifest.json provenance sidecar. Best-effort: a
         manifest failure must never block the point-list export the operator
         needs, so it is logged, not raised. ``gates``: the {cid: gate} that
@@ -1430,7 +1456,7 @@ class AcquisitionMixin(_Base):
                 fiducial_labels=self._fiducial_labels(),
                 output_files=[_os.path.basename(p) for p in csv_paths],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
-            manifest["targeting_accuracy"] = self._accuracy_manifest()
+            manifest["targeting_accuracy"] = self._accuracy_manifest(band_accuracy=band_accuracy)
             # Cells the segmenter flagged (kept and exported like any other), among the cells THIS export
             # wrote: id -> reason, so their spectra can be looked at separately afterwards.
             _in_files = {int(t.source_label) for f in getattr(plan, "files", ()) for t in f.targets
@@ -1451,20 +1477,32 @@ class AcquisitionMixin(_Base):
                             "sidecar (the point list was still written)",
                             exc_info=True)
 
-    def _accuracy_manifest(self):
+    def _accuracy_manifest(self, band_accuracy=None):
         """What the export's targeting accuracy was and what the operator decided about it (2026-10-02):
-        the 95% limit, the fit's scatter, the worst expected error among the cells, and whether low-accuracy
-        cells were included or a poor fit was exported anyway. Recorded because these are judgement calls
-        made at the microscope, and the point list alone cannot show them afterwards."""
-        region = self._accuracy_region()
+        the 95% limit and the rule it is applied by, the fit's scatter, the worst expected error among the
+        cells, and whether low-accuracy cells were included or a poor fit was exported anyway. Recorded because
+        these are judgement calls made at the microscope, and the point list alone cannot show them afterwards.
+        For a band (``band_accuracy``, the band plan's recorded setting): the limit the band was computed under,
+        the operator's answer at Compute Bands and how many cells that limit held back there (2026-10-21) — the
+        band manifest of well A3 said none were dropped while 64 had been."""
+        from raman.core import landmarks as _lmk
+        region = self._accuracy_region(setting=band_accuracy)
         cells = [c for c in (self._state.get("mosaic_cells") or []) if not c.get("excluded")]
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        return {"model": "expected-error-95", "limit_um": None if region is None else region.limit_um,
-                "sigma_um": None if region is None else round(region.sigma_um, 3),
-                "worst_expected_error_um": (None if region is None or not cells
-                                            else round(region.worst_error_um(cells, fac), 2)),
-                "low_accuracy_cells_included": bool(getattr(self, "_export_include_low_accuracy", False)),
-                "poor_fit_exported_anyway": bool(getattr(self, "_export_override_fit", False))}
+        out = {"model": "expected-error-95",
+               "rule": (region.rule if region is not None
+                        else (band_accuracy or {}).get("rule", _lmk.ACCURACY_RULE)),
+               "limit_um": None if region is None else region.limit_um,
+               "sigma_um": None if region is None else round(region.sigma_um, 3),
+               "worst_expected_error_um": (None if region is None or not cells
+                                           else round(region.worst_error_um(cells, fac), 2)),
+               "low_accuracy_cells_included": bool(getattr(self, "_export_include_low_accuracy", False)),
+               "poor_fit_exported_anyway": bool(getattr(self, "_export_override_fit", False))}
+        if band_accuracy:
+            out["low_accuracy_cells_included"] = bool(band_accuracy.get("include_low"))
+            out["cells_beyond_limit_at_compute_bands"] = len(band_accuracy.get("held_back") or [])
+            out["cells_beyond_limit_answered"] = bool(band_accuracy.get("answered"))
+        return out
 
     # ---- provenance / preview helpers (Stage 2) ------------------------- #
     def _now_stamp(self):
@@ -1715,7 +1753,7 @@ class AcquisitionMixin(_Base):
         sel = self._state.get("selected_band")
         out = dict(calibrated=False, summary=None, plan=None, rms_um=None,
                    rms_ok=True, blanks_placed=len(self._state.get("blank_px") or []),
-                   scope=self._export_scope_text(), gate_desc=self._gate_desc_text(),
+                   scope=EXPORT_SCOPE_TEXT, gate_desc=self._gate_desc_text(),
                    max_rms=max_rms, needs_band=False, band_idx=None,
                    loo_ok=True, loo_max_um=None, max_loo=max_loo)
 
@@ -2282,13 +2320,17 @@ class AcquisitionMixin(_Base):
             self._state.get("landmarks"), getattr(self._state.get("bf_img"), "shape", None),
             crop_origin=self._state.get("crop_origin"))
 
-    def _only_the_fit_blocks(self, prev):
-        """True when the export is blocked ONLY by the landmark fit's accuracy (in-sample RMS or the
-        leave-one-out check) — the block the operator may override (2026-10-02). Every other block (no
-        calibration, nothing to export, the reopen and frame interlocks, an unnamed well) stays a block."""
+    def _only_overridable_blocks(self, prev):
+        """True when the export is blocked ONLY by what the operator may override at Export: the landmark fit's
+        accuracy (in-sample RMS or the leave-one-out check, 2026-10-02), and/or every cell lying beyond the
+        accuracy limit — Export then asks "Include them anyway?" (review of 2026-10-21: with three landmarks and
+        a fit of 0.6 µm no cell is within 5 µm, and the block promised a question it never asked). Every other
+        block (no calibration, nothing to export, the reopen and frame interlocks, an unnamed well) stays one."""
+        from raman.targeting import targeting_export as _tex
         if self._export_block(prev) is None:
             return False
-        return self._export_block(dict(prev, rms_ok=True, loo_ok=True)) is None
+        rest = self._export_block(dict(prev, rms_ok=True, loo_ok=True))
+        return rest is None or rest == _tex.EVERY_CELL_BEYOND_LIMIT
 
     def _export_block(self, prev):
         """The reason the export is blocked (a string) or None — the reopen guard, the landmark FRAME,
@@ -2317,13 +2359,6 @@ class AcquisitionMixin(_Base):
         _wrong_well = _misnamed(self)
         if _wrong_well is not None:
             return _wrong_well
-        # A well chosen under "Wells to export" that holds no cell: named, rather than reported as the
-        # generic "all cells are excluded", which on a slide of eighteen wells says nothing useful.
-        _split_b, _only_b = export_scope_choice(self)
-        _sum_b = prev.get("summary")
-        if _only_b and _sum_b is not None and not _sum_b.n_cells_exported:
-            return (f"Well {_only_b} has no cells to export — choose another well under “Wells to "
-                    f"export”, or All wells.")
         _eb = prev.get("_empty_band")
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."
@@ -2369,7 +2404,6 @@ class AcquisitionMixin(_Base):
             self._render_acq_estimate()      # the export panel is not built yet; the estimate may be
             return
         self._refresh_gate_channel_combo()
-        self._sync_export_scope_combo()
         self._refresh_export_gate_warning()
         self._set_export_shortfall("")     # every early return below leaves no plan to read it from
         # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
@@ -2424,7 +2458,7 @@ class AcquisitionMixin(_Base):
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
             # A poor fit alone leaves the button usable: Export explains and asks (2026-10-02).
-            _fit_only = reason is not None and self._only_the_fit_blocks(prev)
+            _fit_only = reason is not None and self._only_overridable_blocks(prev)
             btn.setEnabled(reason is None or _fit_only)
             btn.setToolTip(("Warning — " + reason + " Export will ask before writing.") if _fit_only
                            else (reason or "Write the WITec point list + provenance manifest"))
@@ -2463,21 +2497,12 @@ class AcquisitionMixin(_Base):
     def _band_scope_note(self, prev):
         """The preview's sentence about focal bands for THIS export, or "".
 
-        (a) A focal band is the scope and "Wells to export" divides: a band is one focus plane of the whole
-        slide and its file is written straight out of the band plan, so the well scope does not apply to it.
-        Said rather than left to be inferred: a chooser that appears to be set and is not acting is how an
-        operator ends up with a file they believe is one well's.
+        (a) A focal band is the scope: nothing to add (its file is that band's cells, named with its set-Z).
         (b) All cells with a band highlighted: the highlight does not narrow the export any more (2026-10-20);
         said so a hand used to "click a band, press Export" is not surprised by a whole-well file.
         (c) All cells spanning two or more focal bands: the focus spread (Herb: warn, still export)."""
         if prev.get("band_idx") is not None:
-            split, only = export_scope_choice(self)
-            if not (split or only):
-                return ""
-            what = "one file per well" if split else f"only well {only}"
-            return (f"“Wells to export” is set to {what}, which divides the whole-population export. A "
-                    f"focal band writes its own file, holding that band's cells from every well — choose "
-                    f"“All cells in the well” to export well by well.")
+            return ""
         if prev.get("needs_band"):
             return ""
         parts = []
@@ -2509,9 +2534,9 @@ class AcquisitionMixin(_Base):
         prev = self._preview_plan(force_whole=force_whole)
         reason = self._export_block(prev)
         override_fit = False
-        if reason:
-            if not self._only_the_fit_blocks(prev):
-                return f"ERROR: {reason}"
+        if reason and not self._only_overridable_blocks(prev):
+            return f"ERROR: {reason}"
+        if reason and reason != _tex.EVERY_CELL_BEYOND_LIMIT:
             # The operator's call at the microscope (Herb, 2026-10-02): a poor fit warns, it does not stop.
             if not dialogs.confirm(
                     self, f"{reason}\n\nExport anyway? The targets may land off their cells; you can "
@@ -2543,7 +2568,8 @@ class AcquisitionMixin(_Base):
                     [_osm.path.basename(self._state["point_list_path"])], prev["scope"],
                     gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"),
                     sidecars=getattr(self, "_band_sidecars", None),
-                    layout_change=getattr(self, "_band_layout_change", None))
+                    layout_change=getattr(self, "_band_layout_change", None),
+                    band_accuracy=_bp_m.get("accuracy"))
                 self._hand_to_witec([self._state.get("point_list_path")], kind="band",
                                     band_idx=prev["band_idx"])
             self._refresh_band_list(); self._refresh_band_overlay()
@@ -2555,14 +2581,17 @@ class AcquisitionMixin(_Base):
             _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
             _worst = (_region.worst_error_um([c for c in (self._state.get("mosaic_cells") or [])
                                               if not c.get("excluded")], _fac) if _region else None)
-            _limit = _region.limit_um if _region else 10.0
+            _limit = _region.limit_um if _region else self._accuracy_limit_um()
             include_low = dialogs.question(
                 self, f"{s0.n_dropped_outside_hull} cell(s) are beyond the targeting accuracy limit: their "
-                      f"expected error is over {_limit:.0f} µm"
+                      f"expected error is over {_limit:g} µm"
                       + (f" (up to {_worst:.0f} µm)" if _worst else "")
                       + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes exports "
                         "them too; No leaves them out. The choice is recorded with the point list.",
                 default_no=True)                 # including them is a deliberate choice, never an Enter
+            if not include_low and reason == _tex.EVERY_CELL_BEYOND_LIMIT:
+                return ("Cancelled — every cell is beyond the targeting accuracy limit, so nothing was exported. "
+                        "Raise the limit or add landmarks nearer the cells.")
         if include_low or override_fit:
             self._export_include_low_accuracy = include_low
             self._export_override_fit = override_fit
@@ -2764,7 +2793,7 @@ class AcquisitionMixin(_Base):
             return "ERROR: all cells are excluded — nothing to export."
         blanks = self._build_blank_targets(cal2.transform)
         plan = self._plan_targets(cal2.transform, blanks, design_detail=True)
-        _paths = self._write_plan(plan, out_path, scope=self._export_scope_text(),
+        _paths = self._write_plan(plan, out_path, scope=EXPORT_SCOPE_TEXT,
                                   fit_rms_um=float(cal2.rms_residual_um))
         _tpl.log_point_layout(self, plan.summary)
         self._hand_to_witec(_paths, kind="all")
@@ -2807,9 +2836,10 @@ class AcquisitionMixin(_Base):
                               session_id=_draft2.session_id, acq_date=_draft2.acq_date,
                               targeted_ids=_tgt_now)
             # The warning judges the patch THIS ROUND occupies, so it reads back the record just
-            # written, which unions the round's exports (interrupted_round.write_record). Exporting a
-            # slide one well at a time is several exports of one round: judged on the well just written,
-            # every well after the first looks like a fresh disjoint patch and the warning cries wolf.
+            # written, which unions the round's exports (interrupted_round.write_record). A round can be
+            # several exports (Export Remaining Targets; until 2026-10-21 a slide exported one well at a
+            # time): judged on the export just written, each one after the first could look like a fresh
+            # disjoint patch and the warning would cry wolf.
             _rec2 = _ir2.read_record(self._state.get("session_path")) or {}
             _warn = self._interleave_warning(
                 sorted({int(c) for c in (_rec2.get("targeted_ids") or _tgt_now)}))
@@ -3894,9 +3924,10 @@ class AcquisitionMixin(_Base):
                                                       self._band_tol_spin.value())))
                 self._band_tol_spin.blockSignals(False)
             return
+        _acc = self._ask_about_cells_beyond_the_limit()
         self._show_loading("Computing focal bands …")
         try:
-            ok, note = self._compute_band_plan()
+            ok, note = self._compute_band_plan(accuracy=_acc)
             self._lbl_fb_status.setText(note if ok else ("⚠ " + note))
             self._refresh_band_list()
             self._refresh_band_overlay()

@@ -37,6 +37,11 @@ from raman.targeting.targeting_session import SessionMixin
 from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
 from raman.targeting.targeting_slide_regions import SlideRegionsMixin
 
+#: The accuracy-limit outline (dashed) and the error circle (2026-10-21): neither red, so neither is taken for the
+#: other or for the red well circle, landmark dots and untargeted-cell fill.
+ACCURACY_LIMIT_COLOUR = (255, 176, 0)
+ERROR_CIRCLE_COLOUR = (0, 190, 255)
+
 
 class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, GatingMixin, DisplayMixin, SessionMixin, SensorPlacementMixin, SlideRegionsMixin):
     """Builds the Targeting Setup central widget. Singleton via the injected ``targeting_setup_windows``
@@ -517,6 +522,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                                ("_pts_per_cell_spin", "valueChanged"),
                                ("_chk_include_failed_pts", "toggled"),
                                ("_max_per_well_spin", "valueChanged"),
+                               ("_accuracy_limit_spin", "valueChanged"),
                                ("_focal_tile_spin", "valueChanged"),
                                ("_band_tol_spin", "valueChanged"),
                                ("_out_csv_edit", "textEdited"),
@@ -2036,14 +2042,16 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._region_draw_dots = _region_draw_dots   # Phase-B: read by _redraw_region_inprog method
         _region_inprog = {"verts": []}
         self._region_inprog = _region_inprog   # Phase-B: shared in-progress polygon buffer (mutate-in-place)
-        # Polygon outline — connects the 4 corners (TL → TR → BR → BL → TL)
-        # so the ROI boundary is visually unambiguous. Empty until 4 corners
-        # are clicked. Wrapped in try/except so a pyqtgraph version quirk
-        # creating the curve item doesn't break the whole window — we'd just
-        # lose the dashed boundary line, the rest still works.
+        # The accuracy-limit outline: the disc around the landmarks' centroid inside which a target is expected to
+        # land within the limit (core.landmarks.AccuracyRegion), drawn by _redraw_accuracy_limit and shown or
+        # hidden by Show Accuracy Limit. Amber and dashed (Herb, 2026-10-21): drawn in solid red it was taken for
+        # the error circle, beside the red well circle, landmark dots and untargeted-cell fill. Wrapped in
+        # try/except so a pyqtgraph version quirk creating the curve item doesn't break the whole window — we'd
+        # just lose the outline, the rest still works.
         try:
+            from qtpy.QtCore import Qt as _QtOutline
             _polygon_item = _pg_setup.PlotCurveItem(
-                pen=_pg_setup.mkPen('red', width=2),
+                pen=_pg_setup.mkPen(ACCURACY_LIMIT_COLOUR, width=2, style=_QtOutline.PenStyle.DashLine),
             )
             plot.addItem(_polygon_item)
             _polygon_item.setZValue(8)   # above _bf_detail (z=1) when zoomed in
@@ -2259,12 +2267,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._ts_blanks = _ts_blanks   # Phase-B: read by the gates/overlay-restore methods
         _ts_blanks.setZValue(7)
         plot.addItem(_ts_blanks)
-        # Draggable error circle (radius = worst-case targeting error in px),
+        # Draggable error circle (radius = the fit's worst landmark residual in px),
         # hidden until 'Show error circle'. Drag it over a cell to compare the
-        # positioning wobble to the cell size.
+        # positioning wobble to the cell size. Cyan since 2026-10-21 (Herb kept it, in
+        # another colour): red, it was one of four red overlays and taken for the outline.
         _err_circle = _pg_setup.CircleROI(
             [0, 0], [10, 10], movable=True,
-            pen=_pg_setup.mkPen((255, 70, 70), width=2))
+            pen=_pg_setup.mkPen(ERROR_CIRCLE_COLOUR, width=2))
         self._err_circle = _err_circle   # Phase-B: read by the landmark/laser-circle methods
         try:
             while _err_circle.handles:           # make it move-only (no resize)
@@ -2373,12 +2382,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # "Show Error Circle" button instead of leaving a gap. _refresh_fit_accuracy reveals it once a fit exists.
         lbl_fit_accuracy.setVisible(False)
         grp3_layout.addRow(lbl_fit_accuracy)
+        self._build_accuracy_limit_controls(grp3_layout)
         btn_err_circle = QPushButton("Show Error Circle")
         self._btn_err_circle = btn_err_circle   # Phase-B: read by _toggle_err_circle method
         btn_err_circle.setCheckable(True)
         btn_err_circle.setToolTip(
-            "Draw a draggable red circle whose radius is the worst-case targeting "
-            "error (px). Drag it over a cell to compare the wobble to the cell.")
+            "Draw a draggable cyan circle whose radius is the fit's worst landmark "
+            "residual (px). Drag it over a cell to compare the wobble to the cell.")
         grp3_layout.addRow(btn_err_circle)
 
         self._build_laser_spot_controls(cfg, grp3, grp3_layout, cov_layout, btn_err_circle)
@@ -2471,25 +2481,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "time; the other colors' gates are kept but do not select or exclude cells.")
         self._gate_channel_combo = gate_channel_combo
         _gate_form.addRow("Gate used for targeting", gate_channel_combo)
-        # "Wells to export": all wells in one file (as before), one file per well, or one well alone
-        # (Herb, 2026-09-22: "export the CSV that drives the WITec for either individual wells or all
-        # wells"). One spanning row so the whole thing can be hidden on an image with no wells, exactly
-        # as the segmentation panel's "Apply to" row is; listed and shown by _sync_export_scope_combo,
-        # which every change to the wells and every preview refresh runs.
-        _exp_scope_row = QWidget()
-        _exp_scope_h = QHBoxLayout(_exp_scope_row)
-        _exp_scope_h.setContentsMargins(0, 0, 0, 0)
-        _exp_scope_h.addWidget(QLabel("Wells to export:"))
-        export_scope_combo = _QCB_gate()
-        export_scope_combo.setObjectName("cmb_export_scope")
-        export_scope_combo.wheelEvent = lambda e: e.ignore()   # no accidental scroll onto another well
-        _exp_scope_h.addWidget(export_scope_combo, 1)
-        self._export_scope_combo = export_scope_combo
-        self._export_scope_row = _exp_scope_row
-        _gate_form.addRow(_exp_scope_row)
+        # No "Wells to export" row since 2026-10-21 (Herb: "Export of coordinates should only ever be for the
+        # well the user is currently on"): one image is one well, and an export writes its cells in one file.
         # "Cells to export" (Herb, 2026-10-20): every cell of the well by default, one focal band only by
-        # choice. Its own always-visible row — never inside _exp_scope_row, which is hidden on images without
-        # named wells. Not saved: every new image or well starts at All cells (_reset_export_cells).
+        # choice. Not saved: every new image or well starts at All cells (_reset_export_cells).
         from raman.targeting.targeting_acquisition import (
             EXPORT_CELLS_ALL as _CELLS_ALL, EXPORT_CELLS_BAND as _CELLS_BAND, EXPORT_CELLS_TOOLTIP as _CELLS_TIP)
         export_cells_combo = _QCB_gate()
@@ -2532,9 +2527,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._export_btn = btn_export
         self._export_preview_lbl = export_preview_lbl
         gate_channel_combo.currentIndexChanged.connect(self._on_gate_channel_combo_changed)
-        export_scope_combo.currentIndexChanged.connect(self._on_export_scope_chosen)
         export_cells_combo.currentIndexChanged.connect(self._on_export_cells_chosen)
-        self._sync_export_scope_combo()      # list it before the first preview reads a choice from it
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         btn_compute_bands.clicked.connect(self._on_compute_bands)
@@ -2950,6 +2943,50 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         cmb_mode.currentIndexChanged.connect(lambda *_a, _cid=cid: self._on_fl_mode_changed(_cid))
         return {"add": btn_add, "remove": btn_remove, "show": chk_show, "file": lbl_file, "name": edt_name,
                 "mode": cmb_mode, "gate": btn_gate, "details": details}
+
+    def _build_accuracy_limit_controls(self, grp3_layout):
+        """The accuracy limit's row in Fit Accuracy & Laser Spot (Herb, 2026-10-21): the limit itself, which every
+        export and Compute Bands hold cells back by, its outline's Show/Hide (on by default), and a readout of
+        how far the limit reaches and how many cells it keeps. The readout is hidden until a fit exists."""
+        from qtpy.QtWidgets import QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QWidget
+        from raman.core import landmarks as _lmk
+        spin = QDoubleSpinBox()
+        self._accuracy_limit_spin = spin
+        spin.setRange(0.5, 100.0)
+        spin.setDecimals(1)
+        spin.setSingleStep(0.5)
+        spin.setSuffix(" µm")
+        spin.setValue(_lmk.TARGET_ACCURACY_LIMIT_UM)
+        spin.setKeyboardTracking(False)      # one change per typed number, not one per keystroke
+        spin.setMaximumWidth(84)
+        spin.setToolTip(
+            "Targeting accuracy limit: a cell whose expected targeting error (95%) is over this is held back "
+            "from the export and from the focal bands unless you include it. The error grows with distance "
+            "from the landmarks; the dashed amber outline is where it reaches this limit.")
+        btn = QPushButton("Hide Accuracy Limit")
+        self._btn_accuracy_limit = btn
+        btn.setCheckable(True)
+        btn.setChecked(True)
+        btn.setToolTip(
+            "Show or hide the dashed amber accuracy limit outline: cells outside it are expected to be "
+            "targeted less accurately than the limit, and are held back unless you include them.")
+        row = QWidget()
+        row_l = QHBoxLayout(row)
+        row_l.setContentsMargins(0, 0, 0, 0)
+        row_l.setSpacing(4)
+        row_l.addWidget(QLabel("Accuracy limit:"))
+        row_l.addWidget(spin)
+        row_l.addWidget(btn)
+        row_l.addStretch(1)
+        grp3_layout.addRow(row)
+        lbl = QLabel("")
+        self._lbl_accuracy_limit = lbl
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("color: gray;")
+        lbl.setVisible(False)
+        grp3_layout.addRow(lbl)
+        spin.valueChanged.connect(lambda *_: self._on_accuracy_limit_changed())
+        btn.toggled.connect(self._toggle_accuracy_limit)
 
     def _build_laser_spot_controls(self, cfg, grp3, grp3_layout, cov_layout, btn_err_circle):
         """Build the laser-spot footprint controls (objective/NA picker, spot-Ø label, show-spot

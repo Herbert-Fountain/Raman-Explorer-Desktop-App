@@ -39,6 +39,9 @@ SAVABLE_KEYS = frozenset({
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "last_point_list",   # {"file", "band"} of the round's last export, by name: Export Remaining Targets
                          # names its list after it once a reopen has made point_list_path a temp copy
+    "band_accuracy",     # the accuracy setting the focal bands were banded under, the operator's answer to
+                         # "Include them anyway?" and the cells the limit held back (2026-10-21): saved so a
+                         # reopen re-bands the same cells, and answering marks the session unsaved
     "exported_cell_files", "cells_measured_at_one_focus",   # every coordinate file written (kind, band, set-Z,
                          # cells: export_record) and the cells whose kept spectra are from an all-cells run
     "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its
@@ -220,9 +223,12 @@ class FLChannelState:
     offset: list = field(default_factory=lambda: [0, 0])
     orig_name: str | None = None
     collapse: str = "plane"
+    # The operator confirmed placing this colour's file pixel-for-pixel although its canvas differs from the
+    # bright field's by more than the automatic 2% (fl_channels.CONFIRMED_CANVAS_TOL; Herb, D1, 2026-10-21).
+    canvas_confirmed: bool = False
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "cid": str(self.cid),
             "slot": str(self.slot),
             "name": str(self.name or ""),
@@ -232,6 +238,9 @@ class FLChannelState:
             "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
             "collapse": (self.collapse if self.collapse in _FL_COLLAPSE_RULES else "plane"),
         }
+        if self.canvas_confirmed:                 # written only when given: older records stay byte-identical
+            out["canvas_confirmed"] = True
+        return out
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "FLChannelState":
@@ -260,6 +269,7 @@ class FLChannelState:
             rot=_rot, offset=_clean_offset(d.get("offset")),
             orig_name=(str(_orig) if _orig is not None else None),
             collapse=(_collapse if _collapse in _FL_COLLAPSE_RULES else "plane"),
+            canvas_confirmed=(d.get("canvas_confirmed") is True),
         )
 
 
@@ -613,6 +623,17 @@ class AcquisitionState:
     point_list_path: object = None
     band_results_npz: object = None
     sample_pts_cache: dict = field(default_factory=dict)
+    # The well's own working files (2026-10-21), routed and NOT in to_dict like the paths above: its exclusions
+    # audit trail (bundled as exclusions_log.csv; None until a load installs one or its first row is written)
+    # and the key its Results embedding cache is named by. Both were process-wide — one log per process and a
+    # cache named for the last session LOADED — so a never-saved well, an empty one, a new experiment or a
+    # Discard bundled the previous well's rows (Herb's passage-4 and passage-9 wells). Routed, they are
+    # cleared with the well by reset_well_state; a fresh well gets a fresh, unsaved cache key.
+    exclusions_log_path: object = None
+    results_cache_key: str = field(default_factory=lambda: new_results_cache_key())
+    # The rows of OTHER wells a repair moved out of this well's log into exclusions_log_foreign.csv
+    # (bytes, verbatim; session.exclusion_log_repair). Carried so a later save keeps them in the bundle.
+    exclusions_log_foreign: object = None
 
     def to_dict(self) -> dict:
         # PERSISTED members only — the runtime members above are recomputable and never serialized. Grown
@@ -786,7 +807,10 @@ class AppState(MutableMapping):
             # but NOT in to_dict (file-based / context-dependent persistence stays in the ad-hoc save; A6
             # reconciles). point_list_path / scan_path are read cross-window by explore via the shared bridge.
             "band_results_npz", "measured_ids", "scan_path", "point_list_path",
-            "avg_cell_diam_px", "sample_pts_cache")},
+            "avg_cell_diam_px", "sample_pts_cache",
+            # The well's working files (2026-10-21): written through .update / read through .get, never
+            # popped. Cleared with the well by reset_well_state because they are routed.
+            "exclusions_log_path", "results_cache_key", "exclusions_log_foreign")},
     }
 
     @classmethod
@@ -881,6 +905,16 @@ class AppState(MutableMapping):
 #: the ONE slice :func:`reset_well_state` must not touch: clearing ``_saving`` mid-save would make the
 #: swap's save-wait return immediately and swap into a half-written well.
 _INFLIGHT_SLICE = "flags"
+
+
+#: The prefix of a Results embedding cache key for a well that has no file of its own yet.
+UNSAVED_CACHE_KEY_PREFIX = "unsaved_"
+
+
+def new_results_cache_key() -> str:
+    """A Results embedding cache key for a well with no session file: unique, so no two wells share a cache."""
+    import uuid
+    return UNSAVED_CACHE_KEY_PREFIX + uuid.uuid4().hex[:16]
 
 
 def well_scoped_keys() -> frozenset:

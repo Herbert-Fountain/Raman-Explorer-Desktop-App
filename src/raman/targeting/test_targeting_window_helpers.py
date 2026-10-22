@@ -155,17 +155,21 @@ class TestBandOfIndex:
 
 
 class TestExclusionsLogPath:
-    """``_exclusions_log_path`` — per-process temp path for the exclusions audit trail."""
+    """``_exclusions_log_path`` — the OPEN WELL's working copy of its exclusions audit trail (2026-10-21; it was
+    one per-process temp file shared by every well, test_exclusions_log_per_well)."""
 
-    def test_absolute_per_process_csv_in_tempdir(self):
-        import tempfile
-        p = tw._exclusions_log_path()
-        assert os.path.isabs(p)
-        assert p.endswith(f"raman_explorer_exclusions_log_{os.getpid()}.csv")
-        assert os.path.dirname(p) == tempfile.gettempdir()
+    def test_an_absolute_csv_in_the_session_scratch_held_in_the_wells_state(self):
+        from raman.session import session_io
+        state = {}
+        p = tw._exclusions_log_path(state)
+        assert os.path.isabs(p) and p.endswith(".csv") and os.path.exists(p)
+        assert os.path.commonpath([p, session_io._scratch_root()]) == session_io._scratch_root()
+        assert state["exclusions_log_path"] == p
 
-    def test_stable_within_process(self):
-        assert tw._exclusions_log_path() == tw._exclusions_log_path()
+    def test_stable_for_one_well_and_new_for_another(self):
+        state = {}
+        assert tw._exclusions_log_path(state) == tw._exclusions_log_path(state)
+        assert tw._exclusions_log_path({}) != tw._exclusions_log_path(state)
 
 
 def test_the_sampler_passes_the_scale_through_to_the_optical_floor():

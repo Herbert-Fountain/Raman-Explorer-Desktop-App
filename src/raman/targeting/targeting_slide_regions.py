@@ -2748,12 +2748,11 @@ class SlideRegionsMixin(_Base):
         _lock = getattr(self, "_lock_the_one_well_row", None)     # the Well row follows the filing
         if callable(_lock):
             _lock()
-        # "Apply to" and "Wells to export" both list the named wells, so both follow every change to
-        # them. getattr: the panel's test stand-ins bind this method without either half of the window.
-        for _sync_name in ("_sync_seg_scope_combo", "_sync_export_scope_combo"):
-            _scope_sync = getattr(self, _sync_name, None)
-            if callable(_scope_sync):
-                _scope_sync()
+        # "Apply to" lists the named wells, so it follows every change to them. getattr: the panel's test
+        # stand-ins bind this method without the segmentation half of the window.
+        _scope_sync = getattr(self, "_sync_seg_scope_combo", None)
+        if callable(_scope_sync):
+            _scope_sync()
         from raman.session.capture_split import landmark_coverage, region_size_notice
         from raman.imaging.image_scale import measurement_scale
         if not regions and not dupes and not offframe:

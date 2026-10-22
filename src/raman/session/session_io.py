@@ -86,8 +86,31 @@ def current_session_key():
     """
     if not _current_session_path:
         return "nosession"
+    return session_key_for(_current_session_path)
+
+
+def session_key_for(path):
+    """The key :func:`current_session_key` gives the session at ``path``: the Results embedding cache key a
+    well opened from that file is given (2026-10-21), so its cache is found again when it is reopened."""
     import hashlib as _hashlib
-    return _hashlib.sha256(_os.path.abspath(_current_session_path).encode("utf-8")).hexdigest()[:16]
+    return _hashlib.sha256(_os.path.abspath(path).encode("utf-8")).hexdigest()[:16]
+
+
+def results_cache_file(processed_dir, state):
+    """The Results embedding cache file of the well open in ``state`` (2026-10-21).
+
+    Named by the well's ``results_cache_key``: a well opened from a file has its file's key, and its cache
+    lives in ``processed_dir`` so a 5-30 s fit survives until the well is next opened; a well with no file
+    has an unsaved key, and its cache lives in this process's session scratch — it is bundled when the well
+    is saved, and nothing else could ever find it again. Until 2026-10-21 the key was the session last
+    LOADED, so a never-saved well wrote its embeddings into the loaded well's file and bundled that file.
+    Before Targeting Setup has built the state, the key of the session last loaded."""
+    from pathlib import Path as _Path
+    from raman.core.app_state import UNSAVED_CACHE_KEY_PREFIX
+    key = (state.get("results_cache_key") if state is not None else None) or current_session_key()
+    if str(key).startswith(UNSAVED_CACHE_KEY_PREFIX):
+        return _Path(_working_dir()) / f"results_embeddings_cache_{key}.npz"
+    return _Path(processed_dir) / f"results_embeddings_cache_{key}.npz"
 
 
 def _scratch_root():
@@ -173,6 +196,30 @@ def _begin_session_scratch():
         _stale_scratch.append(_scratch_dir)
     _scratch_dir = _tempfile.mkdtemp(prefix="pid%d_" % _os.getpid(), dir=_scratch_root())
     return _scratch_dir
+
+
+def _working_dir():
+    """This process's current session scratch directory, made if no session has been opened yet. Unlike
+    :func:`_begin_session_scratch` it supersedes nothing: it is where a working file of the well already
+    open is made."""
+    global _scratch_dir, _atexit_registered
+    if _scratch_dir is not None and _os.path.isdir(_scratch_dir):
+        return _scratch_dir
+    _os.makedirs(_scratch_root(), exist_ok=True)
+    if not _atexit_registered:
+        _atexit.register(_drop_all_scratch)
+        _atexit_registered = True
+    _scratch_dir = _tempfile.mkdtemp(prefix="pid%d_" % _os.getpid(), dir=_scratch_root())
+    return _scratch_dir
+
+
+def new_working_file(prefix, suffix):
+    """A new, empty working file for the well now open — its exclusions audit trail when it has none yet
+    (2026-10-21) — in this process's session scratch. Its path is kept in the well's state, so it goes with
+    the well; the directory is reclaimed as every load's is."""
+    fd, path = _tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=_working_dir())
+    _os.close(fd)
+    return path
 
 
 def commit_session_scratch():
@@ -313,14 +360,15 @@ def _fl_decode_plan(manifest, is_v4, v4_entries, names, kept=None):
         if is_v4 and str(e.get("cid")) in kept:
             cid = str(e.get("cid"))
             plan.append({"stored_as": _kept_key(cid), "rot": e.get("rot"), "collapse": e.get("collapse"),
-                         "slot": e.get("slot"), "kept": kept[cid]["path"]})
+                         "slot": e.get("slot"), "kept": kept[cid]["path"],
+                         "canvas_confirmed": e.get("canvas_confirmed") is True})
             continue
         sa = e.get("stored_as")
         if not sa or sa in seen or sa not in names:
             continue
         seen.add(sa)
         plan.append({"stored_as": sa, "rot": e.get("rot"), "collapse": e.get("collapse"),
-                     "slot": e.get("slot")})
+                     "slot": e.get("slot"), "canvas_confirmed": e.get("canvas_confirmed") is True})
     return plan
 
 
@@ -417,6 +465,8 @@ def _decode_fl_channels(plan, paths, bf_hw, read_fl_arrays, read_fl_channel, cro
                 if read_fl_channel is None:
                     raise RuntimeError("no per-color fluorescence reader was provided, so this "
                                        "color's own plane cannot be read")
+                if e.get("canvas_confirmed"):       # a wider canvas the operator confirmed (2026-10-21)
+                    kw["canvas_confirmed"] = True
                 res = read_fl_channel(paths[name], bf_hw, rot, e.get("slot"), **kw)
             else:
                 raise ValueError(f"unknown fluorescence collapse rule {rule!r}")
@@ -697,6 +747,8 @@ def fl_channel_manifest_entry(channel_state, *, stored_as, shape, readout_flatfi
              "readout_flatfield": (dict(readout_flatfield) if readout_flatfield else None)}
     if shared:
         entry["shared"] = dict(shared)
+    if d.get("canvas_confirmed"):
+        entry["canvas_confirmed"] = True
     return entry
 
 
@@ -884,9 +936,15 @@ def write_session_zip(data):
              (lambda _p=data["point_list_path"]: _file_bytes(_p)))
     if data.get("scan_path") and _os.path.exists(data["scan_path"]):
         _add("scan.csv", (lambda _p=data["scan_path"]: _file_bytes(_p)))
-    if data.get("exclusions_log_path") and _os.path.exists(data["exclusions_log_path"]):
-        _add("exclusions_log.csv",
-             (lambda _p=data["exclusions_log_path"]: _file_bytes(_p)))
+    # The well's audit trail, as it was when the save was gathered (read on the main thread then): a file
+    # read here instead could gain rows written after the gather, or be gone (2026-10-21).
+    if data.get("exclusions_log_bytes") is not None:
+        _add("exclusions_log.csv", (lambda _b=data["exclusions_log_bytes"]: _b))
+    # Other wells' rows a repair moved out of this well's log, written back verbatim: the zip is rebuilt
+    # from what is gathered, so a member it did not carry would be dropped by the next save (2026-10-21).
+    if data.get("exclusions_log_foreign_bytes") is not None:
+        from raman.core.exclusion_log import FOREIGN_MEMBER as _FOREIGN
+        _add(_FOREIGN, (lambda _b=data["exclusions_log_foreign_bytes"]: _b))
     # Stitched-montage provenance (legacy tile path): raw tiles + manifest.
     st = data.get("stitch_plan")
     if st and st.get("plan"):
@@ -1035,7 +1093,7 @@ def write_session_zip(data):
                               expected_revision=data.get("expected_revision"))
 
 
-def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path,
+def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path=None, results_embcache_path=None,
                  read_fl_channel=None, progress_cb=None):
     """Qt-free half of a session open: read the zip, decode the BF/FL images, and parse every
     sub-dataset into a plain bundle (see `_read_session_impl` for the body).
@@ -1047,6 +1105,11 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
     Results embedding read/write would then address the wrong session's cache file. So the key is
     advanced for the duration of the read and rolled back if the read raises; it stays advanced only
     when a bundle is returned.
+
+    ``exclusions_log_path`` and ``results_embcache_path`` are accepted and unused since 2026-10-21: the read
+    writes neither file. The bundle carries the well's own log (``exclusions_log_path``, extracted into this
+    load's scratch) and its embedding cache (``results_emb_bytes`` and ``results_cache_key``), and the apply
+    installs them in the well's state — so a read, refused or not, never writes a file another well owns.
     """
     global _current_session_path
     _prev_session_path = _current_session_path
@@ -1069,8 +1132,6 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
     _read_bf_arrays = read_bf_arrays
     _read_fl_arrays = read_fl_arrays
     _read_fl_channel = read_fl_channel
-    _exclusions_log_path = exclusions_log_path
-    _results_embcache_path = results_embcache_path
 
     def _pcb(frac):
         # Optional read-progress callback (delivered to the UI thread by qt_worker.task.report).
@@ -1241,41 +1302,38 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             _tmps = _tf.NamedTemporaryFile(delete=False, suffix=".csv", dir=_scr)
             _tmps.write(z.read("scan.csv")); _tmps.close()
             bundle["scan_path"] = _tmps.name
-        # Exclusions audit trail → restore to the working path so it
-        # continues (and stays complete) for this session.
-        # Clear any carryover FIRST: the working log is a single per-process file
-        # shared by every session opened in this process, so absence of a bundled
-        # log must read as absence — otherwise a previously-open session's rows
-        # persist and get baked into THIS session's zip on the next save (mirrors
-        # the band_results / tsne_gif_store carryover-clears in targeting_session).
-        try:
-            import os as _osx
-            _elp0 = _exclusions_log_path()
-            if _osx.path.exists(_elp0):
-                _osx.remove(_elp0)
-        except Exception as _elc:
-            _log.warning("exclusions log carryover-clear skipped: %s", _elc)
+        # The well's exclusions audit trail → extracted into THIS load's scratch, for the apply to install in
+        # the well's state (2026-10-21). It used to be written over one working file shared by the whole
+        # process — before the load was even applied — and every well opened without a load (never saved,
+        # empty, a new experiment, a Discard) kept the previous well's rows and bundled them.
+        bundle["exclusions_log_path"] = None
+        from raman.core.exclusion_log import FOREIGN_MEMBER as _FOREIGN
+        bundle["exclusions_log_foreign_bytes"] = None
+        if _FOREIGN in names:
+            try:
+                bundle["exclusions_log_foreign_bytes"] = z.read(_FOREIGN)
+            except Exception as _efe:                # a damaged member costs itself, not the well's open
+                bundle["skipped"].append("exclusions log of other wells (moved aside by a repair)")
+                _log.warning("moved-aside exclusions log read skipped: %s", _efe)
         if "exclusions_log.csv" in names:
             try:
-                with open(_exclusions_log_path(), "wb") as _elf:
-                    _elf.write(z.read("exclusions_log.csv"))
+                bundle["exclusions_log_path"] = _extract_member(z, "exclusions_log.csv", _scr, ".csv")
             except Exception as _ele:
-                _log.warning("exclusions log restore skipped: %s", _ele)
+                bundle["skipped"].append("exclusions audit log")
+                _log.warning("exclusions log extract skipped: %s", _ele)
 
-        # Results embedding cache → MERGE into the on-disk cache (no apply). NOT a plain overwrite:
-        # the destination is the LIVE working cache for this session, and the bundled copy is only as
-        # new as the last save, so writing it verbatim discarded every UMAP/t-SNE computed since —
-        # the 5-30 s fits this cache exists to skip. The merge (existing entries win, superseded
-        # fingerprint schemes dropped) lives with the cache and holds its single-writer lock, so a
-        # background precompute cannot interleave with this write.
+        # The well's Results embedding cache → carried for the apply, which MERGES it into the cache file of
+        # the well it installs (keyed by this file, results_cache_file). Not written here: the state still
+        # holds the previous well, and its file is not this one's. A merge, never an overwrite — the live
+        # file holds every UMAP/t-SNE computed since the last save, the 5-30 s fits the cache exists to skip.
+        bundle["results_cache_key"] = session_key_for(path)
+        bundle["results_emb_bytes"] = None
         if "results_embeddings.npz" in names:
             try:
-                from raman.analysis import embedding_cache as _ec
-                _ec.merge_cache_bytes(_results_embcache_path(),
-                                      z.read("results_embeddings.npz"))
+                bundle["results_emb_bytes"] = z.read("results_embeddings.npz")
             except Exception as _re:
                 bundle["skipped"].append("results embedding cache")
-                _log.warning("results cache restore skipped: %s", _re)
+                _log.warning("results cache read skipped: %s", _re)
 
         # Banded Raman data → extract the BUNDLED npz to a temp file so the
         # apply half rehydrates from it (self-contained), regardless of

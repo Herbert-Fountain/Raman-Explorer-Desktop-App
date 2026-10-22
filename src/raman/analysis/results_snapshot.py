@@ -62,7 +62,7 @@ def _substrate_verdict(art, spec_f, finite, coords, components, cluster_labels,
                 "metrics": {}}
 
 
-def compute_snapshot(art, band_ab=None, groups=None):
+def compute_snapshot(art, band_ab=None, groups=None, current=True):
     """Compute the Results-tab per-cell outputs for a loaded targeted scan: cell ids, Band A/B
     means, cell area, group, the PCA embedding, and default K-means cluster labels. Deterministic +
     fast (UMAP/t-SNE are NOT recomputed here — those come from the bundled embedding cache). Returns
@@ -71,8 +71,10 @@ def compute_snapshot(art, band_ab=None, groups=None):
     ``art``     : the Explore art dict (needs ``ids`` + ``spectra``; optional ``area``/``area_label``).
     ``band_ab`` : the ``(band_a, band_b)`` full-length arrays from the band-means op, or None.
     ``groups``  : ``{cell_id: group_str}`` map, or None.
+    ``current`` : False when the art was not built for the well being saved: nothing is returned, so a save
+                  never bundles another well's results (Herb, 2026-10-21).
     """
-    if not art or art.get("ids") is None or art.get("spectra") is None:
+    if not current or not art or art.get("ids") is None or art.get("spectra") is None:
         return None
     ids = np.asarray(art["ids"])
     spec = np.asarray(art["spectra"], dtype=float)

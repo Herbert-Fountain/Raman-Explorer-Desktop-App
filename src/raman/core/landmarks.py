@@ -267,37 +267,67 @@ def landmark_pixel_z_arrays(landmarks):
 # other landmarks 5-7 mm away to a median 2.0-2.9 um and a worst 4.4-6.1 um — no worse than inside — so the
 # hull is replaced by each cell's EXPECTED error, and a cell is held back only when that is too large.
 
-#: The radius (um) within which a target is expected to land with 95% confidence, above which a cell is
-#: held back unless the operator includes it. The instrument's own per-point error floor alone is ~4.9 um at
-#: 95% (below), so this leaves room for extrapolation while staying well inside a cell at 40x.
-TARGET_ACCURACY_LIMIT_UM = 10.0
-#: Per-axis error (um) of one point no fit can remove — clicking a landmark, reading the stage, the stage's
-#: repeatability. The 40-landmark fit's own RMS was 2.2 um; with fewer landmarks the scatter cannot be
-#: estimated, so this is the floor.
-POINT_ERROR_FLOOR_UM = 2.0
-#: 95% radius of a 2-D isotropic normal error, in sigmas (sqrt of the chi-square 2-dof 95% quantile).
-_R95_2D = 2.4477
+#: The default radius (um) within which a target is expected to land with 95% confidence, above which a cell
+#: is held back unless the operator includes it. The operator can set another in the Fit Accuracy panel
+#: (Herb, 2026-10-21: "default set a >1 um rather than >10 um"); 5 um keeps 677 of the 722 cells of the six
+#: passage-4 wells of 2026-10-20 and stays well inside a cell at 40x.
+TARGET_ACCURACY_LIMIT_UM = 5.0
+#: Per-axis error (um) of one point that no fit can show — clicking a landmark, reading the stage. It was
+#: 2.0 um until 2026-10-21, which put the tightest reachable limit near 5 um whatever the fit; the fits of
+#: 2026-10-20 scatter 0.3-0.9 um. With the exact small-sample factor and the doubled distance term below, a
+#: 0.5 um floor keeps >= 95% of held-out landmarks inside their r95 (13 real landmark sets, 3-8 landmarks).
+POINT_ERROR_FLOOR_UM = 0.5
+#: The rule an AccuracyRegion applies, by the date it was adopted. A focal-band plan records it with its limit,
+#: so a well reopened later is re-banded under the rule its bands were exported with.
+ACCURACY_RULE = "2026-10-21"
+#: The rule before: the large-sample factor 2.4477, a 2 um per-point floor and the single distance term, at a
+#: fixed 10 um. Kept only for re-banding a round whose bands were exported under it, so its cells do not move.
+LEGACY_ACCURACY_RULE = "2026-10-02"
+LEGACY_ACCURACY_LIMIT_UM = 10.0
+_LEGACY_FLOOR_UM = 2.0
+_LEGACY_R95_2D = 2.4477
+
+
+def r95_factor(n):
+    """The 95% radius of a 2-D prediction, in units of the fit's per-axis scatter, for a similarity fit to
+    ``n`` landmarks: ``sqrt(nu * (20 ** (2 / nu) - 1))`` with ``nu = 2n - 4`` degrees of freedom — the exact
+    F(2, nu) quantile, because the scatter is itself estimated from the same few landmarks. 6.16 at three
+    landmarks, 3.73 at four, 2.79 at eight, tending to 2.4477 (the chi-square value) with many. Infinite
+    below three, where the fit has no scatter to estimate."""
+    nu = 2 * int(n) - 4
+    if nu <= 0:
+        return float("inf")
+    return float(np.sqrt(nu * (20.0 ** (2.0 / nu) - 1.0)))
 
 
 class AccuracyRegion:
     """Where the landmark fit is trusted, as an expected-error radius per point instead of a hull.
 
     For a least-squares similarity fit to ``n`` landmarks with per-axis scatter ``sigma``, a target at
-    pixel ``p`` lands within ``r95(p) = 2.45 * sigma * sqrt(1 + 1/n + |p - c|^2 / S)`` of where it is sent
+    pixel ``p`` lands within ``r95(p) = q(n) * sigma * sqrt(1 + 1/n + 2 |p - c|^2 / S)`` of where it is sent
     with ~95% confidence (``c`` the landmarks' centroid, ``S`` the sum of their squared distances from it;
-    the "1 +" is the point's own error). ``sigma`` is the fit's scatter on ``2n - 4`` degrees of freedom,
-    floored at :data:`POINT_ERROR_FLOOR_UM`. Validated on the 40 real landmarks: across 200 random subsets
-    of 3-8 landmarks, >= 94% of the held-out landmarks fell inside their r95 in 9 sets of 10.
+    the "1 +" is the point's own error; ``q`` is :func:`r95_factor`). ``sigma`` is the fit's scatter on
+    ``2n - 4`` degrees of freedom, floored at :data:`POINT_ERROR_FLOOR_UM`. The distance term is doubled
+    because a similarity fit's rotation and scale errors both grow with distance; without it coverage beyond
+    1.5 landmark radii fell to 92-93%. Validated 2026-10-21 on 13 real landmark sets (up to 300 random
+    subsets of 3-8 landmarks each, every held-out landmark checked against its r95): 98.5, 97.7, 96.8, 96.6
+    and 95.3% inside for 3, 4, 5, 6 and 8 landmarks.
 
     ``lm_px`` are the landmark pixels in the SAME space the cells are divided into (``x / fac``), as the
     hull was. ``include_all`` keeps every cell (the operator's override)."""
 
-    def __init__(self, lm_px, rms_um, *, limit_um=TARGET_ACCURACY_LIMIT_UM, include_all=False):
+    def __init__(self, lm_px, rms_um, *, limit_um=TARGET_ACCURACY_LIMIT_UM, include_all=False,
+                 rule=ACCURACY_RULE):
         self.lm_px = np.asarray(lm_px, dtype=float).reshape(-1, 2)
         n = len(self.lm_px)
         ssr = float(rms_um) ** 2 * n if rms_um is not None and np.isfinite(rms_um) else 0.0
         dof = 2 * n - 4
-        self.sigma_um = max(np.sqrt(ssr / dof) if dof > 0 else 0.0, POINT_ERROR_FLOOR_UM)
+        self.rule = LEGACY_ACCURACY_RULE if rule == LEGACY_ACCURACY_RULE else ACCURACY_RULE
+        _legacy = self.rule == LEGACY_ACCURACY_RULE
+        self.sigma_um = max(np.sqrt(ssr / dof) if dof > 0 else 0.0,
+                            _LEGACY_FLOOR_UM if _legacy else POINT_ERROR_FLOOR_UM)
+        self.factor = _LEGACY_R95_2D if _legacy else r95_factor(n)
+        self._dist_weight = 1.0 if _legacy else 2.0
         self.centroid = self.lm_px.mean(axis=0) if n else np.zeros(2)
         self.spread = float(((self.lm_px - self.centroid) ** 2).sum()) if n else 0.0
         self.limit_um = float(limit_um)
@@ -308,7 +338,7 @@ class AccuracyRegion:
         px = np.asarray(px, dtype=float).reshape(-1, 2)
         n = max(len(self.lm_px), 1)
         far = ((px - self.centroid) ** 2).sum(axis=1) / self.spread if self.spread > 0 else np.inf
-        return _R95_2D * self.sigma_um * np.sqrt(1.0 + 1.0 / n + far)
+        return self.factor * self.sigma_um * np.sqrt(1.0 + 1.0 / n + self._dist_weight * far)
 
     def filter_cells(self, cells, fac=1.0):
         """``(kept, n_held_back)``: the cells whose expected error is within :attr:`limit_um` — or all of
@@ -320,12 +350,27 @@ class AccuracyRegion:
         ok = err <= self.limit_um
         return [c for c, k in zip(cells, ok) if k], int((~ok).sum())
 
+    def beyond_limit(self, cells, fac=1.0):
+        """The cells whose expected error is over :attr:`limit_um`, whether or not the operator chose to
+        include them (``include_all``): what the limit holds back, to be stated and asked about."""
+        cells = list(cells or [])
+        if not cells:
+            return []
+        err = self.expected_error_um([[c["x"] / fac, c["y"] / fac] for c in cells])
+        return [c for c, e in zip(cells, err) if e > self.limit_um]
+
     def radius_px(self):
         """Radius (landmark-space px) around :attr:`centroid` inside which the expected error is within
-        the limit — the region is a disc. 0 when nowhere is (the scatter alone exceeds the limit)."""
+        the limit — the region is a disc. 0 when nowhere is (the limit is below :meth:`best_error_um`)."""
         n = max(len(self.lm_px), 1)
-        k = (self.limit_um / (_R95_2D * self.sigma_um)) ** 2 - 1.0 - 1.0 / n
+        k = ((self.limit_um / (self.factor * self.sigma_um)) ** 2 - 1.0 - 1.0 / n) / self._dist_weight
         return float(np.sqrt(k * self.spread)) if k > 0 and self.spread > 0 else 0.0
+
+    def best_error_um(self):
+        """The smallest expected error anywhere (um), at the landmarks' centroid: a limit below this keeps
+        no cell, and only more landmarks (or a tighter fit) lower it."""
+        n = max(len(self.lm_px), 1)
+        return float(self.factor * self.sigma_um * np.sqrt(1.0 + 1.0 / n))
 
     def worst_error_um(self, cells, fac=1.0):
         """The largest expected error over ``cells`` (um), or None for no cells."""

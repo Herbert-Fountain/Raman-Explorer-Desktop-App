@@ -1135,6 +1135,12 @@ def landmark_frame_block_reason(landmarks, image_shape, *, crop_origin=None,
     return None
 
 
+#: The block of an export whose every cell is beyond the targeting accuracy limit: not a dead end, because Export
+#: asks "Include them anyway?" (targeting_acquisition._only_overridable_blocks, 2026-10-21).
+EVERY_CELL_BEYOND_LIMIT = ("Every cell is beyond the targeting accuracy limit — add landmarks nearer the cells, or "
+                           "include them when Export asks.")
+
+
 def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
                         loo_ok: bool = True, loo_max_um=None):
     """Why the export must be BLOCKED (a string), or None if it may proceed.
@@ -1165,8 +1171,7 @@ def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
                 f"toward itself — recheck that landmark's stage coordinate before exporting.")
     if not summary.n_cells_exported:
         if summary.n_matched and summary.n_dropped_outside_hull == summary.n_matched:
-            return ("Every cell is beyond the targeting accuracy limit — add landmarks nearer the "
-                    "cells, or include them when Export asks.")
+            return EVERY_CELL_BEYOND_LIMIT
         return "All cells are excluded — nothing to export."
     return None
 

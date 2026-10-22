@@ -281,7 +281,8 @@ def test_the_accuracy_region_grows_with_distance_and_its_disc_matches_its_own_li
     from raman.core.landmarks import AccuracyRegion
     reg = AccuracyRegion([[0, 0], [100, 0], [0, 100], [100, 100]], 0.0, limit_um=10.0)
     near, far = reg.expected_error_um([[50, 50], [2000, 50]])
-    assert near < far and near >= 2.4477 * 2.0, "never below the instrument's own per-point error"
+    from raman.core.landmarks import POINT_ERROR_FLOOR_UM, r95_factor
+    assert near < far and near >= r95_factor(4) * POINT_ERROR_FLOOR_UM, "never below the per-point floor"
     r = reg.radius_px()
     assert r > 0
     on_edge = reg.expected_error_um([[50 + r, 50]])[0]
@@ -291,3 +292,66 @@ def test_the_accuracy_region_grows_with_distance_and_its_disc_matches_its_own_li
     assert [c["x"] for c in kept] == [50.0] and held == 1
     reg.include_all = True                      # the operator's override keeps every cell
     assert reg.filter_cells(cells) == (cells, 0)
+
+
+# ---- the validated accuracy rule (Herb, 2026-10-21) ---------------------------------------------------------------
+#
+# Herb asked for a tighter, settable limit. With the 2 um floor nothing under ~5 um was reachable; swapping it for the
+# fit's own scatter alone under-covered (70-90% of held-out landmarks inside r95 for 3-8 landmarks, on 13 real sets).
+# The validated rule: the exact small-sample 95% factor q(n) = sqrt(nu (20^(2/nu) - 1)), nu = 2n - 4; a doubled
+# distance term; and a 0.5 um floor — >= 95% held-out coverage at every n, 95-99.5% on the 10/20 wells.
+
+def test_the_small_sample_factor_is_exact():
+    from raman.core.landmarks import r95_factor
+    assert [round(r95_factor(n), 3) for n in (3, 4, 5, 6, 7, 8)] == [6.164, 3.727, 3.207, 2.986, 2.865, 2.788]
+    assert abs(r95_factor(10_000) - 2.4477) < 1e-3                      # tends to the large-sample value
+
+
+def test_the_rule_uses_the_fit_scatter_the_floor_the_factor_and_the_doubled_distance():
+    import numpy as np
+    from raman.core.landmarks import AccuracyRegion, POINT_ERROR_FLOOR_UM, r95_factor
+    lm = [[0, 0], [100, 0], [0, 100], [100, 100]]
+    exact = AccuracyRegion(lm, 0.0)
+    assert POINT_ERROR_FLOOR_UM == 0.5 and exact.sigma_um == 0.5
+    S = 4 * 2 * 50 ** 2
+    p = np.array([[50 + 120, 50]])
+    want = r95_factor(4) * 0.5 * np.sqrt(1 + 1 / 4 + 2 * 120 ** 2 / S)
+    assert abs(exact.expected_error_um(p)[0] - want) < 1e-9
+    noisy = AccuracyRegion(lm, 3.0)                          # RMS 3 um over 4 landmarks, 4 dof
+    assert abs(noisy.sigma_um - np.sqrt(3.0 ** 2 * 4 / 4)) < 1e-9
+    assert exact.best_error_um() == r95_factor(4) * 0.5 * np.sqrt(1.25)
+
+
+def test_the_default_limit_is_five_and_any_limit_draws_its_own_disc():
+    from raman.core.landmarks import AccuracyRegion, TARGET_ACCURACY_LIMIT_UM
+    assert TARGET_ACCURACY_LIMIT_UM == 5.0
+    lm = [[0, 0], [100, 0], [0, 100], [100, 100]]
+    for limit in (3.0, 5.0, 10.0):
+        reg = AccuracyRegion(lm, 0.4, limit_um=limit)
+        r = reg.radius_px()
+        assert r > 0 and abs(reg.expected_error_um([[50 + r, 50]])[0] - limit) < 1e-6
+    unreachable = AccuracyRegion(lm, 0.4, limit_um=1.0)
+    assert unreachable.radius_px() == 0.0 and unreachable.best_error_um() > 1.0
+
+
+def test_the_rule_of_2026_10_02_is_kept_for_rounds_exported_under_it():
+    """A focal-band round exported before 2026-10-21 is re-banded on reopen under the rule it was exported with,
+    so its band membership does not move; that rule is reproduced here exactly as it was."""
+    import numpy as np
+    from raman.core.landmarks import AccuracyRegion, LEGACY_ACCURACY_RULE, ACCURACY_RULE
+    lm = [[0, 0], [100, 0], [0, 100], [100, 100]]
+    old = AccuracyRegion(lm, 0.0, limit_um=10.0, rule=LEGACY_ACCURACY_RULE)
+    assert old.rule == LEGACY_ACCURACY_RULE and old.sigma_um == 2.0
+    far = 120 ** 2 / (4 * 2 * 50 ** 2)
+    assert abs(old.expected_error_um([[170, 50]])[0] - 2.4477 * 2.0 * np.sqrt(1 + 1 / 4 + far)) < 1e-9
+    assert AccuracyRegion(lm, 0.0).rule == ACCURACY_RULE != LEGACY_ACCURACY_RULE
+
+
+def test_the_cells_beyond_the_limit_are_named_whatever_the_override():
+    from raman.core.landmarks import AccuracyRegion
+    lm = [[0, 0], [100, 0], [0, 100], [100, 100]]
+    cells = [{"id": 1, "x": 50, "y": 50}, {"id": 2, "x": 5000, "y": 50}]
+    for include_all in (False, True):
+        reg = AccuracyRegion(lm, 0.4, include_all=include_all)
+        assert [c["id"] for c in reg.beyond_limit(cells)] == [2]
+    assert [c["id"] for c in AccuracyRegion(lm, 0.4).beyond_limit(cells, fac=100.0)] == []

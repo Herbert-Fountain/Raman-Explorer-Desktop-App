@@ -1406,7 +1406,8 @@ def _reopened(manifest, slot=None):
                                                     "image_um_per_px_source": slot[1]})
     _scale_readouts(g)
     g._host = host
-    for name in ("_blank_spin", "_pts_per_cell_spin", "_max_per_well_spin", "_laser_power_spin",
+    for name in ("_blank_spin", "_pts_per_cell_spin", "_max_per_well_spin", "_accuracy_limit_spin",
+                 "_laser_power_spin",
                  "_acq_obj_combo", "_integration_spin", "_accum_spin", "_focal_tile_spin",
                  "_out_csv_edit", "_restore_seg_params"):
         setattr(g, name, MagicMock())
