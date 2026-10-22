@@ -920,13 +920,15 @@ class ExploreWindow:
         except (TypeError, ValueError, IndexError):
             off = (0, 0)
         vals = _np.asarray(vals, dtype=float)
-        key = (cid, cut, tuple(plane.shape), off, _np.asarray(ids).tobytes(), vals.tobytes())
+        _vb = (_fls.channel(fl, cid) or {}).get("valid_box")     # the file's own pixels, not its padding
+        _vb = tuple(int(v) for v in _vb) if _vb else None
+        key = (cid, cut, tuple(plane.shape), off, _vb, _np.asarray(ids).tobytes(), vals.tobytes())
 
         def _compute():
             by_id = self._mosaic_by_id(st)
             cells = [by_id[int(i)] for i in ids if int(i) in by_id]
             share = {int(k): v for k, v in
-                     _flc.compute_cell_readouts(cells, plane >= cut, offset=off).items()}
+                     _flc.compute_cell_readouts(cells, plane >= cut, offset=off, valid_box=_vb).items()}
             out = _np.array([share.get(int(i), _np.nan) for i in ids], dtype=float)
             return _np.where(_np.isfinite(vals), out, _np.nan)
         return self._memo("saturation", key, _compute)

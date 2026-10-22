@@ -131,9 +131,49 @@ def canvas_fits_bf(bf_hw, fl_shape, *, confirmed=False) -> bool:
     return abs(sp[0] / h - 1.0) <= tol and abs(sp[1] / w - 1.0) <= tol
 
 
+def resolution_factor(bf_hw, fl_shape):
+    """The factor by which an FL is a DIFFERENT-RESOLUTION copy of the bright field (:func:`same_field_scale`),
+    or None. A uniform factor within :data:`CONFIRMED_CANVAS_TOL` of 1 is not one (review of 2026-10-21): no
+    export pair differs in resolution by a few percent, but two exports of one well routinely differ by a few
+    percent of stitch margin on BOTH axes — which has the bright field's aspect, and was stretched unasked."""
+    factor = same_field_scale(bf_hw, fl_shape)
+    if factor is None or abs(factor - 1.0) <= CONFIRMED_CANVAS_TOL:
+        return None
+    return factor
+
+
+def canvas_valid_box(bf_hw, fl_shape, rot=0):
+    """``(row0, row1, col0, col1)`` of the FILE's own pixels in a canvas-placed plane (:func:`_canvas_to_bf`),
+    after the plane is turned ``rot`` quarter turns (:func:`rotate_stack`); None when the file covers the whole
+    canvas. Outside it is padding, which no readout may take for fluorescence (review of 2026-10-21: a cell on
+    the band a file is short of read 0, and one across its edge a diluted mean)."""
+    sp = _fl_spatial_dims(fl_shape) or tuple(int(n) for n in fl_shape[:2])
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    vh, vw = min(h, int(sp[0])), min(w, int(sp[1]))
+    if vh >= h and vw >= w:
+        return None
+    r0, r1, c0, c1, hh, ww = 0, vh, 0, vw, h, w
+    for _ in range(int(rot) % 4):          # np.rot90, k=1: new[i, j] = old[j, ww - 1 - i]
+        r0, r1, c0, c1, hh, ww = ww - c1, ww - c0, r0, r1, ww, hh
+    return (int(r0), int(r1), int(c0), int(c1))
+
+
+def quarter_turned(bf_hw, fl_shape) -> bool:
+    """Is this file the bright field's size turned a quarter turn: it fits the TURNED bright field as an exact or
+    automatic-canvas size, and the bright field as it is by neither? Then it is not a stitch margin to place
+    pixel-for-pixel (review of 2026-10-21); a near-square image that fits both ways is taken as it is."""
+    sp = _fl_spatial_dims(fl_shape) or tuple(int(n) for n in fl_shape[:2])
+    turned = (int(bf_hw[1]), int(bf_hw[0]))
+    fits_turned = fl_fits_bf(turned, sp) or canvas_fits_bf(turned, sp)
+    fits_as_is = fl_fits_bf(bf_hw, sp) or canvas_fits_bf(bf_hw, sp)
+    return bool(fits_turned and not fits_as_is)
+
+
 def canvas_needs_confirmation(bf_hw, fl_shape) -> bool:
-    """Does this file fit only as a CONFIRMED canvas — no automatic rule takes it, a confirmed one would?"""
-    return fl_size_fit(bf_hw, fl_shape) is None and canvas_fits_bf(bf_hw, fl_shape, confirmed=True)
+    """Does this file fit only as a CONFIRMED canvas — no automatic rule takes it, a confirmed one would — and is
+    it not simply the bright field turned a quarter turn (:func:`quarter_turned`)?"""
+    return (fl_size_fit(bf_hw, fl_shape) is None and canvas_fits_bf(bf_hw, fl_shape, confirmed=True)
+            and not quarter_turned(bf_hw, fl_shape))
 
 
 def fl_size_fit(bf_hw, fl_shape, *, canvas_confirmed=False):
@@ -144,7 +184,7 @@ def fl_size_fit(bf_hw, fl_shape, *, canvas_confirmed=False):
         return "exact"
     if canvas_fits_bf(bf_hw, fl_shape):
         return "canvas"
-    if same_field_scale(bf_hw, fl_shape) is not None:
+    if resolution_factor(bf_hw, fl_shape) is not None:
         return "resampled"
     if canvas_confirmed and canvas_fits_bf(bf_hw, fl_shape, confirmed=True):
         return "canvas"
@@ -168,14 +208,14 @@ def size_difference_text(bf_hw, fl_shape) -> str:
 def size_refusal_text(label, bf_hw, fl_shape) -> str:
     """Why a fluorescence file was refused, with its real sizes (Herb, 2026-10-21: the old text said the two
     must be 'the same field of view' and suggested the rotate control for a file that was neither)."""
-    sp = _fl_spatial_dims(fl_shape) or tuple(int(n) for n in fl_shape[:2])
-    turned = (int(bf_hw[1]), int(bf_hw[0]))
-    turn = (fl_size_fit(turned, sp, canvas_confirmed=True) is not None)
+    if quarter_turned(bf_hw, fl_shape):
+        # Not "rotate it with the rotate control": that turns a LOADED colour, and this file was not loaded.
+        return (f"The {label} file is {size_difference_text(bf_hw, fl_shape)}: it is the bright field's size "
+                f"turned a quarter turn, so it was not loaded. Export it in the bright field's orientation, then "
+                f"add it again.")
     return (f"The {label} file is {size_difference_text(bf_hw, fl_shape)}. That is more than a different "
             f"stitch margin of the same well (up to {CONFIRMED_CANVAS_TOL:.0%} on each side) and not the same "
-            f"image at another resolution, so it was not loaded. Check that it is this well's file."
-            + (" It would fit a quarter turn: rotate it with the rotate control, then add it again."
-               if turn else ""))
+            f"image at another resolution, so it was not loaded. Check that it is this well's file.")
 
 
 def _canvas_to_bf(arr, bf_hw):
@@ -216,7 +256,7 @@ def resample_fl_to_bf(arr, bf_hw, *, canvas_confirmed=False):
         return None                                   # already the right size — nothing to do
     if canvas_fits_bf(bf_hw, arr.shape):
         return _canvas_to_bf(arr, bf_hw)
-    if same_field_scale(bf_hw, arr.shape) is None:
+    if resolution_factor(bf_hw, arr.shape) is None:
         if canvas_confirmed and canvas_fits_bf(bf_hw, arr.shape, confirmed=True):
             return _canvas_to_bf(arr, bf_hw)          # a wider canvas the operator confirmed (2026-10-21)
         return None                                   # not a same-field copy — let it be rejected
@@ -315,17 +355,19 @@ def rotate_stack(stack, k):
     return np.rot90(np.asarray(stack), k=int(k) % 4, axes=(1, 2))
 
 
-def cell_mean_intensity(outline, image):
+def cell_mean_intensity(outline, image, valid_box=None):
     """Mean of `image` over pixels whose centers fall inside the `outline`
     polygon ([[x, y], ...] in image pixels). Rasterizes within the polygon bbox
-    for speed. Returns NaN if the bbox is empty."""
+    for speed. Returns NaN if the bbox is empty. ``valid_box`` (:func:`canvas_valid_box`) limits it to
+    the file's own pixels of a canvas-placed plane: a cell wholly on the padding reads NaN, not 0."""
     from matplotlib.path import Path as _Path
     poly = np.asarray(outline, dtype=float)
     h, w = image.shape[:2]
-    x0 = max(0, int(np.floor(poly[:, 0].min())))
-    x1 = min(w, int(np.ceil(poly[:, 0].max())) + 1)
-    y0 = max(0, int(np.floor(poly[:, 1].min())))
-    y1 = min(h, int(np.ceil(poly[:, 1].max())) + 1)
+    lo_y, hi_y, lo_x, hi_x = valid_box if valid_box is not None else (0, h, 0, w)
+    x0 = max(0, lo_x, int(np.floor(poly[:, 0].min())))
+    x1 = min(w, hi_x, int(np.ceil(poly[:, 0].max())) + 1)
+    y0 = max(0, lo_y, int(np.floor(poly[:, 1].min())))
+    y1 = min(h, hi_y, int(np.ceil(poly[:, 1].max())) + 1)
     if x1 <= x0 or y1 <= y0:
         return float("nan")
     xs, ys = np.meshgrid(np.arange(x0, x1), np.arange(y0, y1))
@@ -335,13 +377,14 @@ def cell_mean_intensity(outline, image):
     return float(vals.mean()) if vals.size else float("nan")
 
 
-def compute_cell_readouts(cells, image, offset=(0, 0)):
+def compute_cell_readouts(cells, image, offset=(0, 0), valid_box=None):
     """Return {cell_id: mean_intensity} for every cell that has an 'outline'.
 
     ``offset`` (dx, dy) is the operator's FL-to-BF alignment shift, in pixels: the FL image is displayed
     shifted by (dx, dy) relative to the bright field, so the FL value under a cell at bright-field pixel
     (x, y) is the FL pixel (x - dx, y - dy). Sampling therefore reads the outline shifted by -offset, so
-    the readout is taken at the SAME place the operator aligned on screen. (0, 0) is a no-op."""
+    the readout is taken at the SAME place the operator aligned on screen. (0, 0) is a no-op.
+    ``valid_box``: the file's own pixels of a canvas-placed plane (:func:`cell_mean_intensity`)."""
     import numpy as _np
     dx, dy = float(offset[0]), float(offset[1])
     shift = _np.asarray([dx, dy], dtype=float)
@@ -350,7 +393,7 @@ def compute_cell_readouts(cells, image, offset=(0, 0)):
         poly = c.get("outline")
         if poly:
             p = _np.asarray(poly, dtype=float)
-            out[c.get("id")] = cell_mean_intensity(p - shift if (dx or dy) else p, image)
+            out[c.get("id")] = cell_mean_intensity(p - shift if (dx or dy) else p, image, valid_box)
     return out
 
 
@@ -761,7 +804,7 @@ def correct_readouts(readouts, cells, model, shape, floor=0.2, origin=(0, 0)):
 
 
 def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
-                          method="local", floor=0.2, field=None, offset=(0, 0)):
+                          method="local", floor=0.2, field=None, offset=(0, 0), valid_box=None):
     """Per-cell FL readout that keeps BOTH the raw and the (optionally) corrected value.
 
     Returns ``(raw, active, provenance)``:
@@ -787,8 +830,12 @@ def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
       gradient within each well and normalises each to its own illumination level, leaving the
       between-well difference untouched — measurably identical to applying no correction at all (see
       ``test_per_crop_flatfield_leaves_the_between_well_difference_uncorrected``). Wells imaged in one
-      exposure are only comparable if ONE model spans them."""
-    raw = compute_cell_readouts(cells, image, offset=offset)
+      exposure are only comparable if ONE model spans them.
+
+    ``valid_box`` (:func:`canvas_valid_box`): the file's own pixels of a canvas-placed plane. The readouts
+    sample only there, and a per-image illumination model is fitted only there — the zero padding would read
+    as a dark band of illumination and boost every cell beside it (review of 2026-10-21)."""
+    raw = compute_cell_readouts(cells, image, offset=offset, valid_box=valid_box)
     provenance = {"applied": False, "method": None, "scope": None}
     active = dict(raw)
     if not flatfield_on:
@@ -801,8 +848,16 @@ def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
             provenance = {"applied": True, "method": str(model.get("method") or method),
                           "scope": "capture"}
         return raw, active, provenance
-    model = estimate_flatfield(image, cell_mask=cell_mask, method=method)
+    if valid_box is not None:
+        r0, r1, c0, c1 = valid_box
+        model = estimate_flatfield(image[r0:r1, c0:c1],
+                                   cell_mask=None if cell_mask is None else cell_mask[r0:r1, c0:c1],
+                                   method=method)
+        _shape, _origin = (r1 - r0, c1 - c0), (-c0, -r0)
+    else:
+        model = estimate_flatfield(image, cell_mask=cell_mask, method=method)
+        _shape, _origin = image.shape[:2], (0, 0)
     if model.get("ok"):
-        active = correct_readouts(raw, cells, model, image.shape[:2], floor=floor)
+        active = correct_readouts(raw, cells, model, _shape, floor=floor, origin=_origin)
         provenance = {"applied": True, "method": str(method), "scope": "image"}
     return raw, active, provenance

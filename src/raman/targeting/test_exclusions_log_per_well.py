@@ -241,8 +241,14 @@ def test_h_a_new_bright_field_starts_a_new_log_and_the_same_one_keeps_it(_app, t
     kept = tw._state.get("exclusions_log_path")
     tw._apply_bf_loaded(tw._read_bf_arrays(str(one)))               # the same image added again
     assert tw._state.get("exclusions_log_path") == kept and _ids_in(kept) == [1]
+    tw._state.update(exclusions_log_foreign=_log_bytes(77))           # rows a repair moved aside, from this well
+    key = tw._state.get("results_cache_key")
+    tw._apply_bf_loaded(tw._read_bf_arrays(str(one)))               # the same image again keeps them
+    assert tw._state.get("exclusions_log_foreign") == _log_bytes(77) and tw._state.get("results_cache_key") == key
     tw._apply_bf_loaded(tw._read_bf_arrays(str(two)))               # another image
     assert tw._state.get("exclusions_log_path") is None
+    assert tw._state.get("exclusions_log_foreign") is None, "another well's moved-aside rows would ride along"
+    assert tw._state.get("results_cache_key") != key, "the new image would share the old one's embedding cache"
 
 
 @pytest.fixture(scope="module")
@@ -359,3 +365,20 @@ def test_the_rows_a_repair_moved_aside_survive_every_later_save(tmp_path, monkey
     _as.reset_well_state(state)
     assert _gathered(ns, tmp_path, monkeypatch).get("exclusions_log_foreign_bytes") is None
     assert "exclusions_log_foreign" in _as.well_scoped_keys()
+
+
+def test_a_damaged_moved_aside_member_costs_only_itself(tmp_path, no_shared_log):
+    payload = b"FOREIGN-ROWS-" * 20
+    zp = tmp_path / "A3.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("exclusions_log.csv", _log_bytes(5))
+        z.writestr(zipfile.ZipInfo(_elog.FOREIGN_MEMBER), payload)     # stored: its bytes are on disk as is
+    raw = zp.read_bytes()
+    assert raw.count(payload) == 1
+    zp.write_bytes(raw.replace(payload, b"X" + payload[1:]))           # one byte flipped: its CRC fails
+    bundle = _read(str(zp))
+    assert bundle["exclusions_log_foreign_bytes"] is None and _ids_in(bundle["exclusions_log_path"]) == [5]
+    assert any("other wells" in s for s in bundle["skipped"]), bundle["skipped"]

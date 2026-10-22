@@ -166,3 +166,116 @@ def test_a_log_changed_since_it_was_read_is_not_written(experiment):
     with pytest.raises(ValueError, match="changed since it was read"):
         rep.rewrite_bundle(wells["B3"], plans["B3"], str(experiment / "kept"))
     assert not os.path.exists(wells["B3"].path + ".repair-tmp")
+
+
+# --- review of 2026-10-21: the rewrite runs once on Herb's bundles, so every failure must leave them whole -----------
+
+def _b3(experiment):
+    wells = rep.read_experiment(str(experiment))
+    return wells["B3"], rep.plan_experiment(wells)["B3"]
+
+
+def test_a_cell_excluded_by_exclude_no_nucleus_does_not_refuse_the_well(experiment):
+    """Exclude No Nucleus writes no log row, so its cells can never replay; they used to refuse the well."""
+    path = os.path.join(str(experiment), "wells", "B3.zip")
+    with zipfile.ZipFile(path) as z:
+        members = {i.filename: z.read(i) for i in z.infolist()}
+    members["mosaic_cells.csv"] = _cells([[5, 70, 80, 900, "True", "manual"], [6, 90, 95, 950, "False", ""],
+                                          [7, 99, 99, 400, "True", "no_nucleus"]])
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+    wells = rep.read_experiment(str(experiment))
+    assert wells["B3"].excluded == {"5"}, "a no-nucleus exclusion is not a logged decision"
+    plan = rep.plan_experiment(wells)["B3"]
+    assert plan.refused is None and plan.needs_repair
+
+
+def test_a_failed_second_rename_puts_the_original_back(experiment, monkeypatch):
+    log, plan = _b3(experiment)
+    original = open(log.path, "rb").read()
+    keep = str(experiment / "kept")
+    real = os.replace
+    calls = []
+
+    def _replace(a, b):
+        calls.append((a, b))
+        if len(calls) == 2:
+            raise PermissionError("held open")
+        return real(a, b)
+    monkeypatch.setattr(rep.os, "replace", _replace)
+    with pytest.raises(PermissionError):
+        rep.rewrite_bundle(log, plan, keep)
+    monkeypatch.setattr(rep.os, "replace", real)
+    assert open(log.path, "rb").read() == original, "the well's bundle is gone or changed"
+    assert not os.path.exists(os.path.join(keep, "B3.zip")) and not os.path.exists(log.path + ".repair-tmp")
+
+
+def test_a_failed_copy_leaves_no_partial_file_and_nothing_moved(experiment, monkeypatch):
+    log, plan = _b3(experiment)
+    original = open(log.path, "rb").read()
+
+    def _boom(*_a, **_k):
+        raise OSError("disk full")
+    monkeypatch.setattr(rep.shutil, "copyfileobj", _boom)
+    with pytest.raises(OSError):
+        rep.rewrite_bundle(log, plan, str(experiment / "kept"))
+    assert open(log.path, "rb").read() == original
+    assert not os.path.exists(log.path + ".repair-tmp") and not (experiment / "kept").exists()
+
+
+def test_a_bundle_changed_while_it_was_copied_is_not_swapped(experiment, monkeypatch):
+    log, plan = _b3(experiment)
+    real_testzip = zipfile.ZipFile.testzip
+
+    def _testzip(zf):
+        os.utime(log.path, ns=(1, 1))                    # the app saved the well meanwhile
+        return real_testzip(zf)
+    monkeypatch.setattr(zipfile.ZipFile, "testzip", _testzip)
+    with pytest.raises(ValueError, match="changed while"):
+        rep.rewrite_bundle(log, plan, str(experiment / "kept"))
+    assert not os.path.exists(log.path + ".repair-tmp") and not (experiment / "kept").exists()
+
+
+def _cli():
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    spec = importlib.util.spec_from_file_location("repair_cli", os.path.join(root, "tools",
+                                                                             "repair_exclusions_logs.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_write_is_refused_while_another_process_has_a_session_open(experiment, monkeypatch, capsys):
+    cli = _cli()
+    monkeypatch.setattr(rep, "app_sessions_open", lambda: [4321])
+    before = open(os.path.join(str(experiment), "wells", "B3.zip"), "rb").read()
+    assert cli.main([str(experiment), "--write"]) != 0
+    assert "4321" in capsys.readouterr().out
+    assert open(os.path.join(str(experiment), "wells", "B3.zip"), "rb").read() == before
+
+
+def test_a_well_that_fails_is_reported_and_the_others_are_still_repaired(experiment, monkeypatch, capsys):
+    cli = _cli()
+    monkeypatch.setattr(rep, "app_sessions_open", lambda: [])
+    real = rep.rewrite_bundle
+
+    def _rewrite(log, plan, keep):
+        if log.well == "B3":
+            raise PermissionError("held open by another program")
+        return real(log, plan, keep)
+    monkeypatch.setattr(rep, "rewrite_bundle", _rewrite)
+    assert cli.main([str(experiment), "--write"]) != 0
+    out = capsys.readouterr().out
+    assert "B3" in out and "held open" in out and "rewrote" in out       # C3 still repaired
+    assert os.path.exists(os.path.join(str(experiment), "wells", cli.ORIGINALS, "C3.zip"))
+
+
+def test_a_live_process_with_a_session_scratch_is_named(tmp_path, monkeypatch):
+    from raman.session import session_io
+    monkeypatch.setattr(session_io, "_scratch_root", lambda: str(tmp_path))
+    (tmp_path / f"pid{os.getpid()}_mine").mkdir()
+    (tmp_path / f"pid{os.getppid()}_app").mkdir()
+    (tmp_path / "pid999999999_gone").mkdir()
+    assert rep.app_sessions_open() == [os.getppid()]

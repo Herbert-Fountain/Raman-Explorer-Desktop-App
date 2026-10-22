@@ -192,7 +192,7 @@ class RegistrationMixin(_Base):
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         n_out = len(region.beyond_limit(cells, fac))
         return (f"Accuracy limit {lim}: {where}. {len(cells) - n_out} of {len(cells)} cells inside, "
-                f"{n_out} left out."), bool(n_out)
+                f"{n_out} left out." + (" Add landmarks nearer them, or raise the limit." if n_out else "")), bool(n_out)
 
     def _toggle_accuracy_limit(self, on):
         """Show Accuracy Limit: the outline on or off (on by default). Only the drawing — the limit still holds

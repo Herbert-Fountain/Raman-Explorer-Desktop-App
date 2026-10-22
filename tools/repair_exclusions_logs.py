@@ -61,6 +61,11 @@ def main(argv=None):
     if not args.write:
         print(f"\nDry run: {len(todo)} well(s) would be rewritten. Nothing was written.")
         return 0
+    others = rep.app_sessions_open()
+    if others:
+        print(f"Refused: the app is running with a session open (process {', '.join(map(str, others))}). Close it "
+              f"first: the open well's next save would write its mixed log back over the repaired bundle.")
+        return 3
     need = sum(os.path.getsize(log.path) for _f, log, _p in todo)
     for folder in {f for f, _l, _p in todo}:
         free = shutil.disk_usage(folder).free
@@ -68,14 +73,22 @@ def main(argv=None):
             print(f"Refused: {need / 1e9:.2f} GB is needed for the rewritten bundles and only "
                   f"{free / 1e9:.2f} GB is free.")
             return 2
-    done = []
+    done, failed = [], []
     for folder, log, plan in todo:
-        out = rep.rewrite_bundle(log, plan, os.path.join(folder, "wells", ORIGINALS))
+        try:
+            out = rep.rewrite_bundle(log, plan, os.path.join(folder, "wells", ORIGINALS))
+        except Exception as exc:              # this well is left exactly as it was; the others go on
+            print(f"   NOT repaired: {log.path}: {type(exc).__name__}: {exc} - the bundle is unchanged")
+            failed.append(log.path)
+            continue
         print(f"   rewrote {out['bundle']}: {out['own_rows']} own rows, {out['foreign_rows']} moved to "
               f"{rep.FOREIGN_MEMBER}; {out['members_checked']} other members identical; original kept as "
               f"{out['original_kept_as']}")
         done.append(out)
     print(json.dumps(done, indent=2))
+    if failed:
+        print(f"{len(failed)} well(s) were not repaired and are unchanged.")
+        return 4
     return 0
 
 

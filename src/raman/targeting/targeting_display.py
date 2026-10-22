@@ -1037,6 +1037,9 @@ class DisplayMixin(_Base):
         # only — re-derived from the shapes on every read — and copied into the readout provenance at
         # compute time, so readouts measured on an older geometry report out of date (fl_slots).
         ch["size_fit"] = res.get("size_fit")
+        # The file's own pixels when it was placed on a wider canvas: the readouts never read the padding
+        # (fl_channels.canvas_valid_box; review of 2026-10-21). None for a file that covers the bright field.
+        ch["valid_box"] = res.get("valid_box")
         # A canvas wider than the automatic 2% that the operator confirmed (2026-10-21): saved, so a reopen
         # places it again without asking.
         ch["canvas_confirmed"] = bool(res.get("canvas_confirmed"))
@@ -1410,10 +1413,15 @@ class DisplayMixin(_Base):
             plane = _np.array(_apply_roi(plane, roi), order="C", copy=True)
         rotated = _flc.rotate_stack(_np.asarray(plane)[None, ...], rot)
         _flc.validate_fl_dims(rotated, bf_hw)
+        # Where the file's own pixels are in the placed plane, so no readout takes the padding for signal.
+        # Not for a well cropped from a slide capture (roi): there the crop moves the box (left open).
+        _valid_box = (_flc.canvas_valid_box(bf_hw, _source_hw, rot)
+                      if _size_fit == "canvas" and roi is None else None)
         return {"path": path, "plane": rotated[0], "collapse": "plane",
                 "plane_sums": tuple(sel.plane_sums), "warning": sel.warning,
                 "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4,
-                "size_fit": _size_fit, "source_hw": _source_hw, "canvas_confirmed": _confirmed}
+                "size_fit": _size_fit, "source_hw": _source_hw, "canvas_confirmed": _confirmed,
+                "valid_box": _valid_box}
 
     def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """The LEGACY read — per-pixel max over the file's planes (collapse "max") via the unchanged
@@ -1423,12 +1431,16 @@ class DisplayMixin(_Base):
         places it in the Blue row). Same keys as _read_fl_channel, plus ``plane_peaks``: the peak of each
         plane that was merged (None for a one-plane file), so the apply can leave an audit line of what
         each merged plane carried — the only sign that a composite's stains were merged into one."""
+        from raman.imaging import fl_channels as _flc
         res = self._read_fl_arrays(path, bf_hw, rot, roi=roi, parent_hw=parent_hw)
         return {"path": res["path"], "plane": res["stack"][0], "collapse": "max", "plane_sums": (),
                 "plane_peaks": res["plane_peaks"],
                 "warning": None, "capture_field": res["capture_field"],
                 "resampled_from": res["resampled_from"], "rot": int(rot) % 4,
-                "size_fit": res.get("size_fit"), "source_hw": res.get("source_hw")}
+                "size_fit": res.get("size_fit"), "source_hw": res.get("source_hw"),
+                "valid_box": (_flc.canvas_valid_box(bf_hw, res["source_hw"], rot)
+                              if res.get("size_fit") == "canvas" and res.get("source_hw") and roi is None
+                              else None)}
 
     def _load_fl_channel_async(self, path, cid, canvas_confirmed=False):
         """Interactive load of one color: read, select its plane, resample and rotate on a worker thread
@@ -1693,7 +1705,11 @@ class DisplayMixin(_Base):
         # same image added again to the well its file holds keeps the well's trail. A session open installs the
         # bundle's own log behind this apply (_restore_well_working_files).
         if path != self._state.get("_session_bf_path"):
-            self._state.update(exclusions_log_path=None)
+            from raman.core.app_state import new_results_cache_key as _new_cache_key
+            # ...and the rows a repair moved aside belong to the bundle they came from, and the Results embedding
+            # cache to the cells of the image it was fitted on (review of 2026-10-21).
+            self._state.update(exclusions_log_path=None, exclusions_log_foreign=None,
+                               results_cache_key=_new_cache_key())
         self._state["bf_img"] = img
         self._state["bf_path"] = path
         # Set with bf_path, on every load: the experiment's kept copy this image was read from (a well

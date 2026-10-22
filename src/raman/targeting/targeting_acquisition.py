@@ -766,7 +766,8 @@ class AcquisitionMixin(_Base):
         """The accuracy setting in force now: today's rule at the limit in the box. The form a band plan records
         (``band_plan["accuracy"]``, saved as ``band_accuracy``), with the cells it held back added there."""
         from raman.core import landmarks as _lmk
-        return {"rule": _lmk.ACCURACY_RULE, "limit_um": self._accuracy_limit_um(), "include_low": bool(include_low)}
+        return {"rule": _lmk.ACCURACY_RULE, "limit_um": self._accuracy_limit_um(), "include_low": bool(include_low),
+                "answered": False}
 
     def _accuracy_region(self, cal=None, setting=None):
         """The targeting trust region for the complete landmarks (core.landmarks.AccuracyRegion), or
@@ -992,8 +993,11 @@ class AcquisitionMixin(_Base):
         # Get THIS visit's pixel→stage transform first — the pixel-frame focus surface (P1-6b) is
         # presented in stage µm through it, so the surface build needs the transform in hand.
         sel = self._gated_cells_for_banding(_acc, _held)
+        # ``answered``: whether include_low is the operator's answer at Compute Bands, or only the default of a
+        # plan banded without asking (a reopen, a legacy round) — which must never stand in for an answer.
         _acc = {"rule": str(_acc.get("rule")), "limit_um": float(_acc.get("limit_um")),
-                "include_low": bool(_acc.get("include_low")), "held_back": sorted(set(_held))}
+                "include_low": bool(_acc.get("include_low")), "answered": bool(_acc.get("answered")),
+                "held_back": sorted(set(_held))}
         _beyond_note = ""
         if _acc["held_back"]:
             _n_b = len(_acc["held_back"])
@@ -1316,22 +1320,25 @@ class AcquisitionMixin(_Base):
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         beyond = region.beyond_limit(self._banding_candidates(), fac)
         if not beyond:
-            return acc
+            return dict(acc, answered=True)          # nothing beyond the limit: nothing to ask
         ids = sorted({int(c.get("id", -1)) for c in beyond})
         prev = self._state.get("band_accuracy") or {}
-        if (prev.get("rule") == acc["rule"] and prev.get("limit_um") == acc["limit_um"]
-                and list(prev.get("held_back") or []) == ids):
-            return dict(acc, include_low=bool(prev.get("include_low")))
+        # Reused only when it WAS an answer: a reopen re-bands without asking, and that default "No" must not
+        # stand in for the operator's (review of 2026-10-21).
+        if (prev.get("answered") is True and prev.get("rule") == acc["rule"]
+                and prev.get("limit_um") == acc["limit_um"] and list(prev.get("held_back") or []) == ids):
+            return dict(acc, include_low=bool(prev.get("include_low")), answered=True)
         worst = region.worst_error_um(beyond, fac)
         from raman.app import dialogs
         include = dialogs.question(
-            self, f"{len(ids)} cell(s) are beyond the targeting accuracy limit: their expected error is over "
-                  f"{acc['limit_um']:g} µm" + (f" (up to {worst:.0f} µm)" if worst else "")
-                  + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes bands them too; No "
-                    "leaves them out of the focal bands. The choice is recorded with the bands and in each band's "
-                    "export manifest.",
+            self, f"{len(ids)} candidate cell(s) for the focal bands are beyond the targeting accuracy limit: "
+                  f"their expected error is over {acc['limit_um']:g} µm"
+                  + (f" (up to {worst:.0f} µm)" if worst else "")
+                  + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes bands them too — those "
+                    "the targeting gate and the cells to collect per well select; No leaves them out of the focal "
+                    "bands. The choice is recorded with the bands and in each band's export manifest.",
             default_no=True)                 # including them is a deliberate choice, never an Enter
-        return dict(acc, include_low=bool(include))
+        return dict(acc, include_low=bool(include), answered=True)
 
     def _on_export_cells_chosen(self, *_a):
         """The operator chose under "Cells to export": re-plan the preview, which says which cells the file
@@ -1494,6 +1501,7 @@ class AcquisitionMixin(_Base):
         if band_accuracy:
             out["low_accuracy_cells_included"] = bool(band_accuracy.get("include_low"))
             out["cells_beyond_limit_at_compute_bands"] = len(band_accuracy.get("held_back") or [])
+            out["cells_beyond_limit_answered"] = bool(band_accuracy.get("answered"))
         return out
 
     # ---- provenance / preview helpers (Stage 2) ------------------------- #
@@ -2312,13 +2320,17 @@ class AcquisitionMixin(_Base):
             self._state.get("landmarks"), getattr(self._state.get("bf_img"), "shape", None),
             crop_origin=self._state.get("crop_origin"))
 
-    def _only_the_fit_blocks(self, prev):
-        """True when the export is blocked ONLY by the landmark fit's accuracy (in-sample RMS or the
-        leave-one-out check) — the block the operator may override (2026-10-02). Every other block (no
-        calibration, nothing to export, the reopen and frame interlocks, an unnamed well) stays a block."""
+    def _only_overridable_blocks(self, prev):
+        """True when the export is blocked ONLY by what the operator may override at Export: the landmark fit's
+        accuracy (in-sample RMS or the leave-one-out check, 2026-10-02), and/or every cell lying beyond the
+        accuracy limit — Export then asks "Include them anyway?" (review of 2026-10-21: with three landmarks and
+        a fit of 0.6 µm no cell is within 5 µm, and the block promised a question it never asked). Every other
+        block (no calibration, nothing to export, the reopen and frame interlocks, an unnamed well) stays one."""
+        from raman.targeting import targeting_export as _tex
         if self._export_block(prev) is None:
             return False
-        return self._export_block(dict(prev, rms_ok=True, loo_ok=True)) is None
+        rest = self._export_block(dict(prev, rms_ok=True, loo_ok=True))
+        return rest is None or rest == _tex.EVERY_CELL_BEYOND_LIMIT
 
     def _export_block(self, prev):
         """The reason the export is blocked (a string) or None — the reopen guard, the landmark FRAME,
@@ -2446,7 +2458,7 @@ class AcquisitionMixin(_Base):
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
             # A poor fit alone leaves the button usable: Export explains and asks (2026-10-02).
-            _fit_only = reason is not None and self._only_the_fit_blocks(prev)
+            _fit_only = reason is not None and self._only_overridable_blocks(prev)
             btn.setEnabled(reason is None or _fit_only)
             btn.setToolTip(("Warning — " + reason + " Export will ask before writing.") if _fit_only
                            else (reason or "Write the WITec point list + provenance manifest"))
@@ -2522,9 +2534,9 @@ class AcquisitionMixin(_Base):
         prev = self._preview_plan(force_whole=force_whole)
         reason = self._export_block(prev)
         override_fit = False
-        if reason:
-            if not self._only_the_fit_blocks(prev):
-                return f"ERROR: {reason}"
+        if reason and not self._only_overridable_blocks(prev):
+            return f"ERROR: {reason}"
+        if reason and reason != _tex.EVERY_CELL_BEYOND_LIMIT:
             # The operator's call at the microscope (Herb, 2026-10-02): a poor fit warns, it does not stop.
             if not dialogs.confirm(
                     self, f"{reason}\n\nExport anyway? The targets may land off their cells; you can "
@@ -2577,6 +2589,9 @@ class AcquisitionMixin(_Base):
                       + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes exports "
                         "them too; No leaves them out. The choice is recorded with the point list.",
                 default_no=True)                 # including them is a deliberate choice, never an Enter
+            if not include_low and reason == _tex.EVERY_CELL_BEYOND_LIMIT:
+                return ("Cancelled — every cell is beyond the targeting accuracy limit, so nothing was exported. "
+                        "Raise the limit or add landmarks nearer the cells.")
         if include_low or override_fit:
             self._export_include_low_accuracy = include_low
             self._export_override_fit = override_fit

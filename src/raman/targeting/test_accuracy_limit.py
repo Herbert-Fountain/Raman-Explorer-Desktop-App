@@ -211,11 +211,12 @@ def test_compute_bands_states_the_cells_beyond_the_limit_and_leaves_them_out_on_
     asked = _press_compute(win, monkeypatch, False)
     assert len(asked) == 1, asked
     text, kw = asked[0]
-    assert f"{len(out)} cell(s)" in text and "5 µm" in text and "Include them anyway?" in text, text
+    assert f"{len(out)} candidate cell(s)" in text and "5 µm" in text and "Include them anyway?" in text, text
     assert kw.get("default_no") is True
     assert _banded(win) == inside
     rec = win._state.get("band_accuracy")
-    assert rec == {"rule": _lmk.ACCURACY_RULE, "limit_um": 5.0, "include_low": False, "held_back": out}
+    assert rec == {"rule": _lmk.ACCURACY_RULE, "limit_um": 5.0, "include_low": False, "answered": True,
+                   "held_back": out}
     assert win._state["band_plan"]["accuracy"] == rec
     assert f"{len(out)} cell(s) beyond the 5 µm accuracy limit" in win._status_box.toPlainText()
 
@@ -306,9 +307,94 @@ def test_a_reopened_well_with_nothing_exported_and_no_record_uses_the_box(win, m
     win._restore_display({}, {"display": {"focal_bands_computed": True}}, set(), "W.zip")
     assert _banded(win) == inside
     assert win._state["band_accuracy"]["held_back"] == out and win._state["band_accuracy"]["include_low"] is False
+    assert win._state["band_accuracy"]["answered"] is False, "nobody was asked: the record must not say so"
 
 
 def test_a_new_round_forgets_the_last_rounds_choice(win, monkeypatch):
     _press_compute(win, monkeypatch, True)
     win._reset_band_lifecycle()
     assert win._state.get("band_accuracy") is None
+
+
+# --- review of 2026-10-21 ---------------------------------------------------------------------------------------
+
+def test_a_reopen_that_asked_nobody_does_not_stand_in_for_an_answer(win, monkeypatch):
+    """A well saved before the question, with bands computed and nothing exported, re-bands on reopen under the
+    box's limit without asking — and the next Compute Bands must still ask, not reuse that unasked "No"."""
+    from raman.app import dialogs
+    inside, out = _inside_ids(win)
+    monkeypatch.setattr(dialogs, "question", lambda *a, **k: pytest.fail("asked on reopen"))
+    win._restore_display({}, {"display": {"focal_bands_computed": True}}, set(), "W.zip")
+    asked = _press_compute(win, monkeypatch, True)
+    assert len(asked) == 1, "the unasked reopen record was reused as Herb's answer"
+    assert _banded(win) == sorted(inside + out) and win._state["band_accuracy"]["answered"] is True
+    man = win._accuracy_manifest(band_accuracy=win._state["band_plan"]["accuracy"])
+    assert man["cells_beyond_limit_answered"] is True and man["low_accuracy_cells_included"] is True
+
+
+def test_changing_the_limit_marks_the_well_unsaved(win):
+    win._mark_clean()
+    assert not win._state.get("_dirty"), "control: clean after a mark"
+    win._accuracy_limit_spin.setValue(7.0)
+    assert win._state.get("_dirty"), "a new limit is a saved setting, and could be lost without a prompt"
+
+
+def test_with_every_cell_beyond_the_limit_export_asks_instead_of_refusing(win, monkeypatch, tmp_path):
+    from raman.app import dialogs
+    win._accuracy_limit_spin.setValue(0.5)                  # below what four landmarks can reach
+    assert not _inside_ids(win)[0], "control: no cell is within the limit"
+    win._out_csv_edit.setText(str(tmp_path / "w.csv"))
+    win._refresh_export_preview()
+    assert win._export_btn.isEnabled(), "the export was a dead end: refused, promising a question"
+    asked = []
+    monkeypatch.setattr(dialogs, "question", lambda _p, text, **k: asked.append(text) or True)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    msg = win._export_with_confirm()
+    assert asked and "Include them anyway?" in asked[0], (msg, asked)
+    assert not str(msg).startswith(("ERROR", "Cancelled")), msg
+    asked.clear()
+    monkeypatch.setattr(dialogs, "question", lambda _p, text, **k: asked.append(text) or False)
+    msg = win._export_with_confirm()
+    assert asked and str(msg).startswith("Cancelled") and "beyond the targeting accuracy limit" in msg, msg
+
+
+def test_a_band_plan_withdrawn_by_a_new_limit_is_still_checked_after_a_reopen(win, monkeypatch):
+    """Mid-round: bands exported, then the limit changed (the plan is withdrawn, the tracking kept), saved and
+    reopened. The next Compute Bands must compare the new layout with the withdrawn plan's and audit and clear
+    the tracking if it moved — the reopen used to lose the old layout and keep the marks unchecked."""
+    from raman.targeting.targeting_session import withdrawn_band_plan_sig
+    _press_compute(win, monkeypatch, False)
+    sig = win._state.get("_band_plan_sig")
+    win._state.update(bands_exported={0}, bands_collected={0}, band_npts={0: 1})
+    win._accuracy_limit_spin.setValue(9.0)                   # the plan is withdrawn
+    assert win._state.get("band_plan") is None
+    saved = withdrawn_band_plan_sig(win._state)
+    assert saved == list(sig), "the withdrawn plan's layout is not saved"
+    disp = {"focal_bands_computed": False, "bands_exported": [0], "bands_collected": [0], "band_npts": {"0": 1},
+            "withdrawn_band_plan_sig": saved}
+    win._restore_display({}, {"display": disp}, set(), "W.zip")
+    assert win._state.get("_band_plan_sig") == tuple(sig)
+    assert withdrawn_band_plan_sig({"band_plan": {"plan": 1}, "_band_plan_sig": sig, "bands_exported": {0}}) is None
+
+
+def test_the_readout_follows_the_cells_and_says_what_to_do_about_those_left_out(win):
+    text = win._lbl_accuracy_limit.text()
+    assert "left out" in text and "add landmarks" in text.lower(), text
+    for c in win._state["mosaic_cells"]:
+        c["excluded"] = c["id"] == 1
+    win._show_mosaic_cells()                                 # what every exclusion and segmentation ends with
+    inside, out = _inside_ids(win)
+    assert f"{len(inside) - 1} of {len(_CELL_DX) - 1} cells inside" in win._lbl_accuracy_limit.text()
+
+
+def test_the_sensor_grid_says_and_records_its_limit(win):
+    import inspect
+    from raman.targeting import targeting_sensor_placement as tsp
+    src = inspect.getsource(tsp)
+    assert "targeting_accuracy" in src, "the sensor grid's manifest does not record the limit it was clipped at"
+    assert "{self._accuracy_limit_um():g} µm" in src
+
+
+def test_the_compute_bands_question_says_the_cells_are_candidates(win, monkeypatch):
+    asked = _press_compute(win, monkeypatch, False)
+    assert "candidate" in asked[0][0] and "gate" in asked[0][0], asked[0][0]

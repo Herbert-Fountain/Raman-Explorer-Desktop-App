@@ -1308,7 +1308,13 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
         # empty, a new experiment, a Discard) kept the previous well's rows and bundled them.
         bundle["exclusions_log_path"] = None
         from raman.core.exclusion_log import FOREIGN_MEMBER as _FOREIGN
-        bundle["exclusions_log_foreign_bytes"] = z.read(_FOREIGN) if _FOREIGN in names else None
+        bundle["exclusions_log_foreign_bytes"] = None
+        if _FOREIGN in names:
+            try:
+                bundle["exclusions_log_foreign_bytes"] = z.read(_FOREIGN)
+            except Exception as _efe:                # a damaged member costs itself, not the well's open
+                bundle["skipped"].append("exclusions log of other wells (moved aside by a repair)")
+                _log.warning("moved-aside exclusions log read skipped: %s", _efe)
         if "exclusions_log.csv" in names:
             try:
                 bundle["exclusions_log_path"] = _extract_member(z, "exclusions_log.csv", _scr, ".csv")

@@ -38,8 +38,10 @@ import zipfile
 from dataclasses import dataclass, field
 
 from raman.core.exclusion_log import FOREIGN_MEMBER, MEMBER as LOG_MEMBER  # noqa: F401 — re-exported
-#: The exclusion reasons a per-cell log row records; a region's exclusions are recorded as the region's row.
-PER_CELL_REASONS = ("manual", "debris", "no_nucleus", "outside_wells")
+#: The exclusion reasons a per-cell log row records — what replaying a well's own rows must reproduce. A region's
+#: exclusions are recorded as the region's row, and Exclude No Nucleus writes no row at all, so a cell excluded
+#: for "no_nucleus" can never replay (review of 2026-10-21: it used to refuse every well that used it).
+LOGGED_PER_CELL_REASONS = ("manual", "debris", "outside_wells")
 _REGION_NOTE = re.compile(r"\((\d+) pts, bbox ([\d,\-]+)\)")
 _CHUNK = 8 * 1024 * 1024
 
@@ -97,7 +99,7 @@ def read_well(well, path):
             for r in csv.DictReader(io.StringIO(z.read("mosaic_cells.csv").decode("utf-8"))):
                 log.cells.add((r["id"], f"{float(r['x_px']):.1f}", f"{float(r['y_px']):.1f}", r["area_px"]))
                 if (str(r.get("excluded", "")).lower() == "true"
-                        and r.get("excl_reason") in PER_CELL_REASONS):
+                        and r.get("excl_reason") in LOGGED_PER_CELL_REASONS):
                     log.excluded.add(r["id"])
         log.regions = _polygons(z, "include_polys.json", names) | _polygons(z, "region_polys.json", names)
     return log
@@ -203,6 +205,24 @@ def foreign_rows_in_owner_logs(log, plan, wells):
     return n
 
 
+def app_sessions_open():
+    """The ids of other RUNNING processes that hold a session scratch directory (session_io): an app with a
+    well open. A repair must not run then — the open well's next save would write its mixed log back over the
+    repaired bundle (review of 2026-10-21; the app holds no lock on a bundle)."""
+    from raman.session import session_io as _sio
+    root = _sio._scratch_root()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    pids = set()
+    for name in names:
+        owner = name[3:].split("_", 1)[0] if name.startswith("pid") else ""
+        if owner.isdigit() and int(owner) != os.getpid() and _sio._pid_alive(int(owner)):
+            pids.add(int(owner))
+    return sorted(pids)
+
+
 def _member_digest(z, info):
     h = hashlib.sha256()
     with z.open(info) as f:
@@ -224,6 +244,35 @@ def rewrite_bundle(log, plan, originals_dir):
         raise FileExistsError(f"{keep} exists: this well's original is already kept (repaired before?)")
     tmp = src + ".repair-tmp"
     stat = os.stat(src)
+    try:
+        checked = _write_and_check(log, src, tmp, own_b, foreign_b)
+        now = os.stat(src)
+        if (now.st_size, now.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
+            raise ValueError(f"{src} changed while it was being repaired (saved by the app?)")
+        os.makedirs(originals_dir, exist_ok=True)
+        os.replace(src, keep)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)                   # a partial or unused rewrite never stays beside the wells
+        raise
+    try:
+        os.replace(tmp, src)
+    except BaseException:
+        os.replace(keep, src)                # the original goes back where it was: the well is never missing
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    os.utime(src, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    return {"well": log.well, "bundle": src, "original_kept_as": keep, "members_checked": len(checked),
+            "own_rows": len(plan.own), "foreign_rows": len(plan.foreign),
+            "own_sha256": hashlib.sha256(own_b).hexdigest(),
+            "foreign_sha256": hashlib.sha256(foreign_b).hexdigest()}
+
+
+def _write_and_check(log, src, tmp, own_b, foreign_b):
+    """Write ``tmp``: the bundle at ``src`` with its log divided, every other member copied; then check it
+    member by member against ``src``. Returns ``{member: sha256}`` of the members checked; raises on any
+    difference, leaving ``tmp`` for the caller to remove."""
     with zipfile.ZipFile(src) as zin:
         if FOREIGN_MEMBER in zin.namelist():
             raise ValueError(f"{src} already holds {FOREIGN_MEMBER}")
@@ -248,36 +297,25 @@ def rewrite_bundle(log, plan, originals_dir):
                 with zin.open(info) as s, zout.open(out, "w") as t:
                     shutil.copyfileobj(s, t, _CHUNK)
     checked = {}
-    try:
-        with zipfile.ZipFile(tmp) as z:
-            if z.testzip() is not None:
-                raise ValueError(f"{tmp} fails its own CRC check")
-            got = {i.filename: i for i in z.infolist()}
-            order = [i.filename for i in z.infolist()]
-            expect = []
-            for n in originals:
-                expect.append(n)
-                if n == LOG_MEMBER:
-                    expect.append(FOREIGN_MEMBER)
-            if order != expect:
-                raise ValueError(f"members came out as {order}, not {expect}")
-            for n, (crc, size, sha) in originals.items():
-                if n == LOG_MEMBER:
-                    continue
-                i = got[n]
-                if (i.CRC, i.file_size, _member_digest(z, i)) != (crc, size, sha):
-                    raise ValueError(f"member {n} differs from the original")
-                checked[n] = sha
-            if z.read(LOG_MEMBER) != own_b or z.read(FOREIGN_MEMBER) != foreign_b:
-                raise ValueError("the rewritten log members are not the planned bytes")
-    except BaseException:
-        os.remove(tmp)
-        raise
-    os.makedirs(originals_dir, exist_ok=True)
-    os.replace(src, keep)
-    os.replace(tmp, src)
-    os.utime(src, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    return {"well": log.well, "bundle": src, "original_kept_as": keep, "members_checked": len(checked),
-            "own_rows": len(plan.own), "foreign_rows": len(plan.foreign),
-            "own_sha256": hashlib.sha256(own_b).hexdigest(),
-            "foreign_sha256": hashlib.sha256(foreign_b).hexdigest()}
+    with zipfile.ZipFile(tmp) as z:
+        if z.testzip() is not None:
+            raise ValueError(f"{tmp} fails its own CRC check")
+        got = {i.filename: i for i in z.infolist()}
+        order = [i.filename for i in z.infolist()]
+        expect = []
+        for n in originals:
+            expect.append(n)
+            if n == LOG_MEMBER:
+                expect.append(FOREIGN_MEMBER)
+        if order != expect:
+            raise ValueError(f"members came out as {order}, not {expect}")
+        for n, (crc, size, sha) in originals.items():
+            if n == LOG_MEMBER:
+                continue
+            i = got[n]
+            if (i.CRC, i.file_size, _member_digest(z, i)) != (crc, size, sha):
+                raise ValueError(f"member {n} differs from the original")
+            checked[n] = sha
+        if z.read(LOG_MEMBER) != own_b or z.read(FOREIGN_MEMBER) != foreign_b:
+            raise ValueError("the rewritten log members are not the planned bytes")
+    return checked

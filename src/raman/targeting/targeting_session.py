@@ -63,6 +63,19 @@ def acquisition_settings(window) -> dict:
     }
 
 
+def withdrawn_band_plan_sig(state):
+    """The layout signature of a focal-band plan WITHDRAWN (a new accuracy limit or per-well sample) while its
+    round has bands exported or collected — saved, so the next Compute Bands after a reopen still compares the
+    new layout with it and audits and clears the per-band marks if the bands moved (review of 2026-10-21; the
+    reopen used to lose it, and a band could then read as collected with other cells in it). None otherwise."""
+    sig = state.get("_band_plan_sig")
+    if state.get("band_plan") is not None or not sig:
+        return None
+    if not (state.get("bands_exported") or state.get("bands_collected") or state.get("band_npts")):
+        return None
+    return list(sig)
+
+
 def _restored_band_accuracy(raw):
     """A saved ``band_accuracy`` record as the band plan writes it, or None when absent or not one: a rule this
     version knows, a positive finite limit, a yes/no answer and the held-back cell ids. Anything else reads as
@@ -77,7 +90,8 @@ def _restored_band_accuracy(raw):
         return None
     if not (0 < lim < float("inf")) or not isinstance(raw.get("include_low"), bool):
         return None
-    return {"rule": raw["rule"], "limit_um": lim, "include_low": raw["include_low"], "held_back": held}
+    return {"rule": raw["rule"], "limit_um": lim, "include_low": raw["include_low"],
+            "answered": raw.get("answered") is True, "held_back": held}
 
 
 def _with_per_well_records(parsed, rec):
@@ -487,6 +501,8 @@ class SessionMixin(_Base):
             # "Include them anyway?" and the cells the limit held back (2026-10-21) — so a reopen re-bands the
             # same cells without asking again.
             "band_accuracy": self._state.get("band_accuracy") or None,
+            # The layout of a band plan withdrawn mid-round, so a reopen's next Compute Bands still checks it.
+            "withdrawn_band_plan_sig": withdrawn_band_plan_sig(self._state),
         }
 
         # The image scale IN FORCE, and where it came from — saved so a reopen puts back that scale and
@@ -1023,7 +1039,7 @@ class SessionMixin(_Base):
                       f"re-banded under it and their cells do not move. Press Compute Bands to band under the "
                       f"limit set now.", color="gray")
             return {"rule": _lmk_ro.LEGACY_ACCURACY_RULE, "limit_um": _lmk_ro.LEGACY_ACCURACY_LIMIT_UM,
-                    "include_low": False}
+                    "include_low": False, "answered": False}
         return None
 
     def _restore_display(self, bundle, manifest, names, path):
@@ -1211,6 +1227,13 @@ class SessionMixin(_Base):
                     set(self._state.get("measured_ids") or set()) | _mids)
             # Display-only collected-band snapshot (single-round / legacy wells); None -> live band list.
             self._state["collected_band_snapshot"] = _disp.get("collected_band_snapshot") or None
+            # A plan withdrawn mid-round comes back as its layout only, so the next Compute Bands compares the
+            # new layout with it (audit + clear if the bands moved); a plan that was computed is recomputed below
+            # with the signature None, which keeps the restored tracking (review of 2026-10-21).
+            _wsig = _disp.get("withdrawn_band_plan_sig")
+            self._state.update(_band_plan_sig=(
+                tuple(_wsig) if isinstance(_wsig, list) and len(_wsig) == 3
+                and not _disp.get("focal_bands_computed") else None))
             if _disp.get("focal_bands_computed"):
                 # None → the layout-change clear inside _compute_band_plan is
                 # skipped, so it can't wipe the lifecycle state restored above.
