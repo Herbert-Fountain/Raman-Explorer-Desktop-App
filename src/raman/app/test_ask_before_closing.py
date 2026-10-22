@@ -29,8 +29,10 @@ folders under ``tmp_path`` — the rig ``test_save_as_keeps_the_session`` uses. 
   receivers.
 """
 import ast
+import contextlib
 import os
 import pathlib
+import threading
 import types
 
 import numpy as np
@@ -78,6 +80,14 @@ def _pump(times=3):
         app.processEvents()
 
 
+def _delete(widget):
+    """Really delete ``widget`` (and the guard, its child, with its ``commitDataRequest`` connection): a plain
+    ``processEvents`` never runs deferred deletes, so each test's window would outlive it."""
+    from qtpy.QtCore import QEvent
+    widget.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def press_the_x(win):
     """The operator presses the title-bar X (or Alt+F4, or the taskbar's "Close window"). An accepted close
     hides the window, as Qt does with an accepted close of a top-level window; then the loop runs, which is
@@ -112,7 +122,8 @@ def _bf_file(path):
 def rig(_app, tmp_path, monkeypatch):
     """A cold start with nothing loaded, the floppy wired on the shared bus as ``main()`` wires it, and the
     guard installed on the main window. Every question is recorded and answered from ``answers``; every
-    notice is recorded in ``said``."""
+    notice is recorded in ``said``; the owner every dialog was given, in ``owners``. ``while_asked`` holds
+    things the operator does while the next three-way question is on screen (a second X, Windows asking)."""
     from raman.app import dialogs
     from raman.app import exit_guard
     from raman.app import image_layout_dialog as _ild
@@ -122,26 +133,40 @@ def rig(_app, tmp_path, monkeypatch):
     from raman.session import session_io
     from raman.targeting.test_opening_a_slide_cut_well import _real_window
     monkeypatch.setattr(session_io, "_current_session_path", None, raising=False)
-    asked, said, answers, save_paths, titles = [], [], [], [], []
+    asked, said, answers, save_paths, titles, owners, while_asked = [], [], [], [], [], [], []
 
-    def _three_way(_owner, text, *, save_label="", discard_label=""):
+    def _three_way(owner, text, *, save_label="", discard_label=""):
+        owners.append(owner)
         asked.append(types.SimpleNamespace(kind="save_discard_cancel", text=str(text), save=save_label,
                                            discard=discard_label))
+        while while_asked:
+            while_asked.pop(0)()
         return answers.pop(0) if answers else "cancel"
 
     def _yes_no(kind):
-        def _ask(_owner, text, **_k):
+        def _ask(owner, text, **_k):
+            owners.append(owner)
             asked.append(types.SimpleNamespace(kind=kind, text=str(text), save=None, discard=None))
             return bool(answers.pop(0)) if answers else False
         return _ask
+
+    def _notice(kind):
+        def _say(owner, msg):
+            owners.append(owner)
+            said.append((kind, str(msg)))
+        return _say
+
+    def _save_file(owner, title, **_k):
+        owners.append(owner)
+        titles.append(title)
+        return save_paths.pop(0) if save_paths else ""
 
     monkeypatch.setattr(dialogs, "save_discard_cancel", _three_way)
     monkeypatch.setattr(dialogs, "confirm", _yes_no("confirm"))
     monkeypatch.setattr(dialogs, "question", _yes_no("question"))
     for kind in ("warn", "info", "error"):
-        monkeypatch.setattr(dialogs, kind, lambda _o, msg, kind=kind: said.append((kind, str(msg))))
-    monkeypatch.setattr(dialogs, "get_save_file",
-                        lambda _o, title, **k: (titles.append(title), save_paths.pop(0) if save_paths else "")[1])
+        monkeypatch.setattr(dialogs, kind, _notice(kind))
+    monkeypatch.setattr(dialogs, "get_save_file", _save_file)
     monkeypatch.setattr(_ild, "ask_layout", lambda owner, **kw: (_il.ONE_WELL, "B5"))
 
     tw = _real_window()
@@ -159,13 +184,13 @@ def rig(_app, tmp_path, monkeypatch):
     at_close = {}
     main = _Main(lambda _w: at_close.update(saving=bool(st.get("_saving")), dirty=bool(st.get("_dirty"))))
     main.show()
+    tw._viewer.window._qt_window = main            # as in the app: the Targeting window's viewer is napari's
     guard = exit_guard.install(main, controller=ctrl)
     yield types.SimpleNamespace(tw=tw, st=st, ctrl=ctrl, floppy=floppy, main=main, guard=guard, asked=asked,
                                 said=said, answers=answers, save_paths=save_paths, titles=titles,
-                                at_close=at_close, tmp=tmp_path)
+                                owners=owners, while_asked=while_asked, at_close=at_close, tmp=tmp_path)
     main.close()
-    main.deleteLater()
-    _pump()
+    _delete(main)
 
 
 def _load_a_never_saved_image(rig):
@@ -434,11 +459,90 @@ def test_a_cancelled_job_does_not_hold_the_window_open(rig):
         qt_worker.set_synchronous(previous)
 
 
+@contextlib.contextmanager
+def _a_worker_running(name):
+    """A real background worker under ``name``, its thread held until the block ends."""
+    from raman.core import qt_worker
+    from raman.core.qt_wait import wait_for
+    gate = threading.Event()
+    previous = qt_worker.set_synchronous(False)
+    task = None
+    try:
+        task = qt_worker.run_task(lambda: gate.wait(30), name=name)
+        yield task
+    finally:
+        gate.set()
+        if task is not None:
+            wait_for(lambda: task not in qt_worker._LIVE, timeout_s=30)
+        qt_worker.set_synchronous(previous)
+
+
 def test_segment_nuclei_still_running_refuses_the_close(rig):
-    rig.st["_nuc_seg_running"] = True
+    with _a_worker_running("nucleus-seg"):
+        rig.st["_nuc_seg_running"] = True            # as Segment Nuclei sets it before its worker starts
+        press_the_x(rig.main)
+        assert rig.main.isVisible()
+        assert len(rig.said) == 1 and "Segment Nuclei" in rig.said[0][1], rig.said
+
+
+@pytest.mark.parametrize("flag", ["_nuc_seg_running", "_saving"])
+def test_a_job_flag_left_set_with_no_worker_does_not_hold_the_window_forever(rig, flag):
+    """Segment Nuclei and the save set their flag BEFORE their worker starts, so a failure in between leaves it
+    set with nothing running. A refusal on the flag alone would then refuse every close for the rest of the
+    session, and the only way out — Task Manager — loses the very work the refusal was protecting."""
+    rig.st[flag] = True
+    press_the_x(rig.main)
+    assert not rig.main.isVisible() and rig.said == []
+
+
+def test_every_box_the_close_puts_up_has_the_main_window_as_its_parent(rig):
+    """A box with no parent can open behind the maximized main window, leaving the app looking frozen."""
+    from raman.app import dialogs
+    _load_a_never_saved_image(rig)
+    rig.answers.append("save")                       # then the folder question, answered Cancel
+    press_the_x(rig.main)
+    with _a_worker_running("cell-figure-export"):
+        press_the_x(rig.main)
+    assert rig.main.isVisible()
+    assert len(rig.owners) == 3, rig.owners          # the question, the folder picker, the refusal
+    assert [dialogs.main_parent(o) for o in rig.owners] == [rig.main] * 3
+
+
+def test_a_second_x_while_the_question_is_up_asks_nothing_more(rig):
+    _load_a_never_saved_image(rig)
+    rig.while_asked.append(lambda: press_the_x(rig.main))
+    rig.answers.append("cancel")
+    press_the_x(rig.main)
+    _pump()
+    assert rig.main.isVisible() and len(_three_way_questions(rig)) == 1, rig.asked
+
+
+def test_windows_asking_while_the_question_is_up_is_refused_without_a_second_question(rig):
+    _load_a_never_saved_image(rig)
+    manager = _Manager()
+    rig.while_asked.append(lambda: rig.guard.commit_data(manager))
+    rig.answers.append("cancel")
+    press_the_x(rig.main)
+    _pump()
+    assert manager.cancelled
+    assert rig.main.isVisible() and len(_three_way_questions(rig)) == 1, rig.asked
+
+
+def test_a_check_that_fails_asks_whether_to_close_anyway(rig, monkeypatch):
+    from raman.app import dialogs
+    from raman.app import work_on_screen as wos
+
+    def _unreadable(*_a, **_k):
+        raise RuntimeError("the state could not be read")
+    monkeypatch.setattr(wos, "classify", _unreadable)
+    rig.answers.append(False)
     press_the_x(rig.main)
     assert rig.main.isVisible()
-    assert len(rig.said) == 1 and "Segment Nuclei" in rig.said[0][1], rig.said
+    assert [a.kind for a in rig.asked] == ["confirm"] and "could not be read" in rig.asked[0].text
+    assert dialogs.main_parent(rig.owners[0]) is rig.main
+    rig.answers.append(True)
+    press_the_x(rig.main)
+    assert not rig.main.isVisible()
 
 
 def _run_task_names():
@@ -488,8 +592,8 @@ def test_the_guard_listens_for_windows_ending_the_session(_app):
     try:
         assert _app.receivers(signal) == before + 1
     finally:
-        main.deleteLater()
-        _pump()
+        _delete(main)
+    assert _app.receivers(signal) == before, "the guard's connection outlived its window"
 
 
 def test_windows_ending_the_session_with_unsaved_work_is_cancelled_then_asked(rig):
@@ -535,10 +639,11 @@ def test_windows_ending_a_clean_session_is_let_through(rig):
 
 
 def test_windows_ending_the_session_while_a_job_runs_is_cancelled(rig):
-    rig.st["_nuc_seg_running"] = True
     manager = _Manager()
-    rig.guard.commit_data(manager)
-    _pump()
+    with _a_worker_running("nucleus-seg"):
+        rig.st["_nuc_seg_running"] = True
+        rig.guard.commit_data(manager)
+        _pump()
     assert manager.cancelled
     assert len(rig.said) == 1 and "Segment Nuclei" in rig.said[0][1], rig.said
 

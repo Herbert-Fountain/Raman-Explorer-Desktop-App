@@ -653,7 +653,8 @@ building, each easy to change:
 ### Verification
 
 - **Unit tests first.** 29 tests in `src/raman/app/test_ask_before_closing.py` were written first, against a stub.
-  22 failed for the expected reasons; the 6 that already passed are the controls (nothing must be asked).
+  22 failed for the expected reasons; the 6 that already passed are the controls (nothing must be asked). The
+  review below added 6 more (35 in all).
   - The "modified well" tests first failed in their setup. Run again against the stub, they failed as intended:
     "the window closed before the save landed", "the X closed the app mid-save", "the retry did not write the
     index".
@@ -673,6 +674,26 @@ building, each easy to change:
 - **Targeted suites.** The suites around this change and the repo guards (the function-length ceiling, `main()`
   now at 800 of 801 lines; the state-subscript budget; conditional state restore; the targeting surface; the
   wording scanner) passed: 620 passed, 13 skipped.
+
+### Review and what it changed
+
+A code review of the commit found no data-loss path and no way to strand the guard's own state. It found two real
+problems, both fixed with tests that failed first:
+- **The guard's boxes had no parent window.** The guard passed napari's main window as the dialogs' owner, but
+  `dialogs.main_parent` resolves an owner only through `_viewer.window._qt_window`, `root` or `_central`, which the
+  main window itself does not have. The question, the folder picker, the refusal and the wait dialog would then
+  open with no parent and could sit behind the maximized window, so the app would look frozen. The guard now
+  passes the Targeting window, as every other caller does. The flow checks on the real window that the boxes
+  belong to napari's main window.
+- **A job flag left set could make the app impossible to close.** Segment Nuclei (`_nuc_seg_running`) and the
+  save (`_saving`) set their flag *before* their worker starts, so an error in between leaves the flag set with
+  nothing running. Trusted alone, that flag would refuse every close for the rest of the session, and the only way
+  out, Task Manager, loses the very work the refusal protects. A flag now counts only while its task is still
+  registered with the worker module.
+
+The review also listed paths with no test. Each now has one: a second X while the question is up, Windows asking
+while the question is up, and an unsaved-work check that raises. The two re-entrancy tests were checked by
+removing the line each protects; both then failed.
 
 ### Not covered
 

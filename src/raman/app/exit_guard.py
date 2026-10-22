@@ -108,20 +108,27 @@ def _what_is_being_saved(state) -> str:
 def running_job(window, explore_window=None) -> str | None:
     """The operator's name for a background job that must finish before the window may close, or None.
 
-    Cell segmentation and Segment Nuclei are read from their own flags, as New Experiment reads them
-    (:func:`raman.app.work_on_screen.background_job`). A save is read from ``_saving``: it is set when the write
-    starts and cleared by the save's main-thread finish, so it also covers the moment between the file landing
-    and that finish (adopting the bundle, clearing the unsaved flag), which a close would otherwise cut off.
-    Every other job is a live task whose worker THREAD is still running — the thread is the ground truth
-    (``qt_worker.Task.is_alive``); a task cancelled because it was superseded delivers nothing and is skipped."""
+    Cell segmentation is read from its own check, which reconciles its flag against the worker thread, as New
+    Experiment reads it (:func:`raman.app.work_on_screen.background_job`). Segment Nuclei and a save are read
+    from their flags (``_nuc_seg_running``, ``_saving``), which name them best and which stay set until their
+    main-thread finish has run — for a save, the step that adopts the bundle and clears the unsaved flag, which
+    a close in the moment between the file landing and that finish would otherwise cut off. But both flags are
+    set BEFORE their worker starts, so a failure in between leaves one set with nothing running (code review,
+    2026-10-22); trusted alone it would refuse every close for the rest of the session, and the only way out,
+    Task Manager, loses the work. So a flag counts only while its task is still registered (``qt_worker._LIVE``,
+    which a task leaves once its finish has been delivered). Every other job is a live task whose worker THREAD
+    is still running — the thread is the ground truth (``qt_worker.Task.is_alive``); a task cancelled because it
+    was superseded delivers nothing and is skipped."""
     from raman.app import work_on_screen as _wos
     from raman.core import qt_worker
     if window is not None and _wos._segmentation_in_flight(window):
         return _wos.CELL_SEGMENTATION
     state = getattr(window, "_state", None) or {}
-    if state.get("_nuc_seg_running"):
+    registered = {str(getattr(t, "name", "") or "") for t in list(qt_worker._LIVE)
+                  if not getattr(t, "cancelled", False)}
+    if state.get("_nuc_seg_running") and "nucleus-seg" in registered:
         return "Segment Nuclei"
-    if state.get("_saving"):
+    if state.get("_saving") and "session-save" in registered:
         return f"Saving {_what_is_being_saved(state)}"
     for task in list(qt_worker._LIVE):
         name = str(getattr(task, "name", "") or "")
@@ -261,6 +268,13 @@ class CloseGuard(QObject):
     def _window(self):
         return getattr(self._controller, "targeting_window", None)
 
+    def _owner(self):
+        """Whom the guard's boxes belong to: the Targeting window, as every other caller passes it.
+        ``dialogs.main_parent`` resolves that to napari's main window; napari's main window passed as itself
+        resolves to nothing, and a box with no parent can open behind the maximized window (code review,
+        2026-10-22)."""
+        return self._window() or self._main
+
     def _job(self):
         return running_job(self._window(), getattr(self._controller, "explore_window", None))
 
@@ -322,7 +336,7 @@ class CloseGuard(QObject):
         from raman.app import dialogs
         from raman.app import work_on_screen as _wos
         try:
-            dialogs.warn(self._main, _wos.refusal(job, _wos.CLOSING))
+            dialogs.warn(self._owner(), _wos.refusal(job, _wos.CLOSING))
         finally:
             self._settling = False
             self._take_back_the_reason()
@@ -330,11 +344,11 @@ class CloseGuard(QObject):
     def _close_when_settled(self):
         from raman.app import dialogs
         try:
-            close = settle_before_closing(self._window(), self._controller, self._main)
+            close = settle_before_closing(self._window(), self._controller, self._owner())
         except Exception as exc:
             _logger.exception("settling the work on screen before closing failed")
-            close = dialogs.confirm(self._main, f"Could not check for unsaved work: {exc}. Close the window "
-                                                f"anyway?", destructive=True)
+            close = dialogs.confirm(self._owner(), f"Could not check for unsaved work: {exc}. Close the window "
+                                                   f"anyway?", destructive=True)
         finally:
             self._settling = False
         self._take_back_the_reason()

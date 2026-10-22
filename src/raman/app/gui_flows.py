@@ -359,6 +359,7 @@ class MessageBoxDriver:
         self.three_way = three_way
         self.messages = []          # (window title, text the operator would read)
         self.buttons = []           # each box's button labels, as the operator would read them
+        self.parents = []           # the window each box belongs to (None: it could open behind the app)
         self._saved = {}
 
     def __enter__(self):
@@ -367,6 +368,7 @@ class MessageBoxDriver:
         def _exec(box, *a, **k):
             self.messages.append((box.windowTitle(), box.informativeText() or box.text()))
             self.buttons.append(sorted(b.text().replace("&", "") for b in box.buttons()))
+            self.parents.append(box.parentWidget())
             yes = QMessageBox.StandardButton.Yes
             if box.standardButtons() & yes:
                 return yes if self.answer_yes else QMessageBox.StandardButton.No
@@ -5368,8 +5370,9 @@ def flow_close_with_unsaved_work(objs, workdir, **_unused):
         gui_probe.settle(400)
     step("[2] The X with an image in no file asks Save / Close Without Saving / Cancel; Cancel keeps it",
          posted and len(boxes.texts) == 1 and "never_saved.tif" in boxes.texts[0] and boxes.buttons == [three]
-         and not window_is_closed(qtw) and st.get("bf_img") is not None,
-         f"posted={posted} boxes={boxes.texts} buttons={boxes.buttons} closed={window_is_closed(qtw)}")
+         and boxes.parents == [qtw] and not window_is_closed(qtw) and st.get("bf_img") is not None,
+         f"posted={posted} boxes={boxes.texts} buttons={boxes.buttons} on_main_window={boxes.parents == [qtw]} "
+         f"closed={window_is_closed(qtw)}")
 
     # --- 3. Alt+F4 / the taskbar's Close window --------------------------------------------------------------
     with MessageBoxDriver(three_way="cancel") as boxes3:
@@ -5402,8 +5405,8 @@ def flow_close_with_unsaved_work(objs, workdir, **_unused):
     wait_for(lambda: task not in qt_worker._LIVE, timeout_s=60)
     step("[5] With an export still running the X is refused, and the job is named",
          len(boxes5.texts) == 1 and "Exporting the cell spectra figure" in boxes5.texts[0]
-         and "still running" in boxes5.texts[0] and not window_is_closed(qtw),
-         f"boxes={boxes5.texts} closed={window_is_closed(qtw)}")
+         and "still running" in boxes5.texts[0] and boxes5.parents == [qtw] and not window_is_closed(qtw),
+         f"boxes={boxes5.texts} on_main_window={boxes5.parents == [qtw]} closed={window_is_closed(qtw)}")
 
     # --- 6. Save: named as an experiment, landed, then closed --------------------------------------------------
     kept = work / "Kept.rexp"
