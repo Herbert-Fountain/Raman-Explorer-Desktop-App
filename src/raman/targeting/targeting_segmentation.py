@@ -5,6 +5,8 @@ TargetingWindow via the class bases, so `self` and cross-subsystem calls resolve
 Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_common."""
 from __future__ import annotations
 
+import contextlib
+
 from raman.targeting.targeting_common import (
     _tgeo,
     _logger,
@@ -446,7 +448,7 @@ class SegmentationMixin(_Base):
                       f"only), choose Cellpose-SAM under Model.", color="orange")
 
     def _install_seeded_nuclei(self, nuclei_out, for_well=None, new_ids=None, one_well=None,
-                               linked_against=None):
+                               linked_against=None, ready=None):
         """Put a nucleus-seeded run's nuclei into the nucleus layer, AFTER its cells are installed, and
         re-derive each cell's nucleus status and the overlay through the same resync a nucleus edit uses.
         Only the boxes the run covered are replaced (one well under "Apply to"); elsewhere the layer is
@@ -461,7 +463,11 @@ class SegmentationMixin(_Base):
         * ``one_well`` (the "Apply to" well; ``new_ids`` its new cells): every other well's cells are the
           very objects they were, records included; only a cell of another well whose outline reaches into
           this well's box — the one place a nucleus can be shared across the replacement — is re-judged
-          (:meth:`_relink_beside_well`)."""
+          (:meth:`_relink_beside_well`).
+
+        ``ready`` (``seg_finish.Ready``): what the run's worker already made from these nuclei — the merged
+        layer, the link, the label image, the status, the overlay, the A–G points — each used only while what
+        it was made from is still the session's (2026-10-22)."""
         import numpy as _np
         mask = (nuclei_out or {}).get("mask")
         active = self._state.get("active_well_id")
@@ -483,12 +489,10 @@ class SegmentationMixin(_Base):
         boxes = nuclei_out.get("boxes")
         old = self._state.get("nucleus_mask")
         merged = bool(boxes and old is not None and _np.shape(old) == mask.shape)
-        if merged:
-            new = _np.asarray(old, dtype=bool).copy()
-            for x, y, w, h in boxes:
-                new[y:y + h, x:x + w] = mask[y:y + h, x:x + w]
-        else:
-            new = _np.asarray(mask, dtype=bool)
+        new = ready.layer_for(old) if ready is not None else None
+        if new is None:
+            from raman.targeting.seg_finish import merged_layer
+            new = merged_layer(old, mask, boxes)
         # Through update(), i.e. the mapping's __setitem__: these are saved keys, so the write must reach
         # the dirty tracking exactly as a subscript would.
         self._state.update(nucleus_mask=new)
@@ -506,9 +510,9 @@ class SegmentationMixin(_Base):
         # every cell WITHOUT an exact record (nucleus_link) — after a whole-slide run, none.
         if one_well and merged:
             self._relink_beside_well(one_well, new_ids, keep_ids=new_ids)
-            self._resync_after_nuc_edit(relink=False)
+            self._resync_after_nuc_edit(relink=False, ready=ready)
         else:
-            self._resync_after_nuc_edit()
+            self._resync_after_nuc_edit(ready=ready)
         _st = self._state.get("nucleus_cell_status") or {}
         _with = sum(1 for v in _st.values() if v != "none")
         self._log(f"Nuclei from the nuclear stain are in the nucleus layer: {_with} of {len(_st)} cells "
@@ -1894,39 +1898,29 @@ class SegmentationMixin(_Base):
         dlg.setAutoClose(False)
         dlg.setValue(0)
         t0 = _t.time()
-        # Per well, the bar counts WELLS completed, with the current well's blocks as the fraction
-        # between them — one run, one bar, never backwards. _WELL_STEPS is its resolution per well.
-        _WELL_STEPS = 1000
-        _wells = {"total": len(_regions) if (_by_region and _regions) else 0, "done": 0}
+        from qtpy.QtCore import QTimer as _QTimer
+        from raman.targeting import seg_finish as _sf
+        # The bar is BUSY from start to end, and the label names the well, the step running and the time so
+        # far — never a percentage or a time left (Herb, 2026-10-21: the bar was full and read "about 0s left"
+        # at the worker's last step, with the finishing work still to do). Both engines visit the wells in
+        # sorted order; the finishing steps (seg_finish) come after the last.
+        _order = sorted(_regions) if (_by_region and _regions) else []
+        _seeded = _model == "nucleus_seeded"
+        _prog = {"well": 0, "where": None,
+                 "step": _sf.seeded_step_text(0) if _seeded else _dlg_msg[:1].lower() + _dlg_msg[1:]}
 
-        def _fmt_dur(s):
-            """Human-readable duration: s -> '45s' / '3m 05s' / '2h 11m'."""
-            s = max(0, int(round(s)))
-            if s < 90:
-                return f"{s}s"
-            m, sec = divmod(s, 60)
-            if m < 90:
-                return f"{m}m {sec:02d}s"
-            h, m = divmod(m, 60)
-            return f"{h}h {m:02d}m"
+        def _show():
+            where, i = _prog["where"], _prog["well"]
+            if where is None:
+                where = _sf.where_text(_unit, _order[i], i + 1, len(_order)) if i < len(_order) else ""
+            step = "cancelling after the current step" if _prog.get("cancelling") else _prog["step"]
+            dlg.setLabelText(_sf.dialog_text(where, step, _t.time() - t0))
 
-        def _upd(done, total):
-            el = _t.time() - t0
-            n = _wells["total"]
-            if n:
-                # The whole run's fraction: wells finished, plus how far the current one has got.
-                frac = (_wells["done"] + (done / total if total else 0.0)) / n
-                eta = (el / frac * (1.0 - frac)) if frac > 0 else 0.0
-                dlg.setMaximum(n * _WELL_STEPS)
-                dlg.setLabelText(f"{_unit.capitalize()}s completed: {_wells['done']} of {n}"
-                                 f"   elapsed {_fmt_dur(el)}   about {_fmt_dur(eta)} left")
-                dlg.setValue(min(n * _WELL_STEPS, int(round(frac * n * _WELL_STEPS))))
-                return
-            eta = (el / done * (total - done)) if done else 0.0
-            dlg.setMaximum(total)
-            dlg.setLabelText(f"Block {done}/{total}   elapsed {_fmt_dur(el)}"
-                             f"   eta {_fmt_dur(eta)}")
-            dlg.setValue(done)
+        _tick = _QTimer()                    # the time so far moves on between the worker's messages
+        _tick.setInterval(1000)
+        _tick.timeout.connect(_show)
+        _tick.start()
+        _show()
 
         _nuclei_out = {}                    # nucleus-seeded: its nuclei, written by the worker before it returns
         # Another model: the nucleus layer as it is now (the very array — an edit replaces it, never writes
@@ -1935,16 +1929,31 @@ class SegmentationMixin(_Base):
         _link = {"mask": (None if _model == "nucleus_seeded" else self._state.get("nucleus_mask")),
                  "against": None}
 
-        def _finish_ok(cells):
-            if _one:                                # ONE well: its cells replaced, and nothing else
-                _new_ids = self._apply_one_well_result(_one, cells, for_well=seg_for_well, seg_input=_seg_input)
-                if _new_ids is not None:
-                    self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well, new_ids=_new_ids,
-                                                one_well=_one, linked_against=_link["against"])
-                return
-            self._apply_segmentation_result(cells, for_well=seg_for_well, seg_input=_seg_input)
-            self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well, linked_against=_link["against"])
-            self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
+        def _finish_ok(cells, ready=None):
+            _prog.update(where="Finishing", step=_sf.step_install(len(cells)))
+            _show()
+            dlg.repaint()                        # painted now: the install holds the GUI thread till it ends
+            # The cells go in before their nuclei, so the export preview waits for the nuclei (it would plan
+            # the spread layout for nothing); the A–G layout reads `ready`, the worker's products.
+            _held = (self._export_preview_held() if _nuclei_out.get("mask") is not None
+                     else contextlib.nullcontext())
+            self._seg_ready = ready
+            try:
+                if _one:                            # ONE well: its cells replaced, and nothing else
+                    with _held:
+                        _new_ids = self._apply_one_well_result(_one, cells, for_well=seg_for_well,
+                                                               seg_input=_seg_input)
+                    if _new_ids is not None:
+                        self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well, new_ids=_new_ids,
+                                                    one_well=_one, linked_against=_link["against"], ready=ready)
+                    return
+                with _held:
+                    self._apply_segmentation_result(cells, for_well=seg_for_well, seg_input=_seg_input)
+                self._install_seeded_nuclei(_nuclei_out, for_well=seg_for_well, linked_against=_link["against"],
+                                            ready=ready)
+            finally:
+                self._seg_ready = None
+            self._log(f"✓ Segmented {len(cells)} cells in {_sf.fmt_duration(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
 
@@ -1968,7 +1977,8 @@ class SegmentationMixin(_Base):
             """The chosen plan, on the GUI thread. Replaces the old sentinel yield."""
             self._log(f"  auto block size = {blk}px (GPU={gpu}"
                       + (f", free VRAM {vram/1e9:.1f} GB" if vram else "") + ")")
-            dlg.setLabelText(f"Segmenting cells (block {blk}px)")
+            _prog["step"] = f"segmenting in {blk} px blocks"
+            _show()
 
         def _plan_note(blk, gpu, vram):
             """...and to disk, because a hard GPU crash takes the in-app log with it. Written from the
@@ -1989,7 +1999,18 @@ class SegmentationMixin(_Base):
         def _work(task):
             res = _cells_of_run(task)
             _link["against"] = _link_run_cells(res, _link["mask"])      # on the worker, not the UI thread
-            return res
+            if not isinstance(res, list):
+                return res                                              # cancelled
+            # ...and the finishing work, here too (seg_finish): ~24 s on the GUI thread for Well A1 before.
+            try:
+                ready = _sf.prepare(res, _nuclei_out, _snap, stop=cancel_ev.is_set,
+                                    step=lambda k, n, text: task.report(("finish", k, n, text)))
+            except Exception:                   # costs the speed only: the install then does it as before
+                _logger.warning("the segmentation's finishing work failed on the worker; the install "
+                                "computes it on the GUI thread", exc_info=True)
+                ready = None
+            # A Cancel answered at any moment before the install installs nothing — the last step included.
+            return _seg.CANCELLED if (ready is _sf.CANCELLED or cancel_ev.is_set()) else (res, ready)
 
         def _cells_of_run(task):
             # FIRST thing on the worker thread, before anything that can take the process down.
@@ -2040,9 +2061,15 @@ class SegmentationMixin(_Base):
             elif kind == "region":
                 _, well_id, index, count, n_cells = msg
                 self._log(f"  {_unit.capitalize()} {well_id} ({index}/{count}): {n_cells} cell(s).")
-                _wells["total"] = int(count) or _wells["total"]
-                _wells["done"] = int(index)
-                _upd(0, 0)                       # the bar and the count land exactly on this well
+                _prog["well"] = int(index)       # the next well, from its first step
+                _prog["step"] = (_sf.seeded_step_text(0) if _seeded else "starting")
+                if int(index) >= len(_order):
+                    _prog.update(where="Finishing", step="starting")
+                _show()
+            elif kind == "finish":
+                _, k, n, text = msg
+                _prog.update(where="Finishing", step=f"step {k} of {n}: {text}")
+                _show()
             elif kind == "seeded_info":
                 _, well_id, info = msg
                 self._log_seeded_info(info, (f"{_unit.capitalize()} {well_id}: " if well_id else ""))
@@ -2051,11 +2078,14 @@ class SegmentationMixin(_Base):
                 self._log(f"  {well_id}: {n} detection(s) outside the well's circle were dropped "
                           f"(the crop is the circle's box; its corners are not in the well).")
             else:
-                _upd(int(msg[1]), int(msg[2]))
+                done, total = int(msg[1]), int(msg[2])
+                _prog["step"] = _sf.seeded_step_text(done) if _seeded else _sf.block_step_text(done, total)
+                _show()
 
         def _teardown():
             """Release the UI lock and dispose of the dialog. Runs LAST, and exactly once."""
             self._seg_cancel = None
+            _tick.stop()
             self._set_segmentation_running(False)
             try:
                 # QProgressDialog.close() EMITS canceled() — verified, once per close. Without this
@@ -2076,10 +2106,10 @@ class SegmentationMixin(_Base):
             # would re-open the double-start window this lock exists to close. `finally` so the lock
             # is released even if applying the result raises.
             try:
-                if res is _seg.CANCELLED:
+                if res is _seg.CANCELLED or cancel_ev.is_set():      # ...or once the worker's result is queued
                     self._log("Segmentation cancelled.", color="red")
                     return
-                _finish_ok(res)
+                _finish_ok(*(res if isinstance(res, tuple) else (res, None)))   # bare cells: none made
             finally:
                 _teardown()
 
@@ -2095,13 +2125,24 @@ class SegmentationMixin(_Base):
                 _teardown()
 
         def _on_cancel():
-            """Ask the run to stop at the next block boundary. Deliberately does NOT unlock the UI:
+            """Ask the run to stop at the next block or step boundary — the finishing steps on the worker
+            included, so a Cancel there leaves the session as it was. Deliberately does NOT unlock the UI:
             Cellpose still owns the GPU until the current block returns, and starting a second run
             while the first holds its allocation is the double-start that takes the process down."""
             if not cancel_ev.is_set():
                 cancel_ev.set()
-                self._log("Cancelling — finishing the current block first…", color="gray")
+                self._log("Cancelling — stopping after the current step…", color="gray")
+                _prog["cancelling"] = True
+                _show()
 
+        # What the finishing work depends on, read here on the GUI thread (seg_finish.launch_snapshot). Without
+        # it nothing is made on the worker and the install computes as before: slower, never wrong.
+        try:
+            _snap = _sf.launch_snapshot(self, model=_model, one_well=_one,
+                                        first_id=_next_cell_id(self._state) if _one else None)
+        except Exception:
+            _logger.warning("no launch snapshot for the segmentation's finishing work", exc_info=True)
+            _snap = {}
         dlg.canceled.connect(_on_cancel)
         dlg.show()
         self._set_segmentation_running(True)
@@ -2390,45 +2431,21 @@ class SegmentationMixin(_Base):
         always coincide at any zoom. Auto-nuclei that fall entirely outside any
         cell border (aiSEGcell debris false-positives) are hidden; the raw mask
         in _state['nucleus_mask'] is untouched (analysis only tests in-cell
-        points, so it is unaffected)."""
-        import numpy as _np
-        from qtpy.QtGui import QPainterPath as _QPP
-        _m = _np.asarray(mask, dtype=bool)
-        _foot = self._nucleus_cell_footprint()
-        if _foot is not None and _foot.shape == _m.shape:
-            _m = _m & _foot
-        self._state["nucleus_mask_disp"] = _m
-        _path = _QPP()
-        try:
-            from skimage import measure as _skm
-            for _c in _skm.find_contours(_m.astype(float), 0.5):
-                # _c is (row, col) = (y, x) in full-res pixel coords
-                _path.moveTo(float(_c[0, 1]), float(_c[0, 0]))
-                for _k in range(1, len(_c)):
-                    _path.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
-                _path.closeSubpath()
-        except Exception as _ce:
-            _logger.debug(f"[nucleus] contour path skipped: {_ce}")
-        self._nucleus_outline_item.setPath(_path)
+        points, so it is unaffected).
+
+        The drawing itself is ``seg_finish.nucleus_overlay`` — the same function Segment
+        Cells' worker runs, so a run's overlay is made off the GUI thread (2026-10-22)."""
+        from raman.targeting.seg_finish import nucleus_overlay as _overlay
+        self._put_nucleus_overlay(*_overlay(mask, self._nucleus_cell_footprint(),
+                                            self._state.get("nucleus_manual_mask")))
+
+    def _put_nucleus_overlay(self, disp, path, manual_path):
+        """Put a drawn nucleus overlay on screen: the in-cell mask, the magenta path of the
+        nuclei and, on top, the cyan path of the hand-drawn ones."""
+        self._state["nucleus_mask_disp"] = disp
+        self._nucleus_outline_item.setPath(path)
         self._nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
-        # Manual (hand-drawn) nuclei -> cyan outline on top of the magenta path.
-        _mm = self._state.get("nucleus_manual_mask")
-        _mpath = _QPP()
-        try:
-            if _mm is not None:
-                _mmb = _np.asarray(_mm, dtype=bool)
-                if _foot is not None and _foot.shape == _mmb.shape:
-                    _mmb = _mmb & _foot
-                if _mmb.any():
-                    from skimage import measure as _skm2
-                    for _c in _skm2.find_contours(_mmb.astype(float), 0.5):
-                        _mpath.moveTo(float(_c[0, 1]), float(_c[0, 0]))
-                        for _k in range(1, len(_c)):
-                            _mpath.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
-                        _mpath.closeSubpath()
-        except Exception as _mce:
-            _logger.debug(f"[nucleus] manual contour skipped: {_mce}")
-        self._nucleus_manual_item.setPath(_mpath)
+        self._nucleus_manual_item.setPath(manual_path)
 
     def _clear_nucleus_overlay(self):
         """Take every nucleus overlay down — the no-mask counterpart of
@@ -2811,7 +2828,7 @@ class SegmentationMixin(_Base):
             self._state["nucleus_manual_mask"] = _mm
         return _mm
 
-    def _resync_after_nuc_edit(self, changed=None, relink=True):
+    def _resync_after_nuc_edit(self, changed=None, relink=True, ready=None):
         """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
         points against the edited mask, redraw the selection, and re-derive the
         spatial gates. Re-deriving matters: a hand-drawn nucleus VOIDS a prior
@@ -2824,10 +2841,14 @@ class SegmentationMixin(_Base):
         re-derived (nucleus_link), so an untouched cell keeps its exact seeded record;
         without it, every cell lacking an exact record is re-derived (a new layer from
         a nucleus-seeded run). ``relink`` False: the caller has brought the link up to
-        date itself (one well's nucleus-seeded run)."""
+        date itself (one well's nucleus-seeded run).
+
+        ``ready`` (``seg_finish.Ready``, Segment Cells only): the link, the label image, the
+        status and the overlay its worker made — each used while what it was made from is still
+        the session's, else computed here as for any edit."""
         self._state["acquired_points_disp"] = None
         self._state["nucleus_point_disp"] = None
-        if relink:
+        if relink and not (ready is not None and ready.apply_links(self)):
             self._relink_nuclei(changed=changed)
         _nm = self._state.get("nucleus_mask")
         if _nm is not None:
@@ -2835,14 +2856,19 @@ class SegmentationMixin(_Base):
             # itself (the probability map that seeded coverage_two_pass is gone by now). Without
             # this, a cell the segmentation called "none" that the user then hand-draws a nucleus
             # into would stay "none" and still be dropped by "Exclude cells with no nucleus".
-            _labels = self._ensure_blank_labels()
+            _labels = ready.labels_for(self) if ready is not None else None
+            if _labels is None:
+                _labels = self._ensure_blank_labels()
             _cids = [int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
                      if c.get("id") is not None]
             if _labels is not None and _cids:
                 from raman.imaging import nucleus_seg as _nucseg
-                self._state["nucleus_cell_status"] = _nucseg.status_from_mask(
-                    _nm, _labels, _cids, self._state.get("nucleus_cell_status"))
-            self._show_nucleus_overlay(_nm)
+                _prev = self._state.get("nucleus_cell_status")
+                _st = ready.status_for(_nm, _labels, _cids, _prev) if ready is not None else None
+                self._state["nucleus_cell_status"] = (
+                    _st if _st is not None else _nucseg.status_from_mask(_nm, _labels, _cids, _prev))
+            if not (ready is not None and ready.show_overlay(self, _nm)):
+                self._show_nucleus_overlay(_nm)
         # A nucleus edit can void a "no_nucleus" exclusion (a cell that just gained a nucleus) —
         # re-derive the gates so it re-enters acquisition + analysis (the recompute audits each freed
         # cell itself), then mirror the manual exclude-toggle propagation so the point caches /

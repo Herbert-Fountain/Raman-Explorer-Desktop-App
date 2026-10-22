@@ -168,6 +168,29 @@ def test_placement_is_deterministic_and_reuse_never_serves_a_changed_cell(store)
     assert all(moved[c] is store[c] for c in (2, 3, 4, 5))
 
 
+def test_a_placement_of_every_cell_serves_some_of_them_exactly_as_placing_those_would(store):
+    """Segment Cells places EVERY cell on its worker (which cells the gates include is decided later, on the
+    GUI thread); the layout then takes the included ones out of it unhashed (``select_placed``) — the very
+    objects, in the very order, that ``place_ag`` returns reusing that placement, and equal to a fresh one."""
+    ids = [5, 3, 1]                              # unsorted, with a skipped cell (3) among them
+    got = pl.select_placed(store, ids)
+    want = pl.place_ag(_cells(), _nucleus_mask(), ids, reuse=store)
+    assert list(got) == list(want) and all(got[c] is want[c] for c in want), (list(got), list(want))
+    fresh = pl.place_ag(_cells(), _nucleus_mask(), ids)
+    assert {c: (a.digest, a.skip_reason, repr(sorted(a.points.items()))) for c, a in got.items()} == \
+        {c: (a.digest, a.skip_reason, repr(sorted(a.points.items()))) for c, a in fresh.items()}
+
+
+def test_placement_in_runs_is_one_placement_and_stops_when_asked():
+    """Placed in runs so Cancel is answered between them: the same result as one run, and None once asked."""
+    one = pl.place_ag(_cells(), _nucleus_mask())
+    asked = []
+    runs = pl.place_ag(_cells(), _nucleus_mask(), stop=lambda: asked.append(1) and False)
+    assert asked and {c: (a.digest, repr(sorted(a.points.items()))) for c, a in runs.items()} == \
+        {c: (a.digest, repr(sorted(a.points.items()))) for c, a in one.items()}
+    assert pl.place_ag(_cells(), _nucleus_mask(), stop=lambda: True) is None
+
+
 # ------------------------------------------------------------------------------------------ names
 def _plan(store, npts=7, include_failed=False, cells=None):
     from raman.imaging.registration import Similarity

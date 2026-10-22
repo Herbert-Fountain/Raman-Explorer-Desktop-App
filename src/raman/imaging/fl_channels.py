@@ -397,16 +397,25 @@ def compute_cell_readouts(cells, image, offset=(0, 0), valid_box=None):
     return out
 
 
-def outlines_to_labels(cells, shape):
+def outlines_to_labels(cells, shape, stop=None):
     """Rasterize each cell's 'outline' polygon into an integer label mask of the
     given (H, W) shape, using the cell 'id' as the label value. Cells without an
     outline (or id) are skipped; later cells overwrite earlier ones on overlap.
     Lets the BF overlay work for a session that has cells but no segmentation
-    mask (e.g. one saved before masks were bundled)."""
-    from matplotlib.path import Path as _Path
+    mask (e.g. one saved before masks were bundled).
+
+    ``stop()`` (optional) is asked before each cell — Segment Cells draws the mask
+    on its worker, where Cancel must be answered — and None is returned once it
+    says True.
+
+    A pixel is in a cell by matplotlib's rule (``Path.contains_points``), written
+    out in :func:`_polygon_contains_pixels` because the worker must not call
+    matplotlib.path (2026-10-22)."""
     h, w = int(shape[0]), int(shape[1])
     labels = np.zeros((h, w), dtype=np.int32)
     for c in cells:
+        if stop is not None and stop():
+            return None
         poly = c.get("outline")
         cid = c.get("id")
         if not poly or cid is None:
@@ -418,11 +427,43 @@ def outlines_to_labels(cells, shape):
         y1 = min(h, int(np.ceil(poly[:, 1].max())) + 1)
         if x1 <= x0 or y1 <= y0:
             continue
-        xs, ys = np.meshgrid(np.arange(x0, x1), np.arange(y0, y1))
-        pts = np.column_stack([xs.ravel(), ys.ravel()])
-        inside = _Path(poly).contains_points(pts).reshape(ys.shape)
+        inside = _polygon_contains_pixels(poly, x0, x1, y0, y1)
         labels[y0:y1, x0:x1][inside] = int(cid)
     return labels
+
+
+def _polygon_contains_pixels(poly, x0, x1, y0, y1):
+    """``matplotlib.path.Path(poly).contains_points`` of the pixel centres ``x0 … x1 - 1`` by ``y0 … y1 - 1``, as a
+    ``(y1 - y0, x1 - x0)`` bool, EXACTLY — without matplotlib. Segment Cells draws its label image on the worker
+    thread, and matplotlib.path on a worker thread has hard-crashed this app (notebook 2026-07; the debris driver
+    keeps it out for the same reason).
+
+    The rule is matplotlib's own crossing test (``point_in_path_impl`` in its ``_path.h``), on the polygon closed
+    back to its first vertex: an edge (x0, y0) -> (x1, y1) flips a point (tx, ty) when its end points straddle the
+    point's row, ``(y0 >= ty) != (y1 >= ty)``, and ``((y1 - ty) * (x0 - x1) >= (x1 - tx) * (y0 - y1)) == (y1 >= ty)``
+    — evaluated here in that order in float64, so a point on an edge or a vertex lands as matplotlib puts it.
+    Fewer than three vertices contain nothing, as there. Each edge is evaluated only on the rows it spans (it
+    cannot flip a point on any other row), which is what keeps this fast. Pinned pixel for pixel against
+    matplotlib in ``test_fl_channels``."""
+    inside = np.zeros((y1 - y0, x1 - x0), dtype=bool)
+    n = len(poly)
+    if n < 3:
+        return inside
+    tx = np.arange(x0, x1, dtype=np.float64)[None, :]
+    rows = np.arange(y0, y1, dtype=np.float64)
+    for k in range(n):
+        ax, ay = float(poly[k - 1, 0]), float(poly[k - 1, 1])      # the edge from the previous vertex (closing at k=0)
+        bx, by = float(poly[k, 0]), float(poly[k, 1])
+        lo = max(0, int(np.floor(min(ay, by))) - y0)
+        hi = min(y1 - y0, int(np.floor(max(ay, by))) + 1 - y0)
+        if lo >= hi:
+            continue
+        ty = rows[lo:hi, None]
+        above_b = by >= ty
+        straddle = (ay >= ty) != above_b
+        if straddle.any():
+            inside[lo:hi] ^= straddle & ((((by - ty) * (ax - bx)) >= ((bx - tx) * (ay - by))) == above_b)
+    return inside
 
 
 def cells_in_polygon(cells, poly):

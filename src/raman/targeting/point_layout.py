@@ -424,14 +424,33 @@ def _at_image_edge(m, origin, shape) -> bool:
                                   or cc[-1] >= int(shape[1]) - 1)
 
 
+#: How many cells :func:`place_ag` places between two questions to ``stop`` (~25 ms a cell on Well A1).
+_STOP_EVERY = 16
+
+
+def select_placed(placed: dict, ids) -> dict:
+    """``{cell id: AGCell}`` for ``ids`` out of a placement of MORE cells (``placed``, every cell of the frame) —
+    the very objects, in the very order, that ``place_ag(cells, nm, ids, reuse=placed)`` returns when nothing it
+    hashes has changed (its skipped-for-no-outline cells first, then the rest, each run in id order), without
+    hashing a cell again. The caller vouches that nothing has changed (``seg_finish.Ready.ag_for``)."""
+    want = [cid for cid in sorted({int(i) for i in ids}) if cid in placed]
+    out = {cid: placed[cid] for cid in want if not placed[cid].digest}
+    out.update((cid, placed[cid]) for cid in want if placed[cid].digest)
+    return out
+
+
 def place_ag(cells, nucleus_mask, ids=None, *, all_cells=None, wells=None,
-             params: Optional[_cpp.PathParams] = None, reuse: Optional[dict] = None) -> dict:
+             params: Optional[_cpp.PathParams] = None, reuse: Optional[dict] = None, stop=None) -> Optional[dict]:
     """``{cell id: AGCell}`` — the A–G rules on the app's cells (``ids``; default every cell).
 
     ``all_cells`` — every cell of the frame (default ``cells``): whose nucleus a nucleus is depends on all
     of them. ``wells`` — :func:`well_circles_for_cells`. ``reuse`` — a previous result ``{cid: AGCell}``:
     a cell whose input digest is unchanged is taken from it rather than placed again (placement is ~20 ms
-    a cell; the inputs are hashed exactly, so a reused result is the one placement would give)."""
+    a cell; the inputs are hashed exactly, so a reused result is the one placement would give).
+
+    ``stop()`` (optional) is asked every :data:`_STOP_EVERY` cells placed — Segment Cells places on its
+    worker, where Cancel must be answered — and None is returned once it says True. Each cell is placed on
+    its own, so placing in runs gives exactly what one call gives."""
     P = replace(params if params is not None else _cpp.PathParams(), n_points=AG_MAX_POINTS)
     if ids is None:
         ids = [c["id"] for c in cells if isinstance(c, dict) and c.get("id") is not None]
@@ -447,8 +466,13 @@ def place_ag(cells, nucleus_mask, ids=None, *, all_cells=None, wells=None,
         else:
             todo.append(it)
     shape = np.shape(nucleus_mask)
-    placed = _cpp.place_cells([(cid, m, nuc, origin, border) for cid, m, nuc, origin, border, _w, _d, _s in todo],
-                              P, image_shape=(int(shape[0]), int(shape[1])))
+    placed = []
+    for i in range(0, len(todo), _STOP_EVERY):
+        if stop is not None and stop():
+            return None
+        placed += _cpp.place_cells([(cid, m, nuc, origin, border)
+                                    for cid, m, nuc, origin, border, _w, _d, _s in todo[i:i + _STOP_EVERY]],
+                                   P, image_shape=(int(shape[0]), int(shape[1])))
     for (cid, m, _n, origin, _b, well, dg, spec), pl in zip(todo, placed):
         if pl.flags.get("skip_reason") == _cpp.SKIP_BORDER_OR_WALL:
             # Which edge: the image's, or where this well's segmenter cut cells off (well_borders).

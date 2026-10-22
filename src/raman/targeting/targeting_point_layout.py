@@ -105,8 +105,9 @@ def point_layout_of(win):
 
     Resolving places the A–G points of every INCLUDED cell in one batch, behind the loading indicator
     (Well A1, 343 placed of 375: ~9 s the first time; ~1 s after an edit, when only the cells whose
-    inputs changed are placed again — see :func:`_resolve_ag_store`). A cell asked for later (included
-    again) is placed on demand by the layout's resolver. The epoch also ends when the WELLS change (a
+    inputs changed are placed again — see :func:`_resolve_ag_store`); right after Segment Cells, nothing:
+    its worker placed every cell already (``seg_finish``). A cell asked for later (included again) is placed
+    on demand by the layout's resolver. The epoch also ends when the WELLS change (a
     circle dragged, found again or removed after segmenting — review 2026-10-02): the wall a cell is
     judged against is part of its placement."""
     nm = win._state.get("nucleus_mask")
@@ -161,21 +162,38 @@ def _resolve_ag_store(win, nm, cells, ep, bsig=None):
         return got
 
     ids = [c["id"] for c in cells if c.get("id") is not None and not c.get("excluded")]
-    try:
-        win._show_loading(f"Placing the A–G points in {len(ids)} cells…")
-    except Exception:
-        _logger.debug("A-G placement loading indicator skipped", exc_info=True)
-    try:
-        store = dict(resolver(ids))
-    finally:
+    ready = _seg_ready(win)
+    got = ready.ag_for(nm, cells, wells, ids) if ready is not None else None
+    if got is not None:
+        # Segment Cells placed every cell on its worker, against this very layer, these cells and wells
+        # (seg_finish): nothing to place or hash here, so the GUI thread does not stop (Herb, 2026-10-21).
+        store, sig = got
+        prev.update(store)
+    else:
         try:
-            win._hide_loading()
+            win._show_loading(f"Placing the A–G points in {len(ids)} cells…")
         except Exception:
-            _logger.debug("A-G placement loading indicator hide skipped", exc_info=True)
+            _logger.debug("A-G placement loading indicator skipped", exc_info=True)
+        try:
+            store = dict(resolver(ids))
+        finally:
+            try:
+                win._hide_loading()
+            except Exception:
+                _logger.debug("A-G placement loading indicator hide skipped", exc_info=True)
+        sig = _pl.nucleus_signature(nm)
     live = {int(c["id"]) for c in cells if c.get("id") is not None}
     for k in [k for k in prev if k not in live]:        # cells that are gone: nothing can reuse them
         del prev[k]
-    return store, _pl.nucleus_signature(nm), resolver
+    return store, sig, resolver
+
+
+def _seg_ready(win):
+    """The finishing products of the Segment Cells run being installed right now (``seg_finish.Ready``), or
+    None — always None on a headless stand-in, whose auto-attribute is not one."""
+    from raman.targeting import seg_finish as _sf
+    ready = getattr(win, "_seg_ready", None)
+    return ready if isinstance(ready, _sf.Ready) else None
 
 
 def sample_points_variant(win):

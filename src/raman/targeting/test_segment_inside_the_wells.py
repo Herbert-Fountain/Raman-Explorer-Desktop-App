@@ -460,8 +460,11 @@ def test_one_progress_dialog_counts_the_wells_and_never_vanishes_between_them(_a
     disappeared for every well. One QProgressDialog was built for the whole run, but it hides itself
     whenever its bar reaches the maximum (Qt's autoReset/autoClose), and the bar counted the BLOCKS of
     the current well — so it reached 100% at the end of every well, vanished, and reappeared on the
-    next well's first block (minimumDuration is 0). The dialog must stay up for the whole run, and the
-    bar must count WELLS completed.
+    next well's first block (minimumDuration is 0). The dialog must stay up for the whole run.
+
+    Herb, 2026-10-21: the bar is BUSY from start to end and the label names the well and the step — a
+    bar counting wells was full, "about 0s left", with the finishing work still to do. So the count of
+    wells is in the label ("Well A3 (3 of 6)"), never in the bar.
     """
     from qtpy.QtWidgets import QProgressDialog
 
@@ -504,14 +507,14 @@ def test_one_progress_dialog_counts_the_wells_and_never_vanishes_between_them(_a
         "a bar that reaches its maximum must not take the dialog down mid-run"
     assert resets == [] or len(resets) == 1, \
         f"the dialog was reset (hidden) {len(resets)} time(s) during the run: at values {resets}"
-    # the bar counts WELLS: it never goes backwards, and it is full only when the last well is done
-    values = [v for _w, _b, v, _m, _l in seen]
-    assert values == sorted(values), f"the bar went backwards between wells: {values}"
-    finals = [(w, v, m) for w, b, v, m, _l in seen if b == "done"]
-    for i, (w, v, m) in enumerate(finals, 1):
-        assert v * len(wells) == m * i, f"after {w} ({i} of {len(wells)} done) the bar read {v}/{m}"
-    labels = [l for w, b, _v, _m, l in seen if b == "done"]
-    assert "3 of 6" in labels[2] and "well" in labels[2].lower(), labels[2]
+    # the bar is busy throughout; the label names the well being segmented, and counts them
+    assert all(m == 0 for _w, _b, _v, m, _l in seen), f"the bar left busy: {[s[3] for s in seen]}"
+    during = [(w, l) for w, b, _v, _m, l in seen if b != "done"]
+    for i, w in enumerate(wells, 1):
+        assert all(f"Well {w} ({i} of 6)" in l for ww, l in during if ww == w), \
+            [l for ww, l in during if ww == w]
+    assert all("left" not in l and "%" not in l for _w, l in during), during
+    assert all(f"block {b + 1} of 3" in l for _w, b, _v, _m, l in seen if b in (1, 2)), during
     assert "coverslip" not in " ".join(l for *_x, l in seen).lower(), "these are wells, not coverslips"
     said = " | ".join(logged)
     assert "coverslip" not in said.lower(), "the log names wells on a slide of wells: " + said
