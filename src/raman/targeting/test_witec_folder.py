@@ -349,3 +349,23 @@ def test_a_copy_that_fails_part_way_leaves_no_partial_file_under_a_coordinate_na
         wf.copy_for_witec(paths, str(folder), kind="all", base="A1_point_list", now=_dt.datetime(2026, 10, 20))
     assert sorted(p.name for p in folder.iterdir() if p.is_file()) == ["A1_point_list_tile_c00.csv"]
     assert [os.path.basename(s) for s, _d in err.value.moved] == ["A1_point_list_tile_c01.csv"]
+
+
+# --- the same rules on every operating system (CI, 2026-10-22) ------------------------------------------------
+#
+# The fast suite failed on GitHub's Linux runners and passed on Windows: names were compared through
+# os.path.normcase, which folds case on Windows only. The For WITec folder is read by Windows, where
+# "a1_point_list.CSV" and "A1_point_list.csv" are one file, so the rules fold case themselves, everywhere.
+
+@pytest.mark.parametrize("name, want", [("a1_point_list.CSV", ("all", None)),
+                                        ("A1_POINT_LIST_band_00_z-0.3.csv", ("band", 0))])
+def test_the_rules_ignore_case_where_the_os_does_not(monkeypatch, name, want):
+    import posixpath
+    monkeypatch.setattr(os.path, "normcase", posixpath.normcase)     # what Linux and macOS do
+    assert wf.classify(name, B) == want
+
+
+def test_a_name_differing_only_in_case_collides_where_the_os_does_not(monkeypatch):
+    import posixpath
+    monkeypatch.setattr(os.path, "normcase", posixpath.normcase)
+    assert wf.older_name("A1_point_list.csv", ["a1_point_list.csv"], NOW) == "A1_point_list 2026-10-20 150405.csv"
