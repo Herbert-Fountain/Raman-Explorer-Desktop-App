@@ -2564,10 +2564,18 @@ class ExploreWindow:
         # already no-op without it. A session saved without labels.npz must
         # still be gateable.
         if bf is None or not cells:
+            # Nothing to build for THIS well, so nothing of the previous one may stay (Herb, 2026-10-21): its
+            # cells and spectra would be shown, offered to Results and bundled by this well's save.
+            self.forget_built_data()
             self._lbl_status.setText("Load a brightfield + segment cells in "
                                "Targeting Setup first.")
             self._lbl_status.setStyleSheet("color: #b00;")
             return
+        # Start from an EMPTY analysis: the layers a previous well's band build added (raw spectra, measured
+        # positions, batch ids…) are not overwritten below, and beside this well's cells they made the
+        # integrity check refuse the build while the previous well's spectra stayed on screen (Herb, C3 after
+        # A3, 2026-10-21). Reset in place — Results holds the art by identity.
+        self._reset_art_in_place()
         # Reconstruct a label mask from the cell outlines if the session has none, so the BF gate
         # overlay works (and a re-save includes it). Done once, only when the key is empty.
         #
@@ -2654,6 +2662,7 @@ class ExploreWindow:
         try:
             self._art.validate_or_raise("explore_window: BF+FL cell build")
         except _rds.DataModelError as _dme:
+            self._clear_raman_display()           # never leave the previous well's spectra under a refusal
             self._lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
             self._lbl_status.setStyleSheet("color: #b00;")
             return
@@ -2682,6 +2691,7 @@ class ExploreWindow:
         self._redraw_bg_spectra()
         self._refresh_blank_overlay()
         self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._update_counts()                    # no Raman here: the counts line is empty, never the last well's
         self._redraw_bf_fills()
         self._recompute_scatter()
         if not _cids:                            # no FL channels/readouts on any cell (see above)
@@ -3048,6 +3058,37 @@ class ExploreWindow:
         self._build_busy["pending"] = False
         self._ex_hide_busy()
 
+    def _reset_art_in_place(self):
+        """Empty the analysis IN PLACE (every routed key back to a fresh RamanDataset's value, the extras
+        cleared): ``get_art`` and Results hold the object by identity, so it is never rebound — and never
+        ``clear()``-ed, whose routed ``__delitem__`` raises and is swallowed (see :meth:`forget_built_data`)."""
+        from raman.session.raman_dataset import RamanDataset as _RDS
+        fresh = _RDS()
+        for key in _RDS._KEY_TO_ATTR:
+            self._art[key] = fresh[key]
+        self._art._extra.clear()
+        self._art_raw = None
+
+    def _clear_raman_display(self):
+        """Take a previous analysis's Raman off the screen: the selected cell's spectrum and points, the
+        background spectra and the counts line."""
+        self._spec_curve.setData([], [])
+        self._clear_pt_overlay()
+        self._blank_spectra = None
+        self._blank_ids_collected = set()
+        self._redraw_bg_spectra()
+        self._update_counts()
+
+    def art_is_current(self):
+        """Was the analysis built from the well now on screen? Its build signature against the one the
+        current state gives (the same helper both builds stamp with). A session save asks before it bundles
+        results, so a well can never be saved with results built for another (Herb, 2026-10-21)."""
+        built = self._art.get("built_from") if getattr(self, "_art", None) is not None else None
+        if built is None:
+            return False
+        from raman.analysis.build_recipe import recipe_from_explore_state as _recipe_from_state
+        return built == _recipe_from_state(self._targeting_bridge.state or {}, self._cfg).signature()
+
     def forget_built_data(self):
         """Forget everything built for the experiment being closed — New Experiment's close (spec
         2026-10-20 §3.2 step 5). Nothing of the old experiment may appear in the new one (spec §5).
@@ -3067,13 +3108,8 @@ class ExploreWindow:
         nothing to forget."""
         if getattr(self, "_art", None) is None or getattr(self, "_build_busy", None) is None:
             return
-        from raman.session.raman_dataset import RamanDataset as _RDS
         self.cancel_build()
-        fresh = _RDS()
-        for key in _RDS._KEY_TO_ATTR:
-            self._art[key] = fresh[key]
-        self._art._extra.clear()
-        self._art_raw = None
+        self._reset_art_in_place()
         self._groups.clear()
         self._blank_spectra = None
         self._blank_ids_collected = set()
@@ -3214,6 +3250,8 @@ class ExploreWindow:
         token = _recipe_from_state(st, self._cfg).signature()
         if cells and self._art.get("built_from") != token:
             self._build_cells()
+        elif not cells and self._art.get("built_from") is not None:
+            self.forget_built_data()              # a well with nothing to build keeps nothing of the last one
         else:
             self._refresh_well_choice()
 
@@ -4007,6 +4045,7 @@ class ExploreWindow:
         # so the Results tab can run the shared clustering/heatmap builders on
         # the SAME targeted-scan data the Explore tab is showing.
         _explore_ops["get_art"] = lambda: art
+        _explore_ops["art_is_current"] = self.art_is_current
         # The UNFILTERED art (every acquisition round present), for the rounds table + round banners
         # that must reflect the whole dataset, not the round-view-filtered subset. Falls back to the
         # filtered art until the first build stashes _art_raw (they are the SAME object unless a strict

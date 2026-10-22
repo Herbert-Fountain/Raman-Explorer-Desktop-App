@@ -3415,7 +3415,7 @@ def main():
         except Exception:
             band_ab = None
         groups = _explore_source.get_groups()
-        return _rs.compute_snapshot(art, band_ab, groups)
+        return _rs.compute_snapshot(art, band_ab, groups, current=_explore_source.art_is_current())
 
     _results_snapshot_csv = _rs.snapshot_csv   # extracted -> results_snapshot (E4)
 
