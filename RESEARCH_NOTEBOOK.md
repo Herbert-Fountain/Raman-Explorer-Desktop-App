@@ -653,6 +653,9 @@ of the first version found that the last step and the hand-over were not covered
     Compute Per-Cell Readouts.
   - **The official flow** `--flow nucleus_seeded` passes every step on the pair.
   - `data\` (path, size and mtime of every file) is identical before and after every run.
+- **The full CI suite** (`pytest src --ignore=src/test_gui_golden.py`): 7267 passed, 24 skipped. Its first run
+  found four export-preview tests broken: they run the real refresh on a MagicMock window, and the hold check
+  asked the mock. The check is now a type-checked module function.
 - **Not changed, measured:** the press handler, before the worker starts, still holds the GUI thread. It places the
   one well, builds a float32 bright-field copy and a 2-channel stack that nucleus-seeded never uses, and takes the
   stain plane twice. That cost 0.8 s on a quiet machine in the 2026-10-21 investigation and 1.1-1.4 s on today's
