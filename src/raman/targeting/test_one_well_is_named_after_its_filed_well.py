@@ -391,3 +391,27 @@ def test_the_well_row_offers_the_experiments_own_grid(rig):
     big.folder = str(rig.tmp / "Q.rexp")
     rig.tw._targeting_shared["get_experiment"] = lambda: big
     assert {"A10", "H12"} <= set(rig.tw._slide_region_wells())
+
+
+def test_a_slide_position_the_plate_lacks_is_said_as_not_on_the_plate_not_as_acquired():
+    """Review 2026-10-22: on a 6 x 3 experiment a slide circle at A4 is unnamed because the plate has no A4,
+    which is a different fact from "A4 is already acquired" and must be said as itself."""
+    from raman.session.plate_layout import PlateLayout
+    six = PlateLayout(6, 3).well_ids()
+    rec = dict(_record(row=0, col=3))
+    named, unnamed = tsr.grid_well_ids([rec], {}, six, plate=six)
+    assert named == {} and len(unnamed) == 1
+    why = unnamed[0][1]
+    assert "A4" in why and "no well A4" in why and "acquired" not in why, why
+
+
+def test_a_rows_own_acquired_well_is_listed_in_reading_order(rig):
+    """The row's own well, put back into a list that leaves acquired wells out, sits where it reads."""
+    from raman.session.experiment import WellHandle, new_experiment
+    from raman.session.plate_layout import PlateLayout
+    big = new_experiment(name="Q", layout=PlateLayout(8, 12))
+    big.folder = str(rig.tmp / "Q.rexp")
+    big.add_well(WellHandle("A10", bundle_path=str(rig.tmp / "A10.zip"), has_spectra=True))
+    rig.tw._targeting_shared["get_experiment"] = lambda: big
+    ids = rig.tw._slide_region_wells(include="A10")
+    assert ids.index("A9") < ids.index("A10") < ids.index("A11"), ids[:14]

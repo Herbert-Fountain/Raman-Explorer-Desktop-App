@@ -206,3 +206,38 @@ def test_the_seeded_number_is_kept_as_a_parameter_and_divides_nothing(_app, tmp_
     value, basis = _derived(panel)
     assert value == "—" and "1.9" not in basis
     assert "seeding_density" in panel._field_inputs                 # still recordable
+
+
+# ---- review 2026-10-22: what the swap must carry, and what it must tell ----------------------------
+
+def test_a_change_that_drops_the_selected_well_tells_the_owner_nothing_is_selected(_app):
+    """An empty H12 selected on 8 x 12, then 6 x 3 (allowed: H12 holds nothing). The owner's remembered
+    selection must not go on naming H12, or the next switch to Targeting Setup opens a well that is gone."""
+    exp = new_experiment(experiment_id="e", layout=EIGHT_BY_TWELVE)
+    told = []
+    panel = _panel(exp, on_select_well=told.append, choose_layout=lambda _o, _c: SIX_BY_THREE)
+    panel._plate.select("H12")
+    assert told[-1] == "H12", "control"
+    panel._layout_btn.click()
+    assert exp.layout == SIX_BY_THREE and told[-1] is None, told
+
+
+def test_a_change_keeps_the_wells_chosen_to_compare_and_the_selection(_app):
+    exp = new_experiment(experiment_id="e", layout=SIX_BY_THREE)
+    panel = _panel(exp, choose_layout=lambda _o, _c: EIGHT_BY_TWELVE)
+    panel._plate.select("A1")
+    panel._plate._apply_click_selection("B2", ctrl=True, shift=False)
+    panel._plate.toggle_compare_well("A1")
+    panel._plate.toggle_compare_well("F3")
+    panel._layout_btn.click()
+    assert panel._plate.compare_wells == ["A1", "F3"]
+    assert panel._plate.selected_wells == ["A1", "B2"] and panel._plate.selected == "B2"
+    assert "A1, F3" in panel._compare_chosen_lbl.text() and panel._compare_btn.isEnabled()
+
+
+def test_a_change_whose_save_fails_says_so_on_the_panel(_app):
+    exp = new_experiment(experiment_id="e", layout=SIX_BY_THREE)
+    panel = _panel(exp, on_dirty=lambda: {"saved": False, "note": "Could not save to P: the disk is full"},
+                   choose_layout=lambda _o, _c: EIGHT_BY_TWELVE)
+    panel._layout_btn.click()
+    assert "Could not save to P" in panel.save_status_text()

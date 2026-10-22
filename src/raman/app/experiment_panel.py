@@ -2397,12 +2397,17 @@ class _ExperimentPanel:
             return
         self._layout_lbl.setText(self._layout_text(exp))
         self._replace_plate(exp)
-        if self._on_dirty is not None:
-            self._on_dirty()
+        self._fire_dirty()                           # a failed index write is shown, as for any edit
 
     def _replace_plate(self, exp):
-        """Swap in a plate drawn on ``exp``'s grid, keeping the tool, the colouring and the selection."""
-        old, selected = self._plate, self._selected
+        """Swap in a plate drawn on ``exp``'s grid, carrying across what the old one held wherever the new
+        grid has it: the tool, the colouring, the selection (its primary well last) and the wells chosen to
+        compare. When the selected well is gone the owner is told, so it does not go on opening it."""
+        old = self._plate
+        on_grid = set(plate_well_ids(exp))
+        selected = [w for w in old.selected_wells if w in on_grid]
+        primary = old.selected if old.selected in selected else (selected[-1] if selected else None)
+        compare = [w for w in old.compare_wells if w in on_grid]
         new = self._make_plate(exp)
         self._plate_row.replaceWidget(old, new)
         old.setParent(None)
@@ -2410,11 +2415,21 @@ class _ExperimentPanel:
         self._plate = new
         new.set_tool(self._tool)
         self._apply_color_by()
-        keep = selected if selected in new.well_ids else None
-        if keep is not None:
-            new.select(keep)
-        else:
+        for w in compare:
+            new.toggle_compare_well(w)
+        self._on_compare_pick(new.compare_wells)    # the Compare tab restates the set, drawn or not
+        if primary is None:
             self._on_well_selected(None)
+            if self._on_select_well is not None:
+                try:
+                    self._on_select_well(None)
+                except Exception:                    # a listener must never break the change
+                    _logger.debug("on_select_well listener raised", exc_info=True)
+            return
+        order = [w for w in selected if w != primary] + [primary]
+        new.select(order[0])
+        for w in order[1:]:
+            new._apply_click_selection(w, ctrl=True, shift=False)
 
     def _build_slides_list(self):
         """The experiment's slides — each slide's whole session the floppy kept — each with Open Slide.

@@ -112,8 +112,8 @@ def kept_cells(view_path) -> "int | None":
 def density_words(n_kept, fact) -> tuple:
     """``(value, basis)`` for the Derived box: the number, and one line saying what it was divided from."""
     if not fact:
-        return "—", ("Not measured: the well's circle is read from its saved file, and this well is "
-                     "not saved yet.")
+        return "—", ("Not measured: the well's circle is read from its file saved in this experiment, "
+                     "and this well is not saved there yet.")
     if fact.get("cm2") is None:
         return "—", f"No number: {fact.get('why') or NO_CIRCLE}."
     if n_kept is None:
