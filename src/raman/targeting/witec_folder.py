@@ -82,12 +82,19 @@ def is_slide_session(state) -> bool:
     return bool(sess) and os.path.basename(os.path.dirname(os.path.abspath(str(sess)))).lower() == "slides"
 
 
+def _fold(name):
+    """A file name as the For WITec rules compare it: case folded on EVERY operating system. The folder is read by
+    Windows, where "a1_point_list.CSV" and "A1_point_list.csv" are one file; ``os.path.normcase`` folds case on
+    Windows only, so on a case-sensitive system the rules stopped matching (the Linux CI runners, 2026-10-22)."""
+    return str(name).casefold()
+
+
 def classify(name, base):
     """``(kind, band)`` for a coordinate file of ``base`` — ``("all", None)``, ``("band", NN)``, ``("sensor",
     None)`` (a grid, or a grid's remaining list) or ``("remaining", NN or None)`` — or None for anything else
     (another well's file, a sidecar, a copy
     Explorer made). Case-insensitive, as Windows is."""
-    n, b = os.path.normcase(str(name)), os.path.normcase(str(base))
+    n, b = _fold(str(name)), _fold(str(base))
     if not (n.endswith(".csv") and n.startswith(b)):
         return None
     rest = str(name)[len(str(base)):-4]
@@ -131,10 +138,10 @@ def superseded(existing, new_names, *, kind, base, band_idx=None, slide=False, l
        cell list of the well;
     6. ``kind="sensor"``: other grids only; grids and cell lists never supersede each other.
     Other wells' files and names this module does not recognise are never superseded."""
-    new = {os.path.normcase(str(n)) for n in new_names}
+    new = {_fold(str(n)) for n in new_names}
     out = []
     for name in existing:
-        if os.path.normcase(str(name)) in new:
+        if _fold(str(name)) in new:
             out.append(name)
             continue
         if slide:
@@ -173,13 +180,13 @@ def superseded(existing, new_names, *, kind, base, band_idx=None, slide=False, l
 def older_name(name, taken, when):
     """The name ``name`` gets in Older: itself when free there; otherwise with the date and time — never a colon,
     which Windows refuses in a file name — and then " (2)", " (3)" … until it is free."""
-    used = {os.path.normcase(str(t)) for t in taken}
-    if os.path.normcase(str(name)) not in used:
+    used = {_fold(str(t)) for t in taken}
+    if _fold(str(name)) not in used:
         return name
     stem, ext = os.path.splitext(str(name))
     cand = f"{stem} {when:%Y-%m-%d %H%M%S}{ext}"
     k = 2
-    while os.path.normcase(cand) in used:
+    while _fold(cand) in used:
         cand = f"{stem} {when:%Y-%m-%d %H%M%S} ({k}){ext}"
         k += 1
     return cand
@@ -209,9 +216,9 @@ def _retire(folder, new_names, *, kind, base, band_idx, slide, live_band_z, now)
     had already moved, so the raise leaves For WITec as it was; any other one is reported as stuck."""
     names = superseded(_plain_csvs(folder), new_names, kind=kind, base=base, band_idx=band_idx, slide=slide,
                        live_band_z=live_band_z)
-    new = {os.path.normcase(str(n)) for n in new_names}
-    same = [n for n in names if os.path.normcase(n) in new]
-    other = [n for n in names if os.path.normcase(n) not in new]
+    new = {_fold(str(n)) for n in new_names}
+    same = [n for n in names if _fold(n) in new]
+    other = [n for n in names if _fold(n) not in new]
     moved, stuck = [], []
     try:
         for n in same:
