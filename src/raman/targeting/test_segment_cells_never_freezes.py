@@ -115,7 +115,7 @@ def _ready_to_segment(rig, monkeypatch):
     _clean_in_well(rig, _WELL)
     plane = np.full(_SHAPE, 1000.0, np.float32)
     monkeypatch.setattr(tseg, "_fls_loaded", lambda _st: True)
-    monkeypatch.setattr(type(rig.tw), "_segmentation_fl_plane", lambda _self: plane, raising=False)
+    monkeypatch.setattr(type(rig.tw), "_segmentation_fl_choice", lambda _self: (plane, (0, 0)), raising=False)
     monkeypatch.setattr(type(rig.tw), "_segmentation_fl_source",
                         lambda _self: {"fl_cid": "0", "fl_name": "Blue", "fl_offset": [0, 0], "fl_rot": 0},
                         raising=False)

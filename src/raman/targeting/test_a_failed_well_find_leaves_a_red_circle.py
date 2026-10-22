@@ -435,7 +435,7 @@ def test_segment_cells_then_segments_inside_the_red_circle_as_dragged(rig, monke
     roi.translate([25.0, -10.0], finish=True)
     dragged = dict(rig.st["slide_region_wells"]["B3"])
     plane = np.full((400, 400), 1000.0, np.float32)
-    monkeypatch.setattr(type(rig.tw), "_segmentation_fl_plane", lambda _self: plane, raising=False)
+    monkeypatch.setattr(type(rig.tw), "_segmentation_fl_choice", lambda _self: (plane, (0, 0)), raising=False)
     monkeypatch.setattr(type(rig.tw), "_segmentation_fl_source",
                         lambda _self: {"fl_cid": "blue", "fl_name": "DAPI", "fl_offset": [0, 0], "fl_rot": 0},
                         raising=False)

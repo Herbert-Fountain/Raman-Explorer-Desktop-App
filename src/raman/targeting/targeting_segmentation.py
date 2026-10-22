@@ -1642,6 +1642,19 @@ class SegmentationMixin(_Base):
             self._log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
                  f"{exc}", color="red")
             return
+        # Which model: nucleus-seeded (the primary), cellpose-SAM in-process, or cyto3 in the cellpose-3 sidecar.
+        # Read before any image is touched: a nucleus-seeded run reads the session's bright field and nuclear stain
+        # as they are, so the source Cellpose would read is never built for it (a float32 copy of the bright field
+        # and a 2-channel stack, 1.6 GB and 0.6 s of the GUI thread on Well A1). When it cannot run it falls back
+        # to Cellpose-SAM, said below where the fallback is taken.
+        _model = self._seg_model_combo.currentData()
+        _seeded_why = None
+        if _model == "nucleus_seeded":
+            if not _fls_loaded(self._state):
+                _seeded_why = "no nuclear stain is loaded"
+            elif _bf is None or (st and st.get("plan")):
+                _seeded_why = "it needs the loaded bright-field image, and this is a restored mosaic"
+        _cellpose = _model != "nucleus_seeded" or _seeded_why is not None    # reads the source "Segment on" says
         # Which channel(s) Cellpose sees: bright field, fluorescence, or both stacked as a 2-channel
         # image. FL resolves the confluent low-contrast cells that BF alone misses; combined lets the
         # model use BF morphology AND FL signal. FL/combined need the fluorescence loaded and the same
@@ -1653,7 +1666,7 @@ class SegmentationMixin(_Base):
             _mode = "bf"
         _fl2d = None
         _seg_input = {"input": _mode}                        # recorded with the cells (seg_params)
-        if _mode in ("fl", "both"):
+        if _cellpose and _mode in ("fl", "both"):
             _fl2d = self._segmentation_fl_plane()           # the chosen color, in the BF frame
             if _fl2d is None:
                 return
@@ -1732,36 +1745,33 @@ class SegmentationMixin(_Base):
                           "Place a box over each coverslip first (Slide Wells), then re-run to "
                           "segment each coverslip separately.", color="red")
                 return
-            _bfc = _np.asarray(_bf).astype(_np.float32) if _bf is not None else None
-            if _mode == "bf":
-                _src = _bfc
-            elif _mode == "fl":
-                _src = _np.asarray(_fl2d).astype(_np.float32)
+            H, W = int(_bf.shape[0]), int(_bf.shape[1])      # "fl" and "both": the stain is this size (above)
+            if not _cellpose:
+                read_block = None                  # nucleus-seeded: the session's own arrays, read on the worker
             else:
-                _src = _np.stack([_bfc, _np.asarray(_fl2d).astype(_np.float32)], axis=-1)
-            H, W = int(_src.shape[0]), int(_src.shape[1])
-            # Per-coverslip enhances each crop on its own (via _enhance); the whole-image path bakes
-            # the enhancement in once here so the block engine reads it straight.
-            if _by_region:
-                read_block = None
-            elif _enhance is not None:
-                read_block = _seg.make_array_reader(_enhance(_src))
-            else:
-                read_block = _seg.make_array_reader(_src)
+                _bfc = _np.asarray(_bf).astype(_np.float32)
+                if _mode == "bf":
+                    _src = _bfc
+                elif _mode == "fl":
+                    _src = _np.asarray(_fl2d).astype(_np.float32)
+                else:
+                    _src = _np.stack([_bfc, _np.asarray(_fl2d).astype(_np.float32)], axis=-1)
+                # Per-coverslip enhances each crop on its own (via _enhance); the whole-image path bakes
+                # the enhancement in once here so the block engine reads it straight.
+                if _by_region:
+                    read_block = None
+                elif _enhance is not None:
+                    read_block = _seg.make_array_reader(_enhance(_src))
+                else:
+                    read_block = _seg.make_array_reader(_src)
         diam = float(self._seg_mosaic_diam.value())
-        # Which model: nucleus-seeded (the primary), cellpose-SAM in-process, or cyto3 in the cellpose-3
-        # sidecar. Resolved + gated on the GUI thread so a missing input is reported before any worker.
-        _model = self._seg_model_combo.currentData()
-        _nuc_plane = None
+        # The model (read above) is resolved + gated on the GUI thread, so a missing input is reported before any
+        # worker.
+        _nuc_stain = None                          # nucleus-seeded: the stain as stored + its offset (worker shifts)
         if _model == "nucleus_seeded":
-            _why = None
-            if not _fls_loaded(self._state):
-                _why = "no nuclear stain is loaded"
-            elif _bf is None or (st and st.get("plan")):
-                _why = "it needs the loaded bright-field image, and this is a restored mosaic"
-            if _why:
+            if _seeded_why:
                 self._log(f"Nucleus-seeded segmentation needs a nuclear stain and the bright field, and "
-                          f"{_why} — segmenting with Cellpose-SAM instead.", color="orange")
+                          f"{_seeded_why} — segmenting with Cellpose-SAM instead.", color="orange")
                 _model = "cpsam"
             else:
                 # Never on the whole frame: both of its thresholds are taken inside the well, and over a
@@ -1808,8 +1818,13 @@ class SegmentationMixin(_Base):
                                   "drag the circle onto the well's wall, then press Segment Cells again.",
                                   color="red")
                         return
-                _nuc_plane = self._segmentation_fl_plane()     # the chosen colour, aligned to the BF
-                if _nuc_plane is None:
+                # The chosen colour, taken once; the worker shifts it into the BF frame (a copy of the whole plane).
+                _nuc_stain = self._segmentation_fl_choice()
+                if _nuc_stain is None:
+                    return
+                if tuple(_nuc_stain[0].shape[:2]) != (H, W):
+                    self._log(f"Bright field {(H, W)} and the nuclear stain {tuple(_nuc_stain[0].shape[:2])} are "
+                              f"different sizes; they must match to segment on the nuclear stain.", color="red")
                     return
                 _seg_input = {"input": "both", **self._segmentation_fl_source()}
                 _mode_label = "bright field + nuclear stain (nucleus-seeded)"
@@ -2025,10 +2040,12 @@ class SegmentationMixin(_Base):
             on_region = lambda w, i, n, c: task.report(("region", w, i, n, c))
             on_dropped = lambda w, n: task.report(("dropped", w, n))
             if _model == "nucleus_seeded":
+                from raman.imaging import fl_slots as _fls
                 from raman.imaging.nucleus_seeded import segment_nucleus_seeded_regions
                 on_start()
                 return segment_nucleus_seeded_regions(
-                    _np.asarray(_bf), _nuc_plane, (_regions if _by_region else None), shapes=_shapes,
+                    _np.asarray(_bf), _fls.shift_plane_to_bf(*_nuc_stain), (_regions if _by_region else None),
+                    shapes=_shapes,
                     um_per_px=_seeded_upp, progress=progress,
                     on_region=(on_region if _by_region else None),
                     on_info=lambda w, info: task.report(("seeded_info", w, info)),
@@ -2166,6 +2183,15 @@ class SegmentationMixin(_Base):
         readouts use), so the cells are cut where the operator aligned the fluorescence, not in the raw
         file frame. Returns the 2-D plane, or None after logging why (nothing chosen / not loaded)."""
         from raman.imaging import fl_slots as _fls
+        choice = self._segmentation_fl_choice()
+        return None if choice is None else _fls.shift_plane_to_bf(*choice)
+
+    def _segmentation_fl_choice(self):
+        """The GUI-thread half of :meth:`_segmentation_fl_plane`: ``(plane, (dx, dy))``, the chosen color's plane as
+        stored (the session's own array, never written into) and its alignment offset, with what was chosen said in
+        the log; or None after logging why. The other half, ``fl_slots.shift_plane_to_bf(plane, (dx, dy))``, copies
+        the whole plane, so a nucleus-seeded run does it on its worker."""
+        from raman.imaging import fl_slots as _fls
         fl = self._state.get("fl") or {}
         combo = getattr(self, "_seg_fl_channel_combo", None)
         cid = combo.currentData() if combo is not None and combo.count() else None
@@ -2186,7 +2212,7 @@ class SegmentationMixin(_Base):
                       f"({int(round(dx)):+d}, {int(round(dy)):+d}) px into the bright-field frame.")
         else:
             self._log(f"Segmenting on {_fls.channel_label(fl, cid)}.")
-        return _fls.shift_plane_to_bf(plane, (dx, dy))
+        return plane, (dx, dy)
 
     def _segmentation_fl_source(self):
         """Which fluorescence plane "Segment on" handed Cellpose, for the method record (seg_params): the color
