@@ -3392,10 +3392,13 @@ def main():
         the same session is next opened. Keying the filename keeps that property while making cross-session
         reuse impossible. Before any session is loaded the key is ``"nosession"``; with the full-array
         fingerprint landed earlier, sharing that bucket is harmless — a foreign entry can never match.
+
+        Since 2026-10-21 the key is the WELL's (``results_cache_key`` in its state, session_io.results_cache_file):
+        named for the session last loaded, a never-saved well wrote its embeddings into the loaded well's file and
+        bundled that file.
         """
         from raman.session import session_io as _sio_cache
-        return (root / cfg["paths"]["processed_dir"]
-                / f"results_embeddings_cache_{_sio_cache.current_session_key()}.npz")
+        return _sio_cache.results_cache_file(root / cfg["paths"]["processed_dir"], _targeting_shared.get("state"))
 
     from raman.analysis import results_snapshot as _rs
 

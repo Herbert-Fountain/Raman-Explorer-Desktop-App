@@ -18,6 +18,11 @@ version (fewer columns) without losing rows, so the file never goes ragged.
 HEADER = ["timestamp", "cell_id", "x_px", "y_px", "area_px",
           "action", "excl_reason", "was_measured", "user", "debris_arm"]
 
+#: The bundle members: the well's own audit trail, and the rows of OTHER wells a repair moved out of it
+#: (2026-10-21, session.exclusion_log_repair) — kept verbatim in the bundle, never read as the well's own.
+MEMBER = "exclusions_log.csv"
+FOREIGN_MEMBER = "exclusions_log_foreign.csv"
+
 
 def _looks_like_header(row):
     return bool(row) and str(row[0]).strip().lower() == "timestamp"

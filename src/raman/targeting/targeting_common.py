@@ -191,14 +191,36 @@ def reveal_in_file_manager(path):
         return None
 
 
-def _exclusions_log_path():
-    """Working path for the exclusions audit trail. Kept in a neutral,
-    per-process temp file — NOT the WITec output folder — and bundled into
-    the session zip on save (the session, not the export folder, is where
-    this audit trail belongs); restored from the zip on session load."""
-    import os as _osx, tempfile as _tf
-    return _osx.path.join(
-        _tf.gettempdir(), f"raman_explorer_exclusions_log_{_osx.getpid()}.csv")
+def _exclusions_log_path(state):
+    """The open well's working copy of its exclusions audit trail, made empty for a well that has none yet.
+
+    Held in the well's state (``exclusions_log_path``, cleared with the well by reset_well_state), in the
+    session scratch — not the WITec output folder — and bundled into the well's session zip on save; a load
+    installs the well's own. Until 2026-10-21 it was ONE file per process, reset only by a session load, so a
+    never-saved well, an empty one, a new experiment or a Discard kept the previous well's rows and its save
+    bundled them (Herb's passage-4 and passage-9 wells). For WRITING a row: a reader that must not create a
+    file uses :func:`_exclusions_log_bytes`."""
+    import os as _osx
+    path = state.get("exclusions_log_path")
+    if path and _osx.path.exists(path):
+        return path
+    from raman.session import session_io as _sio
+    path = _sio.new_working_file("exclusions_log_", ".csv")
+    state.update(exclusions_log_path=path)   # routed, not savable: making the file marks nothing unsaved
+    return path
+
+
+def _exclusions_log_bytes(state):
+    """The open well's exclusions audit trail as it is now, or None when the well has none. Read when a save
+    is gathered, on the main thread, so the save bundles exactly the rows written before it was pressed."""
+    path = state.get("exclusions_log_path")
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def _exclusion_log_user():

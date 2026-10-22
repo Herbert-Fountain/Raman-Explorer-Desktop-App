@@ -456,7 +456,7 @@ class GatingMixin(_Base):
         if not cells:
             return                       # nothing to record: do not even touch the file
         try:
-            path = _exclusions_log_path()
+            path = _exclusions_log_path(self._state)
             _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
             self._ensure_exclusion_log(path)          # ONCE for the batch, not once per row
             _measured = self._state.get("measured_ids") or set()
@@ -1253,7 +1253,7 @@ class GatingMixin(_Base):
         gate is scientifically trackable. Shares the exclusion log's columns."""
         import os as _osx, csv as _csvx
         try:
-            path = _exclusions_log_path()
+            path = _exclusions_log_path(self._state)
             _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
             self._ensure_exclusion_log(path)
             note = action

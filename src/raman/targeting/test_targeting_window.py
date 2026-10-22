@@ -345,7 +345,7 @@ def _region_log_rows(tmp_path, monkeypatch, action, verts):
     from raman.targeting import targeting_window as _tw
     from raman.targeting import targeting_gating as _gating   # _append_region_log lives here (E14); it looks the log helpers
     log = tmp_path / "exclusions_log.csv"  # up in ITS module namespace, so patch there, not targeting_window
-    monkeypatch.setattr(_gating, "_exclusions_log_path", lambda: str(log))
+    monkeypatch.setattr(_gating, "_exclusions_log_path", lambda _state: str(log))
     monkeypatch.setattr(_gating, "_exclusion_log_now", lambda: "T0")
     monkeypatch.setattr(_gating, "_exclusion_log_user", lambda: "tester")
     _tw.TargetingWindow._append_region_log(MagicMock(), action, verts)

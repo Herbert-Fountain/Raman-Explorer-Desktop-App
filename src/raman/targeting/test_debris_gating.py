@@ -952,20 +952,20 @@ def test_a_bulk_audit_writes_its_rows_in_one_open_and_writes_the_SAME_rows(tmp_p
     cells = [_debris_cell(cid=c, area=200 + c) for c in range(1, 6)]
 
     bulk = tmp_path / "bulk.csv"
-    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(bulk))
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda _state: str(bulk))
     opens_5 = _count_opens(monkeypatch, bulk)
     _log_ns()._append_exclusion_logs(cells, "excluded_debris")
     n_5 = len(opens_5)
 
     many = tmp_path / "many.csv"
-    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(many))
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda _state: str(many))
     opens_50 = _count_opens(monkeypatch, many)
     _log_ns()._append_exclusion_logs([_debris_cell(cid=c) for c in range(50)], "excluded_debris")
     assert len(opens_50) == n_5, \
         f"the batch's opens grew with its rows: {n_5} for 5 rows, {len(opens_50)} for 50"
 
     one_at_a_time = tmp_path / "single.csv"
-    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(one_at_a_time))
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda _state: str(one_at_a_time))
     opens_single = _count_opens(monkeypatch, one_at_a_time)
     ns = _log_ns()
     for c in cells:
@@ -997,7 +997,7 @@ def test_an_empty_bulk_audit_does_not_create_a_log_at_all(tmp_path, monkeypatch)
     a log that exists, and `_ensure_exclusion_log` would then migrate and re-read it on every later row."""
     import raman.targeting.targeting_gating as tg
     path = tmp_path / "exclusions_log.csv"
-    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(path))
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda _state: str(path))
     _log_ns()._append_exclusion_logs([], "excluded_debris")
     assert not path.exists()
 
@@ -1589,7 +1589,7 @@ def test_the_audit_row_NAMES_THE_ARM_and_an_ordinary_click_leaves_it_blank(tmp_p
     from raman.core import exclusion_log as elog
     assert "debris_arm" in elog.HEADER, "the audit schema cannot say which arm removed an object"
     path = tmp_path / "exclusions_log.csv"
-    monkeypatch.setattr(tg, "_exclusions_log_path", lambda: str(path))
+    monkeypatch.setattr(tg, "_exclusions_log_path", lambda _state: str(path))
     ns = _log_ns()
     bright = _debris_cell(cid=4)
     bright["debris_metrics"] = {**bright["debris_metrics"], "label": "bright"}

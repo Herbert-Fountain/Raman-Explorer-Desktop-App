@@ -1689,6 +1689,11 @@ class DisplayMixin(_Base):
         from raman.core import blank_ids as _blank_ids
         from raman.session import image_layout as _img_layout
         path = res["path"]; img = res["img"]
+        # Another image is another set of cells, so its exclusions audit trail starts empty (2026-10-21); the
+        # same image added again to the well its file holds keeps the well's trail. A session open installs the
+        # bundle's own log behind this apply (_restore_well_working_files).
+        if path != self._state.get("_session_bf_path"):
+            self._state.update(exclusions_log_path=None)
         self._state["bf_img"] = img
         self._state["bf_path"] = path
         # Set with bf_path, on every load: the experiment's kept copy this image was read from (a well

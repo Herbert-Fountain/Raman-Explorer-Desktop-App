@@ -9,7 +9,7 @@ from raman.targeting.targeting_common import (
     default_opacity,
     _logger,
     _SESSION_SCHEMA_VERSION,
-    _exclusions_log_path,
+    _exclusions_log_bytes,
     SPREAD_MAX_POINTS_PER_CELL,
 )
 
@@ -683,8 +683,11 @@ class SessionMixin(_Base):
             "nucleus_manual_mask": self._state.get("nucleus_manual_mask"),
             "point_list_path": (_plp if (_plp and _os.path.exists(_plp)) else None),
             "scan_path": (_sp if (_sp and _os.path.exists(_sp)) else None),
-            "exclusions_log_path": (_exclusions_log_path()
-                if _os.path.exists(_exclusions_log_path()) else None),
+            # This well's audit trail as it is now — read here, on the main thread, so the save bundles the
+            # rows written before it was pressed and none written while its worker runs (2026-10-21).
+            "exclusions_log_bytes": _exclusions_log_bytes(self._state),
+            # ...and the other wells' rows a repair moved out of it, kept verbatim (exclusion_log_repair).
+            "exclusions_log_foreign_bytes": self._state.get("exclusions_log_foreign"),
             "stitch_plan": (self._state.get("stitch")
                             if (self._state.get("stitch")
                                 and self._state["stitch"].get("plan")) else None),
@@ -2377,13 +2380,30 @@ class SessionMixin(_Base):
             path, read_bf_arrays=self._read_bf_arrays,
             read_fl_arrays=self._read_fl_channel_legacy,     # a "max" color (a v3 session's image)
             read_fl_channel=self._read_fl_channel,           # a "plane" color (every v4 load)
-            exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path,
             progress_cb=progress_cb)
         # Only once the read has SUCCEEDED: a refused read (a well whose kept capture file is missing
         # or altered, a frozen-labels mismatch) leaves the session that is still open — and a later
         # Save must go to ITS file, not to the one that could not be opened.
         self._state["session_path"] = path
         return bundle
+
+    def _restore_well_working_files(self, bundle, manifest, names, path):
+        # 6b. The well's own working files (2026-10-21): its exclusions audit trail, extracted by the read into
+        # this load's scratch, and the key its Results embedding cache is named by. UNCONDITIONAL, like the
+        # point list: a well whose bundle holds no log starts with none, never the previous well's. Then the
+        # bundled embedding cache is MERGED into this well's cache file — after the key is this well's, which
+        # is why the read no longer writes it.
+        from raman.core.app_state import new_results_cache_key
+        self._state.update(exclusions_log_path=bundle.get("exclusions_log_path") or None,
+                           exclusions_log_foreign=bundle.get("exclusions_log_foreign_bytes") or None,
+                           results_cache_key=bundle.get("results_cache_key") or new_results_cache_key())
+        _emb = bundle.get("results_emb_bytes")
+        if _emb:
+            try:
+                from raman.analysis import embedding_cache as _ec
+                _ec.merge_cache_bytes(self._results_embcache_path(), _emb)
+            except Exception as _re:
+                _logger.warning(f"[session] results embedding cache restore skipped: {_re}")
 
     def _restore_scan(self, bundle, manifest, names, path):
         # 7. Raman scan (re-applies the coverage overlay).
@@ -2482,6 +2502,7 @@ class SessionMixin(_Base):
         self._restore_params(bundle, manifest, names, path)
         self._restore_labels(bundle, manifest, names, path)
         self._restore_point_list(bundle, manifest, names, path)
+        self._restore_well_working_files(bundle, manifest, names, path)
         self._restore_scan(bundle, manifest, names, path)
         self._restore_stitch(bundle, manifest, names, path)
         self._restore_cells(bundle, manifest, names, path)

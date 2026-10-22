@@ -323,7 +323,7 @@ def _save_session_fingerprint(data):
 
     VOLATILE_PATHS = {"bf_path", "point_list_path", "scan_path",
                       "exclusions_log_path", "results_emb_path", "zip_path"}
-    NONDETERMINISTIC = {"results_snapshot", "results_csv"}
+    NONDETERMINISTIC = {"results_snapshot", "results_csv", "exclusions_log_bytes"}   # the log has timestamps
 
     manifest = {k: v for k, v in (data.get("manifest") or {}).items() if k != "created"}
     for _sec in ("bright_field",):                      # drop the per-run extracted temp name
@@ -628,7 +628,7 @@ def _scenario_exclude_cell(objs, out_dir, settle_ms, cap):
             _FakeClick(vb.mapViewToScene(QPointF(float(target["x"]), float(target["y"])))))
         gp.settle(max(settle_ms, 2000))
 
-        fp = _exclusion_fingerprint(state, _tw._exclusions_log_path(), target, before_ids)
+        fp = _exclusion_fingerprint(state, state.get("exclusions_log_path") or "", target, before_ids)
         with open(os.path.join(out_dir, "exclude_cell_fingerprint.json"), "w", encoding="utf-8") as f:
             json.dump(fp, f, indent=2, sort_keys=True)
         _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_exclude_cell"), rec)
