@@ -109,6 +109,13 @@ def rig(_app, tmp_path, monkeypatch):
     deps["open_targeting_setup_window"] = lambda: None
     ctrl = ne._make_experiment_controller(**deps)
     ctrl.new_experiment(str(tmp_path / "Doxo.rexp"), name="Doxo")
+    # On the 24-well plate, as Herb's Doxo slide experiments are (their indexes record no grid) and as
+    # whole-slide naming still is. A NEW experiment is 6 x 3 since 2026-10-22, which has no B5 or D4.
+    from raman.session import experiment_store as _store
+    from raman.session.experiment import change_layout
+    from raman.session.plate_layout import DEFAULT_LAYOUT
+    change_layout(ctrl.get_experiment(), DEFAULT_LAYOUT)
+    _store.write_index(ctrl.get_experiment())
     session_saves = []
 
     def _session_save(save_as=False):
