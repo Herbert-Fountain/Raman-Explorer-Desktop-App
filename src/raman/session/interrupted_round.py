@@ -49,9 +49,10 @@ def write_record(session_path, *, session_id, acq_date, targeted_ids, exported=T
     work, so it raises nothing.
 
     ``merge`` (the default) UNIONS ``targeted_ids`` into an existing record of the SAME round, because
-    one round can export more than once: exporting a slide well by well ("Wells to export" → Only well
-    A1, then A2, …) is several exports of one draft, and a record that replaced itself each time held
-    only the last well — so a crash offered the operator 12 cells when the laser had 512. A record of a
+    one round can export more than once: exporting a slide well by well (the "Wells to export" choice of
+    2026-09-22 to 2026-10-21: Only well A1, then A2, …) or band by band is several exports of one draft, and
+    a record that replaced itself each time held only the last one — so a crash offered the operator 12 cells
+    when the laser had 512. A record of a
     DIFFERENT round is replaced, never merged: two rounds' targets are two rounds' provenance.
     """
     p = sidecar_path(session_path)

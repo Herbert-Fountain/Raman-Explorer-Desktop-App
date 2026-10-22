@@ -73,8 +73,8 @@ def test_the_record_feeds_reconcile_action_and_asks_to_reconcile(tmp_path):
 
 
 def test_a_second_export_of_the_same_round_adds_to_the_record(tmp_path):
-    # Exporting a slide well by well ("Wells to export" -> Only well A1, then A2) is SEVERAL exports of
-    # ONE draft round. The record is "the set of cells whose coordinates the laser already has", so it
+    # A round exported more than once (Export Remaining Targets; until 2026-10-21 a slide exported well by
+    # well under "Wells to export") is SEVERAL exports of ONE draft round. The record is "the set of cells whose coordinates the laser already has", so it
     # has to grow: replacing it per export left only the last well, and a crash then offered the
     # operator 12 cells when the laser held 512.
     sess = str(tmp_path / "well.zip")

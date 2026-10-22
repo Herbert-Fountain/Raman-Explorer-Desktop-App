@@ -182,8 +182,6 @@ class _TargetingSurface(Protocol):
     _seg_fl_channel_combo: "QComboBox"   # which loaded color "Segment on" fluorescence uses (cid data)
     _seg_fl_choice: "str | None"         # the operator's chosen segmentation color (cid), kept across reloads
     _gate_channel_combo: "QComboBox"     # "Gate used for targeting": None or the gated color's cid
-    _export_scope_combo: "QComboBox"     # "Wells to export": all in one file, one file each, one well
-    _export_scope_row: "QWidget"         # that row, shown only on a slide with named wells
     _export_cells_combo: "QComboBox"     # "Cells to export": All cells in the well (default) / one focal band
     _seg_model_combo: "QComboBox"        # cellpose-SAM (in-app) vs cyto3 (cellpose-3 sidecar)
     _acq_obj_combo: "QComboBox"

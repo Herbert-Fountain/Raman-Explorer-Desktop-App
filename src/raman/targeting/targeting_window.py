@@ -2480,25 +2480,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "time; the other colors' gates are kept but do not select or exclude cells.")
         self._gate_channel_combo = gate_channel_combo
         _gate_form.addRow("Gate used for targeting", gate_channel_combo)
-        # "Wells to export": all wells in one file (as before), one file per well, or one well alone
-        # (Herb, 2026-09-22: "export the CSV that drives the WITec for either individual wells or all
-        # wells"). One spanning row so the whole thing can be hidden on an image with no wells, exactly
-        # as the segmentation panel's "Apply to" row is; listed and shown by _sync_export_scope_combo,
-        # which every change to the wells and every preview refresh runs.
-        _exp_scope_row = QWidget()
-        _exp_scope_h = QHBoxLayout(_exp_scope_row)
-        _exp_scope_h.setContentsMargins(0, 0, 0, 0)
-        _exp_scope_h.addWidget(QLabel("Wells to export:"))
-        export_scope_combo = _QCB_gate()
-        export_scope_combo.setObjectName("cmb_export_scope")
-        export_scope_combo.wheelEvent = lambda e: e.ignore()   # no accidental scroll onto another well
-        _exp_scope_h.addWidget(export_scope_combo, 1)
-        self._export_scope_combo = export_scope_combo
-        self._export_scope_row = _exp_scope_row
-        _gate_form.addRow(_exp_scope_row)
+        # No "Wells to export" row since 2026-10-21 (Herb: "Export of coordinates should only ever be for the
+        # well the user is currently on"): one image is one well, and an export writes its cells in one file.
         # "Cells to export" (Herb, 2026-10-20): every cell of the well by default, one focal band only by
-        # choice. Its own always-visible row — never inside _exp_scope_row, which is hidden on images without
-        # named wells. Not saved: every new image or well starts at All cells (_reset_export_cells).
+        # choice. Not saved: every new image or well starts at All cells (_reset_export_cells).
         from raman.targeting.targeting_acquisition import (
             EXPORT_CELLS_ALL as _CELLS_ALL, EXPORT_CELLS_BAND as _CELLS_BAND, EXPORT_CELLS_TOOLTIP as _CELLS_TIP)
         export_cells_combo = _QCB_gate()
@@ -2541,9 +2526,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._export_btn = btn_export
         self._export_preview_lbl = export_preview_lbl
         gate_channel_combo.currentIndexChanged.connect(self._on_gate_channel_combo_changed)
-        export_scope_combo.currentIndexChanged.connect(self._on_export_scope_chosen)
         export_cells_combo.currentIndexChanged.connect(self._on_export_cells_chosen)
-        self._sync_export_scope_combo()      # list it before the first preview reads a choice from it
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         btn_compute_bands.clicked.connect(self._on_compute_bands)

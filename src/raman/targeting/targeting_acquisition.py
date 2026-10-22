@@ -29,39 +29,6 @@ else:
     _Base = object
 
 
-#: What the "Wells to export" chooser stores. The two slide-wide choices are sentinels rather than well
-#: ids, and a single well is stored PREFIXED, so a well that happens to be named "each" can never be
-#: read as "one file each".
-EXPORT_SCOPE_ALL = ""
-EXPORT_SCOPE_EACH = "@each"
-EXPORT_SCOPE_WELL = "well:"
-
-EXPORT_SCOPE_TOOLTIP = (
-    "Which wells this export writes. All wells — one file: every well's cells in one point list, as "
-    "before. All wells — one file each: one point list per well, named after the well, so each "
-    "coverslip is its own WITec run. Only well A1 (and so on): that well alone.\n\n"
-    "Splitting the files never changes which cells are targeted — a well's file holds exactly the rows "
-    "that well has in the all-wells file. Each well's file carries the blanks placed in that well.")
-
-
-def export_scope_choice(win):
-    """``(split_by_well, only_well)`` for the "Wells to export" choice — the ONE reader of that combo.
-
-    ``getattr`` and a plain default, like ``targeting_segmentation.chosen_well``: the headless export
-    harnesses stand a window up from the widgets the export path reads, and a window with no chooser
-    exports the way the app always has (every well, one file)."""
-    combo = getattr(win, "_export_scope_combo", None)
-    try:
-        data = combo.currentData() if combo is not None else None
-    except Exception:                      # a stand-in with no choice is not a choice of nothing
-        return False, None
-    if data == EXPORT_SCOPE_EACH:
-        return True, None
-    if isinstance(data, str) and data.startswith(EXPORT_SCOPE_WELL):
-        return False, data[len(EXPORT_SCOPE_WELL):] or None
-    return False, None
-
-
 #: What the "Cells to export" chooser stores (Herb, 2026-10-20: "I want the default to be to collect all cells per
 #: well with the option to choose only within a focal band if the user feels it is necessary"). A sentinel for the
 #: band choice, so anything that is not exactly it — a missing chooser, a stand-in — is the default, All cells.
@@ -174,10 +141,16 @@ def _remaining_entry(st, src, kind, band, name, rows, base):
         return _er.entry(name, _er.BAND, cells, band=band, set_z=None if z is None else float(z))
     return _er.entry(name, _er.SENSOR if kind == "sensor" else _er.ALL, cells)
 
+#: What every export's scope is called in the preview, the log and the provenance manifest. There is no "Wells to
+#: export" choice any more (Herb, 2026-10-21: "Export of coordinates should only ever be for the well the user is
+#: currently on"): one image is one well, and an export writes its cells in one file.
+EXPORT_SCOPE_TEXT = "all gated cells"
+
+
 def export_cells_band_only(win):
-    """Is "Only the selected focal band" chosen? The ONE reader of the "Cells to export" combo, read like
-    :func:`export_scope_choice`: no chooser, an unknown value or a stand-in that answers anything else means the
-    default, All cells in the well."""
+    """Is "Only the selected focal band" chosen? The ONE reader of the "Cells to export" combo. ``getattr`` and a
+    plain default: no chooser (the headless export harnesses stand a window up from the widgets the export path
+    reads), an unknown value or a stand-in that answers anything else means the default, All cells in the well."""
     combo = getattr(win, "_export_cells_combo", None)
     try:
         data = combo.currentData() if combo is not None else None
@@ -1259,16 +1232,11 @@ class AcquisitionMixin(_Base):
                 if _c.get("well") is None and not _c.get("excluded"):
                     _c["excluded"] = True
                     _c["excl_reason"] = _OUT
-        # "Wells to export": one file for the slide (as before), one file per well, or one well alone.
-        # Passed to the ONE planner rather than post-processed here, so the preview, the written files
-        # and the manifest are the same plan seen three ways.
-        _split, _only = export_scope_choice(self)
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
                     sampler=self._cached_sample_points, order_seed=_seed,
                     max_per_well=self._max_cells_per_well(),
-                    split_by_well=_split, only_well=_only,
                     # The SAME scale the injected sampler was built with, so the shortfall the
                     # preview and the manifest report names its binding geometry in micrometres
                     # rather than in pixels of an unstated size.
@@ -1365,59 +1333,6 @@ class AcquisitionMixin(_Base):
             default_no=True)                 # including them is a deliberate choice, never an Enter
         return dict(acc, include_low=bool(include))
 
-    # --- "Wells to export": all wells in one file, one file each, or one well alone ------------------
-    def _sync_export_scope_combo(self):
-        """List "Wells to export": the two slide-wide choices, then each well named on the slide.
-
-        Runs on every change to the wells (``_refresh_slide_regions_summary``) and on every preview
-        refresh. A choice stands while its well does; a well that is renamed or removed takes the choice
-        back to All wells, and that is SAID, because the next Export then writes every well into one
-        file. The row is hidden on an image with no named wells, where there is nothing to choose
-        between — mirroring the segmentation panel's "Apply to" row. Skipped for a headless stand-in
-        that holds a choice and no item list."""
-        combo = getattr(self, "_export_scope_combo", None)
-        if combo is None or not hasattr(combo, "itemData"):
-            return
-        wells = sorted((self._state or {}).get("slide_regions") or {})
-        # "One file each" is a choice ABOUT wells, so it is offered only where there are wells. Left in
-        # the list unconditionally it survived onto a single-coverslip image, where the export was then
-        # planned — and audited — as a per-well split of a slide that has no wells.
-        want = ([EXPORT_SCOPE_ALL] + ([EXPORT_SCOPE_EACH] if wells else [])
-                + [f"{EXPORT_SCOPE_WELL}{w}" for w in wells])
-        _split, chosen = export_scope_choice(self)
-        cur = combo.currentData()
-        if [combo.itemData(i) for i in range(combo.count())] != want:
-            combo.blockSignals(True)          # re-listing is not the operator choosing
-            try:
-                combo.clear()
-                combo.addItem("All wells — one file", EXPORT_SCOPE_ALL)
-                if wells:
-                    combo.addItem("All wells — one file each", EXPORT_SCOPE_EACH)
-                for well in wells:
-                    combo.addItem(f"Only well {well}", f"{EXPORT_SCOPE_WELL}{well}")
-                combo.setCurrentIndex(combo.findData(cur) if cur in want else 0)
-            finally:
-                combo.blockSignals(False)
-            # Any non-default choice that no longer exists is SAID, not only dropped, because the next
-            # Export then writes every well into one file.
-            if cur and cur not in want:
-                _why = (f"named well {chosen}, which is no longer one of this slide's wells"
-                        if chosen else "asked for one file per well, and this image has no wells")
-                self._log(f"“Wells to export” {_why}, so it is back to All wells — one file: the next "
-                          f"export writes every cell into one point list.", color="orange")
-        row = getattr(self, "_export_scope_row", None)
-        if row is not None:
-            row.setVisible(bool(wells))
-        combo.setEnabled(bool(wells))
-        combo.setToolTip(EXPORT_SCOPE_TOOLTIP if wells else
-                         "This image has no wells, so there is nothing to export well by well. Draw "
-                         "the wells in the Slide Wells panel and name each one, then choose here.")
-
-    def _on_export_scope_chosen(self, *_a):
-        """The operator chose under "Wells to export": re-plan the preview, which is where the file
-        count, the per-well counts and the blanks rule are stated."""
-        self._refresh_export_preview()
-
     def _on_export_cells_chosen(self, *_a):
         """The operator chose under "Cells to export": re-plan the preview, which says which cells the file
         holds and, under All cells, how many focal bands they span."""
@@ -1446,15 +1361,6 @@ class AcquisitionMixin(_Base):
             self._refresh_export_preview()
         except Exception:
             _logger.debug("export preview refresh after the Cells to export reset failed", exc_info=True)
-
-    def _export_scope_text(self):
-        """The export's scope as the preview, the log and the provenance manifest name it."""
-        split, only = export_scope_choice(self)
-        if only:
-            return f"only well {only}"
-        if split:
-            return "all wells — one file each"
-        return "all gated cells"
 
     def _max_cells_per_well(self):
         """The per-well sample size the operator set, or 0 = every cell (the decided default).
@@ -1839,7 +1745,7 @@ class AcquisitionMixin(_Base):
         sel = self._state.get("selected_band")
         out = dict(calibrated=False, summary=None, plan=None, rms_um=None,
                    rms_ok=True, blanks_placed=len(self._state.get("blank_px") or []),
-                   scope=self._export_scope_text(), gate_desc=self._gate_desc_text(),
+                   scope=EXPORT_SCOPE_TEXT, gate_desc=self._gate_desc_text(),
                    max_rms=max_rms, needs_band=False, band_idx=None,
                    loo_ok=True, loo_max_um=None, max_loo=max_loo)
 
@@ -2441,13 +2347,6 @@ class AcquisitionMixin(_Base):
         _wrong_well = _misnamed(self)
         if _wrong_well is not None:
             return _wrong_well
-        # A well chosen under "Wells to export" that holds no cell: named, rather than reported as the
-        # generic "all cells are excluded", which on a slide of eighteen wells says nothing useful.
-        _split_b, _only_b = export_scope_choice(self)
-        _sum_b = prev.get("summary")
-        if _only_b and _sum_b is not None and not _sum_b.n_cells_exported:
-            return (f"Well {_only_b} has no cells to export — choose another well under “Wells to "
-                    f"export”, or All wells.")
         _eb = prev.get("_empty_band")
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."
@@ -2493,7 +2392,6 @@ class AcquisitionMixin(_Base):
             self._render_acq_estimate()      # the export panel is not built yet; the estimate may be
             return
         self._refresh_gate_channel_combo()
-        self._sync_export_scope_combo()
         self._refresh_export_gate_warning()
         self._set_export_shortfall("")     # every early return below leaves no plan to read it from
         # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
@@ -2587,21 +2485,12 @@ class AcquisitionMixin(_Base):
     def _band_scope_note(self, prev):
         """The preview's sentence about focal bands for THIS export, or "".
 
-        (a) A focal band is the scope and "Wells to export" divides: a band is one focus plane of the whole
-        slide and its file is written straight out of the band plan, so the well scope does not apply to it.
-        Said rather than left to be inferred: a chooser that appears to be set and is not acting is how an
-        operator ends up with a file they believe is one well's.
+        (a) A focal band is the scope: nothing to add (its file is that band's cells, named with its set-Z).
         (b) All cells with a band highlighted: the highlight does not narrow the export any more (2026-10-20);
         said so a hand used to "click a band, press Export" is not surprised by a whole-well file.
         (c) All cells spanning two or more focal bands: the focus spread (Herb: warn, still export)."""
         if prev.get("band_idx") is not None:
-            split, only = export_scope_choice(self)
-            if not (split or only):
-                return ""
-            what = "one file per well" if split else f"only well {only}"
-            return (f"“Wells to export” is set to {what}, which divides the whole-population export. A "
-                    f"focal band writes its own file, holding that band's cells from every well — choose "
-                    f"“All cells in the well” to export well by well.")
+            return ""
         if prev.get("needs_band"):
             return ""
         parts = []
@@ -2889,7 +2778,7 @@ class AcquisitionMixin(_Base):
             return "ERROR: all cells are excluded — nothing to export."
         blanks = self._build_blank_targets(cal2.transform)
         plan = self._plan_targets(cal2.transform, blanks, design_detail=True)
-        _paths = self._write_plan(plan, out_path, scope=self._export_scope_text(),
+        _paths = self._write_plan(plan, out_path, scope=EXPORT_SCOPE_TEXT,
                                   fit_rms_um=float(cal2.rms_residual_um))
         _tpl.log_point_layout(self, plan.summary)
         self._hand_to_witec(_paths, kind="all")
@@ -2932,9 +2821,10 @@ class AcquisitionMixin(_Base):
                               session_id=_draft2.session_id, acq_date=_draft2.acq_date,
                               targeted_ids=_tgt_now)
             # The warning judges the patch THIS ROUND occupies, so it reads back the record just
-            # written, which unions the round's exports (interrupted_round.write_record). Exporting a
-            # slide one well at a time is several exports of one round: judged on the well just written,
-            # every well after the first looks like a fresh disjoint patch and the warning cries wolf.
+            # written, which unions the round's exports (interrupted_round.write_record). A round can be
+            # several exports (Export Remaining Targets; until 2026-10-21 a slide exported one well at a
+            # time): judged on the export just written, each one after the first could look like a fresh
+            # disjoint patch and the warning would cry wolf.
             _rec2 = _ir2.read_record(self._state.get("session_path")) or {}
             _warn = self._interleave_warning(
                 sorted({int(c) for c in (_rec2.get("targeted_ids") or _tgt_now)}))

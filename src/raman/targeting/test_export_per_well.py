@@ -278,16 +278,6 @@ def test_the_preview_names_the_control_the_way_the_form_does():
 # 5. end to end through the REAL export: files on disk, log line, audit record #
 # --------------------------------------------------------------------------- #
 
-class _Combo:
-    """A stand-in for the "Wells to export" chooser, holding one choice."""
-
-    def __init__(self, data):
-        self._d = data
-
-    def currentData(self):
-        return self._d
-
-
 def _slide_state():
     return {"bf_img": np.zeros((512, 512), dtype=np.uint8),
             "landmarks": [{"label": "L0", "pixel": [0.0, 0.0], "stage": [0.0, 0.0], "z": None},
@@ -297,14 +287,12 @@ def _slide_state():
             "mosaic_cells": _uneven_cells(), "fl": {"gates": {}}}
 
 
-def _export(tmp_path, name, scope_data, *, cap=5):
-    """Run the REAL export with a scope chosen, and return (message, {basename: [row, ...]})."""
+def _export(tmp_path, name, *, cap=5):
+    """Run the REAL export, and return (message, {basename: [row, ...]}, window)."""
     os.makedirs(str(tmp_path), exist_ok=True)
     out = os.path.join(str(tmp_path), f"{name}.csv")
     win = _StubWindow(_slide_state(), out)
     win._max_per_well_spin = _Spin(cap)
-    if scope_data is not None:
-        win._export_scope_combo = _Combo(scope_data)
     msg = win._export_gated_targets()
     assert not str(msg).startswith("ERROR"), msg
     rows = {}
@@ -315,58 +303,9 @@ def _export(tmp_path, name, scope_data, *, cap=5):
     return msg, rows, win
 
 
-def test_one_file_each_writes_a_csv_per_well_beside_the_output_path(tmp_path):
-    msg, rows, _win = _export(tmp_path, "slide", "@each")
-    assert sorted(rows) == ["slide_A1.csv", "slide_A2.csv", "slide_A3.csv"], sorted(rows)
-    assert {fn: len(r) for fn, r in rows.items()} == {
-        "slide_A1.csv": 3, "slide_A2.csv": 5, "slide_A3.csv": 5}
-    assert "3 file" in msg and "A1 3" in msg and "A3 5" in msg, msg
-
-
-def test_the_per_well_files_hold_the_same_rows_as_the_one_all_wells_file(tmp_path):
-    _m1, one, _w1 = _export(tmp_path / "all", "slide", None)
-    _m2, each, _w2 = _export(tmp_path / "each", "slide", "@each")
-    single = one["slide.csv"]
-    union = [r for fn in sorted(each) for r in each[fn]]
-    assert sorted(map(tuple, union)) == sorted(map(tuple, single))
-    for fn in sorted(each):
-        well = fn[len("slide_"):-len(".csv")]
-        assert each[fn] == [r for r in single if r[0].startswith(f"{well}__")], fn
-
-
-def test_only_one_well_writes_that_wells_rows_of_the_all_wells_file(tmp_path):
-    _m1, one, _w1 = _export(tmp_path / "all", "slide", None)
-    msg, alone, win = _export(tmp_path / "a1", "slide", "well:A1")
-    assert sorted(alone) == ["slide_A1.csv"], sorted(alone)
-    assert alone["slide_A1.csv"] == [r for r in one["slide.csv"] if r[0].startswith("A1__")]
-    assert "only well A1" in msg, msg
-    # The state keeps the BASE path — the one name that stands for the whole round — and the files it
-    # wrote are read back from the manifest beside it. It used to name slide_A1.csv here, which made the
-    # Coverage view and "Export remaining targets" answer for one well of three (reviewed 2026-09-22:
-    # "3/3 targets measured (100%)" and an empty remaining list for a round with 10 unmeasured cells).
-    from raman.targeting.pointlist_export import written_point_lists
-    assert win._state["point_list_path"] == os.path.join(str(tmp_path / "a1"), "slide.csv")
-    assert [os.path.basename(p) for p in
-            written_point_lists(win._state["point_list_path"])] == ["slide_A1.csv"]
-
-
-def test_the_audit_record_lists_every_file_that_was_written(tmp_path):
-    _msg, rows, _win = _export(tmp_path, "slide", "@each")
-    with open(os.path.join(str(tmp_path), "slide.manifest.json"), encoding="utf-8") as f:
-        man = json.load(f)
-    assert sorted(man["output_files"]) == sorted(rows), man["output_files"]
-    assert man["counts"]["cells_exported_by_well"] == {"A1": 3, "A2": 5, "A3": 5}
-    assert man["counts"]["max_cells_per_well"] == 5, "the on-disk provenance key is unchanged"
-    # ...and what the scope was, including the two numbers that make the arithmetic close on disk
-    # (reviewed 2026-09-22: a single-well manifest's counts did not add up without them).
-    assert man["export_scope"] == {"split_by_well": True, "only_well": "", "wells_filed": 3,
-                                   "not_in_scope_well": 0, "cells_planned": 13}
-    assert "one file each" in man["scope"], man["scope"]
-
-
 def test_the_default_export_still_writes_one_file_at_the_path_the_operator_typed(tmp_path):
     """The control for all of the above: with no scope chosen nothing about the export changes."""
-    _msg, rows, win = _export(tmp_path, "slide", None)
+    _msg, rows, win = _export(tmp_path, "slide")
     assert sorted(rows) == ["slide.csv"]
     assert win._state["point_list_path"] == os.path.join(str(tmp_path), "slide.csv")
     with open(os.path.join(str(tmp_path), "slide.manifest.json"), encoding="utf-8") as f:
@@ -378,9 +317,9 @@ def test_the_default_export_still_writes_one_file_at_the_path_the_operator_typed
 # 6. a focal-band export still works with a scope chosen                       #
 # --------------------------------------------------------------------------- #
 
-def _band_win(tmp_path, scope_data):
+def _band_win(tmp_path):
     """The two-well band fixture from the sibling file (six landmarks with Z, so the focus surface
-    fits), with a scope chosen."""
+    fits)."""
     from raman.targeting.test_per_well_export import _band_slide_state
     os.makedirs(str(tmp_path), exist_ok=True)
     st = _band_slide_state()
@@ -388,44 +327,20 @@ def _band_win(tmp_path, scope_data):
     win._band_tol_spin = _Spin(1.0)
     win._max_per_well_spin = _Spin(3)
     win._refresh_focus_accuracy = lambda *_a, **_k: None
-    if scope_data is not None:
-        win._export_scope_combo = _Combo(scope_data)
     from raman.targeting.test_export_unification import _BandChoice
     win._export_cells_combo = _BandChoice()                 # these tests are about band scope
     return st, win
 
 
-@pytest.mark.parametrize("scope_data", [None, "@each", "well:A1"])
-def test_a_focal_band_export_still_writes_its_band_in_every_scope(tmp_path, scope_data):
-    """A band file is one band of the whole slide, so the well scope does not divide it — but it must
-    keep working, and the preview has to say so rather than leave the operator to infer it."""
-    st, win = _band_win(tmp_path / str(scope_data).replace(":", "_"), scope_data)
+def test_a_focal_band_export_still_writes_its_band(tmp_path):
+    """A band file is one band of the image, written straight out of the band plan."""
+    st, win = _band_win(tmp_path)
     ok, note = win._compute_band_plan()
     assert ok, note
     band = sorted(st["band_plan"]["band_cells"])[0]
     msg = win._export_one_band(int(band))
     assert "wrote" in msg, msg
     assert os.path.exists(st["point_list_path"]), msg
-
-
-def test_the_preview_says_the_scope_does_not_divide_a_band_file(_app):
-    """Not silently ignored: with a band selected and a per-well scope chosen, the preview states that
-    the band writes its own file."""
-    from qtpy.QtWidgets import QLabel, QPushButton
-    st, win = _band_win(os.path.join(os.environ.get("TEMP", "."), "raman_band_preview"), "@each")
-    ok, note = win._compute_band_plan()
-    assert ok, note
-    st["selected_band"] = sorted(st["band_plan"]["band_cells"])[0]
-    win._export_preview_lbl = QLabel()
-    win._export_btn = QPushButton()
-    win._integration_spin = _Spin(0.0)
-    win._accum_spin = _Spin(1)
-    win._refresh_gate_channel_combo = lambda: None
-    win._refresh_export_gate_warning = lambda: None
-    win._render_acq_estimate = lambda *_a, **_k: None
-    win._refresh_export_preview()
-    text = win._export_preview_lbl.text()
-    assert "band" in text.lower() and "one file per well" in text.lower(), text
 
 
 # --------------------------------------------------------------------------- #
@@ -450,41 +365,6 @@ def test_the_row_asks_how_many_cells_to_collect_per_well(_app, tmp_path, monkeyp
     row_ppc, _r3 = form.getWidgetPosition(tw._pts_per_cell_spin)
     assert (row_hint, row_ppc) == (row_cap + 1, row_cap + 2), (row_cap, row_hint, row_ppc)
     assert "500" in spin.toolTip() and "Maximum" not in spin.toolTip(), spin.toolTip()
-
-
-def test_the_wells_to_export_row_lists_every_well_on_the_slide(_app, tmp_path, monkeypatch):
-    from raman.targeting.test_segment_inside_the_wells import _well_slide_window
-    tw, _logged = _well_slide_window(tmp_path, monkeypatch)
-    combo = tw._export_scope_combo
-    assert tw._export_scope_row.isVisibleTo(tw._export_scope_row.parentWidget()),         "the row is hidden until the slide has named wells, and this slide has six"
-    assert [combo.itemData(i) for i in range(combo.count())] == [
-        "", "@each", "well:A1", "well:A2", "well:A3", "well:B1", "well:B2", "well:B3"]
-    assert combo.itemText(0) == "All wells — one file"
-    assert combo.itemText(1) == "All wells — one file each"
-    assert combo.itemText(2) == "Only well A1"
-    assert combo.currentIndex() == 0, "today's behaviour stays the default"
-
-
-def test_there_is_nothing_to_choose_between_on_an_image_with_no_wells(_app):
-    from raman.targeting.test_opening_a_slide_cut_well import _real_window
-    tw = _real_window()
-    assert not (tw._state.get("slide_regions") or {}), "control: no wells"
-    assert not tw._export_scope_row.isVisibleTo(tw._export_scope_row.parentWidget()),         "there is no well to export on its own, so the row has nothing to offer"
-    assert tw._export_scope_combo.toolTip(), "a control the operator cannot use has to say why"
-
-
-def test_choosing_a_well_that_stops_being_one_goes_back_to_all_wells(_app, tmp_path, monkeypatch):
-    """A choice stands while its well does; when the well is renamed or removed the choice is taken
-    back, and that is SAID, because the next Export writes every well."""
-    from raman.targeting.test_segment_inside_the_wells import _well_slide_window
-    tw, logged = _well_slide_window(tmp_path, monkeypatch)
-    combo = tw._export_scope_combo
-    combo.setCurrentIndex(combo.findData("well:A2"))
-    tw._state["slide_regions"] = {w: b for w, b in (tw._state.get("slide_regions") or {}).items()
-                                 if w != "A2"}
-    tw._sync_export_scope_combo()
-    assert combo.currentData() == "", [combo.itemData(i) for i in range(combo.count())]
-    assert any("A2" in m and "All wells" in m for m in logged), logged
 
 
 # --------------------------------------------------------------------------- #
@@ -537,9 +417,9 @@ class _BlankWindow(_StubWindow):
         return AcquisitionMixin._build_blank_targets(self, cal_transform)
 
 
-def _blank_win(tmp_path, scope_data, *, cap=0, blank_px=None, name="slide", cells=None):
-    """A three-well slide with blanks PLACED (pixels, as the operator leaves them), the real blank
-    builder, and a scope chosen — so the preview and the export can be compared to each other."""
+def _blank_win(tmp_path, *, cap=0, blank_px=None, name="slide", cells=None):
+    """A three-well slide with blanks PLACED (pixels, as the operator leaves them) and the real blank
+    builder, so the preview and the export can be compared to each other."""
     os.makedirs(str(tmp_path), exist_ok=True)
     st = _slide_state()
     if cells is not None:
@@ -550,8 +430,6 @@ def _blank_win(tmp_path, scope_data, *, cap=0, blank_px=None, name="slide", cell
     win._max_per_well_spin = _Spin(cap)
     win._gate_desc_text = lambda: "No fluorescence gate"
     win._seconds_per_spectrum = lambda: None
-    if scope_data is not None:
-        win._export_scope_combo = _Combo(scope_data)
     return st, win
 
 
@@ -568,71 +446,23 @@ def _preview_text(summary, **kw):
     return "\n".join(format_plan_preview(summary, calibrated=True, rms_um=0.0, rms_max=5.0, **kw))
 
 
-def test_the_preview_counts_the_blanks_the_split_export_will_actually_write(tmp_path):
-    """The preview plans with PLACEHOLDER blanks, and the placeholders carried no well tag while the
-    written ones do — so a per-well preview filed every blank nowhere, warned that no background would
-    be written at all, and named every well as blank-less, for an export that then gave A1 and A2 their
-    blank. A preview that contradicts the file it is previewing is worse than none: the operator either
-    re-places blanks that are already there or aborts a good run."""
-    st, win = _blank_win(tmp_path, "@each")
-    prev = win._preview_plan()
-    assert prev["calibrated"], prev
-    p = prev["summary"]
-    msg = win._export_gated_targets()
-    assert not str(msg).startswith("ERROR"), msg
-    counts = _manifest(tmp_path)["counts"]
-    assert (p.n_blanks_written, p.n_blanks_unfiled, list(p.wells_without_blank)) == (
-        counts["blanks_written"], counts["blanks_unfiled"], counts["wells_without_blank"]), (
-        "the preview said %r and the files hold %r" % (
-            (p.n_blanks_written, p.n_blanks_unfiled, p.wells_without_blank), counts))
-    assert (p.n_blanks_written, p.n_blanks_unfiled) == (2, 1), (
-        "A1's and A2's blanks belong in their own files; the one between the wells belongs in none")
-    assert list(p.wells_without_blank) == ["A3"], p.wells_without_blank
-    text = _preview_text(p, blanks_placed=3, scope="all wells — one file each")
-    assert "No blank will be written" not in text, text
-    assert "A3" in [ln for ln in text.splitlines() if ln.startswith("⚠")][0], text
-
-
-def test_the_preview_total_is_the_number_of_rows_the_split_export_writes(tmp_path):
-    """The control on the same fixture in the default scope, then the split: the promised total is the
-    rows on disk either way, blanks included."""
-    for scope, name in ((None, "all"), ("@each", "each")):
-        folder = tmp_path / name
-        st, win = _blank_win(folder, scope)
-        n_promised = win._preview_plan()["summary"].n_total_spectra
-        assert not str(win._export_gated_targets()).startswith("ERROR")
-        rows = 0
-        for fn in sorted(os.listdir(str(folder))):
-            if fn.endswith(".csv"):
-                with open(os.path.join(str(folder), fn), newline="", encoding="latin-1") as f:
-                    rows += len([r for r in csv.reader(f) if r])
-        assert rows == n_promised, (scope, rows, n_promised)
-
-
-def test_every_file_a_split_export_wrote_is_still_the_rounds_targets(tmp_path):
-    """The Coverage view and "Export remaining targets" read the round's targets from the state. A
-    split export writes nothing at the base path, so naming ONE well's file there made both of them
-    answer for one well of three — 100 % measured, nothing remaining — where they used to refuse. Every
-    written file has to be reachable."""
-    from raman.session import pointlist_results as _plr
-    from raman.targeting.pointlist_export import written_point_lists
-    _msg, rows, win = _export(tmp_path, "slide", "@each")
-    files = written_point_lists(win._state.get("point_list_path"))
-    assert sorted(os.path.basename(p) for p in files) == sorted(rows), files
-    ids = set()
-    for p in files:
-        ids |= _plr.point_list_cell_ids(p)
-    assert len(ids) == 13, "A1 3 + A2 5 + A3 5 targets, not one well's %r" % sorted(ids)
-    a1 = _plr.point_list_cell_ids(os.path.join(str(tmp_path), "slide_A1.csv"))
-    remaining = [r for p in files for r in _plr.remaining_point_list_rows(p, a1)]
-    assert len(remaining) == 10, (
-        "with well A1 measured, the ten targets in A2 and A3 are what is left to acquire")
+def test_the_preview_total_is_the_number_of_rows_the_export_writes(tmp_path):
+    """The promised total is the rows on disk, blanks included."""
+    st, win = _blank_win(tmp_path)
+    n_promised = win._preview_plan()["summary"].n_total_spectra
+    assert not str(win._export_gated_targets()).startswith("ERROR")
+    rows = 0
+    for fn in sorted(os.listdir(str(tmp_path))):
+        if fn.endswith(".csv"):
+            with open(os.path.join(str(tmp_path), fn), newline="", encoding="latin-1") as f:
+                rows += len([r for r in csv.reader(f) if r])
+    assert rows == n_promised, (rows, n_promised)
 
 
 def test_the_default_export_is_still_its_own_one_file(tmp_path):
     """The control for the above: one file, reachable as itself."""
     from raman.targeting.pointlist_export import written_point_lists
-    _msg, rows, win = _export(tmp_path, "slide", None)
+    _msg, rows, win = _export(tmp_path, "slide")
     assert sorted(rows) == ["slide.csv"]
     assert [os.path.basename(p) for p in
             written_point_lists(win._state.get("point_list_path"))] == ["slide.csv"]
@@ -676,35 +506,6 @@ def test_the_default_scope_does_not_read_like_one_file_each():
     assert "one file holding every well" in text.lower(), text
 
 
-def test_one_file_each_does_not_survive_onto_an_image_with_no_wells(_app, tmp_path, monkeypatch):
-    """A choice of "one file each" is a choice about wells. Carried onto a single-coverslip image it
-    planned a split of a slide with no wells: the files came out the same, and the preview and the
-    audit record both said the export was divided per well."""
-    from raman.targeting.targeting_acquisition import export_scope_choice
-    from raman.targeting.test_segment_inside_the_wells import _well_slide_window
-    tw, logged = _well_slide_window(tmp_path, monkeypatch)
-    combo = tw._export_scope_combo
-    combo.setCurrentIndex(combo.findData("@each"))
-    assert export_scope_choice(tw) == (True, None), "control: it is chosen while the slide has wells"
-    tw._state["slide_regions"] = {}
-    tw._sync_export_scope_combo()
-    assert combo.currentData() == "", [combo.itemData(i) for i in range(combo.count())]
-    assert export_scope_choice(tw) == (False, None), "one coverslip cannot be split well by well"
-    assert any("All wells" in m for m in logged), logged
-
-
-def test_the_audit_record_of_a_single_well_export_closes(tmp_path):
-    """input - hull - gate - over the number per well - planned in the other wells == exported. The
-    other wells' cells are in the preview's arithmetic; a reader of the file on disk had no way to tell
-    the draw covered the slide."""
-    _msg, _rows, _win = _export(tmp_path, "slide", "well:A1")
-    man = _manifest(tmp_path)
-    c = man["counts"]
-    assert (c["input"] - c["dropped_outside_hull"] - c["gate_excluded"] - c["over_per_well_cap"]
-            - man["export_scope"]["not_in_scope_well"]) == c["cells_exported"], man
-    assert man["export_scope"]["not_in_scope_well"] == 10, man["export_scope"]
-
-
 def test_no_well_is_called_blank_less_when_no_blank_was_placed():
     """The aggregate warning is gated on the operator's INTENT (``blanks_placed``); the per-well one
     was not, so an export with no blanks at all named every well — eighteen of them on the real slide —
@@ -715,83 +516,6 @@ def test_no_well_is_called_blank_less_when_no_blank_was_placed():
     # control: with blanks placed in two of the three wells, the third is still named.
     assert _plan(max_per_well=0, split_by_well=True,
                  blanks=_blanks("A1", "A2")).summary.wells_without_blank == ("A3",)
-
-
-def test_the_log_line_does_not_call_another_wells_blank_one_between_the_wells(tmp_path):
-    """``n_blanks_unfiled`` counts blanks between the wells AND blanks in a well this export does not
-    write. The preview says both; the log line said only the first, for A2's blank."""
-    st, win = _blank_win(tmp_path, "well:A1")
-    msg = win._export_gated_targets()
-    assert not str(msg).startswith("ERROR"), msg
-    assert "2 blank(s)" in msg and "a well this export does not write" in msg, msg
-
-
-def test_exporting_the_wells_one_at_a_time_keeps_every_targeted_cell_in_the_round_record(tmp_path):
-    """The interrupted-round sidecar is "the cells whose coordinates the laser already has". Exporting
-    well by well — which is what Herb asked for — rewrote it per export, so a crash after the last well
-    offered the operator that well alone."""
-    from raman.core.acquisition_session import AcquisitionSession
-    from raman.session import interrupted_round as _ir
-    st, win = _blank_win(tmp_path, None, blank_px=[])
-    st["draft_round"] = AcquisitionSession("r1", "2026-09-22", [])
-    st["session_path"] = os.path.join(str(tmp_path), "well.zip")
-    win._export_scope_combo = _Combo("well:A1")
-    assert not str(win._export_gated_targets()).startswith("ERROR")
-    first = set(_ir.read_record(st["session_path"])["targeted_ids"])
-    assert len(first) == 3, first
-    win._export_scope_combo = _Combo("well:A2")
-    assert not str(win._export_gated_targets()).startswith("ERROR")
-    both = set(_ir.read_record(st["session_path"])["targeted_ids"])
-    assert first <= both and len(both) == 8, (sorted(first), sorted(both))
-    # control: a NEW round is not the old one's continuation, so it REPLACES the record.
-    st["draft_round"] = AcquisitionSession("r2", "2026-09-23", [])
-    win._export_scope_combo = _Combo("well:A3")
-    assert not str(win._export_gated_targets()).startswith("ERROR")
-    rec = _ir.read_record(st["session_path"])
-    assert rec["session_id"] == "r2" and not (set(rec["targeted_ids"]) & first), rec
-
-
-#: Two wells of three cells each, deliberately NOT collinear so each well has a hull with area — the
-#: interleave warning compares hulls, and three cells on a line bound none.
-_ROUND_WELLS = {"A1": [(8.0, 8.0), (20.0, 10.0), (12.0, 22.0)],
-                "A2": [(44.0, 8.0), (56.0, 10.0), (48.0, 22.0)]}
-#: A prior round that measured over well A1 and nowhere near A2.
-_PRIOR_REGION = [[0.0, 0.0], [26.0, 0.0], [26.0, 30.0], [0.0, 30.0]]
-
-
-def _round_win(tmp_path, round_id="r1"):
-    from raman.core.acquisition_session import AcquisitionSession
-    st, win = _blank_win(tmp_path, None, blank_px=[], cells=_well_cells(_ROUND_WELLS))
-    st["acquisition_sessions"] = [{"session_id": "r0", "acq_date": "2026-09-01",
-                                  "coverslip_region": _PRIOR_REGION}]
-    st["draft_round"] = AcquisitionSession(round_id, "2026-09-22", [])
-    st["session_path"] = os.path.join(str(tmp_path), "well.zip")
-    return st, win
-
-
-def _warned(win):
-    return [a for a, _k in win.logs if "DISJOINT" in str(a)]
-
-
-def test_the_interleave_warning_judges_the_round_not_the_well_just_exported(tmp_path):
-    """The warning ("this round's cells sit in a patch DISJOINT from every earlier round") is about the
-    patch of coverslip a ROUND occupies. Exporting well by well is several exports of one round, so
-    judging the well just written cries wolf on every well after the first: here A1 overlaps the earlier
-    round and A2 does not, and the round covers both."""
-    st, win = _round_win(tmp_path / "round")
-    win._export_scope_combo = _Combo("well:A1")
-    assert not str(win._export_gated_targets()).startswith("ERROR")
-    assert not _warned(win), "control: A1 overlaps the earlier round, so nothing to warn about"
-    win._export_scope_combo = _Combo("well:A2")
-    assert not str(win._export_gated_targets()).startswith("ERROR")
-    assert not _warned(win), (
-        "A2 alone is disjoint from the earlier round; this round, which has already exported A1, is "
-        f"not: {_warned(win)}")
-    # control: a round that really does sit only in the disjoint patch still says so.
-    st2, win2 = _round_win(tmp_path / "fresh", round_id="r9")
-    win2._export_scope_combo = _Combo("well:A2")
-    assert not str(win2._export_gated_targets()).startswith("ERROR")
-    assert _warned(win2), "a round measuring only A2 IS a disjoint patch and must be warned about"
 
 
 def test_the_export_log_line_counts_wells_and_files_apart(tmp_path):
@@ -819,18 +543,22 @@ def test_a_second_export_to_the_same_path_is_read_from_its_own_manifest(tmp_path
 
     The Output CSV field is kept between exports, and nothing deletes what an earlier export left at the
     base path. Reading "the round's files" preferred that leftover whenever it existed, so after a
-    default export followed by a per-well one, the Coverage view and "Export remaining targets" answered
-    from the superseded round — the earlier file's targets, reported as this round's. The manifest is
-    rewritten by every export to the same base path, so it, not a file that happens to be there, says
-    what the last export wrote."""
+    default export followed by a divided one (per well then; focal tiles now), the Coverage view and
+    "Export remaining targets" answered from the superseded round — the earlier file's targets, reported as
+    this round's. The manifest is rewritten by every export to the same base path, so it, not a file that
+    happens to be there, says what the last export wrote."""
     from raman.targeting.pointlist_export import written_point_lists
-    _msg, first, _win = _export(tmp_path, "slide", None)          # default: writes slide.csv
+    _msg, first, _win = _export(tmp_path, "slide")                # default: writes slide.csv
     assert sorted(first) == ["slide.csv"] and os.path.exists(str(tmp_path / "slide.csv"))
-    _msg, rows, win = _export(tmp_path, "slide", "@each")          # then one file per well
+    out = os.path.join(str(tmp_path), "slide.csv")
+    win = _StubWindow(_slide_state(), out, tile_um=20.0)            # then the same path, in focal tiles
+    win._max_per_well_spin = _Spin(5)
+    assert not str(win._export_gated_targets()).startswith("ERROR")
     assert os.path.exists(str(tmp_path / "slide.csv")), "control: the earlier file is still there"
     got = [os.path.basename(p) for p in written_point_lists(win._state.get("point_list_path"))]
-    assert sorted(got) == ["slide_A1.csv", "slide_A2.csv", "slide_A3.csv"], (
-        f"this round wrote one file per well; the reader answered with {got}")
+    with open(os.path.join(str(tmp_path), "slide.manifest.json"), encoding="utf-8") as f:
+        written = json.load(f)["output_files"]
+    assert len(got) >= 2 and sorted(got) == sorted(written), (got, written)
     assert "slide.csv" not in got, "the superseded file was read as this round's"
 
 
@@ -838,7 +566,7 @@ def test_the_base_file_is_still_used_when_no_manifest_can_be_read(tmp_path):
     """The control for the rule above, and the fallback that keeps an old or hand-made export readable:
     with no manifest beside it, the file at the base path is the round."""
     from raman.targeting.pointlist_export import written_point_lists
-    _msg, rows, win = _export(tmp_path, "slide", None)
+    _msg, rows, win = _export(tmp_path, "slide")
     assert sorted(rows) == ["slide.csv"]
     os.remove(str(tmp_path / "slide.manifest.json"))
     assert [os.path.basename(p) for p in

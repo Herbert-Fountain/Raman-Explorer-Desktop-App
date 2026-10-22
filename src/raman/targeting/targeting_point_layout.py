@@ -5,7 +5,7 @@ about them. The rules themselves are ``raman.imaging.cell_path_points`` (A–G) 
 ``raman.imaging.cell_sampling`` (the older spread layout); the Qt-free adapter between the A–G rules and
 the app's cells is ``raman.targeting.point_layout``. This module is the part that needs the WINDOW — its
 state, its "Include Points That Fail QC" tick, its log — written as module functions taking the window
-(like ``targeting_acquisition.export_scope_choice``), so the headless export harnesses that stand a window
+(like ``targeting_acquisition.export_cells_band_only``), so the headless export harnesses that stand a window
 up from a ``MagicMock`` reach the real behaviour instead of an auto-created mock method: every attribute
 read here is type-checked (a mock attribute is neither a dict nor ``True``) and falls back to the default.
 
