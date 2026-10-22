@@ -782,10 +782,24 @@ class AcquisitionMixin(_Base):
             return str(zc[k].get("label") or f"#{k + 1}")
         return f"#{k + 1}"
 
-    def _accuracy_region(self, cal=None):
+    def _accuracy_limit_um(self):
+        """The accuracy limit (um) in the Fit Accuracy box — the operator's since 2026-10-21. ``getattr`` because
+        the headless export harnesses stand a window up without the box, and those have the default."""
+        from raman.core import landmarks as _lmk
+        spin = getattr(self, "_accuracy_limit_spin", None)
+        return float(spin.value()) if spin is not None else _lmk.TARGET_ACCURACY_LIMIT_UM
+
+    def _live_accuracy_setting(self, include_low=False):
+        """The accuracy setting in force now: today's rule at the limit in the box. The form a band plan records
+        (``band_plan["accuracy"]``, saved as ``band_accuracy``), with the cells it held back added there."""
+        from raman.core import landmarks as _lmk
+        return {"rule": _lmk.ACCURACY_RULE, "limit_um": self._accuracy_limit_um(), "include_low": bool(include_low)}
+
+    def _accuracy_region(self, cal=None, setting=None):
         """The targeting trust region for the complete landmarks (core.landmarks.AccuracyRegion), or
         None below 3 complete landmarks. ``cal`` is a fit already in hand (its RMS sets the scatter);
-        otherwise the landmarks are fitted here. Carries the operator's export override
+        otherwise the landmarks are fitted here. ``setting`` is a band plan's recorded accuracy setting (rule,
+        limit, include) — None for the live limit in the box. Carries the operator's export override
         (``_export_include_low_accuracy``) while an export that chose it is running."""
         import numpy as _np_ar
         from raman.core import landmarks as _lmk
@@ -804,17 +818,32 @@ class AcquisitionMixin(_Base):
                            source_size=self._state.get("bf_img").shape, auto_flip=True)
             except Exception:
                 return None
-        return _lmk.AccuracyRegion(pix, float(cal.rms_residual_um),
-                                   include_all=bool(getattr(self, "_export_include_low_accuracy", False)))
+        _s = setting or {}
+        return _lmk.AccuracyRegion(
+            pix, float(cal.rms_residual_um),
+            limit_um=float(_s.get("limit_um", self._accuracy_limit_um())),
+            rule=_s.get("rule", _lmk.ACCURACY_RULE),
+            include_all=bool(_s.get("include_low")) or bool(getattr(self, "_export_include_low_accuracy", False)))
 
-    def _gated_cells_for_banding(self):
+    def _banding_candidates(self):
+        """The cells Compute Bands chooses among, before the accuracy limit, the gate and the per-well sample:
+        segmented, not excluded, and not measured in an earlier round (acquisition_session.banding_candidates)."""
+        from raman.core.acquisition_session import banding_candidates as _band_cand
+        return [c for c in _band_cand(self._state.get("mosaic_cells") or [],
+                                      self._state.get("acquisition_sessions") or [],
+                                      self._state.get("draft_round") is not None)
+                if not c.get("excluded")]
+
+    def _gated_cells_for_banding(self, accuracy=None, held_back=None):
         """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
         CURRENT gated selection — the SAME cells the gated export would produce:
-        excluded cells dropped, FL target-gates applied (capped), clipped to the
-        landmark hull, mapped to stage µm. `cell_group` maps cell_id -> sanitized
+        excluded cells dropped, FL target-gates applied (capped), held to the
+        accuracy limit, mapped to stage µm. `cell_group` maps cell_id -> sanitized
         gate label (present only for target-gate cells) so the export bakes the
         gate into each point name and the collected Raman keeps that label. None
-        on any precondition failure."""
+        on any precondition failure. ``accuracy`` is the setting to band under (None: the box's limit, no
+        cell beyond it included); the ids of the cells beyond its limit are appended to ``held_back`` when a
+        list is given, whether or not they were included — they used to be counted and thrown away."""
         from raman.core import landmarks as _lmk
         import numpy as _np_gc, re as _re_gc
         cells_all = self._state.get("mosaic_cells") or []
@@ -835,16 +864,18 @@ class AcquisitionMixin(_Base):
         except Exception:
             return None
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        from raman.core.acquisition_session import banding_candidates as _band_cand
-        _has_draft = self._state.get("draft_round") is not None
-        cells = [c for c in _band_cand(
-            cells_all, self._state.get("acquisition_sessions") or [], _has_draft)
-            if not c.get("excluded")]
+        cells = self._banding_candidates()
         # The accuracy region, not the hull (2026-10-02): cells beyond the landmarks are banded too, unless
-        # their expected targeting error exceeds the limit.
-        _region = self._accuracy_region(cal)
+        # their expected targeting error exceeds the limit — and then too, when the operator chose to include
+        # them at Compute Bands (2026-10-21).
+        _region = self._accuracy_region(cal, setting=accuracy)
         if _region is not None and cells:
-            cells, _ = _region.filter_cells(cells, fac)
+            _beyond = _region.beyond_limit(cells, fac)
+            if held_back is not None:
+                held_back.extend(int(c.get("id", -1)) for c in _beyond)
+            if _beyond and not _region.include_all:
+                _out = {id(c) for c in _beyond}
+                cells = [c for c in cells if id(c) not in _out]
         # ONLY the gate chosen in "Gate used for targeting" — other colors' gates never select or exclude
         # cells (one color at a time, so a cell is never targeted twice under two colors' labels).
         from raman.imaging import fl_slots as _fls_gc
@@ -970,22 +1001,42 @@ class AcquisitionMixin(_Base):
         self._state["band_plan"] = None
         self._state["_band_plan_sig"] = None
         self._state["band_fill_rgba"] = None
+        self._state.update(band_accuracy=None)    # the last round's answer about cells beyond the limit
         # The record of files exported for the previous mount: a result of the new round must not be matched to
         # them (2026-10-20). Cells measured then are not in the new round.
         self._state.update(exported_cell_files=[])
 
-    def _compute_band_plan(self):
+    def _compute_band_plan(self, accuracy=None):
         """Fit the surface + assign bands for the gated cells; store in
-        _state['band_plan']. Returns (True, note) or (False, reason)."""
+        _state['band_plan']. Returns (True, note) or (False, reason). ``accuracy`` is the setting to band
+        under — the operator's answer at Compute Bands, or a reopened well's recorded one; None is the box's
+        limit with no cell beyond it included. The plan records it with the cells it held back
+        (``band_plan["accuracy"]``, saved as ``band_accuracy``)."""
         import numpy as _np
         from raman.imaging import focal_bands as _fbx
+        _acc = dict(accuracy) if accuracy else self._live_accuracy_setting()
+        _held = []
         # Get THIS visit's pixel→stage transform first — the pixel-frame focus surface (P1-6b) is
         # presented in stage µm through it, so the surface build needs the transform in hand.
-        sel = self._gated_cells_for_banding()
+        sel = self._gated_cells_for_banding(_acc, _held)
+        _acc = {"rule": str(_acc.get("rule")), "limit_um": float(_acc.get("limit_um")),
+                "include_low": bool(_acc.get("include_low")), "held_back": sorted(set(_held))}
+        _beyond_note = ""
+        if _acc["held_back"]:
+            _n_b = len(_acc["held_back"])
+            if _acc["include_low"]:
+                self._log(f"[bands] {_n_b} cell(s) beyond the {_acc['limit_um']:g} µm accuracy limit are banded "
+                          f"too, as chosen.", color="orange")
+            else:
+                self._log(f"[bands] {_n_b} cell(s) beyond the {_acc['limit_um']:g} µm accuracy limit are left out "
+                          f"of the focal bands.", color="gray")
+            _beyond_note = (f" · {_n_b} beyond the accuracy limit "
+                            + ("included" if _acc["include_low"] else "left out"))
         if sel is None:
             self._state["band_plan"] = None
+            self._state.update(band_accuracy=None)
             self._refresh_focus_accuracy(None)   # no fit -> clear the readout (don't leave a stale green one)
-            return False, "no gated cells / calibration not ready"
+            return False, "no gated cells / calibration not ready" + _beyond_note
         cells, stg, ids, transform, cell_group = sel
         surf, note = self._focus_surface_or_none(transform)
         self._refresh_focus_accuracy(getattr(surf, "_hm", None))   # surface reliability readout + worst-landmark flag
@@ -1129,11 +1180,16 @@ class AcquisitionMixin(_Base):
             # The per-well sample size these cells were drawn under, so a later change to it can be
             # recognised as making this plan stale (_on_max_per_well_changed).
             "max_per_well": self._max_cells_per_well(),
+            # The accuracy setting the cells were banded under, and the cells it held back (2026-10-21): a
+            # reopen re-bands under it, a later change of the limit is recognised as making the plan stale, and
+            # each band's export manifest records it.
+            "accuracy": _acc,
         }
+        self._state.update(band_accuracy=dict(_acc))
         self._state.analysis.invalidate()     # plan/transform changed → drop field + fill cache
         self._state["selected_band"] = None
         return True, (f"{plan.n_bands} bands · {note} · "
-                      f"{len(plan.extrapolated_indices)} cells outside hull")
+                      f"{len(plan.extrapolated_indices)} with extrapolated focus" + _beyond_note)
 
     def _plan_targets(self, transform, blanks=(), *, design_detail=False):
         """Plan the WITec targets for the current gated cells through the ONE
@@ -1251,6 +1307,63 @@ class AcquisitionMixin(_Base):
         self._log(f"[bands] {_msg}", color="orange")
         self._refresh_band_list()             # -> the time estimate -> the export preview
         self._refresh_band_overlay()
+
+    def _on_accuracy_limit_changed(self, *_a):
+        """The accuracy limit box was set. The outline and its readout follow at once, and so does the whole-well
+        export (it plans with the live limit). A focal-band plan banded under another limit or rule is withdrawn
+        and the operator told to press Compute Bands, for the reason ``_on_max_per_well_changed`` gives: the band
+        export writes straight out of the plan, so a stale one would export the cells of the old limit."""
+        try:
+            self._redraw_accuracy_limit()
+        except Exception:
+            _logger.debug("accuracy-limit outline redraw skipped", exc_info=True)
+        from raman.core import landmarks as _lmk
+        bp = self._state.get("band_plan")
+        lim = self._accuracy_limit_um()
+        acc = (bp or {}).get("accuracy") or {}
+        if bp is None or (float(acc.get("limit_um", lim)) == lim
+                          and acc.get("rule", _lmk.ACCURACY_RULE) == _lmk.ACCURACY_RULE):
+            self._refresh_export_preview()
+            return
+        self._state["band_plan"] = None
+        self._state["selected_band"] = None
+        self._state.analysis.invalidate()     # the band field + fill belonged to the withdrawn plan
+        _msg = (f"The accuracy limit is now {lim:g} µm, but the focal bands were computed with "
+                f"{float(acc.get('limit_um', lim)):g} µm — press Compute Bands again to band the cells within it.")
+        self._lbl_fb_status.setText("⚠ " + _msg)
+        self._log(f"[bands] {_msg}", color="orange")
+        self._refresh_band_list()             # -> the time estimate -> the export preview
+        self._refresh_band_overlay()
+
+    def _ask_about_cells_beyond_the_limit(self):
+        """The accuracy setting Compute Bands bands under: the limit in the box, and — when banding candidates
+        are beyond it — the operator's answer to "Include them anyway?". Herb, 2026-10-21: well A3 lost 64 of
+        its 131 cells here without a word, and its band manifest said none were dropped. Asked again only when
+        the cells beyond the limit, the limit or the rule differ from the recorded answer, so a second press or
+        a tolerance change does not ask twice."""
+        acc = self._live_accuracy_setting()
+        region = self._accuracy_region(setting=acc)
+        if region is None:
+            return acc
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        beyond = region.beyond_limit(self._banding_candidates(), fac)
+        if not beyond:
+            return acc
+        ids = sorted({int(c.get("id", -1)) for c in beyond})
+        prev = self._state.get("band_accuracy") or {}
+        if (prev.get("rule") == acc["rule"] and prev.get("limit_um") == acc["limit_um"]
+                and list(prev.get("held_back") or []) == ids):
+            return dict(acc, include_low=bool(prev.get("include_low")))
+        worst = region.worst_error_um(beyond, fac)
+        from raman.app import dialogs
+        include = dialogs.question(
+            self, f"{len(ids)} cell(s) are beyond the targeting accuracy limit: their expected error is over "
+                  f"{acc['limit_um']:g} µm" + (f" (up to {worst:.0f} µm)" if worst else "")
+                  + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes bands them too; No "
+                    "leaves them out of the focal bands. The choice is recorded with the bands and in each band's "
+                    "export manifest.",
+            default_no=True)                 # including them is a deliberate choice, never an Enter
+        return dict(acc, include_low=bool(include))
 
     # --- "Wells to export": all wells in one file, one file each, or one well alone ------------------
     def _sync_export_scope_combo(self):
@@ -1413,7 +1526,7 @@ class AcquisitionMixin(_Base):
         return paths
 
     def _write_export_manifest(self, plan, base, csv_paths, scope, *, gates=None, readouts_used=None,
-                               sidecars=None, layout_change=None):
+                               sidecars=None, layout_change=None, band_accuracy=None):
         """Write the {base}.manifest.json provenance sidecar. Best-effort: a
         manifest failure must never block the point-list export the operator
         needs, so it is logged, not raised. ``gates``: the {cid: gate} that
@@ -1430,7 +1543,7 @@ class AcquisitionMixin(_Base):
                 fiducial_labels=self._fiducial_labels(),
                 output_files=[_os.path.basename(p) for p in csv_paths],
                 timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
-            manifest["targeting_accuracy"] = self._accuracy_manifest()
+            manifest["targeting_accuracy"] = self._accuracy_manifest(band_accuracy=band_accuracy)
             # Cells the segmenter flagged (kept and exported like any other), among the cells THIS export
             # wrote: id -> reason, so their spectra can be looked at separately afterwards.
             _in_files = {int(t.source_label) for f in getattr(plan, "files", ()) for t in f.targets
@@ -1451,20 +1564,31 @@ class AcquisitionMixin(_Base):
                             "sidecar (the point list was still written)",
                             exc_info=True)
 
-    def _accuracy_manifest(self):
+    def _accuracy_manifest(self, band_accuracy=None):
         """What the export's targeting accuracy was and what the operator decided about it (2026-10-02):
-        the 95% limit, the fit's scatter, the worst expected error among the cells, and whether low-accuracy
-        cells were included or a poor fit was exported anyway. Recorded because these are judgement calls
-        made at the microscope, and the point list alone cannot show them afterwards."""
-        region = self._accuracy_region()
+        the 95% limit and the rule it is applied by, the fit's scatter, the worst expected error among the
+        cells, and whether low-accuracy cells were included or a poor fit was exported anyway. Recorded because
+        these are judgement calls made at the microscope, and the point list alone cannot show them afterwards.
+        For a band (``band_accuracy``, the band plan's recorded setting): the limit the band was computed under,
+        the operator's answer at Compute Bands and how many cells that limit held back there (2026-10-21) — the
+        band manifest of well A3 said none were dropped while 64 had been."""
+        from raman.core import landmarks as _lmk
+        region = self._accuracy_region(setting=band_accuracy)
         cells = [c for c in (self._state.get("mosaic_cells") or []) if not c.get("excluded")]
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        return {"model": "expected-error-95", "limit_um": None if region is None else region.limit_um,
-                "sigma_um": None if region is None else round(region.sigma_um, 3),
-                "worst_expected_error_um": (None if region is None or not cells
-                                            else round(region.worst_error_um(cells, fac), 2)),
-                "low_accuracy_cells_included": bool(getattr(self, "_export_include_low_accuracy", False)),
-                "poor_fit_exported_anyway": bool(getattr(self, "_export_override_fit", False))}
+        out = {"model": "expected-error-95",
+               "rule": (region.rule if region is not None
+                        else (band_accuracy or {}).get("rule", _lmk.ACCURACY_RULE)),
+               "limit_um": None if region is None else region.limit_um,
+               "sigma_um": None if region is None else round(region.sigma_um, 3),
+               "worst_expected_error_um": (None if region is None or not cells
+                                           else round(region.worst_error_um(cells, fac), 2)),
+               "low_accuracy_cells_included": bool(getattr(self, "_export_include_low_accuracy", False)),
+               "poor_fit_exported_anyway": bool(getattr(self, "_export_override_fit", False))}
+        if band_accuracy:
+            out["low_accuracy_cells_included"] = bool(band_accuracy.get("include_low"))
+            out["cells_beyond_limit_at_compute_bands"] = len(band_accuracy.get("held_back") or [])
+        return out
 
     # ---- provenance / preview helpers (Stage 2) ------------------------- #
     def _now_stamp(self):
@@ -2543,7 +2667,8 @@ class AcquisitionMixin(_Base):
                     [_osm.path.basename(self._state["point_list_path"])], prev["scope"],
                     gates=_bp_m.get("gates_used"), readouts_used=_bp_m.get("readouts_used"),
                     sidecars=getattr(self, "_band_sidecars", None),
-                    layout_change=getattr(self, "_band_layout_change", None))
+                    layout_change=getattr(self, "_band_layout_change", None),
+                    band_accuracy=_bp_m.get("accuracy"))
                 self._hand_to_witec([self._state.get("point_list_path")], kind="band",
                                     band_idx=prev["band_idx"])
             self._refresh_band_list(); self._refresh_band_overlay()
@@ -2555,10 +2680,10 @@ class AcquisitionMixin(_Base):
             _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
             _worst = (_region.worst_error_um([c for c in (self._state.get("mosaic_cells") or [])
                                               if not c.get("excluded")], _fac) if _region else None)
-            _limit = _region.limit_um if _region else 10.0
+            _limit = _region.limit_um if _region else self._accuracy_limit_um()
             include_low = dialogs.question(
                 self, f"{s0.n_dropped_outside_hull} cell(s) are beyond the targeting accuracy limit: their "
-                      f"expected error is over {_limit:.0f} µm"
+                      f"expected error is over {_limit:g} µm"
                       + (f" (up to {_worst:.0f} µm)" if _worst else "")
                       + ", because they lie far from the landmarks.\n\nInclude them anyway? Yes exports "
                         "them too; No leaves them out. The choice is recorded with the point list.",
@@ -3894,9 +4019,10 @@ class AcquisitionMixin(_Base):
                                                       self._band_tol_spin.value())))
                 self._band_tol_spin.blockSignals(False)
             return
+        _acc = self._ask_about_cells_beyond_the_limit()
         self._show_loading("Computing focal bands …")
         try:
-            ok, note = self._compute_band_plan()
+            ok, note = self._compute_band_plan(accuracy=_acc)
             self._lbl_fb_status.setText(note if ok else ("⚠ " + note))
             self._refresh_band_list()
             self._refresh_band_overlay()

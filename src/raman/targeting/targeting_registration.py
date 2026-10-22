@@ -132,23 +132,88 @@ class RegistrationMixin(_Base):
                                   [p[1] for p in allpx])
         else:
             self._corners_item.setData([], [])
-        # Outline = where the expected targeting error is within the limit (a disc around the landmarks'
-        # centroid, core.landmarks.AccuracyRegion) — the export boundary since 2026-10-02, replacing the
-        # landmark hull: the fit extrapolates, so cells beyond the landmarks are targeted unless too far.
+        self._redraw_accuracy_limit()
+
+    def _redraw_accuracy_limit(self):
+        """Draw the accuracy-limit outline and its readout. The outline is where the expected targeting error
+        reaches the limit (a disc around the landmarks' centroid, core.landmarks.AccuracyRegion) — the export
+        boundary since 2026-10-02, replacing the landmark hull: the fit extrapolates, so cells beyond the
+        landmarks are targeted unless too far. Called on every refit (both branches of _refresh_fit_accuracy),
+        every landmark edit and every change of the limit, so what is drawn is the region the export uses; it
+        used to be redrawn only on a landmark click, and a refit from the stage fields left it standing
+        (Herb, 2026-10-21). Hidden while Show Accuracy Limit is off."""
+        import numpy as _np
+        try:
+            region = self._accuracy_region()
+        except Exception:
+            region = None
         if self._polygon_item is not None:
             try:
-                region = self._accuracy_region()
                 r = region.radius_px() if region is not None else 0.0
                 if r > 0:
                     t = _np.linspace(0, 2 * _np.pi, 181)
-                    hx = region.centroid[0] + r * _np.cos(t)
-                    hy = region.centroid[1] + r * _np.sin(t)
-                    self._polygon_item.setData(hx, hy)
+                    self._polygon_item.setData(region.centroid[0] + r * _np.cos(t),
+                                               region.centroid[1] + r * _np.sin(t))
                 else:
-                    self._polygon_item.setData(_np.array([], float),
-                                          _np.array([], float))
+                    self._polygon_item.setData(_np.array([], float), _np.array([], float))
+                _btn = getattr(self, "_btn_accuracy_limit", None)
+                self._polygon_item.setVisible(_btn is None or _btn.isChecked())
             except Exception:
-                pass  # cosmetic — don't break the click handler
+                _logger.debug("accuracy-limit outline redraw skipped", exc_info=True)  # cosmetic
+        lbl = getattr(self, "_lbl_accuracy_limit", None)
+        if lbl is not None:
+            text, warn = self._accuracy_limit_readout(region)
+            lbl.setText(text)
+            lbl.setStyleSheet("color: #a05a00;" if warn else "color: gray;")
+            lbl.setVisible(bool(text))
+
+    def _accuracy_limit_readout(self, region):
+        """``(text, warn)`` for the line under the limit: how far from the landmarks the limit reaches and how
+        many cells it keeps, or — when nowhere is within it — the best this fit reaches and how to do better.
+        Empty with no fit."""
+        if region is None:
+            return "", False
+        lim = f"{region.limit_um:g} µm"
+        r = region.radius_px()
+        if r <= 0:
+            return (f"No cell is within the {lim} accuracy limit: the best this fit reaches is "
+                    f"{region.best_error_um():.1f} µm, at the landmarks' centre. Add landmarks spread across "
+                    f"the well, or raise the limit."), True
+        umpp = self._state.get("um_per_px")
+        if umpp:
+            r_um = r * float(umpp)
+            where = (f"within {r_um / 1000:.2f} mm of the landmarks' centre" if r_um >= 1000
+                     else f"within {r_um:.0f} µm of the landmarks' centre")
+        else:
+            where = "around the landmarks"
+        cells = [c for c in (self._state.get("mosaic_cells") or []) if not c.get("excluded")]
+        if not cells:
+            return f"Accuracy limit {lim}: {where}.", False
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        n_out = len(region.beyond_limit(cells, fac))
+        return (f"Accuracy limit {lim}: {where}. {len(cells) - n_out} of {len(cells)} cells inside, "
+                f"{n_out} left out."), bool(n_out)
+
+    def _toggle_accuracy_limit(self, on):
+        """Show Accuracy Limit: the outline on or off (on by default). Only the drawing — the limit still holds
+        cells back while it is hidden."""
+        if self._polygon_item is not None:
+            self._polygon_item.setVisible(bool(on))
+        self._btn_accuracy_limit.setText("Hide Accuracy Limit" if on else "Show Accuracy Limit")
+
+    def _hide_err_circle(self):
+        """Take the error circle off the image and its button back to Show. With no fit there is no error to
+        draw; left up, it sat over a new bright field at the old fit's size with its button still on Hide
+        (Herb, 2026-10-21)."""
+        circ = getattr(self, "_err_circle", None)
+        if circ is not None:
+            circ.setVisible(False)
+        btn = getattr(self, "_btn_err_circle", None)
+        if btn is not None:
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+            btn.setText("Show Error Circle")
 
     def _refresh_fit_accuracy(self):
         """Fit over the complete landmarks and report RMS + per-landmark
@@ -205,6 +270,8 @@ class RegistrationMixin(_Base):
             self._lbl_fit_accuracy.setStyleSheet(self._fit_readout_style)
             self._lbl_fit_accuracy.setToolTip("")
             self._lbl_fit_accuracy.setVisible(False)   # empty -> collapse the row (tight title↔button gap)
+            self._hide_err_circle()           # no fit -> no error to draw
+            self._redraw_accuracy_limit()     # ...and no region: the outline and its readout go
             try:                              # calibration cleared -> refresh preview
                 self._refresh_export_preview()
             except Exception:
@@ -293,6 +360,7 @@ class RegistrationMixin(_Base):
         except Exception:
             _logger.debug("fit-accuracy per-landmark tooltip update skipped", exc_info=True)
         self._update_err_circle()
+        self._redraw_accuracy_limit()         # the export's region follows this fit; so does its outline
         try:                                  # laser spot shares the µm/px
             self._refresh_laser_label(); self._update_laser_circle()
         except Exception:
@@ -632,6 +700,7 @@ class RegistrationMixin(_Base):
         from raman.core import landmarks as _lmk
         self._state["landmarks"] = _lmk.default_corner_landmarks()
         self._state["active_landmark"] = None
+        self._hide_err_circle()               # a new image has no fit: the old one's circle goes with it
         self._rebuild_landmark_table()
         self._redraw_corners()
         self._update_corner_ui()

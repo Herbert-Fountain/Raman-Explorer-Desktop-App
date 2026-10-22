@@ -39,6 +39,9 @@ SAVABLE_KEYS = frozenset({
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "last_point_list",   # {"file", "band"} of the round's last export, by name: Export Remaining Targets
                          # names its list after it once a reopen has made point_list_path a temp copy
+    "band_accuracy",     # the accuracy setting the focal bands were banded under, the operator's answer to
+                         # "Include them anyway?" and the cells the limit held back (2026-10-21): saved so a
+                         # reopen re-bands the same cells, and answering marks the session unsaved
     "exported_cell_files", "cells_measured_at_one_focus",   # every coordinate file written (kind, band, set-Z,
                          # cells: export_record) and the cells whose kept spectra are from an all-cells run
     "exported_point_px", "exported_point_seg",   # the planned pixel of every exported point + its

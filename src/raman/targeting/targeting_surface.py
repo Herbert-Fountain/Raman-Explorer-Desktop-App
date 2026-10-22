@@ -96,6 +96,8 @@ class _TargetingSurface(Protocol):
     _lbl_seg_count: "QLabel"
     _lbl_readouts: "QLabel"
     _lbl_fit_accuracy: "QLabel"
+    _lbl_accuracy_limit: "QLabel"              # RegistrationMixin: how far the limit reaches, cells kept
+    _accuracy_limit_spin: "QDoubleSpinBox"     # Acquisition reads it; SessionMixin saves and restores it
     _slide_regions_btn: "QPushButton"          # SlideRegionsMixin
     _slide_regions_save_btn: "QPushButton"     # SlideRegionsMixin
     _slide_regions_summary_lbl: "QLabel"       # SlideRegionsMixin
@@ -114,6 +116,7 @@ class _TargetingSurface(Protocol):
     _btn_export_remaining: "QPushButton"
     _btn_excl_nonuc: "QPushButton"
     _btn_err_circle: "QPushButton"            # checkable
+    _btn_accuracy_limit: "QPushButton"        # checkable; Show Accuracy Limit
     _export_btn: "QPushButton"
     _tgl_bf: "QPushButton"                    # checkable; backs the "Show" checkboxes, NOT in any layout
     _chk_show_bf: "QCheckBox"                 # "Show" beside the bright field's file; mirrors _tgl_bf
@@ -318,6 +321,8 @@ class _TargetingSurface(Protocol):
     def _renaming_exported_circle_question(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin
     def _reset_seg_scope_quietly(self, *args: Any, **kwargs: Any) -> Any: ...  # SlideRegionsMixin; BF load
     def _accuracy_region(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; Registration + SensorPlacement
+    def _accuracy_limit_um(self, *args: Any, **kwargs: Any) -> Any: ...  # AcquisitionMixin
+    def _redraw_accuracy_limit(self, *args: Any, **kwargs: Any) -> Any: ...   # RegistrationMixin; Acquisition + Session
     def _on_seg_fl_channel_chosen(self, *args: Any, **kwargs: Any) -> Any: ...     # SegmentationMixin
     def _set_gate_channel(self, *args: Any, **kwargs: Any) -> Any: ...          # GatingMixin
     def _refresh_gate_channel_combo(self, *args: Any, **kwargs: Any) -> Any: ...  # GatingMixin; Acquisition + Segmentation call it

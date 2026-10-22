@@ -30,6 +30,8 @@ import os as _os
 
 import numpy as np
 
+from raman.core.landmarks import TARGET_ACCURACY_LIMIT_UM
+
 _SCHEMA_VERSION = 4
 
 #: The columns of ``mosaic_cells.csv``, named ONCE. Two writers produce this member — this module for a
@@ -151,7 +153,9 @@ def crop_fl_state(fl, roi) -> dict:
 #: (``targeting_session.acquisition_settings``), so these are not what an operator's wells open with.
 _UNSTATED_ACQUISITION = {"blanks": 0, "points_per_cell": 1, "max_cells_per_well": 0,
                          "laser_power_mw": 0.0, "acq_objective": "", "acq_integration_s": 0.0,
-                         "acq_accumulations": 1}
+                         "acq_accumulations": 1,
+                         # The targeting accuracy limit (2026-10-21): stated at the default, as above.
+                         "accuracy_limit_um": TARGET_ACCURACY_LIMIT_UM}
 
 
 def _acquisition_block(acquisition) -> dict:

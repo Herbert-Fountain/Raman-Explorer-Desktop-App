@@ -124,7 +124,7 @@ def test_reopening_rebuilds_the_measured_point_overlay_after_the_band_plan_and_t
     ns._measurement_um_per_px = lambda: None
     ns._refresh_nucleus_points = lambda: AcquisitionMixin._acquired_points_disp(ns)
 
-    def _bands():
+    def _bands(accuracy=None):         # the restore hands in the setting the bands were recorded with
         ns._state["band_plan"] = {"cell_band": {1: 0, 5: 0}}
         return True, "1 band"
 
