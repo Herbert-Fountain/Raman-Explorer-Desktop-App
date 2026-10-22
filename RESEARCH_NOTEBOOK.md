@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-510 entries across 5 months, newest first — the same order as the notebook itself.
+511 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 30 entries
+### 2026-10 — 31 entries
 
+- 2026-10-22 — [Segment Cells hands off to its worker at once: no copy of the image is made before the run starts](#2026-10-22--segment-cells-hands-off-to-its-worker-at-once-no-copy-of-the-image-is-made-before-the-run-starts)
 - 2026-10-22 — [Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step](#2026-10-22--segment-cells-never-freezes-the-window-the-finishing-work-moves-to-the-worker-and-the-dialog-names-each-step)
 - 2026-10-22 — [Closing the window asks about unsaved work, a running job refuses it, and a Windows shutdown waits](#2026-10-22--closing-the-window-asks-about-unsaved-work-a-running-job-refuses-it-and-a-windows-shutdown-waits)
 - 2026-10-22 — [Each experiment has its own well grid, and Cells/cm² is counted in the measured well circle](#2026-10-22--each-experiment-has-its-own-well-grid-and-cellscm-is-counted-in-the-measured-well-circle)
@@ -547,6 +548,85 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-22 — Segment Cells hands off to its worker at once: no copy of the image is made before the run starts
+
+### Motivation
+
+The follow-up named at the end of the entry below. Herb's decision of 2026-10-21 is that the window must never go
+Not Responding after Segment Cells. After the worker that now holds (the entry below). Before the worker started,
+the press still held the GUI thread. On Herb's Well A1 pair (11544 x 11490, nucleus-seeded, one well, the well placed
+by the press itself) it was 0.8 s on a quiet machine, 1.1-1.4 s on a light load and 5.1-5.6 s under heavy load, on
+main and on `fix/seg-no-freeze` alike.
+
+Measured on this branch's base (19d975e), light load, through the real app with a 20 ms GUI heartbeat, the press
+took 1.0 s before the worker started:
+
+- **0.6 s building a source nucleus-seeded never reads:** a float32 copy of the bright field (0.28 s) and a
+  2-channel float32 stack of bright field and stain (0.32 s), 1.6 GB together. They were built for Cellpose, before
+  the model was even read, because "Segment on" (hidden for nucleus-seeded) still said "Bright field +
+  Fluorescence". The job's closure kept them alive until the run ended.
+- **0.15 s shifting the nuclear stain into the bright-field frame, twice:** once for that source, once for the run.
+- **0.2 s placing the well:** the dark-floor detection takes 0.18 s and the circle and its well take 0.01 s.
+
+### What was implemented
+
+- **The model is read before any image is touched.** A nucleus-seeded run (a stain loaded, the bright field loaded,
+  not a restored mosaic) builds no Cellpose source: it reads the session's own bright field. When nucleus-seeded
+  cannot run, it falls back to Cellpose-SAM as before, and the source is built as before.
+- **The stain is chosen once and shifted on the worker.** `_segmentation_fl_choice` is the GUI-thread half of
+  `_segmentation_fl_plane`: the chosen colour's plane as stored, its alignment offset, and the line in the log that
+  names it. The worker shifts it (`fl_slots.shift_plane_to_bf`) right after its first crash-log breadcrumb. Cellpose's
+  "Segment on: Fluorescence" still takes `_segmentation_fl_plane` (choice + shift) on the GUI thread.
+- **A stain of another size than the bright field is refused before any worker, whatever "Segment on" says.**
+  Before, only "Segment on" reading fluorescence checked the sizes. The default "Bright field + Fluorescence"
+  happened to cover nucleus-seeded, but with "Bright field" set the run failed on the worker.
+- **The well's placement stays on the GUI thread.** Its circle and its which-well question have to be there. Its
+  0.17 s of detection could move only by splitting the press in two (detect on a worker, then place the well and
+  start the run). The second half would re-ask the press's questions. At 0.17 s that is not worth it. Under heavy
+  load this is the part that remains.
+
+### Methodological decisions
+
+- **Nothing scientific changes.** The run gets the same bright-field array and the same stain shifted by the same
+  offset, taken at the press. The segmentation record is the same.
+- **The stain is now read on the worker, after the press.** It is the session's own array. An edit or a reload
+  replaces a plane and never writes into it (no in-place write to a stored plane exists in `src/raman`). So the
+  worker reads what the press chose. The bright field has been read on the worker the same way since the
+  nucleus-seeded run moved there.
+- **The log names the stain once:** "Segmenting on Blue (Hoechst), shifted by its alignment offset (+x, +y) px into
+  the bright-field frame." Before, it was said twice.
+
+### Verification
+
+- **Tests that failed first** (`test_segment_cells_hands_off_quickly.py`, on the real `TargetingWindow` through the
+  operator's own press, a real stain plane at a (+5, -3) offset, only the engine stood in, each for "Segment on" =
+  bright field, fluorescence and both):
+  - No numpy array the press made is alive when the worker starts (tracemalloc's numpy domain, read at launch).
+    Before: a float32 bright field, a float32 stain or the 2-channel stack, and one or two shifted stains.
+  - The stain is named once in the log (failed with fluorescence and both).
+  - A stain of another size is refused with both sizes said, before any worker (failed with bright field).
+  - Pins that passed before and after: the engine gets the stain exactly as `_segmentation_fl_plane` shifts it, and
+    the session's own bright field. With no stain loaded, the run falls back to Cellpose-SAM, which still gets its
+    float32 bright field inside the well.
+- **The tests that drive the press** (16 files, the codebase guards included): 609 passed, 1 skipped. Two stand-ins
+  of the stain for nucleus-seeded runs now stand in `_segmentation_fl_choice`.
+- **The real Well A1 pair, the same press on the base and on this branch** (headless app, 20 ms heartbeat; the probe
+  of the entry below, with each step of the press timed):
+  - **Base (19d975e), 28% CPU:** the GUI thread was held 1.02 s before the worker started — the stain shifted
+    0.08 s, the float32 bright field ~0.28 s, the stack 0.32 s, the well 0.20 s (detection 0.18 s), the stain
+    shifted again 0.08 s.
+  - **This branch, two runs:** 0.23 s at 28% CPU and 0.25 s at 60% CPU. The press itself takes 0.21-0.23 s, of which
+    the well's detection is 0.18-0.20 s. The stain is shifted on the worker (0.08 s). Everything after the press is
+    as before: on_done 0.05-0.07 s after the worker, press to done 50-52 s.
+  - **Results:** the fingerprints of both runs are identical to the base's: cells with every key, the nucleus mask,
+    the label image, the status, the in-cell mask, both overlay paths, all 375 A–G placements, and the readouts
+    after Compute Per-Cell Readouts.
+  - `data\` (path, size and mtime of every file) is identical before and after.
+- **After main was merged in** (82d16e5: the no-freeze branch, the plate layout, the close guard), the tests that
+  drive the press: 663 passed, 2 skipped. One skip is the `_TargetingSurface` guard, because mypy is not in the
+  venv. Run by hand (mypy in a throwaway environment), it finds no gap from this change. It does find one that
+  was already on main: `SensorPlacementMixin` has no `_accuracy_manifest` (since abe0287).
 
 ## 2026-10-22 — Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step
 
