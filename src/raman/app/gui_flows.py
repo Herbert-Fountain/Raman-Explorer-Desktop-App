@@ -787,6 +787,20 @@ def wait_fl_load(tw, cid=None, timeout_s=900.0):
 
 # --- the flow ----------------------------------------------------------------------------------
 
+def _on_the_24_well_plate(ctrl, made):
+    """Put a whole-slide flow's new experiment on the 24-well plate. A new experiment starts at 6 x 3
+    (Herb, 2026-10-22), but Find Wells still names a several-wells picture's circles on the 24-well grid:
+    Herb loads one well per image now, so whole-slide naming was left as it was."""
+    if not made:
+        return
+    from raman.session import experiment_store as _store
+    from raman.session.experiment import change_layout
+    from raman.session.plate_layout import DEFAULT_LAYOUT
+    exp = ctrl.get_experiment()
+    change_layout(exp, DEFAULT_LAYOUT)
+    _store.write_index(exp)
+
+
 def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, **_unused):
     """An operator with one slide of three coverslips: open an experiment, load the slide, draw a
     box round each coverslip, assign a well to each, and commit.
@@ -819,6 +833,7 @@ def flow_slide_regions(objs, workdir, slide=None, save_wells=False, shot=None, *
 
     exp_dir = Path(workdir) / "Harness Experiment.rexp"
     made = ctrl.new_experiment(str(exp_dir)) if callable(getattr(ctrl, "new_experiment", None)) else None
+    _on_the_24_well_plate(ctrl, made)
     step("an experiment can be created", made is not False and exp_dir.exists(),
          f"{exp_dir}  (returned {made!r})")
 
@@ -1370,6 +1385,7 @@ def flow_slide_wells(objs, workdir, slide=None, save_wells=False, segment=False,
 
     exp_dir = Path(workdir) / "Well Slide Harness.rexp"
     made = ctrl.new_experiment(str(exp_dir)) if callable(getattr(ctrl, "new_experiment", None)) else None
+    _on_the_24_well_plate(ctrl, made)
     step("an experiment can be created", made is not False and exp_dir.exists(), f"{exp_dir}")
 
     central = objs["open_targeting_setup_window"]()
@@ -2817,11 +2833,12 @@ def flow_new_experiment(objs, workdir, shot=None, **_unused):
     if not step("File ▸ Save As is on the menubar", act is not None):
         return
     # Creating the experiment around the image on screen ASKS which well it is (Herb, 2026-10-02), with
-    # nothing preset. C4 — not B5, the well clicked next — so the click that follows is a real swap.
+    # nothing preset. C3 — not B3, the well clicked next — so the click that follows is a real swap. (C3 and
+    # B3 rather than Herb's C4 and B5: Save As with nothing open makes a 6 x 3 plate since 2026-10-22.)
     from raman.app import image_layout_dialog as _ild
     seen = {}
     with DialogRecorder() as rec, FileDialogAnswer(save_paths=[str(first)]) as picker, \
-            ModalDriver(_ild.dialog_class(), answer_which_well("C4", seen)) as asked:
+            ModalDriver(_ild.dialog_class(), answer_which_well("C3", seen)) as asked:
         act.trigger()
         gui_probe.settle(600)
         wait_for(lambda: not st.get("_saving"), timeout_s=300)
@@ -2831,7 +2848,7 @@ def flow_new_experiment(objs, workdir, shot=None, **_unused):
          f"asked {len(asked.instances)}; {asked.error}; { {k: v for k, v in seen.items() if k != 'prompt'} }")
     bundles, cells, blanks = _bundle_counts(first)
     step("Save As writes the WORK into the folder it just named, under the well named",
-         bundles == ["wells/C4.zip"] and blanks == 3,
+         bundles == ["wells/C3.zip"] and blanks == 3,
          f"bundles={bundles} cells={cells} blanks={blanks} "
          f"files={sorted(os.listdir(first)) if first.exists() else None}")
     step("  ...and says nothing went wrong", not rec.texts and not rec.errors,
@@ -2846,14 +2863,14 @@ def flow_new_experiment(objs, workdir, shot=None, **_unused):
     if not step("the Experiment plate is showing", panel is not None):
         return
     with DialogRecorder() as rec2, MessageBoxDriver() as boxes:
-        panel._on_well_selected("B5")
-        panel._maybe_open("B5")
+        panel._on_well_selected("B3")
+        panel._maybe_open("B3")
         gui_probe.settle(1200)
         wait_for(lambda: not st.get("_saving"), timeout_s=300)
     step("opening another well asks NOTHING about unsaved changes",
          not boxes.texts and not rec2.texts,
          f"boxes={boxes.texts} warnings={rec2.texts}")
-    step("  ...and the well really opened", ctrl.get_experiment().active_well_id == "B5",
+    step("  ...and the well really opened", ctrl.get_experiment().active_well_id == "B3",
          f"active={ctrl.get_experiment().active_well_id!r}")
     step("  ...and every dialog it could have raised had a real window to hang from",
          not rec2.errors and not boxes.messages, f"{rec2.errors}")
@@ -3300,7 +3317,7 @@ def fresh_experiment(objs, workdir, name):
     return ctrl, central
 
 
-def _leg_one_well(objs, workdir, well="B5", well_first=True):
+def _leg_one_well(objs, workdir, well="B3", well_first=True):
     """HERB'S SEQUENCE, end to end: new experiment, select a well, add a cropped bright field, answer the
     question, segment, place blanks, save, switch away, come back — and find his work in the well.
 
@@ -3413,7 +3430,7 @@ def _leg_slide(objs, workdir):
     # _is_the_open_well's last branch says True (no crop roi, no bundle, no regions yet), and it is
     # therefore the state in which the answer has to win. The mirror of Herb's bug, on the real window.
     with MessageBoxDriver(answer_yes=True):
-        ctrl.on_open_well("B5")
+        ctrl.on_open_well("E1")              # empty, and no circle of the 2 x 3 slide is named E1
 
     slide = make_well_slide(Path(workdir) / "harness_slide_for_layout.tif")
     drv, rec = add_the_tiff(tw, root, slide, _il.SLIDE)
@@ -3459,7 +3476,7 @@ def _leg_slide(objs, workdir):
     _leg_slide_then_one_well(objs, workdir, ctrl, root, exp, folder, tw, wells_written)
 
 
-def _leg_slide_then_one_well(objs, workdir, ctrl, root, exp, folder, tw, wells_before, well="D6"):
+def _leg_slide_then_one_well(objs, workdir, ctrl, root, exp, folder, tw, wells_before, well="D3"):
     """A SLIDE EXPERIMENT THAT ALSO HOLDS ONE ALREADY-CROPPED WELL — the mixed experiment, and the one
     route on which the remembered answer was guaranteed to be wrong.
 
@@ -3556,7 +3573,7 @@ def _leg_declined(objs, workdir):
          tw._state.get("_dirty") is True, f"_dirty={tw._state.get('_dirty')!r}")
 
 
-def _leg_recovery(objs, workdir, well="B5"):
+def _leg_recovery(objs, workdir, well="B3"):
     """THE RECOVERY FOR WHAT IS ALREADY ON DISK — the part that unblocks Herb.
 
     His image is saved as an unfiled SLIDE carrying his segmentation and his ten blanks. This leg
@@ -3647,7 +3664,7 @@ def _leg_recovery(objs, workdir, well="B5"):
     step_control_agrees(tw, "recovery")
 
 
-def _leg_answer_then_cancel(objs, workdir, well="B5"):
+def _leg_answer_then_cancel(objs, workdir, well="B3"):
     """THE CONTROL IS THE WAY OUT, AND IT HAS TO WORK FROM THE STATE THE APP STEERS THE OPERATOR INTO.
 
     Measured 2026-09-28: answer one tiff, then start a second experiment and CANCEL its question. The
@@ -3714,7 +3731,7 @@ def _leg_answer_then_cancel(objs, workdir, well="B5"):
          f"wells={files_in(folder, _store.WELLS_DIR)}")
 
 
-def _leg_next_day(objs, workdir, well="B5", other="C3"):
+def _leg_next_day(objs, workdir, well="B3", other="C3"):
     """DAY TWO: reopen the experiment, Targeting Setup, add a tiff — with "one already-cropped well"
     remembered and NO well open.
 
@@ -3777,7 +3794,7 @@ def _leg_next_day(objs, workdir, well="B5", other="C3"):
          f"slides={files_in(folder, _store.SLIDES_DIR)} {rec2.texts}")
 
 
-def _leg_not_overwritten(objs, workdir, well="B5", other="C3"):
+def _leg_not_overwritten(objs, workdir, well="B3", other="C3"):
     """A WELL'S SAVED SESSION IS NEVER REPLACED WITHOUT BEING ASKED ABOUT, BY NAME.
 
     Measured 2026-09-28: with the answer remembered, a SECOND tiff loaded into a B5 that already held a
@@ -4742,12 +4759,12 @@ def flow_loose_sessions(objs, workdir, **_unused):
     5. Save: offered again, because a session that already has a file is no longer re-saved in silence;
        declined, ``Well A1 loose.zip`` is byte-for-byte untouched and no new file appears. (Before: the new
        image was written over A1's file.)
-    6. Click C5, create an experiment, CANCEL "which well": nothing is written (no slide, no well), the image
-       stays on screen, C5 is not opened and that is said; the loose A1 the plate showed is carried by
-       reference and said by file. (Before: filed as a slide, C5 opened, image gone.)
-    7. File the image under C4 (This Image Is) and save: ``wells/C4.zip``.
-    8. Open ``Well A1 loose.zip`` through the File menu's open entry inside the experiment: C4 is let go,
-       said in one line, and C4's comparison record is not rewritten from it. (Before: title still C4; C4's record
+    6. Click C2, create an experiment, CANCEL "which well": nothing is written (no slide, no well), the image
+       stays on screen, C2 is not opened and that is said; the loose A1 the plate showed is carried by
+       reference and said by file. (Before: filed as a slide, C2 opened, image gone.)
+    7. File the image under C3 (This Image Is) and save: ``wells/C3.zip``.
+    8. Open ``Well A1 loose.zip`` through the File menu's open entry inside the experiment: C3 is let go,
+       said in one line, and C3's comparison record is not rewritten from it. (Before: title still C3; C3's record
        overwritten. This step used Ctrl+Shift+O, removed 2026-10-19.)
     9. The same File entry, pointed at the experiment that is ALREADY open (picked as one item): its plate
        is shown and nothing is asked — nothing is replaced (2026-10-19)."""
@@ -4761,8 +4778,9 @@ def flow_loose_sessions(objs, workdir, **_unused):
     if not step("Herb's real Well A1 bright field exists", os.path.exists(A1_BF), A1_BF):
         return
     tw, ctrl, work = objs["targeting_window"], objs["experiment_controller"], Path(workdir)
-    other = _wl_mirrored_copy(A1_BF, str(work / "Well C4 Bright Field 40x.tif"))
-    loose_a1, loose_c4 = str(work / "Well A1 loose.zip"), str(work / "Well C4 loose.zip")
+    # C3 and C2, not Herb's C4 and C5: the experiment this flow makes is 6 x 3 (2026-10-22).
+    other = _wl_mirrored_copy(A1_BF, str(work / "Well C3 Bright Field 40x.tif"))
+    loose_a1, loose_c3 = str(work / "Well A1 loose.zip"), str(work / "Well C3 loose.zip")
     folder = work / f"Herb loose sessions {time.strftime('%H%M%S')}.rexp"
     step("[start] no experiment is open", ctrl.experiment_folder() is None)
     ctx = SimpleNamespace(objs=objs, tw=tw, workdir=work, bf=str(A1_BF), rss={}, fl={})
@@ -4831,20 +4849,20 @@ def flow_loose_sessions(objs, workdir, **_unused):
 
     # --- 5. its save: offered again, and nothing written over A1's file -----------------------------------
     with DialogRecorder(), MessageBoxDriver(answer_yes=False) as b4, \
-            FileDialogAnswer(save_paths=[loose_c4]) as f4:
+            FileDialogAnswer(save_paths=[loose_c3]) as f4:
         press_the_floppy(objs)
         gui_probe.settle(500)
     step("[5] a Save over a session that already has a file is offered an experiment, not written in silence",
          any("a save goes into an experiment" in t for t in b4.texts), f"boxes={b4.texts}")
     step("[5]   ...and declined it asks for no file name and writes none",
-         not f4.calls and not os.path.exists(loose_c4), f"pickers={f4.calls} C4={os.path.exists(loose_c4)}")
+         not f4.calls and not os.path.exists(loose_c3), f"pickers={f4.calls} C3={os.path.exists(loose_c3)}")
     step("[5]   ...and A1's loose session is byte-for-byte what it was",
          sha_a1 is not None and _wl_sha(loose_a1) == sha_a1,
          f"A1 unchanged={sha_a1 is not None and _wl_sha(loose_a1) == sha_a1}")
 
     # --- 6. a well click → create → CANCEL which well ------------------------------------------------------
     panel = shown_plate(objs)
-    plate_click(panel, "C5")
+    plate_click(panel, "C2")
     before = log_text(tw)
     with DialogRecorder() as r5, MessageBoxDriver(answer_yes=True) as b5, \
             FileDialogAnswer(save_paths=[str(folder)]), \
@@ -4856,15 +4874,15 @@ def flow_loose_sessions(objs, workdir, **_unused):
     said = text_added(before, log_text(tw))
     exp = ctrl.get_experiment()
     ef = str(getattr(exp, "folder", "") or "")
-    step("[6] clicking C5 → Create an Experiment… creates it, and asks which well the image is",
+    step("[6] clicking C2 → Create an Experiment… creates it, and asks which well the image is",
          ef and os.path.normcase(ef) == os.path.normcase(str(folder)) and len(d5.instances) == 1,
          f"folder={ef!r} asked={len(d5.instances)} boxes={[t[:60] for t in b5.texts]}")
     step("[6]   ...cancelled, NOTHING is written: no slide, no well",
          ef and not files_in(ef, _store.SLIDES_DIR) and not files_in(ef, _store.WELLS_DIR),
          f"slides={files_in(ef, _store.SLIDES_DIR) if ef else None} wells={files_in(ef, _store.WELLS_DIR) if ef else None}")
-    step("[6]   ...the image stays on screen and C5 is NOT opened, and that is said",
+    step("[6]   ...the image stays on screen and C2 is NOT opened, and that is said",
          os.path.basename(str(tw._state.get("bf_path"))) == os.path.basename(other)
-         and getattr(exp, "active_well_id", None) is None and "C5 was not opened" in said,
+         and getattr(exp, "active_well_id", None) is None and "C2 was not opened" in said,
          f"bf={os.path.basename(str(tw._state.get('bf_path')))} active={getattr(exp, 'active_well_id', None)!r} "
          f"said={said.strip()[-500:]!r} warnings={r5.texts}")
     a1 = (getattr(exp, "wells", {}) or {}).get("A1")
@@ -4872,35 +4890,35 @@ def flow_loose_sessions(objs, workdir, **_unused):
          os.path.normcase(str(getattr(a1, "bundle_path", ""))) == os.path.normcase(loose_a1)
          and os.path.basename(loose_a1) in said, f"A1={getattr(a1, 'bundle_path', None)!r}")
 
-    # --- 7. filed under C4 --------------------------------------------------------------------------------
-    # From the plate click above, to the panel the "C5 was not opened" line names: Targeting Setup's Well
+    # --- 7. filed under C3 --------------------------------------------------------------------------------
+    # From the plate click above, to the panel the "C2 was not opened" line names: Targeting Setup's Well
     # panel, where Find Well Outline asks which well the image on screen is.
     menu_switch(objs, "Targeting Setup")
     gui_probe.settle(300)
-    press_find_well_outline(tw, "C4", yes=True)
+    press_find_well_outline(tw, "C3", yes=True)
     gui_probe.settle(300)
     with DialogRecorder(), MessageBoxDriver(answer_yes=True):
         press_the_floppy(objs)
         gui_probe.settle(400)
         wait_saved(tw, timeout_s=900)
         gui_probe.settle(300)
-    step("[7] filed under C4 through This Image Is and saved into wells/C4.zip",
-         files_in(ef, _store.WELLS_DIR) == ["C4.zip"] and exp.active_well_id == "C4",
+    step("[7] filed under C3 through This Image Is and saved into wells/C3.zip",
+         files_in(ef, _store.WELLS_DIR) == ["C3.zip"] and exp.active_well_id == "C3",
          f"wells={files_in(ef, _store.WELLS_DIR)} active={exp.active_well_id!r}")
-    shown_plate(objs)                                   # leaving C4 writes its comparison record
-    view = _store.view_path_for(exp, "C4")
+    shown_plate(objs)                                   # leaving C3 writes its comparison record
+    view = _store.view_path_for(exp, "C3")
     sha_view = _wl_sha(view) if os.path.isfile(view) else None
     menu_switch(objs, "Targeting Setup")
 
     # --- 8. a loose session opened through File ▸ Open Experiment inside the experiment --------
     said, shown, _dlg = _wl_open_through_the_file_menu(objs, tw, loose_a1)
-    step("[8] opening a session file inside the experiment lets C4 go: no well open, the title names none",
-         exp.active_well_id is None and "Well C4" not in _wt_title(tw), f"active={exp.active_well_id!r} "
+    step("[8] opening a session file inside the experiment lets C3 go: no well open, the title names none",
+         exp.active_well_id is None and "Well C3" not in _wt_title(tw), f"active={exp.active_well_id!r} "
                                                                           f"title={_wt_title(tw)!r}")
-    step("[8]   ...said in plain words", "C4 is no longer open" in said and "not treated as well A1" in said,
+    step("[8]   ...said in plain words", "C3 is no longer open" in said and "not treated as well A1" in said,
          f"said={said.strip()[-400:]!r} boxes={shown}")
     shown_plate(objs)
-    step("[8]   ...and C4's comparison record is not rewritten from the loose session",
+    step("[8]   ...and C3's comparison record is not rewritten from the loose session",
          sha_view is not None and os.path.isfile(view) and _wl_sha(view) == sha_view, f"view={view}")
 
     # --- 9. the same entry, on the experiment that is already open --------------------------------------
@@ -4916,7 +4934,7 @@ def flow_loose_sessions(objs, workdir, **_unused):
          act is not None and d9.error is None and not b9.texts and not r9.texts
          and getattr(objs["mode_router"], "current", None) == "Experiment"
          and os.path.normcase(str(getattr(exp, "folder", "") or "")) == os.path.normcase(ef)
-         and files_in(ef, _store.WELLS_DIR) == ["C4.zip"],
+         and files_in(ef, _store.WELLS_DIR) == ["C3.zip"],
          f"mode={getattr(objs['mode_router'], 'current', None)!r} folder={getattr(exp, 'folder', None)!r} "
          f"wells={files_in(ef, _store.WELLS_DIR)} boxes={b9.texts + r9.texts} picker={d9.error}")
     return True
@@ -5146,10 +5164,10 @@ def flow_file_new_experiment(objs, workdir, **_unused):
         python -m raman.app.gui_flows --flow file_new_experiment [--workdir <folder>]
 
     1. From a cold start, a bright field loaded and never saved, then File ▸ New Experiment: asked to save it
-       as an experiment (Save), its folder A, which well it is (A5, nothing preset), then the NEW
+       as an experiment (Save), its folder A, which well it is (A3, nothing preset), then the NEW
        experiment's folder B. A holds the image; B is open with an empty plate; Open Recent lists B, then A.
-    2. In B, well A5 opened and a bright field loaded (unsaved), then File ▸ New Experiment: asked whether to
-       save it (Save It First), then C's folder. B's A5 is saved, C is open on its plate with C in the title,
+    2. In B, well A3 opened and a bright field loaded (unsaved), then File ▸ New Experiment: asked whether to
+       save it (Save It First), then C's folder. B's A3 is saved, C is open on its plate with C in the title,
        and the old selection opens nothing when Targeting Setup is pressed.
     3. Nothing unsaved: File ▸ New Experiment asks only for D's folder.
     4. A Cancel at the name keeps D open.
@@ -5197,23 +5215,23 @@ def flow_file_new_experiment(objs, workdir, **_unused):
     wait_for(lambda: bool(st.get("bf_path")), timeout_s=300)
     seen = {}
     with MessageBoxDriver(three_way="save") as boxes, FileDialogAnswer(save_paths=[str(a), str(b)]) as picker, \
-            ModalDriver(_ild.dialog_class(), answer_which_well("A5", seen)) as asked, DialogRecorder() as rec:
+            ModalDriver(_ild.dialog_class(), answer_which_well("A3", seen)) as asked, DialogRecorder() as rec:
         act = _new_experiment()
     captions = [call[1] for call in picker.calls]
     step("[1] File ▸ New Experiment saved the image on screen as A, then named and showed B",
          act is not None and any("bf1.tif" in t for t in boxes.texts)
          and captions == ["Save experiment as", "New Experiment"]
-         and (a / "wells" / "A5.zip").is_file() and _same(ctrl.experiment_folder(), b) and _empty_plate(b)
+         and (a / "wells" / "A3.zip").is_file() and _same(ctrl.experiment_folder(), b) and _empty_plate(b)
          and _recent(2) == _norms(b, a),
-         f"boxes={boxes.texts} captions={captions} A5={(a / 'wells' / 'A5.zip').is_file()} "
+         f"boxes={boxes.texts} captions={captions} A3={(a / 'wells' / 'A3.zip').is_file()} "
          f"open={ctrl.experiment_folder()!r} recent={rx.entries()[:2]} said={rec.texts}")
     step("[1]   ...having asked which well the image is once, with nothing preset",
          len(asked.instances) == 1 and asked.error is None and no_preset(seen),
          f"asked={len(asked.instances)} error={asked.error}")
 
-    # --- 2. modified work: B's well A5 is saved, then C is named and shown ---------------------------------
+    # --- 2. modified work: B's well A3 is saved, then C is named and shown ---------------------------------
     with MessageBoxDriver(answer_yes=True):
-        ctrl.on_open_well("A5")
+        ctrl.on_open_well("A3")
         gui_probe.settle(600)
     tw._load_bf_async(make_bright_field(work / "bf2.tif"))
     wait_for(lambda: bool(st.get("bf_path")) and str(st.get("bf_path")).endswith("bf2.tif"), timeout_s=300)
@@ -5225,11 +5243,11 @@ def flow_file_new_experiment(objs, workdir, **_unused):
     captions2 = [call[1] for call in picker2.calls]
     title = str(st.get("_title_shown") or "")
     step("[2] File ▸ New Experiment saved the well, then named and showed C",
-         unsaved and (b / "wells" / "A5.zip").is_file() and _same(ctrl.experiment_folder(), c)
+         unsaved and (b / "wells" / "A3.zip").is_file() and _same(ctrl.experiment_folder(), c)
          and getattr(objs["mode_router"], "current", None) == "Experiment" and _empty_plate(c)
          and captions2 == ["New Experiment"] and _recent(2) == _norms(c, b) and " — C — " in f" {title} "
          and _same(rx.last_folder(), work),
-         f"unsaved before={unsaved} A5={(b / 'wells' / 'A5.zip').is_file()} open={ctrl.experiment_folder()!r} "
+         f"unsaved before={unsaved} A3={(b / 'wells' / 'A3.zip').is_file()} open={ctrl.experiment_folder()!r} "
          f"mode={getattr(objs['mode_router'], 'current', None)!r} empty={_empty_plate(c)} "
          f"last={rx.last_folder()!r} captions={captions2} recent={rx.entries()[:2]} title={title!r} "
          f"boxes={boxes2.texts} said={rec2.texts}")
@@ -5256,6 +5274,106 @@ def flow_file_new_experiment(objs, workdir, **_unused):
     return True
 
 
+def flow_plate_layout(objs, workdir, **_unused):
+    """Each experiment's own well grid in the real app (Herb, 2026-10-21: "3 columns (number label) by 6 rows
+    (letter label)"; 2026-10-22: a new experiment starts there):
+
+        python -m raman.app.gui_flows --flow plate_layout [--workdir <folder>]
+
+    1. A new experiment opens on 6 x 3: the plate draws A1 to F3, the Layout row says so, the index records it.
+    2. Well E1 — a row the 24-well plate never had — is opened, a cropped well image loaded and saved:
+       ``wells/E1.zip``, adopted by the plate.
+    3. Layout … Change to 8 x 12 through the real dialog: 96 wells drawn, E1 kept, the index records it.
+    4. Well A10 opened, an image loaded and saved: ``wells/A10.zip``.
+    5. Layout … Change back to 6 x 3 is refused, naming A10, and nothing changes.
+    6. The experiment read back from disk is 8 x 12 and holds E1 and A10."""
+    import json
+    from raman.app import experiment_panel as _ep
+    from raman.core.qt_wait import wait_for
+    from raman.session import experiment_store as _store
+    from raman.session import image_layout as _il
+    from raman.session.plate_layout import NEW_EXPERIMENT_LAYOUT, PlateLayout
+    ctrl, root = fresh_experiment(objs, workdir, "Plate Layout")
+    exp = ctrl.get_experiment()
+    folder = str(exp.folder)
+    tw = objs["targeting_window"]
+
+    def _index_plate():
+        with open(_store.index_path(folder), encoding="utf-8") as fh:
+            return json.load(fh).get("plate")
+
+    def _grid_to(rows, cols):
+        def _interact(dlg):
+            dlg._rows.setValue(rows)
+            dlg._cols.setValue(cols)
+        return _interact
+
+    def _file_a_well(well):
+        with MessageBoxDriver(answer_yes=True):
+            ctrl.on_open_well(well)
+        menu_switch(objs, "Targeting Setup")
+        tiff = make_cropped_well(Path(workdir) / f"{well} cropped well 10x.tif")
+        drv, rec = add_the_tiff(tw, root, tiff, _il.ONE_WELL)
+        with DialogRecorder() as rec2, MessageBoxDriver(answer_yes=True) as boxes:
+            press_the_floppy(objs)
+            saved = wait_saved(tw)
+        back_to_the_plate(objs)
+        step(f"[{well}] Save files the image under {well}",
+             saved and f"{well}.zip" in files_in(folder, _store.WELLS_DIR)
+             and exp.well_status_of(well) != "empty" and not drv.error,
+             f"wells={files_in(folder, _store.WELLS_DIR)} status={exp.well_status_of(well)!r} "
+             f"asked={len(drv.instances)} {drv.error} {rec.texts} {rec2.texts} {boxes.texts}")
+
+    # --- 1. a new experiment is 6 x 3 ---------------------------------------------------------------------
+    panel = shown_plate(objs)
+    step("[1] a new experiment opens on 6 x 3, A1 to F3, and says so",
+         exp.layout == NEW_EXPERIMENT_LAYOUT and panel is not None
+         and panel._plate.well_ids == NEW_EXPERIMENT_LAYOUT.well_ids()
+         and panel._layout_lbl.text() == "Layout: 6 rows (A–F) × 3 columns (1–3), 18 wells"
+         and _index_plate() == {"rows": 6, "cols": 3},
+         f"layout={exp.layout} wells={getattr(getattr(panel, '_plate', None), 'well_ids', None)} "
+         f"label={getattr(getattr(panel, '_layout_lbl', None), 'text', lambda: None)()!r} "
+         f"index={_index_plate()}")
+
+    # --- 2. a well in row E -------------------------------------------------------------------------------
+    _file_a_well("E1")
+
+    # --- 3. grow to 8 x 12 through the real dialog ----------------------------------------------------------
+    panel = shown_plate(objs)
+    with ModalDriver(_ep._LayoutDialog, _grid_to(8, 12)) as drv, DialogRecorder() as rec:
+        panel._layout_btn.click()
+        wait_for(lambda: exp.layout == PlateLayout(8, 12), timeout_s=30)
+    panel = shown_plate(objs)
+    step("[3] Layout … Change to 8 x 12 redraws the plate, keeps E1 and saves the grid",
+         len(drv.instances) == 1 and drv.error is None and exp.layout == PlateLayout(8, 12)
+         and len(panel._plate.well_ids) == 96 and "E1" in exp.wells
+         and exp.well_status_of("E1") != "empty" and _index_plate() == {"rows": 8, "cols": 12}
+         and not rec.texts,
+         f"asked={len(drv.instances)} {drv.error} layout={exp.layout} drawn={len(panel._plate.well_ids)} "
+         f"E1={exp.well_status_of('E1')!r} index={_index_plate()} said={rec.texts}")
+
+    # --- 4. a well in column 10 -----------------------------------------------------------------------------
+    _file_a_well("A10")
+
+    # --- 5. a shrink past A10 is refused by name ------------------------------------------------------------
+    panel = shown_plate(objs)
+    with ModalDriver(_ep._LayoutDialog, _grid_to(6, 3)) as drv2, MessageBoxDriver() as boxes:
+        panel._layout_btn.click()
+    said = " ".join(boxes.texts)
+    step("[5] a change back to 6 x 3 is refused, naming A10, and nothing changes",
+         len(drv2.instances) == 1 and "A10" in said and "E1" not in said.split("because", 1)[-1]
+         and exp.layout == PlateLayout(8, 12) and _index_plate() == {"rows": 8, "cols": 12},
+         f"asked={len(drv2.instances)} said={boxes.texts} layout={exp.layout} index={_index_plate()}")
+
+    # --- 6. read back -------------------------------------------------------------------------------------
+    back = _store.load_experiment(folder)
+    step("[6] the experiment read back from disk is 8 x 12 and holds E1 and A10",
+         back.layout == PlateLayout(8, 12) and {"E1", "A10"} <= set(back.wells)
+         and all(back.wells[w].bundle_path for w in ("E1", "A10")),
+         f"layout={back.layout} wells={sorted(back.wells)}")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
@@ -5263,7 +5381,7 @@ FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "nucleus_seeded": flow_nucleus_seeded, "extrapolated_export": flow_extrapolated_export,
          "well_tracking": flow_well_tracking, "loose_sessions": flow_loose_sessions,
          "save_as_filed_well": flow_save_as_filed_well, "open_recent": flow_open_recent,
-         "file_new_experiment": flow_file_new_experiment}
+         "file_new_experiment": flow_file_new_experiment, "plate_layout": flow_plate_layout}
 
 
 def main(argv=None):

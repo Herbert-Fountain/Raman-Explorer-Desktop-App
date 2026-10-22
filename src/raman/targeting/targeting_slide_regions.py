@@ -2135,7 +2135,10 @@ class SlideRegionsMixin(_Base):
             exp = exp_of() if callable(exp_of) else None
         except Exception:
             _logger.debug("experiment unavailable while listing wells", exc_info=True)
-        ids = list(plate_well_ids())
+        # The experiment's OWN grid (2026-10-22): a 6 x 3 plate has no A4 to offer. A whole-slide grid is
+        # still NAMED by position on the 24-well plate (grid_well_ids), so a position this grid lacks is
+        # left unnamed, as a position whose well is acquired already is.
+        ids = list(plate_well_ids(exp))
         # Only an experiment FOLDER has acquired wells to protect. With none open the bus hands back the
         # derived bootstrap — the loaded session read as "A1" by fiat — and filtering on it refused the next
         # image's circle the name A1 because "A1 is already acquired in this experiment", with no experiment

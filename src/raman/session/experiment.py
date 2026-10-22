@@ -69,6 +69,11 @@ class WellHandle:
     # Qt-free, deep-copied dict (see ExploreWindow.capture_transient_state) or None (never visited).
     # In-memory only at M2 — persisting it to the on-disk index is M3.
     handle_transient: dict | None = None
+    # The well's MEASURED area, read from its saved bundle's circle and landmark fit
+    # (raman.session.well_area): {"cm2", "diameter_mm", "r_px", "um_per_px", "circle", "why", "stamp"},
+    # "cm2" None with "why" when there is none. None = not yet measured. A cached fact like has_spectra:
+    # kept in the index beside the bundle stamp it was read against, and re-read when the bundle changes.
+    well_area: dict | None = None
 
 
 def well_status(handle: "WellHandle") -> str:

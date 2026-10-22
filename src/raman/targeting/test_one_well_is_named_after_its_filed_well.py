@@ -350,9 +350,9 @@ def test_the_export_refuses_a_one_well_circle_named_another_well_than_its_filing
     rig.st["mosaic_cells"] = _cells_in_the_well()
     assert tsr.misnamed_one_well_reason(rig.tw) is None, "control: named after its filing, nothing to refuse"
     combo = _combo(rig)
-    combo.setCurrentIndex(combo.findData("C5"))
+    combo.setCurrentIndex(combo.findData("C2"))       # C2: the plate is 6 x 3 (2026-10-22), it has no C5
     why = tsr.misnamed_one_well_reason(rig.tw)
-    assert why and "filed under well B3" in why and "named C5" in why, why
+    assert why and "filed under well B3" in why and "named C2" in why, why
     assert rig.tw._export_block({"summary": None, "calibrated": False, "rms_ok": True}) == why
 
 
@@ -375,3 +375,19 @@ def test_a_bundle_whose_circle_was_named_by_position_reopens_named_after_its_wel
     rig.ctrl.on_open_well("B3")
     assert _regions(rig) == ["B3"] and _rows(rig) == ["B3"], (_regions(rig), _rows(rig))
     assert "now named B3 (it was A1)" in _said(rig), _said(rig)
+
+
+def test_the_well_row_offers_the_experiments_own_grid(rig):
+    """2026-10-22: the one circle's well row lists the open experiment's wells — A1 to F3 on a 6 x 3 plate,
+    E1 and A10 on an 8 x 12 one — never the 24-well plate's A4 to D6 on a plate that has no such wells."""
+    from raman.session.experiment import new_experiment
+    from raman.session.plate_layout import PlateLayout
+    six = new_experiment(name="P", layout=PlateLayout(6, 3))
+    six.folder = str(rig.tmp / "P.rexp")
+    rig.tw._targeting_shared["get_experiment"] = lambda: six
+    offered = rig.tw._slide_region_wells()
+    assert offered[-1] == "F3" and "E1" in offered and "A4" not in offered and "D6" not in offered
+    big = new_experiment(name="Q", layout=PlateLayout(8, 12))
+    big.folder = str(rig.tmp / "Q.rexp")
+    rig.tw._targeting_shared["get_experiment"] = lambda: big
+    assert {"A10", "H12"} <= set(rig.tw._slide_region_wells())

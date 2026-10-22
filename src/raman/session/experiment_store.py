@@ -209,6 +209,8 @@ def _well_entry(folder: str, h: "WellHandle") -> dict:
         # unmeasured, and nothing then protected it from a re-cut. A fact with no probed stamp is
         # written without one, so the next open probes the file again.
         "stamp": h.bundle_stamp if h.has_spectra is not None else _stamp(h.bundle_path),
+        # The measured area (raman.session.well_area), with the stamp of the bundle it was read from.
+        "well_area": dict(h.well_area) if h.well_area else None,
     }
     return {k: v for k, v in entry.items() if v not in (None, {}, )}
 
@@ -506,6 +508,10 @@ def sync_wells(exp: "Experiment") -> "Experiment":
             # Module-level lookup (not a captured local) so the probe stays patchable in tests.
             h.has_spectra = globals()["bundle_has_spectra"](h.bundle_path)
             h.bundle_stamp = now
+        if h.well_area is None or h.well_area.get("stamp") != now:
+            # The measured area, read once per saved version of the bundle (raman.session.well_area).
+            from raman.session.well_area import probe_well_area
+            h.well_area = probe_well_area(h.bundle_path, well_id)
         h.status = well_status(h)
     # The PIXEL SIZE each capture was measured at, refreshed from the wells cut from it. This is the path
     # that matters for it: A5's landmark fit was placed after the slide was cut, INSIDE the well, so
@@ -561,6 +567,19 @@ def _cached_has_spectra(entry: dict, bundle_abs: str | None):
     if now is None:                                   # not on this PC: keep what was recorded
         return cached
     return cached if now == entry.get("stamp") else None
+
+
+def _cached_well_area(entry: dict, bundle_abs: str | None):
+    """The recorded measured area while the bundle still matches the stamp it was read against; None (so
+    :func:`sync_wells` reads it again) when the bundle changed. A bundle not on this PC keeps the record,
+    as :func:`_cached_has_spectra` does."""
+    fact = entry.get("well_area")
+    if not isinstance(fact, dict) or not bundle_abs:
+        return None
+    now = _stamp(bundle_abs)
+    if now is None:
+        return dict(fact)
+    return dict(fact) if fact.get("stamp") == now else None
 
 
 def missing_files(exp: "Experiment") -> list[str]:
@@ -661,6 +680,7 @@ def load_experiment(folder: str) -> "Experiment":
             has_spectra=_cached_has_spectra(entry, bundle_abs),
             view_path=_absolutize(folder, entry.get("view")),
             bundle_stamp=entry.get("stamp"),
+            well_area=_cached_well_area(entry, bundle_abs),
         )
         exp.wells[wid] = h
     return exp
