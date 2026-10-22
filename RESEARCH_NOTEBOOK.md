@@ -630,6 +630,9 @@ took 1.0 s before the worker started:
   - On the real pair, the merged code took 0.27 s before the worker, with the full suite running alongside. Its
     fingerprints are identical to the base's, and `data\` is unchanged.
   - The official flow `--flow nucleus_seeded` passes 32/32 on the pair.
+- **The full suite on the merged tree** (d4740a4: this branch with main 30bc42d merged in, in a git checkout,
+  `pytest src -q --ignore=src/test_gui_golden.py`): 7418 passed, 24 skipped, 0 failed, in 33 min. On the same tree
+  `--flow nucleus_seeded` passes 32/32, and `data\` is unchanged.
 
 ## 2026-10-22 — Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step
 
