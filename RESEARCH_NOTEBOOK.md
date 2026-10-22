@@ -639,8 +639,9 @@ key; a log that fails to extract being dropped at the next save (old behaviour).
   the dirty mark at the Add press, the restore order, a helper's signature) and were updated in the next commit
   (their files: 56 passed). Five fail identically on main because `zarr` is not installed in the venv though
   `requirements.txt` lists it (`test_well_detection` x4, `test_capture_split_dialog` x1: the lazy strided TIFF
-  read falls back). Two are timing-sensitive under that load and pass alone on the branch and on main
-  (`calibration/test_harness`, the perplexity GIF viewer).
+  read falls back). The perplexity GIF viewer is timing-sensitive under that load and passes alone. Correction
+  (2026-10-22): `calibration/test_harness` was not load — it asserts the measurement records its git commit, and
+  the frozen copies were `git archive` exports with no `.git`; in the checkout it passes (15/15 on merged main).
 - **New tests:** test_accuracy_limit 26, test_exclusions_log_per_well 16, test_exclusion_log_repair 15,
   test_fl_size_mismatch_asks 18, test_export_is_the_current_well 3, test_explore_forgets_the_last_well 7; every
   fix's test watched failing first, except the flat-field region test (a pin of code written with the readout
