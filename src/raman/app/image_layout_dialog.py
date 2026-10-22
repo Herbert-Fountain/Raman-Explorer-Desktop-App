@@ -205,7 +205,7 @@ def _wells_to_offer(exp, active_well):
     from raman.session.experiment import plate_well_ids
     if exp is None or getattr(exp, "folder", None) is None:
         return ()
-    return tuple(plate_well_ids())
+    return tuple(plate_well_ids(exp))           # the experiment's own grid (2026-10-22)
 
 
 def ask_layout(owner, *, exp, active_well=None, preset=None, wells=None, prompt=None, hint=None):

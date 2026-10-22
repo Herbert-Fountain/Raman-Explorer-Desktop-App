@@ -11,15 +11,33 @@ import uuid as _uuid
 from dataclasses import dataclass, field
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.session.plate_layout import (
+    DEFAULT_LAYOUT,
+    PlateLayout,
+    layout_from_dict,
+    layout_to_dict,
+    parse_well_id,
+    sorted_well_ids,
+)
 from raman.session.timeline import Timeline, timeline_from_dict, timeline_to_dict
 
+# The 24-well plate's rows and columns. Each experiment now has its own grid (``Experiment.layout``,
+# raman.session.plate_layout); these stay as the grid that WHOLE-SLIDE naming (Find Wells on a picture of
+# several wells, slide regions) still names on. Herb loads one well per image (2026-10-22), so that path
+# was left as it was.
 PLATE_ROWS = "ABCD"           # 24-well plate: rows A-D
 PLATE_COLS = range(1, 7)      # cols 1-6
 
 
-def plate_well_ids() -> list[str]:
-    """The 24 well ids of a 24-well plate, row-major: A1..A6, B1..B6, C1..C6, D1..D6."""
-    return [f"{r}{c}" for r in PLATE_ROWS for c in PLATE_COLS]
+def plate_well_ids(exp=None) -> list[str]:
+    """The well ids of ``exp``'s grid, row-major (A1, A2 … B1 …); with no experiment, the 24-well plate's."""
+    layout = getattr(exp, "layout", None) or DEFAULT_LAYOUT
+    return layout.well_ids()
+
+
+def _not_on_this_plate(well_id, layout) -> str:
+    return (f"{well_id!r} is not a well on this plate ({layout.describe()}: A1 to "
+            f"{layout.last_well()})")
 
 _logger = _get_logger("experiment")
 
@@ -156,9 +174,9 @@ def normalize_gate(d) -> dict:
 def _gate_wells(raw) -> list:
     """The well ids a narrowed gate counted, as a clean list. Anything unusable is dropped and said.
 
-    Ids are checked against the plate for the same reason ``add_event`` checks them: an id that is not
-    a well makes the recorded set silently wrong about which cells produced the percentages, and a
-    reader has no way to notice. Order is the order given, duplicates removed.
+    Ids are checked for the same reason ``add_event`` checks them: an id that is not a well makes the
+    recorded set silently wrong about which cells produced the percentages, and a reader has no way to
+    notice. Order is the order given, duplicates removed.
     """
     if raw is None:
         return []
@@ -166,19 +184,21 @@ def _gate_wells(raw) -> list:
         _logger.warning("the stored gate names %r as its wells, which is not a list of well ids; "
                         "the gate is recorded as covering every well.", raw)
         return []
-    valid = set(plate_well_ids())
+    # The id's FORMAT is checked, not the plate: a gate is read before (and apart from) the grid it was
+    # set on, and checking against the 24-well plate dropped a gate's E1 with a log line, which the next
+    # index write made permanent.
     listed = [str(w) for w in raw]
-    kept = list(dict.fromkeys(w for w in listed if w in valid))
-    dropped = [w for w in listed if w not in valid]
+    kept = list(dict.fromkeys(w for w in listed if parse_well_id(w) is not None))
+    dropped = [w for w in listed if parse_well_id(w) is None]
     if dropped:
-        _logger.warning("the stored gate names %s, which is not on this plate; those are dropped "
+        _logger.warning("the stored gate names %s, which is not a well id; those are dropped "
                         "from its well list.", ", ".join(sorted(set(dropped))))
     return kept
 
 
 @dataclass
 class Experiment:
-    """A 24-well plate = one experiment. Holds lightweight WellHandles; only the active well is
+    """One plate = one experiment. Holds lightweight WellHandles; only the active well is
     materialized into the shared AppState (M2). Persistence (the on-disk index) is M3 — this is in-memory."""
     experiment_id: str
     name: str = ""
@@ -213,10 +233,15 @@ class Experiment:
     # Where this experiment lives on disk (the .rexp folder), or None for an unsaved/in-memory one.
     # Set by experiment_store on create/load. Not serialised — the folder is WHERE it is, not data.
     folder: str | None = None
+    # The well grid this plate is drawn and named on (raman.session.plate_layout). 4 x 6 unless asked:
+    # that is what an index with no grid means, so code that never asked for one behaves as it always
+    # did. File ▸ New Experiment asks for NEW_EXPERIMENT_LAYOUT. Change it with change_layout(), which
+    # refuses to leave out a well that holds anything.
+    layout: PlateLayout = DEFAULT_LAYOUT
 
     def add_well(self, handle: "WellHandle") -> "WellHandle":
-        if handle.well_id not in set(plate_well_ids()):
-            raise ValueError(f"{handle.well_id!r} is not a 24-well plate id (A1..D6)")
+        if not self.layout.contains(handle.well_id):
+            raise ValueError(_not_on_this_plate(handle.well_id, self.layout))
         if handle.well_id in self.wells:
             raise ValueError(f"well {handle.well_id!r} already present")
         self.wells[handle.well_id] = handle
@@ -238,8 +263,8 @@ class Experiment:
     def ensure_well(self, well_id: str) -> "WellHandle":
         """Return the handle for ``well_id``, creating an empty one if absent — so metadata can be set on
         a not-yet-acquired well (that is how an empty well becomes 'configured'). Validates the id."""
-        if well_id not in set(plate_well_ids()):
-            raise ValueError(f"{well_id!r} is not a 24-well plate id (A1..D6)")
+        if not self.layout.contains(well_id):
+            raise ValueError(_not_on_this_plate(well_id, self.layout))
         h = self.wells.get(well_id)
         if h is None:
             h = WellHandle(well_id=well_id)
@@ -355,6 +380,88 @@ class Experiment:
         return was_unset or updated != current
 
 
+# ---- changing the grid ----------------------------------------------------------------------------
+
+class LayoutRefused(ValueError):
+    """A grid change that would leave out wells holding something. ``wells`` names them, in reading order."""
+
+    def __init__(self, message: str, wells: list):
+        super().__init__(message)
+        self.wells = list(wells)
+
+
+def wells_holding_data_outside(exp: "Experiment", layout: PlateLayout) -> dict:
+    """``{well_id: [what it holds, …]}`` for every well outside ``layout`` that holds anything, in reading
+    order. A well entry with nothing in it is not listed: it has nothing to lose.
+
+    Everything the experiment records against a well id is looked at, because a well left outside the grid
+    is a well whose record the plate can no longer show — and whose id is no longer valid when the index
+    is read back (:func:`raman.session.experiment_store.load_experiment` checks every id against the grid).
+    """
+    import os
+    held: dict = {}
+
+    def note(wid, what):
+        wid = str(wid)
+        if layout.contains(wid):
+            return
+        whats = held.setdefault(wid, [])
+        if what not in whats:
+            whats.append(what)
+
+    for wid, h in exp.wells.items():
+        if h.bundle_path:
+            note(wid, "a saved well")
+        if h.source:
+            note(wid, "images")
+        if h.view_path:
+            note(wid, "a comparison record")
+        if h.metadata:
+            note(wid, "parameters")
+    if exp.folder:
+        where = os.path.join(str(exp.folder), "wells")
+        for name in (os.listdir(where) if os.path.isdir(where) else ()):
+            stem, ext = os.path.splitext(name)
+            if ext.lower() == ".zip" and parse_well_id(stem) is not None:
+                note(stem, "a saved well")
+    if exp.active_well_id:
+        note(exp.active_well_id, "the open well")
+    for wid in (exp.gate or {}).get("wells") or ():
+        note(wid, "the gate")
+    for day in exp.timeline.ordered_days():
+        for ev in day.events:
+            for wid in ev.wells:
+                note(wid, "the time course")
+    for rec in (exp.slides or {}).values():
+        for wid in (rec or {}).get("wells") or ():
+            note(wid, "a slide")
+    return {wid: held[wid] for wid in sorted_well_ids(held)}
+
+
+def change_layout(exp: "Experiment", layout: PlateLayout) -> list:
+    """Put ``exp`` on ``layout``, or raise :class:`LayoutRefused` naming the wells it would leave out.
+
+    No well is ever renamed: its id is written into the point lists sent to the WITec (``A3__c62_p0``), and
+    the spectra that come back are filed by that tag. So the grid only grows or shrinks around the ids, and
+    a shrink past a well that holds anything is refused. Empty well entries outside the new grid are
+    dropped (their ids would no longer be valid on this plate), and returned.
+    """
+    held = wells_holding_data_outside(exp, layout)
+    if held:
+        named = [f"{wid} ({', '.join(whats)})" for wid, whats in held.items()]
+        listed = named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+        raise LayoutRefused(
+            f"This plate cannot change to {layout.describe()}, because {listed} "
+            f"{'is' if len(named) == 1 else 'are'} outside it. Wells are never renamed, because their "
+            f"names are in the point lists sent to the WITec, so the new grid has to include every well "
+            f"that holds something.", list(held))
+    dropped = [wid for wid in exp.wells if not layout.contains(wid)]
+    for wid in dropped:
+        del exp.wells[wid]
+    exp.layout = layout
+    return dropped
+
+
 def experiment_meta_dict(exp: "Experiment") -> dict:
     """A JSON-friendly snapshot of an experiment's METADATA only — name + plate defaults + per-well
     overrides + the plate-wide gate — NOT the heavy bundle refs (those are restored from the session on
@@ -382,6 +489,11 @@ def experiment_meta_dict(exp: "Experiment") -> dict:
     }
     if exp.gate_is_set():
         out["gate"] = exp.gate_settings()
+    # The grid, by the index's rule: written only when it is not 4 x 6, so a snapshot without one means
+    # the 24-well plate, which is what every snapshot written before grids existed was made on.
+    plate = layout_to_dict(exp.layout)
+    if plate is not None:
+        out["plate"] = plate
     return out
 
 
@@ -407,7 +519,11 @@ def apply_experiment_meta(exp: "Experiment", d: dict) -> "Experiment":
     # container's days forward would attach one plate's harvest days to another plate's wells.
     exp.timeline = timeline_from_dict((d or {}).get("timeline"))
     if not d:
-        return exp
+        return exp                       # nothing held: the container keeps the grid it was made on
+    # A payload with no grid was written on the 24-well plate (it predates grids, or it IS 4 x 6), so it
+    # restores 4 x 6 — never the container's own grid, which may not hold the wells it names. Assigned
+    # rather than changed: the wells it names are applied below, and each is checked against it there.
+    exp.layout = layout_from_dict(d.get("plate"))
     if d.get("name"):
         exp.name = d["name"]
     exp.plate_meta = dict(d.get("plate_meta") or {})
@@ -427,15 +543,18 @@ def apply_experiment_meta(exp: "Experiment", d: dict) -> "Experiment":
     return exp
 
 
-def new_experiment(name: str = "", experiment_id: str | None = None) -> "Experiment":
+def new_experiment(name: str = "", experiment_id: str | None = None,
+                   layout: "PlateLayout | None" = None) -> "Experiment":
     """Create an empty experiment with a stable ``experiment_id`` (minted if not supplied — inject it in
-    tests for determinism)."""
-    return Experiment(experiment_id=experiment_id or _uuid.uuid4().hex, name=name)
+    tests for determinism), on ``layout`` (4 x 6 when not given)."""
+    return Experiment(experiment_id=experiment_id or _uuid.uuid4().hex, name=name,
+                      layout=layout or DEFAULT_LAYOUT)
 
 
 def import_legacy_session(bundle_path: str, well_id: str = "A1",
                           experiment_id: str | None = None, name: str = "",
-                          has_spectra: "bool | None" = None) -> "Experiment":
+                          has_spectra: "bool | None" = None,
+                          layout: "PlateLayout | None" = None) -> "Experiment":
     """Wrap an existing single-session bundle (.zip) as a 1-well experiment. M1 records the bundle
     reference + identity ONLY — it does not open the bundle (materialization is M2, via the existing
     load path).
@@ -444,7 +563,7 @@ def import_legacy_session(bundle_path: str, well_id: str = "A1",
     None, the well reads 'acquired', the historical reading of "a bundle is present"; but a session that
     holds images and no Raman then painted green "Raman Acquired" (measured 2026-10-02 on Herb's reopened
     A1 session), so the app passes what the manifest says and an image-only session reads 'imaged'."""
-    e = new_experiment(name=name or "Imported experiment", experiment_id=experiment_id)
+    e = new_experiment(name=name or "Imported experiment", experiment_id=experiment_id, layout=layout)
     handle = WellHandle(well_id=well_id, bundle_path=bundle_path)
     handle.has_spectra = has_spectra
     handle.status = well_status(handle)               # 'imaged' with no Raman, else 'acquired'

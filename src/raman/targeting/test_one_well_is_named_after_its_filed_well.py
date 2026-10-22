@@ -127,10 +127,10 @@ def test_in_an_experiment_the_one_circle_takes_the_well_it_is_filed_under(rig):
 
 def test_an_image_nobody_has_called_a_slide_is_named_the_same_way(rig):
     """No answer recorded (a session from before the question) and ONE circle found: still one well."""
-    _open_a_well(rig, "C4")
+    _open_a_well(rig, "C3")              # C3, not C4: a new experiment is 6 x 3 (2026-10-22)
     _il.record_answer(rig.st, None)
     rig.tw._apply_found_wells([_record()])
-    assert _regions(rig) == ["C4"], _regions(rig)
+    assert _regions(rig) == ["C3"], _regions(rig)
 
 
 def test_with_no_well_filed_its_well_is_asked_with_nothing_preset(rig):
@@ -141,7 +141,11 @@ def test_with_no_well_filed_its_well_is_asked_with_nothing_preset(rig):
     asked = rig.asked[0]
     from raman.app import image_layout_dialog as _ild
     from raman.session.experiment import plate_well_ids
-    assert list(asked.get("wells") or []) == list(plate_well_ids()), asked
+    # The grid of the plate on screen (2026-10-22): with no folder that is the plate a new experiment
+    # starts on, 6 x 3, which Save As carries into the folder — not the 24-well plate.
+    on_screen = rig.ctrl.get_experiment()
+    assert on_screen.folder is None and len(plate_well_ids(on_screen)) == 18, "control: the 6 x 3 plate"
+    assert list(asked.get("wells") or []) == list(plate_well_ids(on_screen)), asked
     assert "selected_well" not in asked, f"a well was handed in to pre-pick: {asked}"
     assert asked.get("prompt") == _ild.WHICH_WELL_PROMPT and asked.get("hint") == _ild.NO_EXPERIMENT_HINT
     assert _regions(rig) == ["D2"] and _rows(rig) == ["D2"], (_regions(rig), _rows(rig))

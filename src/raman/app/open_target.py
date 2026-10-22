@@ -29,6 +29,7 @@ import re
 import zipfile
 
 from raman.session.experiment_store import INDEX_NAME, PARTIAL_SUFFIX
+from raman.session.plate_layout import WELL_ID_PATTERN
 
 #: The two kinds of thing the entry opens.
 EXPERIMENT, SESSION = "experiment", "session"
@@ -61,9 +62,10 @@ def enclosing_experiment(path) -> str | None:
     return None
 
 
-#: A well's own bundle (``wells/A1.zip`` … ``wells/D6.zip``) or a slide's (``slides/cap_<16 hex>.zip``),
-#: relative to its experiment folder.
-_OWN_BUNDLE = re.compile(r"^(wells/[A-Da-d][1-6]|slides/cap_[0-9a-fA-F]{16})\.zip$")
+#: A well's own bundle (``wells/A1.zip`` … ``wells/H12.zip``, any id a grid can name — see
+#: raman.session.plate_layout) or a slide's (``slides/cap_<16 hex>.zip``), relative to its experiment folder.
+#: Case-blind, as Windows paths are.
+_OWN_BUNDLE = re.compile(rf"^(wells/{WELL_ID_PATTERN}|slides/cap_[0-9a-f]{{16}})\.zip$", re.IGNORECASE)
 
 
 def is_experiments_own_bundle(experiment, path) -> bool:

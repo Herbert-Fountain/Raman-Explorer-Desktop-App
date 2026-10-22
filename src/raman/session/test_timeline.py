@@ -460,11 +460,12 @@ def test_a_wells_scope_event_needs_at_least_one_well():
 
 def test_a_well_that_is_not_on_the_plate_is_refused():
     """A typo'd id would produce an event that applies to nothing, which is as wrong as one that
-    applies to the wrong well and much harder to notice."""
+    applies to the wrong well and much harder to notice. (Z9, not E9: since 2026-10-22 an experiment
+    can have rows E to H, so E9 is a real well on an 8 x 12 plate.)"""
     tl = _course()
     with pytest.raises(ValueError) as exc:
-        tl.add_event(5, HARVEST, scope=SCOPE_WELLS, wells=("A1", "E9"))
-    assert "E9" in str(exc.value)
+        tl.add_event(5, HARVEST, scope=SCOPE_WELLS, wells=("A1", "Z9"))
+    assert "Z9" in str(exc.value)
 
 
 def test_an_event_needs_a_day_that_exists_and_a_kind_this_build_records():
@@ -808,18 +809,20 @@ def test_a_stored_event_of_an_unfamiliar_kind_is_kept_and_reported():
 
 
 def test_a_stored_well_that_is_not_on_this_plate_is_dropped_from_its_event():
+    """Z9 is no well id at all. An E9 is KEPT (test_experiment_layout): it is a well on a grid of five or
+    more rows, and dropping it on load was a loss the next index write made permanent."""
     raw = {"days": [{"day": 5, "date": "2026-07-08",
-                     "events": [{"kind": HARVEST, "scope": SCOPE_WELLS, "wells": ["A1", "E9"]}]}]}
+                     "events": [{"kind": HARVEST, "scope": SCOPE_WELLS, "wells": ["A1", "Z9"]}]}]}
     out = {}
     said = _warnings_from(lambda: out.update(tl=timeline_from_dict(raw)))
     tl = out["tl"]
     assert tl.day(5).events[0].wells == ("A1",)
-    assert "E9" in said, said
+    assert "Z9" in said, said
 
 
 def test_a_stored_event_naming_only_unknown_wells_is_dropped():
     raw = {"days": [{"day": 5, "date": "2026-07-08",
-                     "events": [{"kind": HARVEST, "scope": SCOPE_WELLS, "wells": ["E9"]}]}]}
+                     "events": [{"kind": HARVEST, "scope": SCOPE_WELLS, "wells": ["Z9"]}]}]}
     tl = timeline_from_dict(raw)
     assert tl.day(5).events == []
     assert not tl.is_harvested("A1")

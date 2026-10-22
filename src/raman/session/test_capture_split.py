@@ -1225,3 +1225,19 @@ def test_membership_delta_summary_is_one_readable_line():
     after = ({"A1": (0, 0, 150, 100), "A2": (150, 0, 50, 100)}, None)
     out = membership_delta([_dcell(1, 50, 50), _dcell(2, 120, 50)], before, after)
     assert out["summary"] == "A1 +1, A2 -1"
+
+
+# --- 2026-10-22: a capture's wells are the experiment's own grid -----------------------------------
+
+def test_a_region_is_offered_and_committed_on_the_experiments_grid():
+    from raman.session.capture_split import commit_capture, plan_slide_regions
+    from raman.session.plate_layout import PlateLayout
+    e = new_experiment(name="x", experiment_id="e", layout=PlateLayout(6, 3))
+    e.folder = "/tmp/e.rexp"
+    offered = {}
+    plan_slide_regions(e, bf="/img/s.tif", split=lambda _bf, wells: offered.setdefault("w", wells) and None)
+    assert offered["w"][-1] == "F3" and "A4" not in offered["w"]
+    commit_capture(e, bf="/img/s.tif", regions={"E1": (0, 0, 10, 10)})
+    assert e.wells["E1"].source["kind"] == "crop"
+    with pytest.raises(ValueError, match="A4"):
+        commit_capture(e, bf="/img/s.tif", regions={"A4": (0, 0, 10, 10)})

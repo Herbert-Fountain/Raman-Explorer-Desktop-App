@@ -258,9 +258,9 @@ def test_choosing_save_first_writes_the_work_and_then_swaps(rig, monkeypatch):
     monkeypatch.setattr(dialogs, "save_discard_cancel", lambda *a, **k: "save")
     monkeypatch.setattr(dialogs, "confirm",
                         lambda *a, **k: pytest.fail("the two-way box must not be used here"))
-    rig.ctrl.on_open_well("B5")
+    rig.ctrl.on_open_well("B3")
     assert wait_for(lambda: not rig.st.get("_saving"), timeout_s=60)
-    assert rig.ctrl.get_experiment().active_well_id == "B5", "the swap went through"
+    assert rig.ctrl.get_experiment().active_well_id == "B3", "the swap went through"
     import os
     bundles = [f for _r, _d, fs in os.walk(rig.dest) for f in fs if f.endswith(".zip")]
     assert bundles, f"the work was discarded with nothing holding it: {sorted(os.listdir(rig.dest))}"
@@ -273,8 +273,8 @@ def test_choosing_cancel_keeps_the_work_and_the_well(rig, monkeypatch):
     rig.tw._targeting_shared[_new_exp.SAVE_SESSION] = rig.floppy
     rig.st["mosaic_cells"] = _cells()
     monkeypatch.setattr(dialogs, "save_discard_cancel", lambda *a, **k: "cancel")
-    rig.ctrl.on_open_well("B5")
-    assert rig.ctrl.get_experiment().active_well_id != "B5"
+    rig.ctrl.on_open_well("B3")
+    assert rig.ctrl.get_experiment().active_well_id != "B3"
     assert len(rig.st.get("mosaic_cells") or []) == 9, "the work is still on screen"
 
 def test_a_second_swap_after_a_discard_asks_nothing(rig, monkeypatch):
@@ -289,17 +289,17 @@ def test_a_second_swap_after_a_discard_asks_nothing(rig, monkeypatch):
     rig.st["mosaic_cells"] = _cells()
     assert rig.st.get("_dirty"), "control: there really is unsaved work"
     monkeypatch.setattr(dialogs, "save_discard_cancel", lambda *a, **k: "discard")
-    rig.ctrl.on_open_well("B5")
-    assert rig.ctrl.get_experiment().active_well_id == "B5"
+    rig.ctrl.on_open_well("B3")
+    assert rig.ctrl.get_experiment().active_well_id == "B3"
     assert rig.st.get("_dirty") is False, "the discarded work is still reported as unsaved"
     assert str(rig.st.get("_title_shown") or "").endswith("Saved"), rig.st.get("_title_shown")
     asked = []
     monkeypatch.setattr(dialogs, "save_discard_cancel",
                         lambda owner, text, **k: (asked.append(text), "cancel")[1])
     monkeypatch.setattr(dialogs, "confirm", lambda owner, text, **k: (asked.append(text), False)[1])
-    rig.ctrl.on_open_well("B6")
+    rig.ctrl.on_open_well("C2")                 # a second well of the 6 x 3 plate
     assert asked == [], f"asked about work that does not exist: {asked}"
-    assert rig.ctrl.get_experiment().active_well_id == "B6"
+    assert rig.ctrl.get_experiment().active_well_id == "C2"
 
 
 # --------------------------------------------------------------------------------------------------

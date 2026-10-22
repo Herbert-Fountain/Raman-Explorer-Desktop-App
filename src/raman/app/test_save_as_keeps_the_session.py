@@ -83,10 +83,11 @@ def rig(_app, tmp_path, monkeypatch):
     # Since 2026-10-02 creating an experiment around an image ASKS which well it is, with nothing preset
     # (Herb), and a question nobody answers files NOTHING — it is recorded as asked-and-unanswered and the
     # floppy refuses, rather than filing the image as a slide by default (review 2026-10-02). His report was
-    # about Well B5, so B5 is the answer here; every other question is still refused and recorded.
+    # about Well B5 of a 24-well plate. A new experiment is 6 x 3 since 2026-10-22 (Herb), which has no B5,
+    # so B3 stands in for it; every other question is still refused and recorded.
     from raman.app import image_layout_dialog as _ild
     from raman.session import image_layout as _il
-    monkeypatch.setattr(_ild, "ask_layout", lambda owner, **kw: (_il.ONE_WELL, "B5"))
+    monkeypatch.setattr(_ild, "ask_layout", lambda owner, **kw: (_il.ONE_WELL, "B3"))
     warned = []
     monkeypatch.setattr(dialogs, "warn", lambda *a, **k: warned.append(str(a[1]) if len(a) > 1 else a))
 
@@ -161,7 +162,7 @@ def test_save_as_with_nothing_open_writes_the_session_into_the_new_experiment(ri
         "File ▸ Save As created the experiment and wrote the session NOWHERE — the segmentation and "
         f"the blanks exist only in memory. On disk: {sorted(os.listdir(rig.dest))}")
     assert rig.asked == [], f"the creation route must ask nothing but which well this is: {rig.asked}"
-    assert _bundles(rig.dest) == [os.path.join("wells", "B5.zip")], _bundles(rig.dest)
+    assert _bundles(rig.dest) == [os.path.join("wells", "B3.zip")], _bundles(rig.dest)
 
 
 def test_the_saved_session_really_holds_the_segmentation_and_the_blanks(rig):
@@ -270,10 +271,10 @@ def test_the_swap_still_warns_when_the_work_was_never_saved(rig, monkeypatch):
     seen = []
     monkeypatch.setattr(dialogs, "confirm",
                         lambda owner, text, **k: (seen.append(str(text)), False)[1])
-    rig.ctrl.on_open_well("B5")
+    rig.ctrl.on_open_well("B3")
     assert seen and "unsaved changes" in seen[0].lower(), (
         f"the swap discarded unsaved work without warning: {seen}")
-    assert rig.ctrl.get_experiment().active_well_id != "B5", "a declined warning aborts the swap"
+    assert rig.ctrl.get_experiment().active_well_id != "B3", "a declined warning aborts the swap"
     assert len(rig.st.get("mosaic_cells") or []) == 9, "the declined swap kept the work on screen"
 
 
@@ -301,7 +302,7 @@ def test_saving_a_never_named_image_files_it_then_makes_the_blank_one(rig, tmp_p
     titles, said = _new_experiment_answers(rig, monkeypatch, old, new)
     assert ne._start_new_experiment(controller=rig.ctrl) is True, (said, rig.warned, rig.logs[-3:])
     assert titles == ["Save experiment as", "New Experiment"]
-    assert os.path.isfile(old / "wells" / "B5.zip"), _bundles(str(old))
+    assert os.path.isfile(old / "wells" / "B3.zip"), _bundles(str(old))
     assert os.path.normcase(rig.ctrl.experiment_folder()) == os.path.normcase(str(new))
     assert not store.load_experiment(str(new)).wells
     assert [os.path.normcase(os.path.abspath(p)) for p in rx.entries()[:2]] == [

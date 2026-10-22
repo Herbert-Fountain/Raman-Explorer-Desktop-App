@@ -377,11 +377,22 @@ def _event_order_key(ev):
 
 # ---- the timeline --------------------------------------------------------------------------------
 
-def _valid_wells() -> set:
-    """The plate's well ids. Imported lazily so this module stays importable on its own and
-    ``experiment.py`` can import it at the top without a cycle."""
-    from raman.session.experiment import plate_well_ids
-    return set(plate_well_ids())
+def _is_well_id(well_id) -> bool:
+    """Is ``well_id`` a well id at all (A1 to H12)? Its FORMAT, not one plate's grid: a time course is read
+    apart from the grid it was kept on, and checking against the 24-well plate dropped an E1 harvest on load
+    with a log line, which the next index write made permanent. Which wells a plate HAS is the experiment's
+    question (raman.session.experiment.change_layout keeps a well with an event inside the grid)."""
+    from raman.session.plate_layout import parse_well_id
+    return parse_well_id(str(well_id)) is not None
+
+
+def _plate_wells(well_ids=None) -> list:
+    """The wells a plate-wide event touches: ``well_ids`` when the caller knows the plate, else the 24-well
+    plate. Imported lazily so ``experiment.py`` can import this module at the top without a cycle."""
+    if well_ids is not None:
+        return list(well_ids)
+    from raman.session.plate_layout import DEFAULT_LAYOUT
+    return DEFAULT_LAYOUT.well_ids()
 
 
 @dataclass
@@ -491,10 +502,9 @@ class Timeline:
         if scope == SCOPE_WELLS:
             if not chosen:
                 raise ValueError("Choose at least one well, or set this event to apply to all wells.")
-            valid = _valid_wells()
-            bad = [w for w in chosen if w not in valid]
+            bad = [w for w in chosen if not _is_well_id(w)]
             if bad:
-                raise ValueError(f"{', '.join(bad)} is not a well on this plate (A1 to D6).")
+                raise ValueError(f"{', '.join(bad)} is not a well id (A1 to H12).")
         else:
             chosen = ()
         ev = TimelineEvent(kind=kind, scope=scope, wells=chosen, note=str(note or "").strip(),
@@ -546,14 +556,15 @@ class Timeline:
     def is_harvested(self, well_id) -> bool:
         return self.harvest_day(well_id) is not None
 
-    def harvested_wells(self) -> dict:
-        """``{well_id: harvest day}`` for every harvested well — the plate-wide picture in one read."""
+    def harvested_wells(self, well_ids=None) -> dict:
+        """``{well_id: harvest day}`` for every harvested well — the plate-wide picture in one read. A
+        plate-wide harvest touches ``well_ids`` (the experiment's grid), or the 24-well plate's wells."""
         out = {}
         for d in self.ordered_days():
             for ev in d.events:
                 if not ev.is_harvest:
                     continue
-                touched = sorted(_valid_wells()) if ev.scope == SCOPE_PLATE else list(ev.wells)
+                touched = _plate_wells(well_ids) if ev.scope == SCOPE_PLATE else list(ev.wells)
                 for w in touched:
                     if w not in out:
                         out[w] = d.number
@@ -704,8 +715,8 @@ def _as_day_number(number) -> int:
 
 def _check_well(well_id) -> str:
     wid = str(well_id)
-    if wid not in _valid_wells():
-        raise ValueError(f"{wid} is not a well on this plate (A1 to D6).")
+    if not _is_well_id(wid):
+        raise ValueError(f"{wid} is not a well id (A1 to H12).")
     return wid
 
 
@@ -840,16 +851,15 @@ def _event_from_dict(raw, day_number) -> "TimelineEvent | None":
         return None
     wells = ()
     if scope == SCOPE_WELLS:
-        valid = _valid_wells()
         listed = [str(w) for w in (raw.get("wells") or [])]
-        wells = tuple(dict.fromkeys(w for w in listed if w in valid))
-        dropped = [w for w in listed if w not in valid]
+        wells = tuple(dict.fromkeys(w for w in listed if _is_well_id(w)))
+        dropped = [w for w in listed if not _is_well_id(w)]
         if dropped:
-            _logger.warning("Day %s names %s, which is not on this plate; those are dropped from "
+            _logger.warning("Day %s names %s, which is not a well id; those are dropped from "
                             "the event.", day_number, ", ".join(sorted(set(dropped))))
         if not wells:
-            _logger.warning("skipped an event on Day %s scoped to wells but naming none this plate "
-                            "has.", day_number)
+            _logger.warning("skipped an event on Day %s scoped to wells but naming no well id.",
+                            day_number)
             return None
     return TimelineEvent(kind=kind, scope=scope, wells=wells, note=str(raw.get("note") or ""),
                          time=_stored_time(raw.get("time"),

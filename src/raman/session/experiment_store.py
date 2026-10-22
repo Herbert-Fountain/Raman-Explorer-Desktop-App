@@ -53,6 +53,7 @@ from raman.session.experiment import (
     plate_well_ids,
     well_status,
 )
+from raman.session.plate_layout import layout_from_dict, layout_to_dict
 from raman.session.timeline import timeline_from_dict, timeline_to_dict
 
 _logger = _get_logger("experiment_store")
@@ -82,6 +83,12 @@ SLIDES_DIR = "slides"
 #: protect a key it would merely not show. An older build that rewrites the index drops the key, and
 #: :func:`sync_slides` rebuilds each entry from ``slides/*.zip`` on disk on the next open, so nothing
 #: is lost that the folder does not still hold.
+#: The ``plate`` key (2026-10-22: each experiment's own well grid, ``{"rows", "cols"}``) did NOT bump it
+#: either, and for the same reason. It is written only for a grid that is not 4 x 6, so every index that
+#: exists today is rewritten exactly as before. An older build opens a 6 x 3 experiment whose wells all lie
+#: inside A1..D6 as a 24-well plate, and its next index write drops the key (no well is lost; the grid is
+#: set again with Layout … Change). An experiment that names E1 or A10 is refused whole by an older build,
+#: which is what it already did with any id outside A1..D6. Pinned by test_experiment_store_layout.
 SCHEMA_VERSION = 1
 
 
@@ -134,8 +141,10 @@ def _require_folder(exp: "Experiment") -> str:
 
 # ---- create ---------------------------------------------------------------------------------------
 
-def create_experiment(folder: str, name: str = "", experiment_id: str | None = None) -> "Experiment":
-    """Lay out a NEW experiment folder and write its initial index.
+def create_experiment(folder: str, name: str = "", experiment_id: str | None = None,
+                      layout=None) -> "Experiment":
+    """Lay out a NEW experiment folder and write its initial index, on ``layout`` (4 x 6 when not given;
+    File ▸ New Experiment passes ``plate_layout.NEW_EXPERIMENT_LAYOUT``).
 
     Refuses to overwrite an existing experiment: the index is the only record of which bundle belongs
     to which well, so clobbering it would orphan every well in the folder.
@@ -147,7 +156,7 @@ def create_experiment(folder: str, name: str = "", experiment_id: str | None = N
     os.makedirs(os.path.join(folder, VIEWS_DIR), exist_ok=True)
     # Coerced: the panel puts this straight into a QLabel, which raises on a non-string. A caller
     # handing in a prompt's (text, ok) tuple must not be able to crash the window it opens.
-    exp = new_experiment(name=str(name or ""), experiment_id=experiment_id)
+    exp = new_experiment(name=str(name or ""), experiment_id=experiment_id, layout=layout)
     exp.folder = folder
     write_index(exp)
     return exp
@@ -236,6 +245,10 @@ def index_dict(exp: "Experiment") -> dict:
     # Only a Save As fork has one, so every other experiment keeps exactly the index it always had.
     if exp.derived_from:
         out["derived_from"] = str(exp.derived_from)
+    # The well grid, written only when it is not 4 x 6 — what an index without one means (SCHEMA_VERSION).
+    plate = layout_to_dict(exp.layout)
+    if plate is not None:
+        out["plate"] = plate
     return out
 
 
@@ -479,7 +492,9 @@ def sync_wells(exp: "Experiment") -> "Experiment":
     bundle on every index write.
     """
     folder = _require_folder(exp)
-    for well_id in plate_well_ids():
+    # The experiment's OWN grid. A wells/<id>.zip outside it can only have been copied in by hand (a grid
+    # change is refused while one exists), and adopting it would put a well on the plate it cannot draw.
+    for well_id in plate_well_ids(exp):
         canonical = os.path.join(folder, WELLS_DIR, f"{well_id}.zip")
         if not os.path.isfile(canonical):
             continue
@@ -601,6 +616,12 @@ def load_experiment(folder: str) -> "Experiment":
                      name=str(raw.get("name") or ""),
                      derived_from=str(raw["derived_from"]) if raw.get("derived_from") else None)
     exp.folder = folder
+    # The grid FIRST: every well id below is checked against it. A grid that cannot be read is refused
+    # rather than drawn as 4 x 6, which would put the wells in places they were never named for.
+    try:
+        exp.layout = layout_from_dict(raw.get("plate"))
+    except ValueError as exc:
+        raise ValueError(f"{path!r}: {exc}") from None
     exp.plate_meta = dict(raw.get("plate_meta") or {})
     # Assigned on BOTH branches, and it falls back per field: an index with no "gate" at all (written
     # before the gate was persisted, or by an operator who never opened the tab) opens with no gate,
@@ -626,10 +647,10 @@ def load_experiment(folder: str) -> "Experiment":
     exp.slides = {str(c): dict(v or {}, file=_absolutize(folder, (v or {}).get("file")))
                   for c, v in (raw.get("slides") or {}).items() if isinstance(v, dict)}
 
-    valid = set(plate_well_ids())
     for wid, entry in (raw.get("wells") or {}).items():
-        if wid not in valid:
-            raise ValueError(f"{path!r} names {wid!r}, which is not a 24-well plate id (A1..D6)")
+        if not exp.layout.contains(wid):
+            raise ValueError(f"{path!r} names {wid!r}, which is not a well on its plate "
+                             f"({exp.layout.describe()}: A1 to {exp.layout.last_well()})")
         entry = entry or {}
         bundle_abs = _absolutize(folder, entry.get("bundle"))
         h = WellHandle(
