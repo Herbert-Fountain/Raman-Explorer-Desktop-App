@@ -1037,6 +1037,9 @@ class DisplayMixin(_Base):
         # only — re-derived from the shapes on every read — and copied into the readout provenance at
         # compute time, so readouts measured on an older geometry report out of date (fl_slots).
         ch["size_fit"] = res.get("size_fit")
+        # A canvas wider than the automatic 2% that the operator confirmed (2026-10-21): saved, so a reopen
+        # places it again without asking.
+        ch["canvas_confirmed"] = bool(res.get("canvas_confirmed"))
         # The experiment's kept copy this colour was read from, when a session restore says so
         # (_restore_fl_channel); None for any file the operator adds, which then embeds as before.
         ch["shared"] = res.get("shared")
@@ -1348,7 +1351,7 @@ class DisplayMixin(_Base):
                 "capture_field": capture_field, "resampled_from": _resampled_from,
                 "size_fit": _size_fit, "source_hw": _source_hw}
 
-    def _read_fl_channel(self, path, bf_hw, rot, slot_key, roi=None, parent_hw=None):
+    def _read_fl_channel(self, path, bf_hw, rot, slot_key, roi=None, parent_hw=None, canvas_confirmed=False):
         """Qt-free, worker-safe read of ONE color's tiff (no Qt, no state mutation). In order:
 
         1. read the file and whether it is photometric RGB;
@@ -1380,8 +1383,17 @@ class DisplayMixin(_Base):
         _source_hw = (int(plane.shape[0]), int(plane.shape[1]))
         # "canvas" = the bright field's pixel size on a slightly different canvas (cropped/padded, never
         # stretched); "resampled" = a different-resolution copy (interpolated). See fl_channels.fl_size_fit.
-        _size_fit = _flc.fl_size_fit(parent_hw or bf_hw, plane.shape)
-        _matched = _flc.resample_fl_to_bf(plane, parent_hw or bf_hw)
+        _size_fit = _flc.fl_size_fit(parent_hw or bf_hw, plane.shape, canvas_confirmed=canvas_confirmed)
+        if _size_fit is None and int(rot) % 2 == 0:
+            # Said with the real sizes, never "the same field of view" (Herb, D1, 2026-10-21). A stitch-margin
+            # difference up to CONFIRMED_CANVAS_TOL is asked about by the caller; anything else is refused.
+            # (A quarter-turned file keeps today's path: its size is checked once rotated, below.)
+            if _flc.canvas_needs_confirmation(parent_hw or bf_hw, plane.shape):
+                raise _flc.CanvasNeedsConfirmation(parent_hw or bf_hw, plane.shape)
+            raise _flc.SizeRefused(parent_hw or bf_hw, plane.shape)
+        _confirmed = bool(canvas_confirmed) and _flc.canvas_needs_confirmation(parent_hw or bf_hw, plane.shape)
+        _matched = _flc.resample_fl_to_bf(plane, parent_hw or bf_hw,
+                                          **({"canvas_confirmed": True} if canvas_confirmed else {}))
         if _matched is not None:
             if _size_fit == "resampled":
                 _resampled_from = _source_hw
@@ -1401,7 +1413,7 @@ class DisplayMixin(_Base):
         return {"path": path, "plane": rotated[0], "collapse": "plane",
                 "plane_sums": tuple(sel.plane_sums), "warning": sel.warning,
                 "capture_field": capture_field, "resampled_from": _resampled_from, "rot": int(rot) % 4,
-                "size_fit": _size_fit, "source_hw": _source_hw}
+                "size_fit": _size_fit, "source_hw": _source_hw, "canvas_confirmed": _confirmed}
 
     def _read_fl_channel_legacy(self, path, bf_hw, rot, roi=None, parent_hw=None):
         """The LEGACY read — per-pixel max over the file's planes (collapse "max") via the unchanged
@@ -1418,7 +1430,7 @@ class DisplayMixin(_Base):
                 "resampled_from": res["resampled_from"], "rot": int(rot) % 4,
                 "size_fit": res.get("size_fit"), "source_hw": res.get("source_hw")}
 
-    def _load_fl_channel_async(self, path, cid):
+    def _load_fl_channel_async(self, path, cid, canvas_confirmed=False):
         """Interactive load of one color: read, select its plane, resample and rotate on a worker thread
         behind the busy dialog, then apply on the GUI thread.
 
@@ -1460,6 +1472,9 @@ class DisplayMixin(_Base):
         self._show_loading(f"Loading {name} …")
 
         def _on_done(res):
+            from raman.app import dialogs
+            from raman.imaging import fl_channels as _flc
+            again = False
             self._state["_fl_loading"] = False
             self._hide_loading()
             try:
@@ -1467,19 +1482,40 @@ class DisplayMixin(_Base):
                     self._log(f"Dropped the {slot.label} fluorescence load of {name}: the bright field or "
                               f"that row changed while it was loading.", color="gray")
                     return
+                if isinstance(res, _flc.CanvasNeedsConfirmation):
+                    # Herb, D1 (2026-10-21): the same well exported with a different stitch margin. Ask; a Yes
+                    # loads it again placed pixel-for-pixel, and the colour remembers it for every reopen.
+                    again = dialogs.question(
+                        self, f"The {slot.label} fluorescence file {name} is {res.text}.\n\nFiles up to "
+                              f"{_flc.CANVAS_TOL:.0%} different are placed pixel-for-pixel automatically. If this is "
+                              f"the same well exported with a different stitch margin, it can be placed "
+                              f"pixel-for-pixel too and then aligned (check the overlay; Auto-Align or the offset "
+                              f"boxes under Show Advanced Options).\n\nPlace it pixel-for-pixel and align it?",
+                        default_no=True)
+                    if not again:
+                        self._log(f"{slot.label} fluorescence {name} was not loaded: it is {res.text}.",
+                                  color="gray")
+                    return
                 if isinstance(res, Exception):
                     self._log(f"{slot.label} fluorescence rejected: {res}", color="red")
+                    if isinstance(res, _flc.SizeRefused):     # said where it is seen, not only in the log
+                        dialogs.warn(self, _flc.size_refusal_text(f"{slot.label} fluorescence", res.bf_hw,
+                                                                  res.fl_shape))
                     return
                 self._apply_fl_channel_loaded(res, cid, orig_name=name)
+                self._mark_dirty()                    # a loaded colour is a saved change — a refused one is not
             except Exception as exc:
                 self._log(f"ERROR displaying {slot.label} fluorescence: {exc}", color="red")
             finally:
                 self._rebuild_fl_rows()               # re-enable every Add/Replace
+                if again:
+                    self._load_fl_channel_async(path, cid, canvas_confirmed=True)
 
         from raman.core import qt_worker as _qw
 
         def _read_and_measure():
-            res = self._read_fl_channel(str(path), bf_hw, rot, slot.key)
+            res = self._read_fl_channel(str(path), bf_hw, rot, slot.key,
+                                        **({"canvas_confirmed": True} if canvas_confirmed else {}))
             res["auto_align"] = self._measure_fl_offset(bf_img, res["plane"])
             return res
         self._state["_fl_load_sig"] = _qw.run_in_thread(     # off-thread decode, applied on the main thread
@@ -2338,7 +2374,7 @@ class DisplayMixin(_Base):
             return
         if not self._fl_discard_confirmed(cid, "Replacing"):
             return
-        self._mark_dirty()                            # loading a fluorescence image is a saved change
+        # Marked unsaved once the image is ON the row (_load_fl_channel_async), never for a refused file.
         self._load_fl_channel_async(path, cid)
 
     def _on_excl_vis(self, on):

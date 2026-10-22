@@ -49,7 +49,7 @@ def test_validate_fl_dims_ok():
 def test_validate_fl_dims_mismatch():
     with pytest.raises(ValueError) as e:
         fl.validate_fl_dims(np.zeros((3, 15, 15)), (20, 20))
-    assert "same field of view" in str(e.value)
+    assert "15 x 15 px" in str(e.value) and "20 x 20 px" in str(e.value)    # the real sizes (2026-10-21)
 
 
 def test_rotate_stack_90_swaps_hw():

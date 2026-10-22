@@ -536,7 +536,9 @@ def test_each_rows_add_button_loads_into_its_own_color(_app, monkeypatch):
     for s in reversed(fl_slots.SLOTS):
         w._fl_row_widgets[s.cid]["add"].click()
     assert started == [("/x/picked.tif", "2"), ("/x/picked.tif", "1"), ("/x/picked.tif", "0")]
-    assert len(w.dirty) == 3
+    # Unsaved is marked once a colour's image is ON its row, never at the press (2026-10-21: a refused file
+    # marked the well unsaved) — pinned by test_fl_size_mismatch_asks; the load is stubbed here.
+    assert w.dirty == []
 
 
 def test_add_needs_a_bright_field_and_a_cancelled_dialog_loads_nothing(_app, monkeypatch):

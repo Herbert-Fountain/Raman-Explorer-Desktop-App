@@ -2277,7 +2277,7 @@ class SessionMixin(_Base):
         _rec = _fls.ensure_channel(_fl, _st.cid)
         _rec.update(name=_st.name, mode=_st.mode, rot=_st.rot, offset=list(_st.offset),
                     orig_name=_st.orig_name, collapse=_st.collapse, file_missing=not _ok,
-                    shared=_shared)
+                    shared=_shared, canvas_confirmed=_st.canvas_confirmed)
         _shown = _st.name or _label
         if _ok:
             self._place_fl_channel_items(_st.cid)

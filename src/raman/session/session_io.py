@@ -313,14 +313,15 @@ def _fl_decode_plan(manifest, is_v4, v4_entries, names, kept=None):
         if is_v4 and str(e.get("cid")) in kept:
             cid = str(e.get("cid"))
             plan.append({"stored_as": _kept_key(cid), "rot": e.get("rot"), "collapse": e.get("collapse"),
-                         "slot": e.get("slot"), "kept": kept[cid]["path"]})
+                         "slot": e.get("slot"), "kept": kept[cid]["path"],
+                         "canvas_confirmed": e.get("canvas_confirmed") is True})
             continue
         sa = e.get("stored_as")
         if not sa or sa in seen or sa not in names:
             continue
         seen.add(sa)
         plan.append({"stored_as": sa, "rot": e.get("rot"), "collapse": e.get("collapse"),
-                     "slot": e.get("slot")})
+                     "slot": e.get("slot"), "canvas_confirmed": e.get("canvas_confirmed") is True})
     return plan
 
 
@@ -417,6 +418,8 @@ def _decode_fl_channels(plan, paths, bf_hw, read_fl_arrays, read_fl_channel, cro
                 if read_fl_channel is None:
                     raise RuntimeError("no per-color fluorescence reader was provided, so this "
                                        "color's own plane cannot be read")
+                if e.get("canvas_confirmed"):       # a wider canvas the operator confirmed (2026-10-21)
+                    kw["canvas_confirmed"] = True
                 res = read_fl_channel(paths[name], bf_hw, rot, e.get("slot"), **kw)
             else:
                 raise ValueError(f"unknown fluorescence collapse rule {rule!r}")
@@ -697,6 +700,8 @@ def fl_channel_manifest_entry(channel_state, *, stored_as, shape, readout_flatfi
              "readout_flatfield": (dict(readout_flatfield) if readout_flatfield else None)}
     if shared:
         entry["shared"] = dict(shared)
+    if d.get("canvas_confirmed"):
+        entry["canvas_confirmed"] = True
     return entry
 
 

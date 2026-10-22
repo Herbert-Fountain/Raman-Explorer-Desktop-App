@@ -703,7 +703,7 @@ def _bundle_channel_member(zf, manifest, entry):
     return None
 
 
-def _bundle_slot_plane(zf, member, slot_key, target_hw):
+def _bundle_slot_plane(zf, member, slot_key, target_hw, canvas_confirmed=False):
     """Decode one colour member and return its OWN plane at ``target_hw``, or ``None`` when it will not
     decode. Decoded by :func:`raman.imaging.fl_slots.read_fl_file` — the live loader's reader, handed the
     member's bytes — so "is this file photometric RGB" is decided by one rule, not two. The plane is
@@ -719,18 +719,18 @@ def _bundle_slot_plane(zf, member, slot_key, target_hw):
         _logger.info("could not decode the bundled fluorescence %s", member, exc_info=True)
         return None
     plane = _fls.select_slot_plane(arr, photometric_rgb, str(slot_key)).plane
-    matched = resample_fl_to_bf(plane, target_hw)
+    matched = resample_fl_to_bf(plane, target_hw, canvas_confirmed=canvas_confirmed)
     return plane if matched is None else matched
 
 
-def _bundle_max_plane(zf, member, target_hw):
+def _bundle_max_plane(zf, member, target_hw, canvas_confirmed=False):
     """The legacy member collapsed by per-pixel max at ``target_hw`` — ``_read_fl_arrays``'s rule, kept
     for bundles whose readouts were measured on the max projection. ``None`` when it will not decode."""
     raw = _bundle_image(zf, member)
     if raw is None:
         return None
     from raman.imaging.fl_channels import as_channel_stack, collapse_single_stain, resample_fl_to_bf
-    matched = resample_fl_to_bf(raw, target_hw)
+    matched = resample_fl_to_bf(raw, target_hw, canvas_confirmed=canvas_confirmed)
     if matched is not None:
         raw = matched
     return collapse_single_stain(as_channel_stack(raw, target_hw))[0]
@@ -763,10 +763,11 @@ def _bundle_channel_plane(zf, manifest, entry, bf_hw, *, parent_hw=None, roi=Non
     try:
         if roi is not None and rot:
             raise ValueError("a well cropped from a multi-well capture cannot also be rotated")
+        _confirmed = entry.get("canvas_confirmed") is True      # the operator's placement, kept (2026-10-21)
         if entry.get("collapse") == "plane":
-            plane = _bundle_slot_plane(zf, member, entry.get("slot"), target_hw)
+            plane = _bundle_slot_plane(zf, member, entry.get("slot"), target_hw, canvas_confirmed=_confirmed)
         else:
-            plane = _bundle_max_plane(zf, member, target_hw)
+            plane = _bundle_max_plane(zf, member, target_hw, canvas_confirmed=_confirmed)
         if plane is None:
             return None
         if roi is not None:

@@ -88,13 +88,37 @@ def same_field_scale(bf_hw, fl_shape, *, tol=0.005, max_factor=8.0):
 #: exports of one stitched scan routinely differ by a few dozen pixels of stitch margin (Well A1 40x,
 #: 2026-10-01: 11600x11535 vs 11544x11490 — a pure (-41, -40) px shift, no scale; see fl_autoalign).
 CANVAS_TOL = 0.02
+#: The largest per-axis difference the OPERATOR may confirm as the same well on a different canvas (Herb,
+#: 2026-10-21: well D1's Hoechst export was 3.3% shorter than its DIC — a different stitch margin of the
+#: same well). Between :data:`CANVAS_TOL` and this, the file is placed pixel-for-pixel only after "Place it
+#: pixel-for-pixel and align it?"; beyond it, it is not this well's canvas and is refused.
+CONFIRMED_CANVAS_TOL = 0.10
 
 
-def canvas_fits_bf(bf_hw, fl_shape) -> bool:
+class CanvasNeedsConfirmation(ValueError):
+    """A fluorescence file that is the bright field's pixel size on a canvas more than :data:`CANVAS_TOL` but
+    at most :data:`CONFIRMED_CANVAS_TOL` different: placed only after the operator confirms it. ``text`` is
+    :func:`size_difference_text`."""
+
+    def __init__(self, bf_hw, fl_shape):
+        self.bf_hw, self.fl_shape = tuple(bf_hw), tuple(fl_shape)
+        self.text = size_difference_text(bf_hw, fl_shape)
+        super().__init__(f"The fluorescence file is {self.text}, so it is placed only once you confirm it.")
+
+
+class SizeRefused(ValueError):
+    """A fluorescence file whose size does not fit the bright field by any rule, even confirmed."""
+
+    def __init__(self, bf_hw, fl_shape):
+        self.bf_hw, self.fl_shape = tuple(bf_hw), tuple(fl_shape)
+        super().__init__(size_refusal_text("fluorescence", bf_hw, fl_shape)[len("The fluorescence "):])
+
+
+def canvas_fits_bf(bf_hw, fl_shape, *, confirmed=False) -> bool:
     """True when the FL is the BF's pixel size on a slightly different canvas: not an exact fit, and each
-    spatial dim within :data:`CANVAS_TOL` of the BF's. Such a file is placed at its native pixels
-    (cropped / zero-padded at the bottom and right), never stretched — stretching it applies a scale
-    that is not there and leaves a misregistration that grows across the frame."""
+    spatial dim within :data:`CANVAS_TOL` of the BF's (:data:`CONFIRMED_CANVAS_TOL` when ``confirmed``). Such
+    a file is placed at its native pixels (cropped / zero-padded at the bottom and right), never stretched —
+    stretching it applies a scale that is not there and leaves a misregistration that grows across the frame."""
     if fl_fits_bf(bf_hw, fl_shape):
         return False
     sp = _fl_spatial_dims(fl_shape)
@@ -103,20 +127,55 @@ def canvas_fits_bf(bf_hw, fl_shape) -> bool:
     h, w = int(bf_hw[0]), int(bf_hw[1])
     if min(h, w) <= 0:
         return False
-    return abs(sp[0] / h - 1.0) <= CANVAS_TOL and abs(sp[1] / w - 1.0) <= CANVAS_TOL
+    tol = CONFIRMED_CANVAS_TOL if confirmed else CANVAS_TOL
+    return abs(sp[0] / h - 1.0) <= tol and abs(sp[1] / w - 1.0) <= tol
 
 
-def fl_size_fit(bf_hw, fl_shape):
+def canvas_needs_confirmation(bf_hw, fl_shape) -> bool:
+    """Does this file fit only as a CONFIRMED canvas — no automatic rule takes it, a confirmed one would?"""
+    return fl_size_fit(bf_hw, fl_shape) is None and canvas_fits_bf(bf_hw, fl_shape, confirmed=True)
+
+
+def fl_size_fit(bf_hw, fl_shape, *, canvas_confirmed=False):
     """How an FL of ``fl_shape`` is brought to the BF's size: ``"exact"`` (already fits), ``"canvas"``
-    (:func:`canvas_fits_bf` — crop/pad, no scaling), ``"resampled"`` (:func:`same_field_scale` — a
-    different-resolution copy, interpolated), or None (it does not fit and will be refused)."""
+    (:func:`canvas_fits_bf` — crop/pad, no scaling; also a wider canvas the operator confirmed), ``"resampled"``
+    (:func:`same_field_scale` — a different-resolution copy, interpolated), or None (refused)."""
     if fl_fits_bf(bf_hw, fl_shape):
         return "exact"
     if canvas_fits_bf(bf_hw, fl_shape):
         return "canvas"
     if same_field_scale(bf_hw, fl_shape) is not None:
         return "resampled"
+    if canvas_confirmed and canvas_fits_bf(bf_hw, fl_shape, confirmed=True):
+        return "canvas"
     return None
+
+
+def size_difference_text(bf_hw, fl_shape) -> str:
+    """'58 x 83 px against the bright field's 60 x 84 px: 3.3% fewer rows and 1.2% fewer columns' — the real
+    sizes and how far apart they are, for the operator."""
+    sp = _fl_spatial_dims(fl_shape) or tuple(int(n) for n in fl_shape[:2])
+    h, w = int(bf_hw[0]), int(bf_hw[1])
+    out = f"{int(sp[0])} x {int(sp[1])} px against the bright field's {h} x {w} px"
+    parts = []
+    for n, ref, what in ((sp[0], h, "rows"), (sp[1], w, "columns")):
+        pct = (n / ref - 1.0) * 100.0 if ref else 0.0
+        if f"{abs(pct):.1f}" != "0.0":
+            parts.append(f"{abs(pct):.1f}% {'fewer' if pct < 0 else 'more'} {what}")
+    return out + (": " + " and ".join(parts) if parts else "")
+
+
+def size_refusal_text(label, bf_hw, fl_shape) -> str:
+    """Why a fluorescence file was refused, with its real sizes (Herb, 2026-10-21: the old text said the two
+    must be 'the same field of view' and suggested the rotate control for a file that was neither)."""
+    sp = _fl_spatial_dims(fl_shape) or tuple(int(n) for n in fl_shape[:2])
+    turned = (int(bf_hw[1]), int(bf_hw[0]))
+    turn = (fl_size_fit(turned, sp, canvas_confirmed=True) is not None)
+    return (f"The {label} file is {size_difference_text(bf_hw, fl_shape)}. That is more than a different "
+            f"stitch margin of the same well (up to {CONFIRMED_CANVAS_TOL:.0%} on each side) and not the same "
+            f"image at another resolution, so it was not loaded. Check that it is this well's file."
+            + (" It would fit a quarter turn: rotate it with the rotate control, then add it again."
+               if turn else ""))
 
 
 def _canvas_to_bf(arr, bf_hw):
@@ -138,7 +197,7 @@ def _canvas_to_bf(arr, bf_hw):
     return np.moveaxis(out, -1, ch)
 
 
-def resample_fl_to_bf(arr, bf_hw):
+def resample_fl_to_bf(arr, bf_hw, *, canvas_confirmed=False):
     """Return ``arr`` brought to the BF's EXACT (H, W) when it does not already fit, else None — the
     caller keeps ``arr`` and lets the exact-size validation accept or reject it:
 
@@ -158,6 +217,8 @@ def resample_fl_to_bf(arr, bf_hw):
     if canvas_fits_bf(bf_hw, arr.shape):
         return _canvas_to_bf(arr, bf_hw)
     if same_field_scale(bf_hw, arr.shape) is None:
+        if canvas_confirmed and canvas_fits_bf(bf_hw, arr.shape, confirmed=True):
+            return _canvas_to_bf(arr, bf_hw)          # a wider canvas the operator confirmed (2026-10-21)
         return None                                   # not a same-field copy — let it be rejected
     import cv2
     h, w = int(bf_hw[0]), int(bf_hw[1])
@@ -244,9 +305,8 @@ def validate_fl_dims(stack, bf_hw):
     _, h, w = stack.shape
     if (h, w) != (int(bf_hw[0]), int(bf_hw[1])):
         raise ValueError(
-            f"Fluorescence image is {h}x{w} but the brightfield is "
-            f"{int(bf_hw[0])}x{int(bf_hw[1])} - they must be the same field of "
-            f"view. (Use the rotate control if the FL is turned 90 degrees.)")
+            f"Fluorescence image is {h} x {w} px but the bright field is "
+            f"{int(bf_hw[0])} x {int(bf_hw[1])} px, so it cannot be placed on it.")
 
 
 def rotate_stack(stack, k):

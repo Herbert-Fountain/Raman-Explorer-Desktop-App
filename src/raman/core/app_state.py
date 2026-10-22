@@ -220,9 +220,12 @@ class FLChannelState:
     offset: list = field(default_factory=lambda: [0, 0])
     orig_name: str | None = None
     collapse: str = "plane"
+    # The operator confirmed placing this colour's file pixel-for-pixel although its canvas differs from the
+    # bright field's by more than the automatic 2% (fl_channels.CONFIRMED_CANVAS_TOL; Herb, D1, 2026-10-21).
+    canvas_confirmed: bool = False
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "cid": str(self.cid),
             "slot": str(self.slot),
             "name": str(self.name or ""),
@@ -232,6 +235,9 @@ class FLChannelState:
             "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
             "collapse": (self.collapse if self.collapse in _FL_COLLAPSE_RULES else "plane"),
         }
+        if self.canvas_confirmed:                 # written only when given: older records stay byte-identical
+            out["canvas_confirmed"] = True
+        return out
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "FLChannelState":
@@ -260,6 +266,7 @@ class FLChannelState:
             rot=_rot, offset=_clean_offset(d.get("offset")),
             orig_name=(str(_orig) if _orig is not None else None),
             collapse=(_collapse if _collapse in _FL_COLLAPSE_RULES else "plane"),
+            canvas_confirmed=(d.get("canvas_confirmed") is True),
         )
 
 
