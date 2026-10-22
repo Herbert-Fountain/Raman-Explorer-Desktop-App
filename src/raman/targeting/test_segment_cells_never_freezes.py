@@ -407,3 +407,32 @@ def test_cancel_during_the_finishing_steps_leaves_the_session_as_it_was(rig, mon
     assert rig.st.get("nucleus_mask") is None, "the nucleus layer was filled after Cancel"
     assert rig.st.get("labels") is None and not rig.st.get("nucleus_cell_status")
     assert any("cancelled" in m.lower() for m, _c in rig.logs), [m for m, _c in rig.logs][-5:]
+
+
+@pytest.mark.parametrize("when", ["at the end of the last step", "after the worker, before the install"])
+def test_a_cancel_answered_at_the_last_moment_still_installs_nothing(rig, monkeypatch, when):
+    """Review 2026-10-22: a Cancel clicked during the last finishing step (nothing checks after it) or once the
+    worker has returned (its result is queued to the GUI thread) was ignored, and the run was installed."""
+    from raman.core import qt_worker
+    from raman.targeting import point_layout
+    _ready_to_segment(rig, monkeypatch)
+    _stand_in_engine(monkeypatch)
+    if when == "at the end of the last step":
+        real = point_layout.nucleus_signature             # the worker's very last call
+
+        def _cancel_then_sign(*a, **k):
+            rig.tw._seg_cancel.set()
+            return real(*a, **k)
+        monkeypatch.setattr(point_layout, "nucleus_signature", _cancel_then_sign)
+    else:
+        real_run = qt_worker.run_task
+
+        def run_task(fn, *, on_done=None, **kw):
+            if kw.get("name") != "cell-segmentation":
+                return real_run(fn, on_done=on_done, **kw)
+            return real_run(fn, on_done=lambda res: (rig.tw._seg_cancel.set(), on_done(res)), **kw)
+        monkeypatch.setattr(qt_worker, "run_task", run_task)
+    rig.tw._on_segment_cells_pressed()
+    assert not rig.tw._segmentation_in_flight()
+    assert not rig.st.get("mosaic_cells") and rig.st.get("nucleus_mask") is None, "installed after Cancel"
+    assert any("cancelled" in m.lower() for m, _c in rig.logs), [m for m, _c in rig.logs][-5:]

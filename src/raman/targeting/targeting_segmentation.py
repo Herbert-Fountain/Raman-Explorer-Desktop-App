@@ -1930,6 +1930,9 @@ class SegmentationMixin(_Base):
                  "against": None}
 
         def _finish_ok(cells, ready=None):
+            _prog.update(where="Finishing", step=_sf.step_install(len(cells)))
+            _show()
+            dlg.repaint()                        # painted now: the install holds the GUI thread till it ends
             # The cells go in before their nuclei, so the export preview waits for the nuclei (it would plan
             # the spread layout for nothing); the A–G layout reads `ready`, the worker's products.
             _held = (self._export_preview_held() if _nuclei_out.get("mask") is not None
@@ -2006,7 +2009,8 @@ class SegmentationMixin(_Base):
                 _logger.warning("the segmentation's finishing work failed on the worker; the install "
                                 "computes it on the GUI thread", exc_info=True)
                 ready = None
-            return _seg.CANCELLED if ready is _sf.CANCELLED else (res, ready)
+            # A Cancel answered at any moment before the install installs nothing — the last step included.
+            return _seg.CANCELLED if (ready is _sf.CANCELLED or cancel_ev.is_set()) else (res, ready)
 
         def _cells_of_run(task):
             # FIRST thing on the worker thread, before anything that can take the process down.
@@ -2102,14 +2106,10 @@ class SegmentationMixin(_Base):
             # would re-open the double-start window this lock exists to close. `finally` so the lock
             # is released even if applying the result raises.
             try:
-                if res is _seg.CANCELLED:
+                if res is _seg.CANCELLED or cancel_ev.is_set():      # ...or once the worker's result is queued
                     self._log("Segmentation cancelled.", color="red")
                     return
-                cells, ready = res if isinstance(res, tuple) else (res, None)   # bare cells: none made
-                _prog.update(where="Finishing", step=_sf.step_install(len(cells)))
-                _show()
-                dlg.repaint()                    # painted now: the install holds the GUI thread till it ends
-                _finish_ok(cells, ready)
+                _finish_ok(*(res if isinstance(res, tuple) else (res, None)))   # bare cells: none made
             finally:
                 _teardown()
 

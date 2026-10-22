@@ -608,6 +608,72 @@ def test_outlines_to_labels_clips_to_shape():
     assert lab[1, 1] == 1
 
 
+def _labels_with_matplotlib(cells, shape):
+    """``outlines_to_labels`` as it was until 2026-10-22: matplotlib's ``Path.contains_points`` per cell."""
+    from matplotlib.path import Path
+    h, w = int(shape[0]), int(shape[1])
+    labels = np.zeros((h, w), dtype=np.int32)
+    for c in cells:
+        poly, cid = c.get("outline"), c.get("id")
+        if not poly or cid is None:
+            continue
+        poly = np.asarray(poly, dtype=float)
+        x0, x1 = max(0, int(np.floor(poly[:, 0].min()))), min(w, int(np.ceil(poly[:, 0].max())) + 1)
+        y0, y1 = max(0, int(np.floor(poly[:, 1].min()))), min(h, int(np.ceil(poly[:, 1].max())) + 1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        xs, ys = np.meshgrid(np.arange(x0, x1), np.arange(y0, y1))
+        inside = Path(poly).contains_points(np.column_stack([xs.ravel(), ys.ravel()])).reshape(ys.shape)
+        labels[y0:y1, x0:x1][inside] = int(cid)
+    return labels
+
+
+def _hostile_outlines(rng):
+    """Outlines that put vertices and edges exactly on pixel centres and rows: integer and half-integer rings
+    (find_contours'), random floats, horizontal and vertical runs, self-intersecting stars, rings closed on their
+    first vertex, repeated vertices, slivers, too few vertices, and outlines cut by the image's edges."""
+    out = []
+    for k in range(240):
+        cx, cy = rng.uniform(-10, 130, 2)
+        n = int(rng.integers(1, 40))
+        kind = k % 6
+        if kind == 0:                                        # integer vertices: on pixel centres
+            pts = np.round(rng.normal(0, 9, (n, 2))) + np.round([cx, cy])
+        elif kind == 1:                                      # half-pixel vertices, as find_contours gives
+            pts = np.round(rng.normal(0, 9, (n, 2)) * 2) / 2 + np.round([cx, cy])
+        elif kind == 2:                                      # a ring, closed on its first vertex
+            t = np.sort(rng.uniform(0, 2 * np.pi, n))
+            r = rng.uniform(3, 15)
+            pts = np.c_[cx + r * np.cos(t), cy + r * np.sin(t)]
+            pts = np.vstack([pts, pts[:1]])
+        elif kind == 3:                                      # axis-aligned staircase (rows and columns)
+            steps = rng.integers(-4, 5, (n, 2))
+            steps[::2, 1] = 0
+            steps[1::2, 0] = 0
+            pts = np.cumsum(steps, axis=0) + np.round([cx, cy])
+        elif kind == 4:                                      # a self-intersecting star, repeated vertices
+            pts = rng.uniform(-12, 12, (n, 2)) + [cx, cy]
+            pts = np.repeat(pts, rng.integers(1, 3, n), axis=0)
+        else:                                                # a sliver along a row
+            pts = np.array([[cx, cy], [cx + rng.uniform(1, 20), cy], [cx + rng.uniform(0, 20), cy + 0.5]])
+        out.append({"id": k + 1, "outline": pts.tolist()})
+    return out
+
+
+def test_outlines_to_labels_is_matplotlibs_own_rule_without_matplotlib():
+    """Segment Cells draws the label image on its worker thread, where matplotlib.path has hard-crashed this app
+    (notebook 2026-07), so the rule is matplotlib's crossing test written out in numpy — pixel for pixel the
+    image matplotlib draws (overlaps included: a later cell overwrites), and no matplotlib in it."""
+    import inspect
+    cells = _hostile_outlines(np.random.default_rng(11))
+    got = fl.outlines_to_labels(cells, (120, 140))
+    want = _labels_with_matplotlib(cells, (120, 140))
+    assert np.array_equal(got, want), f"{int((got != want).sum())} pixels differ"
+    assert len(np.unique(want)) > 150, "control: most outlines drew something"
+    src = inspect.getsource(fl.outlines_to_labels) + inspect.getsource(fl._polygon_contains_pixels)
+    assert "import matplotlib" not in src and "from matplotlib" not in src, "matplotlib is imported"
+
+
 def test_outlines_to_labels_asks_stop_before_each_cell_and_gives_none_once_told():
     """Segment Cells draws the label image on its worker, where Cancel must be answered (2026-10-22)."""
     cells = [{"id": 5, "outline": [[2, 2], [6, 2], [6, 6], [2, 6]]},

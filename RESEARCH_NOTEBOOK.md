@@ -592,12 +592,23 @@ bands of 512 rows and joining the segments in skimage's own order gives exactly 
 every point is a whole or half pixel, so moving a band's points by its first row is exact — and holds the GIL for
 ~0.03 s at a time.
 
+**The label image is drawn without matplotlib** (`fl_channels._polygon_contains_pixels`). matplotlib.path on a
+worker thread hard-crashed this app in 2026-07, and the project has kept it off workers since (the debris driver
+does the same). So the rule `outlines_to_labels` has always used — matplotlib's own crossing test (`point_in_path_impl`
+in its `_path.h`), on each outline closed back to its first vertex — is written out in numpy, evaluated in the same
+order in float64, and on only the rows each edge spans. It is pinned pixel for pixel against matplotlib on 240
+hostile outlines (vertices on pixel centres and half pixels, horizontal runs, self-intersections, repeated and
+too-few vertices, outlines cut by the image edge, overlaps); a `>` in place of `>=` changes 873 of their pixels.
+The GUI thread's other callers (cell edits, a reopened session) get the same image.
+
 **The dialog.** The bar is busy from start to end — never a percentage, never a time left — and the label names the
 well ("2 of 6" on a slide), the step running, and the time so far, which now moves on every second: "Well A1 — step
 2 of 4: separating touching nuclei", then "Finishing — step 5 of 5: placing the A–G points in 375 cells", then
 "Finishing — putting the 375 cells on the image". Cellpose names the block running ("segmenting block 3 of 12").
-Cancel is answered between steps and inside the two long ones; a Cancel during the finishing steps leaves the session
-exactly as it was ("Segmentation cancelled."), as a Cancel during the segmentation always did. The second pop-up,
+Cancel is answered between steps and inside the two long ones. A Cancel answered at any moment before the install —
+the last finishing step included, or once the worker's result is on its way to the GUI thread — leaves the session
+exactly as it was ("Segmentation cancelled."), as a Cancel during the segmentation always did. (An independent review
+of the first version found that the last step and the hand-over were not covered.) The second pop-up,
 "Placing the A–G points in N cells", which opened on top of the frozen dialog, no longer appears after a run.
 
 ### Methodological decisions
@@ -620,28 +631,32 @@ exactly as it was ("Segmentation cancelled."), as a Cancel during the segmentati
     run, after one well segmented again, and after a run that finds no cells;
   - a nucleus layer that appears during the run is merged into and computed on the GUI thread;
   - the bar stays busy, and the dialog names every step in order, with no time left;
-  - Cancel during the A–G step installs nothing.
+  - Cancel during the A–G step, at the end of the last step, or after the worker returns installs nothing.
   With the worker's preparation switched off, the five tests about it fail.
 - **Unit tests:** `test_seg_finish.py` pins the banded contours against `find_contours` (7 masks x band sizes 1, 2,
   7 and 512) and pins the dialog's words. `test_point_layout.py` pins `select_placed` and placing in runs;
-  `test_fl_channels.py` pins the label image's Cancel. The progress test in `test_segment_inside_the_wells.py` now
+  `test_fl_channels.py` pins the label image's matplotlib-free rule and its Cancel. The progress test in `test_segment_inside_the_wells.py` now
   asks for the busy bar and the well count in the label.
-- **The real Well A1 pair, the same press on main and on this branch** (headless app, 20 ms heartbeat; the machine
-  was busy with other jobs, so both runs were made under the same load):
-  - **After the worker:** on main the GUI thread was held for 73.8 s, with a 40.2 s gap. On this branch it is busy
-    for 0.18 s (`on_done`), and the longest GUI gap from the worker's return to 1.5 s after the end is 0.31 s.
-  - **During the worker:** the longest gap is 0.31 s in the 26.9 s of finishing steps and 0.22 s during the
-    segmentation.
-  - **Press to done:** 93 s, against 140 s on main.
-  - **Results:** the fingerprints (cells with every key, nucleus mask, label image, status, in-cell mask, both
-    overlay paths, all 375 A–G placements, readouts after Compute Per-Cell Readouts) are identical to main's in
-    every run.
+- **The real Well A1 pair, the same press on main and on this branch** (headless app, 20 ms heartbeat). Other jobs
+  loaded the machine unevenly through the day, so main and the branch were also run back to back under the same
+  heavy load:
+  - **Under the same heavy load, after the worker:** main held the GUI thread for 73.8 s, with a 40.2 s gap. The
+    branch (before the label image left matplotlib) was busy for 0.18 s, with a longest gap of 0.31 s, and took
+    93 s from press to done, against main's 140 s.
+  - **The final code, on a lighter load:** `on_done` takes 0.04 s. The longest GUI gap is 0.18 s during the
+    segmentation and 0.15 s during the 11.1 s of finishing steps on the worker. Those steps take: the link ~0 s,
+    the label image 0.3 s (5.5 s with matplotlib), the status 1.6 s, the overlay 0.7 s and the A–G points 8.4 s.
+    Press to done is 53 s. Main's first run today, on a similar load, took 101 s, 38.7 s of them with the GUI
+    thread held after the worker.
+  - **Results:** the fingerprints are identical to main's in every run: cells with every key, the nucleus mask, the
+    label image, the status, the in-cell mask, both overlay paths, all 375 A–G placements, and the readouts after
+    Compute Per-Cell Readouts.
   - **The official flow** `--flow nucleus_seeded` passes every step on the pair.
-  - `data\` (path, size, mtime of every file) is identical before and after every run.
-- **Not changed, measured:** the press handler, before the worker starts, still holds the GUI thread while it places
-  the one well, builds a float32 bright-field copy and a 2-channel stack that nucleus-seeded never uses, and takes the
-  stain plane twice. That was 0.8 s on a quiet machine in the 2026-10-21 investigation, 1.4 s in the first run today,
-  and 5.1-5.6 s under the heavy load of the final runs, on main and on this branch alike. It is a follow-up.
+  - `data\` (path, size and mtime of every file) is identical before and after every run.
+- **Not changed, measured:** the press handler, before the worker starts, still holds the GUI thread. It places the
+  one well, builds a float32 bright-field copy and a 2-channel stack that nucleus-seeded never uses, and takes the
+  stain plane twice. That cost 0.8 s on a quiet machine in the 2026-10-21 investigation and 1.1-1.4 s on today's
+  lighter loads. Under heavy load it was 5.1-5.6 s, on main and this branch alike. It is a follow-up.
 
 ## 2026-10-21 — Herb's feedback of 2026-10-21: the last well's Raman, a Hoechst file, the accuracy limit, the audit trail and the export scope
 
