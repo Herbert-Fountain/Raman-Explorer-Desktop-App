@@ -3053,7 +3053,8 @@ class SegmentationMixin(_Base):
         if purpose == "redraw" and self._state.get("cell_edit_selected") is None:
             self._log("Select a cell first, then Redraw."); return
         self._state["cell_edit_mode"] = True
-        self._chk_cell_edit.setChecked(True)
+        if getattr(self, "_chk_cell_edit", None) is not None:   # the panel no longer builds it
+            self._chk_cell_edit.setChecked(True)
         self._state["cell_draw_active"] = True
         self._state["cell_draw_purpose"] = purpose
         self._region_inprog["verts"] = []
@@ -3076,7 +3077,9 @@ class SegmentationMixin(_Base):
         self._state["nucleus_edit_mode"] = bool(on)
         if on:
             for _m in (self._chk_exclude_mode, self._chk_region_mode, self._chk_include_mode,
-                       self._chk_blank_mode, self._chk_cell_edit):
+                       self._chk_blank_mode, getattr(self, "_chk_cell_edit", None)):
+                if _m is None:            # the cell-edit checkbox is no longer built
+                    continue
                 try:
                     _m.setChecked(False)
                 except Exception:

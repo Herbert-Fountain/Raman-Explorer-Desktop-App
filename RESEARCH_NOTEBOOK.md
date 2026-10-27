@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-511 entries across 5 months, newest first — the same order as the notebook itself.
+512 entries across 5 months, newest first — the same order as the notebook itself.
 
-### 2026-10 — 31 entries
+### 2026-10 — 32 entries
 
+- 2026-10-27 — [Display Layers: cells can no longer be drawn by hand, and the panel's labels are spelled out](#2026-10-27--display-layers-cells-can-no-longer-be-drawn-by-hand-and-the-panels-labels-are-spelled-out)
 - 2026-10-22 — [Segment Cells hands off to its worker at once: no copy of the image is made before the run starts](#2026-10-22--segment-cells-hands-off-to-its-worker-at-once-no-copy-of-the-image-is-made-before-the-run-starts)
 - 2026-10-22 — [Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step](#2026-10-22--segment-cells-never-freezes-the-window-the-finishing-work-moves-to-the-worker-and-the-dialog-names-each-step)
 - 2026-10-22 — [Closing the window asks about unsaved work, a running job refuses it, and a Windows shutdown waits](#2026-10-22--closing-the-window-asks-about-unsaved-work-a-running-job-refuses-it-and-a-windows-shutdown-waits)
@@ -548,6 +549,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-10-27 — Display Layers: cells can no longer be drawn by hand, and the panel's labels are spelled out
+
+### Motivation
+
+Herb's request of 2026-10-27, from a marked-up screenshot of the Display Layers panel. The operator should not be able to
+hand-draw, redraw or delete cell outlines: cells come only from segmentation, and the only manual correction is to the
+nuclei. Several labels were abbreviations ("op", "thick") or did not say what the layer shows, and the scale bar's
+Length box cut off its own text ("50.0 µ").
+
+### What was implemented
+
+- **Manual cell editing is removed from the panel.** The "Edit cells (click to select)" checkbox and its Draw New /
+  Redraw Selected / Delete Selected buttons are no longer built. The window stores the four controls as `None`, so the
+  one-pass lock (`_refresh_cell_edit_lock`) and the sibling click-mode helpers treat them as not built.
+  `_toggle_nuc_edit` and `_start_cell_draw` now skip a missing checkbox instead of failing. The cell-edit handlers in
+  `targeting_segmentation.py` and their tests are unchanged; with no control they cannot be reached from the UI.
+- **Labels:** Cell fills (status) → Cell Area Fill; Excluded cells → Excluded Cells; Scale bar → Scale Bar; Cell
+  outlines → Cell Outlines; Nucleus (outline+fill) → Nuclei Area Fill; Raman points → Raman Points; Edit nuclei (click
+  to select) → Manually Edit Nuclei; and the control labels op / thick / size → Opacity / Thickness / Size.
+- **Widths.** The control labels share a minimum width measured in the styled font (the label is polished before it is
+  measured), so the slider columns still line up and "Thickness" is not clipped. The scale bar's three boxes take
+  one common width from the widest box's own size hint instead of a fixed 100 px, so "50.0 µm" fits.
+
+### Methodological decisions
+
+Removing hand-drawn cells is a data-provenance decision, not a cosmetic one. From this build on, every cell in a new
+session comes from segmentation (and from the existing exclusion step), never from an outline drawn by hand, so cell
+areas, outlines and the spectra↔cell binding are reproducible from the image and the segmentation settings. Sessions
+saved earlier can still contain hand-drawn cells; nothing about how they load or are analysed has changed. Nucleus
+editing is unchanged.
+
+### Verification
+
+- `pytest src` (the full unit suite) on the final code: 7,428 passed, 44 skipped, 0 failed (31 min).
+  `test_cell_edit_lock.py` now pins that the window stores the four cell-edit controls as `None` and builds no
+  "Edit cells" checkbox. An earlier full run showed 5 failures, all source-order tests (`inspect.getsource` of
+  `TargetingWindow.open`): `targeting_window.py` was edited two minutes into that run, so the loaded code's line
+  numbers no longer matched the file on disk. All 5 pass alone and in the clean rerun. Do not edit source files while
+  the suite is running.
+- The real app was booted with `Save_Session_21_Date_7_7_26.zip` (`gui_capture` with a one-off scenario that grabs
+  the Display Layers group box). Every label reads in full, the slider columns align, and the Length box shows
+  "50.0 µm".
+- The opt-in GUI golden suite (`RAMAN_GUI_GOLDEN=1`) was **not** re-blessed. Its goldens date from 16–18 July 2026 and
+  already drift in modes this change does not touch (Explore, Results, the band-compute fingerprint), so re-blessing
+  would accept months of unrelated change without review.
 
 ## 2026-10-22 — Segment Cells hands off to its worker at once: no copy of the image is made before the run starts
 
