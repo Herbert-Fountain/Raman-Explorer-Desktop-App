@@ -131,9 +131,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         return _w
 
     def _ctl_lbl(self, text):
-        """Fixed-width control label so the slider columns line up across rows."""
+        """Control label with a common minimum width, so the slider columns line up across rows. The
+        width fits the widest label in use ("Thickness") in the STYLED font (ensurePolished applies
+        the app stylesheet first), and it is a minimum, not a fixed width, so text can never clip."""
         from qtpy.QtWidgets import QLabel
-        _l = QLabel(text); _l.setFixedWidth(42)
+        _l = QLabel(text)
+        _l.ensurePolished()
+        _l.setMinimumWidth(_l.fontMetrics().horizontalAdvance("Thickness") + 8)
         return _l
 
     def open(self):
@@ -781,8 +785,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_ld = QGroupBox("Display Layers")
         _ld_l = QVBoxLayout(grp_ld)
         _ld_l.addWidget(QLabel("<b>Cells</b>"))
-        self._mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
-                [self._ctl_lbl("op"), self._mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
+        self._mk_row(_ld_l, "cell_fills", "Cell Area Fill", None,
+                [self._ctl_lbl("Opacity"), self._mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
         # Separate toggle to hide the manually-excluded (purple) outlines + fills.
         _exc_row = QWidget(); _exc_h = QHBoxLayout(_exc_row)
         _exc_h.setContentsMargins(0, 0, 0, 0); _exc_h.setSpacing(4)
@@ -792,45 +796,23 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             bool(_state["layer_display"]["excluded_cells"]["visible"]))
         _chk_excl.setToolTip("Show manually-excluded cells (purple outlines + fill).")
         _exc_h.addWidget(_chk_excl)
-        _exc_h.addWidget(QLabel("Excluded cells")); _exc_h.addStretch(1)
+        _exc_h.addWidget(QLabel("Excluded Cells")); _exc_h.addStretch(1)
 
         _chk_excl.toggled.connect(self._on_excl_vis)
 
         _ld_resyncers.append(self._resync_excl)
         _ld_l.addWidget(_exc_row)
 
-        # --- Manual cell editing (sub-project B) ------------------------------
-        from raman.imaging import cell_edit as _ce
-
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         from raman.imaging import nucleus_edit as _nue
 
-        chk_cell_edit = QCheckBox("Edit cells (click to select)")
-        self._chk_cell_edit = chk_cell_edit   # Phase-B: read by the converted _start_cell_draw method
-        chk_cell_edit.setToolTip(
-            "When ON, click a cell to select it (highlighted white), then use "
-            "Redraw or Delete. Draw new adds a cell. A single click never "
-            "deletes.")
-
-        chk_cell_edit.toggled.connect(self._toggle_cell_edit)
-        _ld_l.addWidget(chk_cell_edit)
-
-        _cell_btn_row = QWidget(); _cbh = QHBoxLayout(_cell_btn_row)
-        _cbh.setContentsMargins(24, 0, 0, 6); _cbh.setSpacing(4)
-        _btn_draw_cell = QPushButton("Draw New")
-        _btn_redraw_cell = QPushButton("Redraw Selected")
-        _btn_delete_cell = QPushButton("Delete Selected")
-        # Stored so _refresh_cell_edit_lock can disable them on a COMMITTED well (one-pass rule),
-        # exactly as _btn_segment_mosaic is stored for _refresh_segment_lock.
-        self._btn_draw_cell = _btn_draw_cell
-        self._btn_redraw_cell = _btn_redraw_cell
-        self._btn_delete_cell = _btn_delete_cell
-        _btn_draw_cell.clicked.connect(lambda: self._start_cell_draw("new"))
-        _btn_redraw_cell.clicked.connect(lambda: self._start_cell_draw("redraw"))
-        _btn_delete_cell.clicked.connect(self._on_delete_cell)
-        for _b in (_btn_draw_cell, _btn_redraw_cell, _btn_delete_cell):
-            _cbh.addWidget(_b)
-        _ld_l.addWidget(_cell_btn_row)
+        # Manual CELL editing (hand-drawing, redrawing or deleting cell outlines) is no longer offered:
+        # cells come only from segmentation, and the operator edits nuclei instead (Herb, 2026-10-27).
+        # The controls are None so the lock / mode helpers that look them up treat them as not built.
+        self._chk_cell_edit = None
+        self._btn_draw_cell = None
+        self._btn_redraw_cell = None
+        self._btn_delete_cell = None
 
         # --- Scale bar (movable, physical size) -------------------------------
         from raman.core import scale_bar as _sb
@@ -842,7 +824,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from qtpy.QtWidgets import (QSpinBox as _QSpin_sb, QFormLayout as _QForm_sb)
         _sb_row = QWidget(); _sbv = QVBoxLayout(_sb_row)
         _sbv.setContentsMargins(0, 0, 0, 0); _sbv.setSpacing(2)
-        _chk_scalebar = QCheckBox("Scale bar")
+        _chk_scalebar = QCheckBox("Scale Bar")
         self._chk_scalebar = _chk_scalebar   # Phase-B: read by the _restore_gates_and_overlays method
         _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))   # off by default
         _chk_scalebar.setToolTip("Draggable, rotatable bar of a known physical size "
@@ -872,6 +854,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _sb_font.setSuffix(" pt"); _sb_font.setKeyboardTracking(False)
         _sb_font.setToolTip("Scale-bar label font size")
         _sb_font.setFixedWidth(100)
+        # One width for all three, wide enough for each box's own content (value, suffix and the
+        # +/- buttons): a fixed 100 px clipped the Length box ("50.0 µ").
+        _sb_w = max(100, *(_w.sizeHint().width() for _w in (_sb_um, _sb_thick, _sb_font)))
+        for _w in (_sb_um, _sb_thick, _sb_font):
+            _w.setFixedWidth(_sb_w)
         _sb_form.addRow("Length", _sb_um)
         _sb_form.addRow("Thickness", _sb_thick)
         _sb_form.addRow("Font", _sb_font)
@@ -883,25 +870,25 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _sb_font.valueChanged.connect(self._on_sb_font)
         _ld_l.addWidget(_sb_row)
         self._refresh_scale_bar()
-        self._mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
-                [self._ctl_lbl("op"), self._mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
-                 self._ctl_lbl("thick"), self._mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
+        self._mk_row(_ld_l, "cell_outlines", "Cell Outlines", chk_show_outlines,
+                [self._ctl_lbl("Opacity"), self._mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
+                 self._ctl_lbl("Thickness"), self._mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
                  self._mk_color_btn("cell_outlines", "color")])
         self._mk_row(_ld_l, "cell_centroids", "Centroids", None,
-                [self._ctl_lbl("op"), self._mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
-                 self._ctl_lbl("size"), self._mk_slider("cell_centroids", "size", 1, 40, 1),
+                [self._ctl_lbl("Opacity"), self._mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
+                 self._ctl_lbl("Size"), self._mk_slider("cell_centroids", "size", 1, 40, 1),
                  self._mk_color_btn("cell_centroids", "color")])
         _ld_l.addWidget(QLabel("<b>Nuclei</b>"))
-        self._mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
-                [self._ctl_lbl("op"), self._mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
-                 self._ctl_lbl("thick"), self._mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
+        self._mk_row(_ld_l, "nucleus_overlay", "Nuclei Area Fill", chk_show_nuclei,
+                [self._ctl_lbl("Opacity"), self._mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
+                 self._ctl_lbl("Thickness"), self._mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
                  self._mk_color_btn("nucleus_overlay", "color")])
-        self._mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
-                [self._ctl_lbl("size"), self._mk_slider("raman_points", "size", 1, 40, 1),
+        self._mk_row(_ld_l, "raman_points", "Raman Points", chk_show_nuc_points,
+                [self._ctl_lbl("Size"), self._mk_slider("raman_points", "size", 1, 40, 1),
                  self._mk_color_btn("raman_points", "color_nuclear"),
                  self._mk_color_btn("raman_points", "color_cytoplasm")])
-        # Manual nucleus editing (sub-project C part 2): mirrors the cell editor.
-        chk_nuc_edit = QCheckBox("Edit nuclei (click to select)")
+        # Manual nucleus editing (sub-project C part 2).
+        chk_nuc_edit = QCheckBox("Manually Edit Nuclei")
         self._chk_nuc_edit = chk_nuc_edit   # Phase-B: read by the converted _start_nuc_draw method
         chk_nuc_edit.setToolTip(
             "When ON, click a nucleus to select it (highlighted white), then use "

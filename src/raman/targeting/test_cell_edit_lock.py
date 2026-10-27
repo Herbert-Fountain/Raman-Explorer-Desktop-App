@@ -340,12 +340,17 @@ def test_ensure_blank_labels_never_rebuilds_over_an_existing_raster(_app):
 def test_the_cell_edit_lock_resolves_on_the_composed_window(_app):
     """The call sites invoke `self._refresh_cell_edit_lock()` inside the same guarded restore /
     commit flows the segment lock lives in, so a helper that did not resolve on the REAL composed
-    window would lock nothing. The MagicMock stand-ins above cannot see that — pin the actual MRO,
-    and that the controls the lock drives are the ones the panel actually stores."""
+    window would lock nothing. The MagicMock stand-ins above cannot see that — pin the actual MRO.
+
+    The Display Layers panel no longer offers manual CELL editing (2026-10-27: cells come only from
+    segmentation; the operator edits nuclei). The window stores the four cell-edit controls as None,
+    so the lock and the click-mode helpers treat them as not built — pin that, and that the panel
+    builds no "Edit cells" checkbox."""
     from raman.targeting.targeting_window import TargetingWindow
     for _m in ("_refresh_cell_edit_lock", "_cell_edit_locked"):
         assert callable(getattr(TargetingWindow, _m, None)), _m
     _src = (_RAMAN / "targeting" / "targeting_window.py").read_text(encoding="utf-8")
     for _n in _CELL_CONTROLS:
-        assert f"self.{_n} = " in _src, (
-            f"{_n} is not stored on the window, so _refresh_cell_edit_lock can never disable it")
+        assert f"self.{_n} = None" in _src, (
+            f"{_n} should be stored as None: the panel no longer builds manual cell-edit controls")
+    assert 'QCheckBox("Edit cells' not in _src, "the panel must not offer manual cell editing"
