@@ -614,11 +614,11 @@ def _well_roi(bundle_hw, well_hw, origin):
 
 def _bundle_fl_entries(manifest) -> list:
     """The bundle's fluorescence colours in slot order, each as
-    ``{cid, slot, stored_as, rot, collapse, name, provenance, legacy}``.
+    ``{cid, slot, stored_as, rot, offset, collapse, name, provenance, legacy, canvas_confirmed}``.
 
     A schema 4 manifest lists one ``fluorescence_channels`` entry per colour, each with its OWN
-    rotation, collapse rule and flat-field provenance. An entry whose collapse rule is not one this
-    build knows is left out (logged) rather than read by a guessed rule.
+    rotation, alignment offset, collapse rule and flat-field provenance. An entry whose collapse rule is
+    not one this build knows is left out (logged) rather than read by a guessed rule.
 
     An older manifest has one ``fluorescence`` block for one image, whose readouts are keyed ``"0"``. It
     becomes a single legacy entry under ``"0"``, read by the legacy per-pixel max, because the readouts
@@ -627,6 +627,7 @@ def _bundle_fl_entries(manifest) -> list:
     picture under one colour and its numbers under another. That migration belongs to opening the well,
     after which a save writes schema 4.
     """
+    from raman.core.app_state import _clean_offset
     from raman.imaging import fl_slots as _fls
     from raman.session.shared_capture import reference_of
     m = manifest if isinstance(manifest, dict) else {}
@@ -649,9 +650,14 @@ def _bundle_fl_entries(manifest) -> list:
             prov = raw.get("readout_flatfield")
             out.append({"cid": slot.cid, "slot": slot.key, "stored_as": raw.get("stored_as"),
                         "rot": int(raw.get("rot") or 0) % 4, "collapse": collapse,
+                        "offset": _clean_offset(raw.get("offset")),
                         "name": str(raw.get("name") or ""),
                         "provenance": ({slot.cid: dict(prov)} if isinstance(prov, dict) else {}),
                         "legacy": False,
+                        # The operator's yes to a slightly wider canvas (2026-10-21). Without it the
+                        # file is refused as not fitting, so the colour would vanish from the rebuild
+                        # and the board while opening the well still places it.
+                        "canvas_confirmed": raw.get("canvas_confirmed") is True,
                         # A reference to the experiment's kept copy (schema 5), or None.
                         "shared": reference_of(raw, m)})
         return out
@@ -659,6 +665,7 @@ def _bundle_fl_entries(manifest) -> list:
     prov = block.get("readout_flatfield")
     return [{"cid": "0", "slot": _fls.SLOT_BY_CID["0"].key, "stored_as": block.get("stored_as"),
              "rot": int(block.get("rot") or 0) % 4, "collapse": "max",
+             "offset": _clean_offset(block.get("offset")), "canvas_confirmed": False,
              # The same name opening the well gives it (an unnamed channel is "ch0", the name its gate
              # groups were exported under), so a repaired record and a re-saved one name it alike.
              "name": _fls.legacy_channel_name(block.get("channel_names")) if block else "",
@@ -774,6 +781,11 @@ def _bundle_channel_plane(zf, manifest, entry, bf_hw, *, parent_hw=None, roi=Non
             plane = apply_roi(plane, roi)
         stack = rotate_stack(np.asarray(plane)[None, ...], rot)
         validate_fl_dims(stack, bf_hw)
+    except SharedCaptureError:
+        # A ValueError, so it must leave BEFORE the clause below: a kept file that is missing or altered
+        # is not a colour that does not fit, and reading as one rebuilt and drew the well as unstained
+        # with no word said (see _KeptFile). Every caller has a place for it.
+        raise
     except (ValueError, IndexError, TypeError) as exc:
         _logger.info("the bundled %s fluorescence %s does not fit the bright field %s (%s), so the "
                      "record is rebuilt without it", _colour_label(entry), member, tuple(bf_hw), exc)
@@ -784,7 +796,7 @@ def _bundle_channel_plane(zf, manifest, entry, bf_hw, *, parent_hw=None, roi=Non
 def _bundle_fl_planes(zf, bf_hw, manifest, *, parent_hw=None, roi=None, cids=None) -> dict:
     """The bundle's fluorescence as the live app holds it:
     ``{"planes": {cid: 2-D plane}, "names": {cid: name}, "readout_flatfield": {cid: prov},
-    "colours_recorded": bool}``.
+    "offsets": {cid: [dx, dy]}, "colours_recorded": bool}``.
 
     Colours are decoded ONE AT A TIME in slot order, and each decoded file is released before the next
     is read, so the peak is one file plus the planes already kept (the planes a live well holds anyway).
@@ -792,24 +804,30 @@ def _bundle_fl_planes(zf, bf_hw, manifest, *, parent_hw=None, roi=None, cids=Non
     returned for every colour regardless, because a colour whose file cannot be decoded still has
     readouts on the cells.
 
+    THE PLANES ARE NOT MOVED BY THEIR OFFSETS, as the live app's are not: ``fl_slots.plane`` is in the
+    file's own position and a view record's thumbnail is decimated from that. A surface that puts a
+    plane under the bright field's cells applies the offset itself (``fl_slots.shift_plane_to_bf``, as
+    :func:`raman.session.figure_board.read_full_panel` does).
+
     ``colours_recorded`` is ``False`` for a schema 3 bundle: its one channel is kept under ``"0"`` (see
     :func:`_bundle_fl_entries`), and that ``"0"`` names no colour, so a record written from it must say
     so rather than let the id read as Blue.
     """
     wanted = None if cids is None else {str(c) for c in cids}
-    planes, names, prov = {}, {}, {}
+    planes, names, prov, offsets = {}, {}, {}, {}
     entries = _bundle_fl_entries(manifest)
     for entry in entries:
         cid = str(entry.get("cid"))
         if entry.get("name"):
             names[cid] = str(entry.get("name"))
         prov.update(entry.get("provenance") or {})
+        offsets[cid] = list(entry.get("offset") or [0, 0])
         if wanted is not None and cid not in wanted:
             continue
         plane = _bundle_channel_plane(zf, manifest, entry, bf_hw, parent_hw=parent_hw, roi=roi)
         if plane is not None:
             planes[cid] = plane
-    return {"planes": planes, "names": names, "readout_flatfield": prov,
+    return {"planes": planes, "names": names, "readout_flatfield": prov, "offsets": offsets,
             "colours_recorded": not any(entry.get("legacy") for entry in entries)}
 
 
@@ -934,7 +952,8 @@ def rebuild_view_record(bundle_path: str, view_path: str, *, well_id: str,
 
     ``None`` rather than an empty record when the bundle has no bright field, matching
     ``write_view_record``: an empty record reads as a real but blank well, which is worse than an
-    absent one. That is the ONLY reason a rebuild returns ``None``.
+    absent one. Also ``None``, with the record left as it is, when the bundle cannot be opened or a file
+    it keeps in the experiment's capture (the bright field or any colour) is missing or altered.
 
     THE TABLE IS REPAIRED EVEN WHEN THE PICTURE CANNOT BE
     ------------------------------------------------------
@@ -1063,9 +1082,10 @@ def repair_experiment_views(folder: str, *, capture_ids=None) -> dict:
     no map at all, which is precisely why the absent case must not resolve to ``""``: that blanks the
     shared-capture provenance of every well on a File ▸ Open Experiment.
 
-    ``unrepairable`` now means one thing only: **the bundle could not produce a bright field** (it is
-    missing, unreadable, or holds no bright-field member). It no longer covers "the bundle could not
-    redraw the thumbnail" — that well is repaired, in its per-cell table, and keeps the picture it
+    ``unrepairable`` means **the bundle could not produce a bright field** (it is missing, unreadable,
+    or holds no bright-field member) **or a file it keeps in the experiment's capture is missing or
+    altered**, and that record is left as it was. It does not cover "the bundle could not redraw the
+    thumbnail" — that well is repaired, in its per-cell table, and keeps the picture it
     already had (see :func:`rebuild_view_record`). A well in that state is listed under ``repaired``
     on every pass, because its carried-forward image still fails the shape contract and so still
     reports :func:`record_needs_repair`; the table is right after the first pass and every later pass
