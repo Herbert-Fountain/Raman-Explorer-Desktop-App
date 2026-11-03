@@ -657,8 +657,9 @@ On real data, with the app's own painter and reading the bundles read-only (file
 after), the export of P4 A1 was painted from the code on `main` and from this branch. The ring to stain vector went from
 (-59.1, -28.8) to (-1.5, +0.8) px, and the side by side panels show the nuclei moving into their rings. Some rings stay
 empty on both sides, and those were not looked into here. No napari viewer was started: the panel painter is Qt
-alone, napari was confirmed not imported in those scripts, and the test runs pointed `NAPARI_CONFIG` at a scratch file.
-The real `settings.yaml` was hashed before and after and did not change.
+alone, napari was confirmed not imported in those scripts, and the test runs used the `.venv` with `NAPARI_CONFIG` set to
+a scratch path, where no file ever appeared. Neither napari settings file changed: the `.venv` one kept its hash, and the
+one the operator's app uses, under `C:\Python314`, still has its write time of 2026-11-02 16:01.
 
 Not checked: the running application, since that would start napari, so the on-screen board was exercised as a widget
 under the offscreen platform and not looked at on a real screen; Green and Red with a real offset, because no saved well
