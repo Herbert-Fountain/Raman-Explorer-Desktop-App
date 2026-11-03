@@ -1,0 +1,1084 @@
+{
+ "files": {
+  "P5_10_27_26_A2_lyophilized.tif": {
+   "meta": {
+    "width": 11576,
+    "height": 11275,
+    "channels": 1,
+    "spp": 1,
+    "dtype": "uint16",
+    "bits": 16,
+    "photometric": 1,
+    "format": "tiff",
+    "tiled": true,
+    "bigTiff": true,
+    "littleEndian": true,
+    "multiPage": false,
+    "nBlocks": 529
+   },
+   "f": 6,
+   "ovW": 1930,
+   "ovH": 1880,
+   "range": [
+    0,
+    65535
+   ],
+   "openMs": 628,
+   "channels": 1,
+   "bright": true,
+   "auto": {
+    "min": [
+     14254
+    ],
+    "max": [
+     53304
+    ]
+   },
+   "full": {
+    "min": [
+     5641
+    ],
+    "max": [
+     56284
+    ]
+   },
+   "ignoreZero": [
+    true
+   ],
+   "zeroCount": [
+    1496605
+   ],
+   "label": "A2"
+  },
+  "P5_10_27_26_C2_lyophilized.tif": {
+   "meta": {
+    "width": 11559,
+    "height": 11264,
+    "channels": 1,
+    "spp": 1,
+    "dtype": "uint16",
+    "bits": 16,
+    "photometric": 1,
+    "format": "tiff",
+    "tiled": true,
+    "bigTiff": true,
+    "littleEndian": true,
+    "multiPage": false,
+    "nBlocks": 506
+   },
+   "f": 6,
+   "ovW": 1927,
+   "ovH": 1878,
+   "range": [
+    0,
+    65535
+   ],
+   "openMs": 580,
+   "channels": 1,
+   "bright": true,
+   "auto": {
+    "min": [
+     3677
+    ],
+    "max": [
+     54426
+    ]
+   },
+   "full": {
+    "min": [
+     1889
+    ],
+    "max": [
+     56987
+    ]
+   },
+   "ignoreZero": [
+    true
+   ],
+   "zeroCount": [
+    1325054
+   ],
+   "label": "C2"
+  },
+  "P5_10_27_26_B1_Actin_Positive_Control.tif": {
+   "meta": {
+    "width": 11043,
+    "height": 11214,
+    "channels": 1,
+    "spp": 1,
+    "dtype": "uint16",
+    "bits": 16,
+    "photometric": 1,
+    "format": "tiff",
+    "tiled": true,
+    "bigTiff": true,
+    "littleEndian": true,
+    "multiPage": false,
+    "nBlocks": 484
+   },
+   "f": 6,
+   "ovW": 1841,
+   "ovH": 1869,
+   "range": [
+    0,
+    65535
+   ],
+   "openMs": 555,
+   "channels": 1,
+   "bright": false,
+   "auto": {
+    "min": [
+     13308
+    ],
+    "max": [
+     65535
+    ]
+   },
+   "full": {
+    "min": [
+     7206
+    ],
+    "max": [
+     65535
+    ]
+   },
+   "ignoreZero": [
+    true
+   ],
+   "zeroCount": [
+    735961
+   ],
+   "label": "B1"
+  },
+  "P5_10_27_26_B2_P21_PC_DIC.tif": {
+   "meta": {
+    "width": 11079,
+    "height": 11290,
+    "channels": 1,
+    "spp": 1,
+    "dtype": "uint16",
+    "bits": 16,
+    "photometric": 1,
+    "format": "tiff",
+    "tiled": true,
+    "bigTiff": true,
+    "littleEndian": true,
+    "multiPage": false,
+    "nBlocks": 506
+   },
+   "f": 6,
+   "ovW": 1847,
+   "ovH": 1882,
+   "range": [
+    0,
+    65535
+   ],
+   "openMs": 535,
+   "channels": 1,
+   "bright": false,
+   "auto": {
+    "min": [
+     15130
+    ],
+    "max": [
+     65535
+    ]
+   },
+   "full": {
+    "min": [
+     9175
+    ],
+    "max": [
+     65535
+    ]
+   },
+   "ignoreZero": [
+    true
+   ],
+   "zeroCount": [
+    1358365
+   ],
+   "label": "B2"
+  },
+  "P5_10_27_26_B1_Actin_PC_Hoechst.tif": {
+   "meta": {
+    "width": 11014,
+    "height": 11167,
+    "channels": 3,
+    "spp": 3,
+    "dtype": "uint16",
+    "bits": 16,
+    "photometric": 2,
+    "format": "tiff",
+    "tiled": true,
+    "bigTiff": true,
+    "littleEndian": true,
+    "multiPage": false,
+    "nBlocks": 484
+   },
+   "f": 6,
+   "ovW": 1836,
+   "ovH": 1862,
+   "range": [
+    0,
+    65535
+   ],
+   "openMs": 1080,
+   "channels": 3,
+   "bright": false,
+   "auto": {
+    "min": [
+     0,
+     0,
+     6
+    ],
+    "max": [
+     65535,
+     65535,
+     65535
+    ]
+   },
+   "full": {
+    "min": [
+     0,
+     0,
+     1
+    ],
+    "max": [
+     65535,
+     65535,
+     65535
+    ]
+   },
+   "ignoreZero": [
+    false,
+    false,
+    true
+   ],
+   "zeroCount": [
+    122993338,
+    122993338,
+    121605275
+   ],
+   "label": "B1"
+  }
+ },
+ "pixelCases": [
+  {
+   "name": "box_a2_panel2",
+   "x": 2184,
+   "y": 3752,
+   "w": 3600,
+   "h": 3600,
+   "outW": 1200,
+   "outH": 1200,
+   "mode": "bilinear"
+  },
+  {
+   "name": "box_a2_fraction",
+   "x": 1001,
+   "y": 2003,
+   "w": 5111,
+   "h": 5111,
+   "outW": 613,
+   "outH": 613,
+   "mode": "bilinear"
+  },
+  {
+   "name": "up_a2_panel4",
+   "x": 4008,
+   "y": 5744,
+   "w": 612,
+   "h": 612,
+   "outW": 1200,
+   "outH": 1200,
+   "mode": "bilinear"
+  },
+  {
+   "name": "near_a2_panel4",
+   "x": 4008,
+   "y": 5744,
+   "w": 612,
+   "h": 612,
+   "outW": 1200,
+   "outH": 1200,
+   "mode": "nearest"
+  },
+  {
+   "name": "mixed_axes",
+   "x": 4000,
+   "y": 5000,
+   "w": 900,
+   "h": 300,
+   "outW": 450,
+   "outH": 450,
+   "mode": "bilinear"
+  }
+ ],
+ "pixelContrast": {
+  "gamma": {
+   "min": [
+    12345
+   ],
+   "max": [
+    54321
+   ],
+   "gamma": 1.7,
+   "invert": true
+  },
+  "full": {
+   "min": [
+    5641
+   ],
+   "max": [
+    56284
+   ],
+   "gamma": 1,
+   "invert": false
+  }
+ },
+ "a2Seed": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 11576,
+   "h": 11275
+  },
+  {
+   "x": 3909,
+   "y": 3759,
+   "w": 3758,
+   "h": 3758
+  },
+  {
+   "x": 5162,
+   "y": 5012,
+   "w": 1253,
+   "h": 1253
+  },
+  {
+   "x": 5580,
+   "y": 5430,
+   "w": 418,
+   "h": 418
+  }
+ ],
+ "layout1200": {
+  "W": 4880,
+  "H": 1224,
+  "panelH": 1200,
+  "gap": 8,
+  "margin": 12,
+  "rows": [
+   {
+    "y": 12,
+    "panels": [
+     {
+      "x": 12,
+      "y": 12,
+      "w": 1232,
+      "h": 1200,
+      "crop": {
+       "x": 0,
+       "y": 0,
+       "w": 11576,
+       "h": 11275
+      }
+     },
+     {
+      "x": 1252,
+      "y": 12,
+      "w": 1200,
+      "h": 1200,
+      "crop": {
+       "x": 3909,
+       "y": 3759,
+       "w": 3758,
+       "h": 3758
+      }
+     },
+     {
+      "x": 2460,
+      "y": 12,
+      "w": 1200,
+      "h": 1200,
+      "crop": {
+       "x": 5162,
+       "y": 5012,
+       "w": 1253,
+       "h": 1253
+      }
+     },
+     {
+      "x": 3668,
+      "y": 12,
+      "w": 1200,
+      "h": 1200,
+      "crop": {
+       "x": 5580,
+       "y": 5430,
+       "w": 418,
+       "h": 418
+      }
+     }
+    ],
+    "width": 4880
+   }
+  ],
+  "frame": 10,
+  "box": 8
+ },
+ "ops1200": [
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 0,
+   "x": 12,
+   "y": 12,
+   "w": 1232,
+   "h": 1200
+  },
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 1,
+   "x": 1252,
+   "y": 12,
+   "w": 1200,
+   "h": 1200
+  },
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 2,
+   "x": 2460,
+   "y": 12,
+   "w": 1200,
+   "h": 1200
+  },
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 3,
+   "x": 3668,
+   "y": 12,
+   "w": 1200,
+   "h": 1200
+  },
+  {
+   "k": "stroke",
+   "role": "box",
+   "x": 428,
+   "y": 412,
+   "w": 400,
+   "h": 400,
+   "t": 8,
+   "color": "#ff0000"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 12,
+   "y": 12,
+   "w": 1232,
+   "h": 1200,
+   "t": 10,
+   "color": "#000000"
+  },
+  {
+   "k": "stroke",
+   "role": "box",
+   "x": 1652,
+   "y": 412,
+   "w": 400,
+   "h": 400,
+   "t": 8,
+   "color": "#ffff00"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 1252,
+   "y": 12,
+   "w": 1200,
+   "h": 1200,
+   "t": 10,
+   "color": "#ff0000"
+  },
+  {
+   "k": "stroke",
+   "role": "box",
+   "x": 2860,
+   "y": 412,
+   "w": 401,
+   "h": 401,
+   "t": 8,
+   "color": "#ffff00"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 2460,
+   "y": 12,
+   "w": 1200,
+   "h": 1200,
+   "t": 10,
+   "color": "#ffff00"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 3668,
+   "y": 12,
+   "w": 1200,
+   "h": 1200,
+   "t": 10,
+   "color": "#ffff00"
+  },
+  {
+   "k": "text",
+   "role": "label",
+   "row": 0,
+   "panel": 0,
+   "text": "A2",
+   "size": 84,
+   "bold": true,
+   "color": "#ffffff",
+   "anchor": "start",
+   "x": 72,
+   "y": 132
+  },
+  {
+   "k": "fill",
+   "role": "scalebar",
+   "row": 0,
+   "panel": 3,
+   "x": 4565,
+   "y": 1135,
+   "w": 243,
+   "h": 17,
+   "color": "#ffffff",
+   "lengthUm": 50,
+   "barPx": 243.49562316617354
+  },
+  {
+   "k": "text",
+   "role": "scaletext",
+   "row": 0,
+   "panel": 3,
+   "text": "50 µm",
+   "size": 108,
+   "bold": false,
+   "color": "#ffffff",
+   "anchor": "middle",
+   "x": 4657,
+   "y": 1077
+  }
+ ],
+ "layout437": {
+  "W": 1777,
+  "H": 445,
+  "panelH": 437,
+  "gap": 3,
+  "margin": 4,
+  "rows": [
+   {
+    "y": 4,
+    "panels": [
+     {
+      "x": 4,
+      "y": 4,
+      "w": 449,
+      "h": 437,
+      "crop": {
+       "x": 0,
+       "y": 0,
+       "w": 11576,
+       "h": 11275
+      }
+     },
+     {
+      "x": 456,
+      "y": 4,
+      "w": 437,
+      "h": 437,
+      "crop": {
+       "x": 3909,
+       "y": 3759,
+       "w": 3758,
+       "h": 3758
+      }
+     },
+     {
+      "x": 896,
+      "y": 4,
+      "w": 437,
+      "h": 437,
+      "crop": {
+       "x": 5162,
+       "y": 5012,
+       "w": 1253,
+       "h": 1253
+      }
+     },
+     {
+      "x": 1336,
+      "y": 4,
+      "w": 437,
+      "h": 437,
+      "crop": {
+       "x": 5580,
+       "y": 5430,
+       "w": 418,
+       "h": 418
+      }
+     }
+    ],
+    "width": 1777
+   }
+  ],
+  "frame": 3,
+  "box": 3
+ },
+ "ops437": [
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 0,
+   "x": 4,
+   "y": 4,
+   "w": 449,
+   "h": 437
+  },
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 1,
+   "x": 456,
+   "y": 4,
+   "w": 437,
+   "h": 437
+  },
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 2,
+   "x": 896,
+   "y": 4,
+   "w": 437,
+   "h": 437
+  },
+  {
+   "k": "image",
+   "row": 0,
+   "panel": 3,
+   "x": 1336,
+   "y": 4,
+   "w": 437,
+   "h": 437
+  },
+  {
+   "k": "stroke",
+   "role": "box",
+   "x": 156,
+   "y": 150,
+   "w": 145,
+   "h": 145,
+   "t": 3,
+   "color": "#ff0000"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 4,
+   "y": 4,
+   "w": 449,
+   "h": 437,
+   "t": 3,
+   "color": "#000000"
+  },
+  {
+   "k": "stroke",
+   "role": "box",
+   "x": 602,
+   "y": 150,
+   "w": 145,
+   "h": 145,
+   "t": 3,
+   "color": "#ffff00"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 456,
+   "y": 4,
+   "w": 437,
+   "h": 437,
+   "t": 3,
+   "color": "#ff0000"
+  },
+  {
+   "k": "stroke",
+   "role": "box",
+   "x": 1042,
+   "y": 150,
+   "w": 146,
+   "h": 146,
+   "t": 3,
+   "color": "#ffff00"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 896,
+   "y": 4,
+   "w": 437,
+   "h": 437,
+   "t": 3,
+   "color": "#ffff00"
+  },
+  {
+   "k": "stroke",
+   "role": "frame",
+   "x": 1336,
+   "y": 4,
+   "w": 437,
+   "h": 437,
+   "t": 3,
+   "color": "#ffff00"
+  },
+  {
+   "k": "text",
+   "role": "label",
+   "row": 0,
+   "panel": 0,
+   "text": "A2",
+   "size": 31,
+   "bold": true,
+   "color": "#ffffff",
+   "anchor": "start",
+   "x": 26,
+   "y": 48
+  },
+  {
+   "k": "fill",
+   "role": "scalebar",
+   "row": 0,
+   "panel": 3,
+   "x": 1662,
+   "y": 413,
+   "w": 89,
+   "h": 6,
+   "color": "#ffffff",
+   "lengthUm": 50,
+   "barPx": 88.6729894363482
+  },
+  {
+   "k": "text",
+   "role": "scaletext",
+   "row": 0,
+   "panel": 3,
+   "text": "50 µm",
+   "size": 39,
+   "bold": false,
+   "color": "#ffffff",
+   "anchor": "middle",
+   "x": 1696,
+   "y": 392
+  }
+ ],
+ "nice": [
+  [
+   0.1,
+   0.1
+  ],
+  [
+   0.24,
+   0.2
+  ],
+  [
+   1,
+   1
+  ],
+  [
+   1.4,
+   1
+  ],
+  [
+   2.9,
+   2
+  ],
+  [
+   3.1,
+   2
+  ],
+  [
+   7,
+   5
+  ],
+  [
+   7.1,
+   10
+  ],
+  [
+   10,
+   10
+  ],
+  [
+   25,
+   20
+  ],
+  [
+   31.6,
+   20
+  ],
+  [
+   45,
+   50
+  ],
+  [
+   90.2,
+   100
+  ],
+  [
+   100,
+   100
+  ],
+  [
+   225,
+   200
+  ],
+  [
+   1000,
+   1000
+  ],
+  [
+   1414,
+   1000
+  ],
+  [
+   3162,
+   2000
+  ],
+  [
+   5000,
+   5000
+  ],
+  [
+   12000,
+   10000
+  ]
+ ],
+ "fmt": [
+  [
+   0.5,
+   "0.5 µm"
+  ],
+  [
+   1,
+   "1 µm"
+  ],
+  [
+   10,
+   "10 µm"
+  ],
+  [
+   50,
+   "50 µm"
+  ],
+  [
+   100,
+   "100 µm"
+  ],
+  [
+   500,
+   "500 µm"
+  ],
+  [
+   999,
+   "999 µm"
+  ],
+  [
+   1000,
+   "1 mm"
+  ],
+  [
+   1500,
+   "1500 µm"
+  ],
+  [
+   2000,
+   "2 mm"
+  ],
+  [
+   5000,
+   "5 mm"
+  ],
+  [
+   123.4,
+   "123.4 µm"
+  ],
+  [
+   0.123456789,
+   "0.123457 µm"
+  ],
+  [
+   1e-7,
+   "1e-7 µm"
+  ]
+ ],
+ "labels": {
+  "20x_XY01_Overlay_fullres.tif": "",
+  "P5_10_27_26_B1_Actin_PC_Hoechst.tif": "B1",
+  "P5_10_27_26_B2_P21_PC_DIC.tif": "B2",
+  "P21_only.tif": "",
+  "well_a3_stain.png": "A3",
+  "A01_x.tif": "A1",
+  "a03_B2.tif": "B2",
+  "O24.tif": "O24",
+  "O25.tif": "",
+  "A00.tif": "",
+  "B025.tif": "",
+  "G2_arrest.tif": "G2",
+  "H12(1).tif": "H12",
+  "XY01.tif": "",
+  "C2.lyoph.tif": "C2",
+  "B12_vitamin.tif": "B12",
+  "d2.TIF": "D2",
+  "A1A2.tif": ""
+ },
+ "histRules": {
+  "constant1000": {
+   "min": [
+    0
+   ],
+   "max": [
+    65535
+   ]
+  },
+  "constantFull": {
+   "min": [
+    0
+   ],
+   "max": [
+    65535
+   ]
+  },
+  "allZero": {
+   "min": [
+    0
+   ],
+   "max": [
+    65535
+   ]
+  },
+  "zeroSpikeIgnored": true,
+  "zeroSpikeNearbyKept": false,
+  "zeroSpikeTooFew": false,
+  "brightAtBoundary60": true,
+  "brightBelowBoundary": false,
+  "brightMostlyZero": false,
+  "brightRgbNever": false
+ },
+ "simulatedOverlay": {
+  "note": "R==G gray at 40000 +/- 3000, B the same plus 1% stain at 62000. Neutral gray pixel (40000,40000,40000).",
+  "isBright": false,
+  "auto": {
+   "min": [
+    30705,
+    30705,
+    30693
+   ],
+   "max": [
+    49302,
+    49302,
+    64563
+   ]
+  },
+  "full": {
+   "min": [
+    26971,
+    26971,
+    26979
+   ],
+   "max": [
+    54559,
+    54559,
+    65535
+   ]
+  },
+  "grayMappedAuto": [
+   127,
+   127,
+   70,
+   255
+  ],
+  "grayMappedFull": [
+   120,
+   120,
+   86,
+   255
+  ]
+ },
+ "refusals": {
+  "deflate 8": "deflate_8.tif uses Deflate (zip) compression, which ZoomFigure cannot read. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "deflate 32946": "deflate_32946.tif uses Deflate (zip) compression, which ZoomFigure cannot read. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "lzw 5": "lzw_5.tif uses LZW compression, which ZoomFigure cannot read. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "jpeg 7": "jpeg_7.tif uses JPEG compression, which ZoomFigure cannot read. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "packbits": "packbits.tif uses PackBits compression, which ZoomFigure cannot read. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "unknown compression 9999": "unknown_compression_9999.tif uses type 9999 compression, which ZoomFigure cannot read. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "palette": "palette.tif is a palette (indexed colour) TIFF, which ZoomFigure cannot read. Please re-save it as an uncompressed grayscale or RGB TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "cmyk": "cmyk.tif uses an unsupported colour model (photometric type 5; only grayscale and RGB work). Please re-save it as an uncompressed grayscale or RGB TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "planar": "planar.tif stores its colour channels in separate planes (planar separate), which ZoomFigure cannot read. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "spp5": "spp5.tif has 5 samples per pixel. ZoomFigure reads grayscale (1), RGB (3) or RGB with an extra channel (4).",
+  "signed16": "signed16.tif is 16-bit signed integer. ZoomFigure reads 8-bit and 16-bit unsigned, and 32-bit float. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "float64": "float64.tif is 64-bit floating point. ZoomFigure reads 8-bit and 16-bit unsigned, and 32-bit float. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "uint32": "uint32.tif is 32-bit unsigned integer. ZoomFigure reads 8-bit and 16-bit unsigned, and 32-bit float. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "1bit": "1bit.tif is 1-bit unsigned integer. ZoomFigure reads 8-bit and 16-bit unsigned, and 32-bit float. Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).",
+  "no size": "no_size.tif has no image size in its header, so it cannot be read."
+ },
+ "spp2": {
+  "channels": 1,
+  "spp": 2,
+  "bytesPerPixel": 4
+ },
+ "spp4": {
+  "channels": 3,
+  "spp": 4,
+  "bytesPerPixel": 8
+ },
+ "clampedRounding": [
+  0,
+  2,
+  2,
+  4,
+  254,
+  0
+ ],
+ "mathRound": [
+  [
+   0.5,
+   1
+  ],
+  [
+   1.5,
+   2
+  ],
+  [
+   2.5,
+   3
+  ],
+  [
+   -0.5,
+   0
+  ],
+  [
+   -1.5,
+   -1
+  ],
+  [
+   10.5,
+   11
+  ]
+ ]
+}
