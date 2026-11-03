@@ -657,7 +657,7 @@ Class names. Exact order below the fold. Pyramid levels and the cache cap. Wheth
 
 - **After-Raman channels** stay a separate well (Herb's decision). No such images exist yet, and a re-mounted, rotated sample would be refused.
 - **The Keyence pixel size on the lyophilized wells is unconfirmed.** About 0.59 was measured on C2. Nine landmark fits on P4 and P9 wells sit at 0.5874 to 0.5885, and a 1 Oct `.ktf` says 0.566 at 40x with 3x3 binning, a 3.8% gap that is unresolved. Saved manifests say `imaging_binning` 1 where that `.ktf` says 3x3, so objective plus saved binning would be about 3x wrong. The tab ships no number. One Keyence software value or a stage micrometer image settles this.
-- **Why October Hoechst exports are mostly zero and saturated** is unknown. Only Herb can say whether a Keyence setting changed, and a re-export of one well would show it.
+- **Why October Hoechst exports are mostly zero and saturated** is unknown. Asked on 2026-11-03, Herb did not know of a changed setting ("No or not sure"). A re-export of one well, such as P5 B1, with black balance and LUT off would settle it. The tab shows the numbers and the legend states them either way.
 - **Real screen presentation** has not been measured for either route.
 - **`P5_10_27_26_B1_Actin_Positive_Control.tif` is a transmitted image,** and no actin or P21 fluorescence TIFF was found in the folders searched. Z: was not searched.
 - **Bench and speed numbers are from a machine shared with other jobs,** and the blend route's numbers are synthetic until step 1.
