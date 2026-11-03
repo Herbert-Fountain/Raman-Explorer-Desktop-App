@@ -19,7 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-512 entries across 5 months, newest first — the same order as the notebook itself.
+513 entries across 6 months, newest first — the same order as the notebook itself.
+
+### 2026-11 — 1 entry
+
+- 2026-11-03 — [The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window](#2026-11-03--the-figure-board-draws-the-stain-under-its-rings-the-saved-well-reader-keeps-a-wells-offset-canvas-kept-files-and-window)
 
 ### 2026-10 — 32 entries
 
@@ -549,6 +553,117 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window
+
+### Motivation
+
+Designing the Zoom Figure tab turned up five suspected defects in the reader behind the Figure Board and the
+view repair (`figure_board.read_full_panel`, `view_repair._bundle_fl_entries`, `_bundle_channel_plane`). The new
+tab is designed around them and does not fix them, so they were checked here one at a time, on the operator's real
+wells where possible. Four were confirmed as written. The first was the one that could put a wrong picture in a
+figure, so the question was not only "is the code wrong" but "is a saved figure wrong".
+
+### What was found on the real data
+
+**The stain was drawn away from its rings.** A well's rings come from its per cell table, which is in the bright
+field's pixels. Its stain came back from the reader where the file has it, without the alignment offset the operator
+recorded. The whole board was affected: the export, and the on-screen board, which draws a thumbnail decimated from the
+same unshifted pixels. Measured read-only on `pHDF passage 4 with 9 wells 10_20_26.rexp`:
+
+| Well | Offset (dx, dy) | Median vector, ring to stain, as read | The same, with the offset applied |
+|---|---|---|---|
+| P4 A1 | (68, 31) | (-59.1, -28.8) px | (-1.5, +0.8) px |
+| P4 C2 | (13, 14) | (-12.7, -6.7) px | (+0.3, +1.2) px |
+| P4 C3 | (-11, -1) | (+3.6, -1.1) px | (-1.8, -1.2) px |
+
+On P4 A1 the offset is 74.7 px, or 44 µm at its 0.588 µm/px, against a median ring radius of 85 px, so the error is
+0.88 of a ring radius at any export size. Painted at 2 by 2 inches and 300 dpi that is (4.9, 2.2) px against a 6.1 px
+ring before the last fit, which is easy to see once looked for and easy to read as segmentation being poor.
+
+**The numbers were not affected.** The re-measurement is exact: `compute_cell_readouts` on the saved outlines gives the
+recorded `fl_raw` of all 92 cells of P4 C2 at offset (13, 14) to within 0.0000, and differs by a median of 71.5 and
+up to 16,098 counts at (0, 0). P4 C3 behaves the same way across its 164 cells (up to 10,835 counts at (0, 0)). So the
+table was always measured in the aligned frame and only the picture was left behind. Gate counts, the per cell table
+and the `_cells.csv` written beside a figure come from that table and are unchanged by this entry.
+
+**Which saved figures this could have reached.** Across the 61 wells in the saved experiments, 11 colours have a
+non-zero offset. Nine could have drawn displaced rings: P4 A1, A2, A3, B3, C2, C3, and P9 (`pHDF passage 9 with 6 wells 10_20_26 Slide.rexp`) A2,
+B3, C3. The other two cannot: `Well A1 40x 10_16_26.rexp` A1 has no view record, so the board does not offer it, and P9
+D3 has no cells. Only P4 C2 and C3 carry readouts among the nine, so they are the only ones whose rings carry a gate call
+(cyan or grey), and their shifts are the small ones, 19 and 11 px. Every other well's rings are white, "no reading". A
+ring appears only when a threshold is set, and a threshold also writes `<figure>_cells.csv`, so that table marks an
+export that had rings. No `figure_board*.png` and no `*_cells.csv` was found on C: (`C:\Users\herbe` outside `AppData`,
+and `C:\Code`), D: or E:. That is not proof that none exists: the Z: share was not searched and a file can be renamed.
+Thumbnails used by Compare Wells are also unshifted but carry no rings, so nothing there disagrees.
+
+**The other defects.** A colour on a wider canvas the operator confirmed was dropped from the board and the repair,
+reproduced on a synthetic bundle; no saved well has `canvas_confirmed` true today. A kept colour file that was missing
+or altered read as "no fluorescence"; all 62 kept references on disk are present at their recorded size today (size
+checked, fingerprints not). A crop well with no record was cut at (0, 0) of its capture; every saved crop well has a
+record and its `origin` agrees with `crop_origin` today. So these three were waiting to happen rather than in any
+current figure.
+
+### What was implemented
+
+- **`read_full_panel` returns the stain in the bright field's frame**, through `fl_slots.shift_plane_to_bf`, the same
+  (x - dx, y - dy) convention as the readouts. `_bundle_fl_entries` now carries each colour's `offset`, read by the
+  rule opening a well uses (`app_state._clean_offset`), for schema 3 bundles too, and `_bundle_fl_planes` returns them.
+- **The on-screen board moves its thumbnail the same way** (`figure_board.thumbnail_in_bf_frame`), so the picture the
+  operator approves is the one the export writes. A saved record does not hold the offset and no existing record could
+  be changed without rewriting it, so the Experiment tab reads it from each bundle's manifest
+  (`figure_board.bundle_fl_offsets`), never an image, and hands it over as `record["fl_offsets"]`.
+- **`_bundle_fl_entries` carries `canvas_confirmed`**, so a confirmed colour reaches the board and a rebuilt record.
+- **`_bundle_channel_plane` re-raises `SharedCaptureError`** before its `ValueError` clause, which is what the
+  `_KeptFile` docstring always promised. An export now lists the well under "Could not read", and a repair leaves the
+  record as it was and reports it as `unrepairable`.
+- **`read_full_panel` cuts a crop well at the manifest's `crop_origin`** (`_full_panel_origin`), with or without a record.
+- **The export summary tells the truth about small panels.** It said they "are drawn at their own resolution rather than
+  enlarged" over a picture `_fit` had just enlarged. It now says they are enlarged to fill the panel, so the figure holds
+  fewer measured pixels there than its resolution says.
+
+### Methodological decisions
+
+- **The offset is applied where a picture meets the rings, not inside the plane reader.** `_bundle_fl_planes` still
+  returns unshifted planes, because the live app holds them that way and a rebuilt record has to match a saved one.
+  Applying it there would have stored a shifted thumbnail in repaired records only.
+- **No fluorescence value changes.** The move is a whole pixel translation with no resampling, so every value in a panel
+  is still a measured value (a thumbnail's move rounds to whole thumbnail pixels). Pixels the move uncovers are 0, so an
+  exported panel of a well with an offset now has a dark band of that width along two edges, 68 and 31 full frame pixels
+  on P4 A1. A panel with the overlay off is moved too, because the reader does not know whether rings will be drawn.
+- **The shared brightness is unchanged.** It is still pooled over the thumbnails as the record holds them.
+- **The manifest's `crop_origin` outranks the record's `origin`.** It is what opening the well cuts by
+  (`session_io._bundle_bf_window`), floored for the same reason, and it sits in the same file as the capture. A record's
+  origin can be a default of (0, 0). The record still serves a bundle that has none. They agree on every saved well.
+- **A lost kept colour blocks the repair of that record's table too.** This departs from "the table is repaired even
+  when the picture cannot be", on purpose: `rebuild_view_record` already refuses for a lost kept bright field, and a
+  rebuild from a capture that has gone is not a repair. Only schema 5 wells keep files, and those postdate the NaN table
+  that rule was written for.
+- **Enlarging was kept and reported, rather than stopped.** This changes a sentence and not one pixel of a figure. The
+  2026-07-29 entry says a small source is "reported as `enlarged` rather than quietly upscaled", so the sentence was the
+  error. Whether a figure should enlarge a small panel at all, given that `_fit` smooths, is left for the operator.
+
+### Verification
+
+Each fix was written against a test that was run and seen to fail first, and the four reader fixes were applied one at a
+time, each turning only its own tests green. New: `src/raman/session/test_board_reads_a_well_as_it_was_saved.py`, plus board tests in
+`src/raman/app/test_figure_board_panel.py`. One control test failed on its first run and showed that the fixture was
+wrong (its nucleus was too small to reach the board's upper percentile), so the fixture was corrected before any
+production code changed. The project's fast suite (`pytest src --ignore=src/test_gui_golden.py`) on the final code gave
+7451 passed and 24 skipped, none failed, in 31 minutes. The GUI golden was left out, as CI leaves it out, because it boots
+the real app and its napari canvas.
+
+On real data, with the app's own painter and reading the bundles read-only (file times and sizes checked before and
+after), the export of P4 A1 was painted from the code on `main` and from this branch. The ring to stain vector went from
+(-59.1, -28.8) to (-1.5, +0.8) px, and the side by side panels show the nuclei moving into their rings. Some rings stay
+empty on both sides, and those were not looked into here. No napari viewer was started: the panel painter is Qt
+alone, napari was confirmed not imported in those scripts, and the test runs used the `.venv` with `NAPARI_CONFIG` set to
+a scratch path, where no file ever appeared. Neither napari settings file changed: the `.venv` one kept its hash, and the
+one the operator's app uses, under `C:\Python314`, still has its write time of 2026-11-02 16:01.
+
+Not checked: the running application, since that would start napari, so the on-screen board was exercised as a widget
+under the offscreen platform and not looked at on a real screen; Green and Red with a real offset, because no saved well
+has a second colour; the kept files' fingerprints; and the Z: share for old exports.
 
 ## 2026-10-27 — Display Layers: cells can no longer be drawn by hand, and the panel's labels are spelled out
 
