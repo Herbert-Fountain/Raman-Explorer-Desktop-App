@@ -153,3 +153,31 @@ def _never_block_on_a_file_dialog():
         yield
     finally:
         mp.undo()
+
+
+class UnexpectedDialog(AssertionError):
+    """A test reached a REAL color or input dialog — see :func:`_never_block_on_a_color_or_input_dialog`."""
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _never_block_on_a_color_or_input_dialog():
+    """The file dialogs' rule for ``QColorDialog.getColor`` and the ``QInputDialog`` statics: reaching one FAILS
+    the test at once, naming it, because each runs a nested event loop and with nobody to answer it never returns.
+    A test that means to answer one monkeypatches that static, which overrides this for that test only.
+    """
+    from qtpy.QtWidgets import QColorDialog, QInputDialog
+
+    def _refuse(cls, name):
+        def _raise(*_a, **_k):
+            raise UnexpectedDialog(
+                f"{cls.__name__}.{name} was opened in a test with nobody to answer it (it would hang the suite). "
+                f"Monkeypatch {cls.__name__}.{name} for this test.")
+        return _raise
+    mp = pytest.MonkeyPatch()
+    mp.setattr(QColorDialog, "getColor", staticmethod(_refuse(QColorDialog, "getColor")))
+    for name in ("getText", "getMultiLineText", "getItem", "getInt", "getDouble"):
+        mp.setattr(QInputDialog, name, staticmethod(_refuse(QInputDialog, name)))
+    try:
+        yield
+    finally:
+        mp.undo()

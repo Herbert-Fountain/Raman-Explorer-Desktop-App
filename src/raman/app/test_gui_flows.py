@@ -8,15 +8,22 @@ flow built on it wrong in the same silent way. So each one is pinned here, headl
 """
 import copy
 import inspect
+import logging
 import os
+import sys
+import threading
 import zipfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import tifffile
-from qtpy.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
-                            QFormLayout, QGroupBox, QLineEdit, QMessageBox, QPushButton, QSpinBox,
-                            QVBoxLayout, QWidget)
+from qtpy.QtCore import QMimeData, QPointF, Qt, QUrl
+from qtpy.QtGui import QClipboard, QCursor, QDropEvent
+from qtpy.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
+                            QFileDialog, QFormLayout, QFrame, QGroupBox, QInputDialog, QLabel, QLineEdit,
+                            QMessageBox, QPushButton, QRadioButton, QScrollArea, QSpinBox, QVBoxLayout,
+                            QWidget)
 
 from raman.app import gui_flows
 
@@ -789,3 +796,556 @@ def test_the_plate_layout_flow_drives_each_experiments_own_grid():
                       "a change back to 6 x 3 is refused, naming A10",
                       "the experiment read back from disk is 8 x 12"):
         assert step_text in src, f"the flow no longer checks: {step_text}"
+
+
+# ---- the operator helpers: could an operator really reach this, and did it raise? (2026-11-03) ---------------
+
+def _hidden_window(root, size=(320, 240)):
+    """Show ``root`` the one way a harness may: flagged, so it never reaches the real screen."""
+    root.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    root.resize(*size)
+    root.show()
+    QApplication.processEvents()
+    return root
+
+
+def _form_with_go():
+    """A hidden window holding one "Go" button, and the list of presses its slot saw."""
+    root = QWidget()
+    btn = QPushButton("Go", root)
+    btn.setGeometry(20, 20, 100, 30)
+    pressed = []
+    btn.clicked.connect(lambda: pressed.append("Go"))
+    _hidden_window(root)
+    return root, btn, pressed
+
+
+@pytest.fixture
+def form_with_covered_button(_app):
+    root = QWidget()
+    QPushButton("Go", root).setGeometry(20, 20, 100, 30)
+    sticker = QFrame(root)                       # made after the button, so it sits on top of it
+    sticker.setObjectName("sticker")
+    sticker.setGeometry(0, 0, 200, 100)
+    yield _hidden_window(root)
+    root.close()
+
+
+@pytest.fixture
+def form_with_hidden_group(_app):
+    root = QWidget()
+    grp = QGroupBox("Advanced")
+    QVBoxLayout(grp).addWidget(QPushButton("Go"))
+    QVBoxLayout(root).addWidget(grp)
+    _hidden_window(root)
+    grp.hide()
+    yield root
+    root.close()
+
+
+@pytest.fixture
+def form_below_the_fold(_app):
+    root = QWidget()
+    scroll = QScrollArea(root)
+    scroll.setGeometry(0, 0, 200, 120)
+    content = QWidget()
+    content.setFixedSize(180, 900)
+    btn = QPushButton("Go", content)
+    btn.setGeometry(10, 850, 100, 30)
+    scroll.setWidget(content)
+    form = SimpleNamespace(root=root, button=btn, pressed=0)
+
+    def _count():
+        form.pressed += 1
+
+    btn.clicked.connect(_count)
+    _hidden_window(root)
+    yield form
+    root.close()
+
+
+@pytest.fixture
+def form_with_raising_button(_app):
+    root = QWidget()
+    btn = QPushButton("Go", root)
+    btn.setGeometry(20, 20, 100, 30)
+
+    def _boom():
+        raise TypeError("a slot that raises")
+
+    btn.clicked.connect(_boom)
+    yield _hidden_window(root)
+    root.close()
+
+
+class _DropTarget(QWidget):
+    """Takes a drag only when it carries file paths, and keeps what a Drop delivered."""
+
+    def __init__(self, accept=True):
+        super().__init__()
+        self.setAcceptDrops(accept)
+        self.dropped = []
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        self.dropped.extend(u.toLocalFile() for u in event.mimeData().urls())
+        event.acceptProposedAction()
+
+
+@pytest.fixture
+def drop_target(_app):
+    target = _hidden_window(_DropTarget())
+    yield target
+    target.close()
+
+
+@pytest.fixture
+def own_steps(monkeypatch):
+    """This test's own step list: a NOT RUN step left behind would turn the next ``main()``'s exit code to 2."""
+    monkeypatch.setattr(gui_flows, "_STEPS", [])
+
+
+def test_press_refuses_a_covered_button(form_with_covered_button):
+    with pytest.raises(gui_flows.NotPressable, match="covered"):
+        gui_flows.press(form_with_covered_button, "Go")
+
+
+def test_press_refuses_a_hidden_ancestor(form_with_hidden_group):
+    with pytest.raises(gui_flows.NotPressable, match="hidden"):
+        gui_flows.press(form_with_hidden_group, "Go")
+
+
+def test_press_scrolls_then_reaches_the_slot(form_below_the_fold):
+    assert form_below_the_fold.button.visibleRegion().isEmpty(), "control: the button starts out of view"
+    gui_flows.press(form_below_the_fold.root, "Go")
+    assert form_below_the_fold.pressed == 1
+    assert not form_below_the_fold.button.visibleRegion().isEmpty()
+
+
+def test_slot_error_guard_sees_a_raising_slot(form_with_raising_button):
+    with gui_flows.SlotErrorGuard() as guard:
+        gui_flows.press(form_with_raising_button, "Go")
+    assert "TypeError" in guard.errors[0]
+
+
+def test_drop_needs_drag_enter_first(drop_target):
+    gui_flows.drop_files(drop_target, ["a b & c.tif"])
+    assert drop_target.dropped == ["a b & c.tif"]
+
+
+def test_not_run_gives_exit_two(capsys, own_steps):
+    gui_flows.step_not_run("real file", "E: is not connected")
+    assert gui_flows.report() == 2
+    out = capsys.readouterr().out
+    assert "NOT RUN" in out and "E: is not connected" in out
+
+
+def test_press_returns_the_one_exact_match_and_refuses_anything_else(_app):
+    root, btn, pressed = _form_with_go()
+    with pytest.raises(gui_flows.NotPressable, match="found 0"):
+        gui_flows.press(root, "G")                                          # exact, not substring
+    assert gui_flows.press(root, "Go") is btn and pressed == ["Go"]
+    QPushButton("Go", root)
+    with pytest.raises(gui_flows.NotPressable, match="found 2"):
+        gui_flows.press(root, "Go")
+    root.close()
+
+
+def test_press_reads_a_label_as_the_operator_reads_it(_app):
+    """Qt draws no ``&`` mark: "&Go" reads "Go", and a stain name "Live && Dead" reads "Live & Dead"."""
+    root = QWidget()
+    QPushButton("&Go", root).setGeometry(0, 0, 100, 30)
+    dead = QPushButton("Live && Dead", root)
+    dead.setGeometry(0, 40, 100, 30)
+    _hidden_window(root)
+    assert gui_flows.press(root, "Go").text() == "&Go"
+    assert gui_flows.press(root, "Live & Dead") is dead
+    root.close()
+
+
+def test_press_refuses_a_disabled_button_and_says_why(_app):
+    root, btn, pressed = _form_with_go()
+    btn.setToolTip("Add a file first")
+    btn.setEnabled(False)
+    with pytest.raises(gui_flows.NotPressable, match="disabled.*Add a file first"):
+        gui_flows.press(root, "Go")
+    assert pressed == []
+    root.close()
+
+
+def test_press_names_the_hidden_ancestor(form_with_hidden_group):
+    with pytest.raises(gui_flows.NotPressable, match="Advanced"):
+        gui_flows.press(form_with_hidden_group, "Go")
+
+
+def test_press_names_what_covers_the_button(form_with_covered_button):
+    with pytest.raises(gui_flows.NotPressable, match="sticker"):
+        gui_flows.press(form_with_covered_button, "Go")
+
+
+def test_an_opaque_cover_still_reads_as_covered_not_out_of_view(_app):
+    """An opaque cover empties the button's ``visibleRegion`` just as scrolling away does (measured), so that
+    region alone cannot say which it is, and the operator needs the name of what is on top."""
+    root = QWidget()
+    btn = QPushButton("Go", root)
+    btn.setGeometry(20, 20, 100, 30)
+    sticker = QFrame(root)
+    sticker.setObjectName("sticker")
+    sticker.setAutoFillBackground(True)
+    sticker.setGeometry(0, 0, 200, 100)
+    _hidden_window(root)
+    assert btn.visibleRegion().isEmpty(), "control: the cover really does empty the region"
+    with pytest.raises(gui_flows.NotPressable, match="covered.*sticker"):
+        gui_flows.press(root, "Go")
+    root.close()
+
+
+def test_press_refuses_a_button_no_scrolling_can_bring_into_view(_app):
+    root = QWidget()
+    holder = QWidget(root)
+    holder.setGeometry(0, 0, 100, 50)
+    QPushButton("Go", holder).setGeometry(10, 300, 80, 30)              # outside its parent, no scroll area
+    _hidden_window(root)
+    with pytest.raises(gui_flows.NotPressable, match="out of view"):
+        gui_flows.press(root, "Go")
+    root.close()
+
+
+def test_press_refuses_a_window_that_is_not_shown(_app):
+    """A window never shown has no real layout, so the hit test would be reading made-up positions. ``press``
+    never shows it itself: that is how a window would reach the operator's screen."""
+    root = QWidget()
+    QPushButton("Go", root).setGeometry(20, 20, 100, 30)
+    with pytest.raises(gui_flows.NotPressable, match="not shown"):
+        gui_flows.press(root, "Go")
+    assert not root.isVisible()
+
+
+def test_press_is_a_real_mouse_press_and_release_not_click(_app):
+    class _Button(QPushButton):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self.seen = []
+
+        def click(self):
+            raise AssertionError("press must not call click(): that skips everything a hand goes through")
+
+        def mousePressEvent(self, event):
+            self.seen.append(("press", event.position().toPoint(), event.button(), event.buttons()))
+            super().mousePressEvent(event)
+
+        def mouseReleaseEvent(self, event):
+            self.seen.append(("release", event.position().toPoint(), event.button(), event.buttons()))
+            super().mouseReleaseEvent(event)
+
+    root = QWidget()
+    btn = _Button("Go", root)
+    btn.setGeometry(20, 20, 100, 30)
+    fired = []
+    btn.clicked.connect(lambda: fired.append("clicked"))
+    _hidden_window(root)
+    gui_flows.press(root, "Go")
+    centre = btn.rect().center()
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    assert btn.seen == [("press", centre, left, left), ("release", centre, left, none)]
+    assert fired == ["clicked"]
+    root.close()
+
+
+def test_press_lands_through_a_child_the_way_a_real_click_does(_app):
+    """A label inside a button is what the mouse hits, and Qt passes the press it ignores up to the button."""
+    root, btn, pressed = _form_with_go()
+    inner = QLabel("Go", btn)
+    inner.setGeometry(btn.rect())
+    inner.show()
+    QApplication.processEvents()
+    gui_flows.press(root, "Go")
+    assert pressed == ["Go"]
+    root.close()
+
+
+def test_press_lets_a_child_keep_the_click_it_would_really_get(_app):
+    """A child that takes the press keeps it, so a button built that way shows up as a button that did nothing.
+    Sending the events straight to the button would have hidden that."""
+    root, btn, pressed = _form_with_go()
+    inner = QPushButton("Inner", btn)
+    inner.setGeometry(btn.rect())
+    inner.show()
+    took = []
+    inner.clicked.connect(lambda: took.append("Inner"))
+    QApplication.processEvents()
+    gui_flows.press(root, "Go")
+    assert pressed == [] and took == ["Inner"]
+    root.close()
+
+
+@pytest.mark.parametrize("cls", [QCheckBox, QRadioButton])
+def test_press_aims_at_the_part_of_a_check_box_that_takes_a_click(_app, cls):
+    """A layout stretches a check box far past its words, and on some styles only the box and the words take a
+    click: measured on offscreen, the centre of a 578 px box missed, and the press did nothing and said nothing."""
+    root = QWidget()
+    box = cls("Screen")
+    QVBoxLayout(root).addWidget(box)
+    _hidden_window(root, size=(600, 80))
+    assert gui_flows.press(root, "Screen", cls=cls) is box
+    assert box.isChecked()
+    root.close()
+
+
+def test_press_scrolls_nested_areas_and_sideways(_app):
+    root = QWidget()
+    outer = QScrollArea(root)
+    outer.setGeometry(0, 0, 200, 120)
+    outer_content = QWidget()
+    outer_content.setFixedSize(180, 900)
+    inner = QScrollArea(outer_content)
+    inner.setGeometry(0, 700, 150, 100)
+    inner_content = QWidget()
+    inner_content.setFixedSize(800, 600)
+    btn = QPushButton("Go", inner_content)
+    btn.setGeometry(700, 550, 80, 30)
+    inner.setWidget(inner_content)
+    outer.setWidget(outer_content)
+    pressed = []
+    btn.clicked.connect(lambda: pressed.append("Go"))
+    _hidden_window(root)
+    gui_flows.press(root, "Go")
+    assert pressed == ["Go"]
+    root.close()
+
+
+def test_press_reaches_a_wide_field_where_ensure_widget_visible_would_not(_app):
+    """``ensureWidgetVisible`` on a ``QLineEdit`` brings only its cursor rectangle into view (measured: 12 false
+    alarms in the placement probe), which leaves the middle of a wide field off to the side."""
+    root = QWidget()
+    scroll = QScrollArea(root)
+    scroll.setGeometry(0, 0, 200, 120)
+    content = QWidget()
+    content.setFixedSize(1400, 100)
+    field = QLineEdit("Name", content)
+    field.setGeometry(100, 10, 1200, 30)
+    field.setCursorPosition(0)
+    scroll.setWidget(content)
+    _hidden_window(root)
+    scroll.ensureWidgetVisible(field)
+    centre = field.mapTo(scroll.viewport(), field.rect().center())
+    assert not scroll.viewport().rect().contains(centre), "control: the trap this guards against is real"
+    assert gui_flows.press(root, "Name", cls=QLineEdit) is field
+    root.close()
+
+
+class _Pointer(QWidget):
+    """Keeps every mouse event it gets: its kind, position, button and held buttons."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def _keep(self, kind, event):
+        self.seen.append((kind, event.position().toPoint().toTuple(), event.button(), event.buttons()))
+
+    def mousePressEvent(self, event):
+        self._keep("press", event)
+
+    def mouseMoveEvent(self, event):
+        self._keep("move", event)
+
+    def mouseReleaseEvent(self, event):
+        self._keep("release", event)
+
+
+def test_drag_on_presses_moves_with_the_button_held_and_releases(_app):
+    pad = _hidden_window(_Pointer())
+    cursor = QCursor.pos()
+    gui_flows.drag_on(pad, [(10, 10), (20, 15), (30, 40)])
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    assert pad.seen == [("press", (10, 10), left, left), ("move", (20, 15), none, left),
+                        ("move", (30, 40), none, left), ("release", (30, 40), left, none)]
+    assert QCursor.pos() == cursor, "the operator's real cursor never moves"
+    pad.close()
+
+
+def test_drag_on_carries_the_button_it_is_given(_app):
+    pad = _hidden_window(_Pointer())
+    right, none = Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
+    gui_flows.drag_on(pad, [(5, 5), (6, 6)], button=right)
+    assert pad.seen == [("press", (5, 5), right, right), ("move", (6, 6), none, right),
+                        ("release", (6, 6), right, none)]
+    pad.close()
+
+
+def test_drag_on_refuses_what_an_operator_could_not_touch(_app):
+    root = QWidget()
+    pad = _Pointer()
+    pad.setParent(root)
+    _hidden_window(root)
+    pad.show()
+    with pytest.raises(ValueError, match="at least one point"):
+        gui_flows.drag_on(pad, [])
+    pad.setEnabled(False)
+    with pytest.raises(gui_flows.NotPressable, match="disabled"):
+        gui_flows.drag_on(pad, [(1, 1)])
+    pad.setEnabled(True)
+    pad.hide()
+    with pytest.raises(gui_flows.NotPressable, match="hidden"):
+        gui_flows.drag_on(pad, [(1, 1)])
+    assert pad.seen == []
+    root.close()
+
+
+def test_a_drop_with_no_drag_enter_never_arrives(drop_target):
+    """Why ``drop_files`` sends both, and the control for ``test_drop_needs_drag_enter_first``: Qt hands a Drop
+    to whichever widget took the DragEnter, so a Drop alone reaches nothing."""
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile("a.tif")])
+    QApplication.sendEvent(drop_target, QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime,
+                                                   Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    assert drop_target.dropped == []
+
+
+def test_drop_carries_many_paths_with_spaces_ampersands_and_non_ascii(drop_target):
+    paths = ["C:/a b & c/P5 B1 DIC.tif", "C:/a b & c/Hoechst µ 40×.tif"]
+    gui_flows.drop_files(drop_target, paths)
+    assert drop_target.dropped == paths
+
+
+def test_drop_reaches_the_ancestor_that_takes_the_drag(_app):
+    parent = _DropTarget()
+    child = QWidget(parent)
+    child.setGeometry(0, 0, 50, 50)
+    _hidden_window(parent)
+    gui_flows.drop_files(child, ["a.tif"])
+    assert parent.dropped == ["a.tif"]
+    parent.close()
+
+
+def test_drop_refuses_a_widget_that_will_not_take_the_drag(_app):
+    target = _hidden_window(_DropTarget(accept=False))
+    with pytest.raises(gui_flows.NotPressable, match="refused the drag"):
+        gui_flows.drop_files(target, ["a.tif"])
+    assert target.dropped == []
+    target.close()
+
+
+def test_drop_refuses_a_hidden_target(_app):
+    root = QWidget()
+    target = _DropTarget()
+    target.setParent(root)
+    _hidden_window(root)
+    target.hide()
+    with pytest.raises(gui_flows.NotPressable, match="hidden"):
+        gui_flows.drop_files(target, ["a.tif"])
+    root.close()
+
+
+def test_open_many_answers_the_apps_multi_file_picker_and_restores_qt(_app):
+    from raman.app import dialogs
+    orig = QFileDialog.__dict__["getOpenFileNames"]
+    owner = QWidget()
+    with gui_flows.FileDialogAnswer().open_many(["C:/a b/x.tif", "C:/a b/y & z.tif"]).open_many(["w.tif"]) as ans:
+        assert dialogs.get_open_files(owner, "Add Files") == ["C:/a b/x.tif", "C:/a b/y & z.tif"]
+        assert dialogs.get_open_files(owner, "Add Files") == ["w.tif"]
+        assert dialogs.get_open_files(owner, "One too many") == []            # nothing queued: cancelled
+        assert QFileDialog.getOpenFileNames(owner, "Direct") == ([], "")      # the shape Qt gives a cancel
+    assert [(k, c) for k, c, _p in ans.calls] == [("open_many", "Add Files"), ("open_many", "Add Files"),
+                                                  ("open_many", "One too many"), ("open_many", "Direct")]
+    assert ans.unexpected == ["open_many: 'One too many'", "open_many: 'Direct'"]
+    assert ans.bad_parents == []
+    assert QFileDialog.__dict__["getOpenFileNames"] is orig
+
+
+def test_slot_error_guard_sees_a_thread_and_a_clean_press_and_restores_both_hooks(_app):
+    root, _btn, _pressed = _form_with_go()
+    sys_hook, thread_hook = sys.excepthook, threading.excepthook
+    with gui_flows.SlotErrorGuard() as guard:
+        gui_flows.press(root, "Go")
+        assert guard.errors == []
+
+        def _boom():
+            raise ValueError("a worker that raises")
+
+        worker = threading.Thread(target=_boom)
+        worker.start()
+        worker.join()
+    assert len(guard.errors) == 1 and "ValueError: a worker that raises" in guard.errors[0]
+    assert sys.excepthook is sys_hook and threading.excepthook is thread_hook
+    root.close()
+
+
+def test_log_guard_keeps_the_raman_logger_records_only_while_on():
+    logger = logging.getLogger("raman.zoom_figure_test")
+    with gui_flows.LogGuard() as guard:
+        logger.warning("the file is unavailable")
+        logging.getLogger("someone_else").warning("not ours")
+    logger.warning("after it came off")
+    assert [r.getMessage() for r in guard.records] == ["the file is unavailable"]
+
+
+def test_clipboard_guard_records_and_writes_nothing(_app):
+    orig = QClipboard.__dict__["setText"]
+    clip = QApplication.clipboard()
+    before = clip.text()
+    with gui_flows.ClipboardGuard() as guard:
+        clip.setText("Scale bar 50 um")
+        assert clip.text() == before
+        clip.setMimeData(QMimeData())
+        clip.clear()
+    assert guard.texts == ["Scale bar 50 um"]
+    assert [what for what, _value in guard.writes] == ["setText", "setMimeData", "clear"]
+    assert clip.text() == before
+    assert QClipboard.__dict__["setText"] is orig
+
+
+def test_a_failed_step_outranks_a_step_not_run(capsys, own_steps):
+    gui_flows.step_not_run("real file", "E: is not connected")
+    gui_flows.step("a real step", False, "it broke")
+    assert gui_flows.report() == 1
+    out = capsys.readouterr().out
+    assert "0/2 steps passed, 1 NOT RUN" in out
+    assert "FAILED: a real step" in out and "NOT RUN: real file" in out
+
+
+def test_a_step_not_run_never_counts_as_a_pass(capsys, own_steps):
+    gui_flows.step("a real step", True)
+    gui_flows.step_not_run("real file", "E: is not connected")
+    assert gui_flows.report() == 2
+    assert "1/2 steps passed, 1 NOT RUN" in capsys.readouterr().out
+    assert all(s["ok"] is False for s in gui_flows._STEPS if s.get("not_run"))
+
+
+def test_a_report_with_every_step_run_and_passed_exits_zero(capsys, own_steps):
+    gui_flows.step("a real step", True)
+    assert gui_flows.report() == 0
+    assert "NOT RUN" not in capsys.readouterr().out
+
+
+def test_main_exits_two_when_a_flow_could_not_run(monkeypatch, own_steps):
+    monkeypatch.setitem(gui_flows.FLOWS, "fl_channels",
+                        lambda objs, workdir, **kw: gui_flows.step_not_run("real file", "E: is not connected"))
+    monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
+    assert gui_flows.main(["--flow", "fl_channels"]) == 2
+
+
+@pytest.mark.parametrize("cls, name", [(QColorDialog, "getColor"), (QInputDialog, "getText"),
+                                       (QInputDialog, "getMultiLineText"), (QInputDialog, "getItem"),
+                                       (QInputDialog, "getInt"), (QInputDialog, "getDouble")])
+def test_a_real_color_or_input_dialog_fails_the_test_at_once(_app, cls, name):
+    """Each of these opens a real modal, and with nobody to answer it the suite hangs, so conftest refuses them
+    as it refuses the file dialogs."""
+    # Checked BEFORE the call: without the refusal, calling Qt's own static would open the modal and hang the run.
+    assert inspect.isfunction(getattr(cls, name)), f"conftest does not refuse {cls.__name__}.{name}"
+    with pytest.raises(AssertionError, match=f"{cls.__name__}.{name}"):
+        getattr(cls, name)()
+
+
+def test_the_apps_color_and_text_prompts_reach_that_refusal(_app):
+    from raman.app import dialogs
+    assert inspect.isfunction(QColorDialog.getColor) and inspect.isfunction(QInputDialog.getText), \
+        "conftest does not refuse these, and calling them would hang the run"
+    with pytest.raises(AssertionError, match="QColorDialog.getColor"):
+        dialogs.pick_color(None)
+    with pytest.raises(AssertionError, match="QInputDialog.getText"):
+        dialogs.text_input(None, "Title", "Label")

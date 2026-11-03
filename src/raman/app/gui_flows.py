@@ -35,16 +35,19 @@ Every flow is called as ``flow(objs, workdir, **options)`` with the same option 
 ``fl``, ``save_wells``, ``segment``, ``wells``, ``shot``, ``rss``), so a flow takes the ones it uses and
 ``**_unused``.
 
-Exit code is non-zero if any step fails, so this is usable as a validation gate.
+Exit code is 1 if any step fails and 2 if none failed but a step was NOT RUN (its input is missing), so this
+is usable as a validation gate and a missing file never reads as a pass.
 """
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import re
 import shutil
 import sys
 import tempfile
+import threading
 import traceback
 from pathlib import Path
 
@@ -60,17 +63,43 @@ def step(name, ok, detail=""):
     return ok
 
 
+def step_not_run(name, reason):
+    """A step that could not run, because its input is missing. ``ok`` is False, so nothing can read it as a
+    pass, and :func:`report` exits 2 rather than 0."""
+    _STEPS.append({"name": name, "ok": False, "not_run": True, "detail": str(reason)})
+    print(f"  [NOT RUN] {name} — {reason}", flush=True)
+
+
 def report():
-    bad = [s for s in _STEPS if not s["ok"]]
+    not_run = [s for s in _STEPS if s.get("not_run")]
+    bad = [s for s in _STEPS if not s["ok"] and not s.get("not_run")]
     print("\n" + "=" * 78)
-    print(f"{len(_STEPS) - len(bad)}/{len(_STEPS)} steps passed")
+    print(f"{len(_STEPS) - len(bad) - len(not_run)}/{len(_STEPS)} steps passed"
+          + (f", {len(not_run)} NOT RUN" if not_run else ""))
     for s in bad:
         print(f"  FAILED: {s['name']} — {s['detail']}")
+    for s in not_run:
+        print(f"  NOT RUN: {s['name']} — {s['detail']}")
     print("=" * 78, flush=True)
-    return 0 if not bad else 1
+    return 1 if bad else 2 if not_run else 0
 
 
 # --- widget lookup, the way an operator finds things -------------------------------------------
+
+def _visible_label(w):
+    """The words on ``w``: its text, or its title if it has none."""
+    label = ""
+    for getter in ("text", "title", "windowTitle"):
+        fn = getattr(w, getter, None)
+        if callable(fn):
+            try:
+                label = fn() or ""
+            except Exception:
+                label = ""
+        if label:
+            break
+    return str(label)
+
 
 def find_widgets(root, cls, text=None, visible_only=False):
     """Every ``cls`` under ``root``, optionally whose visible text contains ``text``."""
@@ -81,17 +110,7 @@ def find_widgets(root, cls, text=None, visible_only=False):
         if text is None:
             out.append(w)
             continue
-        label = ""
-        for getter in ("text", "title", "windowTitle"):
-            fn = getattr(w, getter, None)
-            if callable(fn):
-                try:
-                    label = fn() or ""
-                except Exception:
-                    label = ""
-            if label:
-                break
-        if text.lower() in str(label).lower():
+        if text.lower() in _visible_label(w).lower():
             out.append(w)
     return out
 
@@ -151,6 +170,169 @@ def click_text(root, text):
         raise AssertionError(f"expected exactly one button labelled {text!r} under "
                              f"{type(root).__name__}, found {len(hits)}")
     return _press(hits[0], root, repr(text))
+
+
+class NotPressable(AssertionError):
+    """An operator could not do this, and the message says what stopped them."""
+
+
+def _read_by_the_operator(label):
+    """``label`` as Qt draws it: a single ``&`` is a shortcut mark and is not drawn, and ``&&`` draws one ``&``."""
+    return label.replace("&&", "\0").replace("&", "").replace("\0", "&")
+
+
+def _widget_name(w):
+    """``w`` as a refusal names it: its class, and its words or its objectName."""
+    return f"{type(w).__name__} {_visible_label(w) or w.objectName()!r}"
+
+
+def _refuse_out_of_reach(w, what):
+    if _hidden_from_the_operator(w):
+        raise NotPressable(f"{what} is hidden, so an operator cannot reach it ({_why_not_pressable(w)})")
+    if not w.isEnabled():
+        raise NotPressable(f"{what} is disabled, so an operator cannot use it (tooltip: {w.toolTip()!r})")
+
+
+def _scroll_into_view(w):
+    """Set the bars of every scroll area holding ``w``, innermost first, so that its centre is in view.
+
+    Not ``ensureWidgetVisible``: on a ``QLineEdit`` it only brings the cursor rectangle into view (first run of
+    the placement probe: 12 false alarms). Only a ``QScrollArea`` is scrolled. A widget in a table cell or list
+    row that is out of view stays there, and :func:`press` refuses it."""
+    from qtpy.QtCore import QPoint
+    from qtpy.QtWidgets import QScrollArea
+    area = w.parentWidget()
+    while area is not None and not area.isWindow():
+        content = area.widget() if isinstance(area, QScrollArea) else None
+        if content is not None and content.isAncestorOf(w):
+            at = w.mapTo(content, QPoint(0, 0))
+            room = area.viewport().size()
+            area.verticalScrollBar().setValue(at.y() + (w.height() - room.height()) // 2)
+            area.horizontalScrollBar().setValue(at.x() + (w.width() - room.width()) // 2)
+        area = area.parentWidget()
+
+
+def _clipped_by(w, point):
+    """The first widget holding ``w`` whose rectangle leaves out ``point`` (in ``w``'s coordinates), or None."""
+    holder = w.parentWidget()
+    while holder is not None:
+        if not holder.rect().contains(w.mapTo(holder, point)):
+            return holder
+        if holder.isWindow():
+            return None
+        holder = holder.parentWidget()
+    return None
+
+
+def _aim_point(w):
+    """Where a hand lands on ``w``: its centre, or on a check box or radio button the centre of the part that
+    takes a click. A layout stretches those far past their words, and on some styles only the box and the words
+    take a click: measured on offscreen, a press at the centre of a 578 px check box did nothing and said nothing."""
+    from qtpy.QtWidgets import QCheckBox, QRadioButton, QStyle, QStyleOptionButton
+    for kind, element in ((QCheckBox, QStyle.SubElement.SE_CheckBoxClickRect),
+                          (QRadioButton, QStyle.SubElement.SE_RadioButtonClickRect)):
+        if isinstance(w, kind):
+            opt = QStyleOptionButton()
+            opt.initFrom(w)
+            opt.text = w.text()
+            return w.style().subElementRect(element, opt, w).center()
+    return w.rect().center()
+
+
+def _send_mouse(w, kind, point, button, buttons):
+    """One real ``QMouseEvent`` to ``w`` through ``sendEvent``, which goes through Qt's own delivery and moves no
+    real cursor. Never ``QTest.mouseMove(widget)`` with no button held: on the native platform that moved the
+    operator's cursor and delivered nothing."""
+    from qtpy.QtCore import QPointF, Qt
+    from qtpy.QtGui import QMouseEvent
+    from qtpy.QtWidgets import QApplication
+    QApplication.sendEvent(w, QMouseEvent(kind, QPointF(point), QPointF(w.mapToGlobal(point)), button, buttons,
+                                          Qt.KeyboardModifier.NoModifier))
+
+
+def press(root, label, cls=None):
+    """Press the one ``cls`` (default ``QAbstractButton``) under ``root`` that reads exactly ``label``, by the
+    route an operator's hand takes, and return it. Raises :class:`NotPressable` naming what stopped it.
+
+    ``click()`` only asks the button, and a button says yes while it is scrolled away or covered, so ``press``
+    asks the window: nothing hidden above it, enabled, scrolled into view, and ``window.childAt`` at the aim point
+    is this widget. Then it sends a real press and release to what ``childAt`` found, so a child the mouse really
+    lands on gets them first and Qt passes them up as it does for a real click. A slot that raises does not stop
+    ``press``, or any Qt click: wrap the step in :class:`SlotErrorGuard`.
+
+    ``visibleRegion`` is not the test, because an opaque cover empties it just as scrolling away does (measured),
+    and the refusal has to say which. The window must be shown (under ``WA_DontShowOnScreen``), or its layout is
+    not real; ``press`` will not show it, since that is how a window would reach the operator's screen.
+
+    One thing a hidden window cannot do: it is never the active window, so no widget in it has focus, and a click
+    moves none (measured on both platforms). A field whose edit is committed only when it loses focus is NOT
+    committed by this press, so type Return there."""
+    from qtpy.QtCore import QEvent, Qt
+    from qtpy.QtWidgets import QAbstractButton, QApplication
+    cls = cls or QAbstractButton
+    hits = [w for w in root.findChildren(cls) if _read_by_the_operator(_visible_label(w)) == label]
+    if len(hits) != 1:
+        raise NotPressable(f"expected exactly one {cls.__name__} reading {label!r} under {type(root).__name__}, "
+                           f"found {len(hits)}")
+    w, what = hits[0], repr(label)
+    _refuse_out_of_reach(w, what)
+    window = w.window()
+    if not window.isVisible():
+        raise NotPressable(f"{what} is in a window that is not shown, so nothing in it has a real position: flag "
+                           f"{type(window).__name__} WA_DontShowOnScreen and show it")
+    QApplication.processEvents()                  # a layout still waiting to run would move the target
+    _scroll_into_view(w)
+    aim = _aim_point(w)
+    clip = _clipped_by(w, aim)
+    if clip is not None:
+        raise NotPressable(f"{what} is out of view: {_widget_name(clip)} leaves out the point to click, and no "
+                           f"scroll area brings it in")
+    at = w.mapTo(window, aim)
+    hit = window.childAt(at)
+    if hit is None or not (hit is w or w.isAncestorOf(hit)):
+        raise NotPressable(f"{what} is covered: a click there lands on "
+                           f"{_widget_name(hit) if hit is not None else 'the bare window'}")
+    left, spot = Qt.MouseButton.LeftButton, hit.mapFrom(window, at)
+    _send_mouse(hit, QEvent.Type.MouseButtonPress, spot, left, left)
+    _send_mouse(hit, QEvent.Type.MouseButtonRelease, spot, left, Qt.MouseButton.NoButton)
+    return w
+
+
+def drag_on(widget, points, button=None):
+    """Hold ``button`` (default left) and drag through ``points`` (``(x, y)`` in ``widget``'s coordinates):
+    press at the first, a move with the button held to each one after it, release at the last, all through
+    ``sendEvent``. Only ``widget`` is checked: a child covering the first point is not refused."""
+    from qtpy.QtCore import QEvent, QPoint, Qt
+    if not points:
+        raise ValueError("a drag needs at least one point")
+    _refuse_out_of_reach(widget, _widget_name(widget))
+    button = Qt.MouseButton.LeftButton if button is None else button
+    _send_mouse(widget, QEvent.Type.MouseButtonPress, QPoint(*points[0]), button, button)
+    for point in points[1:]:
+        _send_mouse(widget, QEvent.Type.MouseMove, QPoint(*point), Qt.MouseButton.NoButton, button)
+    _send_mouse(widget, QEvent.Type.MouseButtonRelease, QPoint(*points[-1]), button, Qt.MouseButton.NoButton)
+
+
+def drop_files(widget, paths):
+    """Drop ``paths`` on the centre of ``widget`` as a drag from Explorer arrives: DragEnter, then Drop.
+
+    Qt hands a Drop only to the widget that took the DragEnter, walking up from ``widget`` to the first that
+    accepts, so a Drop alone reaches nothing (measured). A drag nothing accepts raises :class:`NotPressable`
+    rather than reading as a drop that quietly did nothing."""
+    from qtpy.QtCore import QMimeData, QPointF, Qt, QUrl
+    from qtpy.QtGui import QDragEnterEvent, QDropEvent
+    from qtpy.QtWidgets import QApplication
+    _refuse_out_of_reach(widget, _widget_name(widget))
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    centre = widget.rect().center()
+    copy, left, plain = Qt.DropAction.CopyAction, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    enter = QDragEnterEvent(centre, copy, mime, left, plain)
+    QApplication.sendEvent(widget, enter)
+    if not enter.isAccepted():
+        raise NotPressable(f"{_widget_name(widget)} refused the drag of {[str(p) for p in paths]}: an operator's "
+                           f"drop would not land")
+    QApplication.sendEvent(widget, QDropEvent(QPointF(centre), copy, mime, left, plain))
 
 
 def group(root, title):
@@ -432,7 +614,7 @@ class UndrivenModalGuard:
 
 
 class FileDialogAnswer:
-    """Answers ``QFileDialog.getOpenFileName`` / ``getSaveFileName`` from queues of paths.
+    """Answers ``QFileDialog.getOpenFileName`` / ``getSaveFileName`` / ``getOpenFileNames`` from queues of paths.
 
     Deliberately patches the Qt static, NOT ``dialogs.get_open_file``: the app's own picker, its filter
     policy and its ``dialogs.main_parent`` owner resolution still run, and the parent each dialog was given
@@ -444,27 +626,36 @@ class FileDialogAnswer:
     def __init__(self, open_paths=(), save_paths=()):
         self.open_paths = [str(p) for p in open_paths]
         self.save_paths = [str(p) for p in save_paths]
+        self.open_many_answers = []  # each one a whole answer to the multi-file picker: a list of paths
         self.calls = []             # (kind, caption, parent)
         self.starts = []            # the path each dialog was opened at — a save dialog's default name
         self.unexpected = []
         self._saved = []
 
+    def open_many(self, paths):
+        """Queue one answer to the multi-file picker: all of ``paths``, chosen at once. Returns this object, so
+        ``with FileDialogAnswer().open_many([a, b]) as ans:`` reads as one line."""
+        self.open_many_answers.append([str(p) for p in paths])
+        return self
+
     def __enter__(self):
         from qtpy.QtWidgets import QFileDialog
 
-        def _answerer(kind, queue):
+        def _answerer(kind, queue, cancelled=str):
             def _answer(parent=None, caption="", *a, **k):
                 self.calls.append((kind, caption, parent))
                 self.starts.append(str(a[0]) if a else str(k.get("dir", "") or ""))
                 if not queue:
                     self.unexpected.append(f"{kind}: {caption!r}")
-                    return "", ""
+                    return cancelled(), ""
                 return queue.pop(0), ""
             return staticmethod(_answer)
 
         self._saved = [
             _patch_class_attrs(QFileDialog, ("getOpenFileName",), _answerer("open", self.open_paths)),
             _patch_class_attrs(QFileDialog, ("getSaveFileName",), _answerer("save", self.save_paths)),
+            _patch_class_attrs(QFileDialog, ("getOpenFileNames",),
+                               _answerer("open_many", self.open_many_answers, cancelled=list)),
         ]
         return self
 
@@ -480,6 +671,94 @@ class FileDialogAnswer:
         from qtpy.QtWidgets import QWidget
         return [(kind, caption, type(parent).__name__) for kind, caption, parent in self.calls
                 if parent is not None and not isinstance(parent, QWidget)]
+
+
+class SlotErrorGuard:
+    """Keeps every exception that escapes a Qt slot or a thread while it is on, as full tracebacks in ``.errors``.
+
+    A slot that raises does not stop anything: ``click()`` and :func:`press` return normally, and the only trace
+    is a call to ``sys.excepthook`` (measured), so a flow would go on past a button that had just failed. A step
+    reads ``.errors``, and any entry fails it.
+
+    The hooks are replaced for the duration, not chained. Under the real app the hook below is napari's GUI
+    notifier, whose popup could reach the real screen (``WA_DontShowOnScreen`` does not inherit; see
+    ``napari_explorer.hide_in_capture``). The traceback still goes to stderr.
+    """
+
+    def __init__(self):
+        self.errors = []
+        self._saved = None
+
+    def _keep(self, exc_type, exc, tb):
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        self.errors.append(text)
+        print(text, file=sys.stderr, flush=True)
+
+    def __enter__(self):
+        self._saved = sys.excepthook, threading.excepthook
+        sys.excepthook = self._keep
+        threading.excepthook = lambda a: self._keep(a.exc_type, a.exc_value, a.exc_traceback)
+        return self
+
+    def __exit__(self, *exc):
+        sys.excepthook, threading.excepthook = self._saved
+        return False
+
+
+class LogGuard:
+    """Keeps what the ``raman`` logger emits while it is on, as ``.records``.
+
+    ``caplog`` sees nothing here, because ``app_logging`` turns the logger's propagation off. No level is
+    changed, so this sees what the app's own log would."""
+
+    def __init__(self):
+        self.records = []
+        self._handler = None
+
+    def __enter__(self):
+        guard = self
+
+        class _Keep(logging.Handler):
+            def emit(self, record):
+                guard.records.append(record)
+
+        self._handler = _Keep()
+        logging.getLogger("raman").addHandler(self._handler)
+        return self
+
+    def __exit__(self, *exc):
+        logging.getLogger("raman").removeHandler(self._handler)
+        return False
+
+
+class ClipboardGuard:
+    """Records what the app copies instead of writing it: on the native platform the clipboard is the operator's
+    own. ``.texts`` is what ``setText`` was given, ``.writes`` every write as ``(method, value)``."""
+
+    def __init__(self):
+        self.writes = []
+        self._saved = {}
+
+    def __enter__(self):
+        from qtpy.QtGui import QClipboard
+
+        def _recorder(name):
+            def _write(_clipboard, value=None, *a, **k):
+                self.writes.append((name, value))
+            return _write
+
+        for name in ("setText", "setMimeData", "setImage", "setPixmap", "clear"):
+            self._saved.update(_patch_class_attrs(QClipboard, (name,), _recorder(name)))
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtGui import QClipboard
+        _restore_class_attrs(QClipboard, self._saved)
+        return False
+
+    @property
+    def texts(self):
+        return [value for name, value in self.writes if name == "setText"]
 
 
 # --- boot --------------------------------------------------------------------------------------

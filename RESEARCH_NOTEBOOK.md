@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-513 entries across 6 months, newest first — the same order as the notebook itself.
+514 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 1 entry
+### 2026-11 — 2 entries
 
+- 2026-11-03 — [The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass](#2026-11-03--the-harness-presses-a-button-the-way-a-hand-reaches-it-and-a-missing-input-is-not-run-never-a-pass)
 - 2026-11-03 — [A harness run keeps off the operator's napari settings, and a tripwire checks that it did](#2026-11-03--a-harness-run-keeps-off-the-operators-napari-settings-and-a-tripwire-checks-that-it-did)
 
 ### 2026-10 — 32 entries
@@ -553,6 +554,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass
+
+### Motivation
+
+Herb has caught green tests over an unusable feature before. `click()` asks only the button: a button says yes while it
+is covered or scrolled away, and `click()` returns normally when the slot behind it raises. A file missing from a run had
+no state of its own. `getOpenFileNames` had no answer, so Add Files in a flow would have opened a real picker, and nothing
+in pytest stopped a `QColorDialog` or `QInputDialog`.
+
+### What was implemented
+
+- **`gui_flows.press(root, label)`:** one exact match as the operator reads it, nothing hidden above it, enabled, scrolled
+  into view by setting the bars, `window.childAt` lands on it, then a real press and release through `sendEvent`.
+  `NotPressable` names the covering widget or hidden ancestor. `drag_on` and `drop_files` also go through `sendEvent`.
+- **`FileDialogAnswer.open_many`** answers the multi-file picker. **`SlotErrorGuard`, `LogGuard` and `ClipboardGuard`** keep
+  a raising slot or thread, the `raman` logger's records, and copies that would have reached the real clipboard.
+- **`step_not_run(name, reason)`:** `report()` exits 2 if a step was NOT RUN and none failed.
+- `src/conftest.py` makes `QColorDialog.getColor` and the `QInputDialog` statics fail a test at once, as the file dialogs do.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no existing flow changes. Three things were
+measured on hidden windows and shaped `press`. An opaque cover empties `visibleRegion` just as scrolling away does, so
+the refusal is decided by `childAt` and the ancestors' rectangles. On offscreen, a press at the centre of a check box a
+layout has stretched misses, and does nothing and says nothing, so `press` aims at the style's click rectangle.
+A hidden window is never active, so no press moves focus: **a field that commits when it loses focus is not committed by
+`press`**, and a flow has to type Return there. Outside pytest a flow still has no answer for `QColorDialog` or
+`QInputDialog`, so one that reaches them has to drive them itself.
+
+### Verification
+
+- `test_gui_flows.py`: 95 tests pass offscreen, 44 of them new, and the 29 pointer and slot-guard tests also pass on the
+  `windows` platform, hidden.
+- 28 mutants applied in memory, one per helper rule (no scrolling, `ensureWidgetVisible`, no hit test, `click()`, a Drop with
+  no DragEnter, exit 0 on NOT RUN, and so on): each turns a test red.
+- On `windows`, hidden: `IsWindowVisible` 0, the Windows clipboard sequence number and the real cursor unchanged under
+  `ClipboardGuard`, `press` and `drag_on`.
 
 ## 2026-11-03 — A harness run keeps off the operator's napari settings, and a tripwire checks that it did
 
