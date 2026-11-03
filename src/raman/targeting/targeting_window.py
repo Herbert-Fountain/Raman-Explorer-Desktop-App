@@ -819,7 +819,6 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _state.setdefault("scale_bar", _sb.default_settings())
 
         self._scalebar_roi.sigRegionChanged.connect(self._on_scalebar_moved)
-        pxsz_spin.valueChanged.connect(lambda *_a: self._refresh_scale_bar())
 
         from qtpy.QtWidgets import (QSpinBox as _QSpin_sb, QFormLayout as _QForm_sb)
         _sb_row = QWidget(); _sbv = QVBoxLayout(_sb_row)
@@ -827,10 +826,19 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _chk_scalebar = QCheckBox("Scale Bar")
         self._chk_scalebar = _chk_scalebar   # Phase-B: read by the _restore_gates_and_overlays method
         _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))   # off by default
-        _chk_scalebar.setToolTip("Draggable, rotatable bar of a known physical size "
-                                 "(needs the pixel size set). Drag the body to move, "
+        _chk_scalebar.setToolTip("Draggable, rotatable bar of a known physical size. It needs a pixel "
+                                 "size from landmarks, the image's metadata, the imaging objective or the "
+                                 "well diameter, and says so when there is none. Drag the body to move, "
                                  "the end handle to rotate.")
         _sbv.addWidget(_chk_scalebar)
+        # Printed rather than swallowed, as on the Figure Board: a ticked box with no bar and no reason
+        # reads as a fault. _refresh_scale_bar fills it, from image_scale.scale_bar_refusal.
+        _lbl_sb_refused = QLabel("")
+        self._lbl_scale_bar_refused = _lbl_sb_refused
+        _lbl_sb_refused.setWordWrap(True)
+        _lbl_sb_refused.setStyleSheet("color: #aa4400;")
+        _lbl_sb_refused.setVisible(False)
+        _sbv.addWidget(_lbl_sb_refused)
         # Controls stacked under the toggle (spelled-out, aligned labels).
         _sb_form_w = QWidget(); _sb_form = _QForm_sb(_sb_form_w)
         _sb_form.setContentsMargins(20, 0, 0, 0); _sb_form.setSpacing(3)
@@ -1260,8 +1268,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp1_layout.addWidget(lbl_bf_scale)
 
         # Objective → pixel size (Keyence): the operator picks the objective used, and µm/px follows from
-        # the sheet (S₁₁ = 7.54884/magnification × binning / zoom). This feeds the pixel-size widget →
-        # the scale bar, the segmentation cell diameter, and cell area in µm². When a file instead carries
+        # the sheet (S₁₁ = 7.54884/magnification × binning / zoom). This feeds the scale in force → the
+        # scale bar, the segmentation cell diameter, and cell area in µm². When a file instead carries
         # its own embedded scale (e.g. BioTek), that is read on load and overrides this.
         _obj_form = _QForm_obj()
         obj_combo = _QCombo_obj()

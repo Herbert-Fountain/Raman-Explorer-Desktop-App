@@ -138,6 +138,7 @@ class _TargetingSurface(Protocol):
     _chk_excl: "QCheckBox"
     _chk_cell_edit: "QCheckBox"
     _chk_scalebar: "QCheckBox"
+    _lbl_scale_bar_refused: "QLabel"
     _chk_nuc_edit: "QCheckBox"
     _chk_preview_pts: "QCheckBox"
     _chk_include_failed_pts: "QCheckBox"     # "Include Points That Fail QC" (A-G layout; default off)

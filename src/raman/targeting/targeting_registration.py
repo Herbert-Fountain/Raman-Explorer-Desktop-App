@@ -617,18 +617,23 @@ class RegistrationMixin(_Base):
         from raman.core import scale_bar as _sb
         sb = self._state.get("scale_bar") or _sb.default_settings()
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        # THE SCALE IN FORCE, not the hidden pixel-size widget. The widget ships at
+        # THE SCALE IN FORCE or no bar at all, and never the hidden pixel-size widget. The widget ships at
         # image_scale.PIXEL_SIZE_DEFAULT_UM = 0.363, a placeholder, and the landmark fit never touches
         # it: on Herb's well A5 a 50 µm bar drew 137.7 px where the fit says 32.9 px, a bar 4.18x too
         # long on an image whose fit sits in the same file. A drawn bar is a claim a reader measures off
-        # the page — the 2026-07-29 withdrawal was exactly this — so it comes from measurement_scale,
-        # with the widget kept only as the fallback for an image that has no scale at all.
-        # `_restate_scale_in_force` calls this whenever the fit changes, since the widget's valueChanged
-        # no longer covers that.
-        from raman.imaging.image_scale import measurement_scale as _ms_bar
-        _px = _ms_bar(self._state)[0] or (self._pxsz_spin.value()
-                                          if self._pxsz_spin.value() > 0 else 0.0)
-        _Lfull = _sb.bar_length_px(sb.get("length_um", 50.0), _px)
+        # the page — the 2026-07-29 withdrawal was exactly this. Until 2026-11-03 the widget stayed as the
+        # fallback for an image with no scale at all, and the "50 µm" bar on Herb's A2 figure measures as
+        # exactly that, so now such an image refuses and says why, as the Figure Board does. The tick stays
+        # the operator's request: `_restate_scale_in_force` calls this whenever the scale changes, so the
+        # bar arrives by itself once there is one.
+        from raman.imaging.image_scale import measurement_scale as _ms_bar, scale_bar_refusal as _bar_refusal
+        _refused = _bar_refusal(self._state)
+        _say = _refused if sb.get("visible") else None     # asked for nothing, so nothing to refuse
+        _lbl_refused = getattr(self, "_lbl_scale_bar_refused", None)   # this runs during the window's build
+        if _lbl_refused is not None:
+            _lbl_refused.setText(_say or "")
+            _lbl_refused.setVisible(bool(_say))
+        _Lfull = 0.0 if _refused else _sb.bar_length_px(sb.get("length_um", 50.0), _ms_bar(self._state)[0])
         if not (bool(sb.get("visible")) and _Lfull > 0):
             self._scalebar_roi.setVisible(False)
             self._scalebar_text.setVisible(False)

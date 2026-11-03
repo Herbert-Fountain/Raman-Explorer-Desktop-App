@@ -161,3 +161,32 @@ def test_every_scale_source_tag_is_distinct():
             isc.SCALE_SOURCE_WELL_GEOMETRY)
     assert len(set(tags)) == len(tags)
     assert isc.PIXEL_SIZE_DEFAULT_UM not in tags      # the placeholder is never a provenance
+
+
+@pytest.mark.parametrize("source", [isc.SCALE_SOURCE_METADATA, isc.SCALE_SOURCE_OBJECTIVE,
+                                    isc.SCALE_SOURCE_WELL_GEOMETRY])
+def test_scale_bar_refusal_lets_a_named_image_scale_draw(source):
+    assert isc.scale_bar_refusal({"image_um_per_px": 0.7, "image_um_per_px_source": source}) is None
+
+
+@pytest.mark.parametrize("state", [{"um_per_px": 1.37}, {"fit_um_per_px": 1.37},
+                                   {isc.CAPTURE_FIT_KEY: 1.37}])
+def test_scale_bar_refusal_lets_any_landmark_fit_draw(state):
+    assert isc.scale_bar_refusal(state) is None
+
+
+@pytest.mark.parametrize("state", [
+    None, {},
+    {"image_um_per_px": None, "image_um_per_px_source": None},
+    {"image_um_per_px": float("nan"), "image_um_per_px_source": isc.SCALE_SOURCE_OBJECTIVE},
+    {"image_um_per_px": 0.0, "image_um_per_px_source": isc.SCALE_SOURCE_OBJECTIVE},
+    {"pixel_size_um": 0.363},                      # the manifest's copy of the hidden widget is no scale
+])
+def test_scale_bar_refusal_says_so_when_there_is_no_scale(state):
+    assert "no pixel size" in isc.scale_bar_refusal(state)
+
+
+@pytest.mark.parametrize("source", [None, "", "a_source_nobody_defined"])
+def test_scale_bar_refusal_names_the_number_when_its_origin_is_unknown(source):
+    said = isc.scale_bar_refusal({"image_um_per_px": 0.7, "image_um_per_px_source": source})
+    assert "0.7000" in said and "no pixel size" not in said
