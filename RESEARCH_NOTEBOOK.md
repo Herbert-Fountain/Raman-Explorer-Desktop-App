@@ -19,7 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-512 entries across 5 months, newest first — the same order as the notebook itself.
+513 entries across 6 months, newest first — the same order as the notebook itself.
+
+### 2026-11 — 1 entry
+
+- 2026-11-03 — [A harness run keeps off the operator's napari settings, and a tripwire checks that it did](#2026-11-03--a-harness-run-keeps-off-the-operators-napari-settings-and-a-tripwire-checks-that-it-did)
 
 ### 2026-10 — 32 entries
 
@@ -549,6 +553,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — A harness run keeps off the operator's napari settings, and a tripwire checks that it did
+
+### Motivation
+
+The Zoom Figure build boots the real app hidden, again and again, while Herb's own copy may be running. napari reads its
+settings path once, at import, and rewrites the whole file when a window closes. The run command in `docs/GUI_HARNESS.md`
+was plain `python`, which from a normal shell is Herb's real interpreter, `C:\Python314`, so following it rewrote his real
+settings file.
+
+### What was implemented
+
+- **`raman.app.gui_env.isolate()`, called first in `gui_flows.boot` and `gui_capture.run_capture`.** `NAPARI_CONFIG` now
+  protects the current interpreter's real `settings.yaml`: napari gets a copy in a run folder under
+  `%TEMP%\raman_zoom_eval`, so the run starts from the same settings and only the copy can change. The Open Recent list,
+  the Zoom Figure recovery folder and the crash log go to the same folder, and no file manager opens. It prints one
+  facts line (interpreter, `raman.__file__`, git HEAD, the paths), and it refuses if napari is already imported or if
+  `raman` is not under the working directory.
+- **The tripwire:** `gui_env.profile_paths()`, `snapshot()` and `changes()` name any napari settings file or `recent.json`
+  that a run touched. They list folders rather than glob, because `*` skips the venv's `.venv_<hash>` folder.
+- `src/conftest.py` names `NAPARI_CONFIG` and `RAMAN_ZOOM_RECOVERY_DIR` under its temp folder, so a test that loads napari
+  is off the real file too. The commands in `docs/GUI_HARNESS.md` are now `.venv\Scripts\python.exe -B`.
+
+### Methodological decisions
+
+Test support only: the app's normal path never calls any of this, and no measurement, analysis or saved data changes.
+`NAPARI_CONFIG` does not cover napari's icon cache under `%LOCALAPPDATA%\napari\Cache\<environment>`, which every boot
+rewrites for its own interpreter; a run under `C:\Python314` would rewrite Herb's.
+
+### Verification
+
+- `test_gui_env.py` (24 tests), `test_gui_flows.py` and the source-scanning policy tests pass. One child process imports
+  the real napari and confirms it reads the file `isolate` named, and that `gui_env` spells napari's default path as
+  napari does.
+- A real hidden boot, `.venv\Scripts\python.exe -B -m raman.app.gui_flows --flow close_a_clean_session`: 2/2 steps in
+  7.3 s, with no visible window. `changes` was empty, and Herb's `Python314_*` file still reads 2026-11-02 16:01:03. As the
+  control, the run's copy went from 1084 x 666 to 1709 x 1047, so the close did rewrite the settings, and only the copy.
 
 ## 2026-10-27 — Display Layers: cells can no longer be drawn by hand, and the panel's labels are spelled out
 

@@ -23,12 +23,13 @@ Where a label is ambiguous — every fluorescence row and the bright-field group
 and "Remove" — a flow presses the one widget with that ``objectName`` inside the right group
 (``click_named``/``group``), never the first label match.
 
-Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``):
+Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``, under the repo's venv and not plain ``python``,
+which is the operator's own interpreter; see docs/GUI_HARNESS.md):
 
-    python -m raman.app.gui_flows --flow slide_regions
-    python -m raman.app.gui_flows --flow slide_wells --save-wells --wells 18 --slide <slide.tif>
-    python -m raman.app.gui_flows --flow fl_channels
-    python -m raman.app.gui_flows --flow cell_spectra_figure --session <well.zip>
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow slide_regions
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow slide_wells --save-wells --wells 18 --slide <slide.tif>
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow fl_channels
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow cell_spectra_figure --session <well.zip>
 
 Every flow is called as ``flow(objs, workdir, **options)`` with the same option set (``slide``, ``bf``,
 ``fl``, ``save_wells``, ``segment``, ``wells``, ``shot``, ``rss``), so a flow takes the ones it uses and
@@ -496,24 +497,14 @@ def boot(on_ready):
     let qtpy pick PyQt5, so every flow before 2026-09-14 drove the app on a binding the operator never
     uses (measured: ``QSize`` printed as ``PyQt5.QtCore.QSize`` inside a flow). ``setdefault`` keeps an
     explicit ``QT_API=pyqt5`` available for checking the other binding on purpose.
+
+    ``gui_env.isolate`` comes first of all: it keeps the run off the operator's napari settings, Open Recent
+    list and crash log, and opens no file manager (see that module).
     """
+    from raman.app import gui_env
+    gui_env.isolate()
     os.environ.pop("QT_QPA_PLATFORM", None)
     os.environ.setdefault("QT_API", "pyside6")
-    # NO FILE-MANAGER WINDOWS. After an export the app opens the point list's folder for the operator
-    # (targeting_common._reveal_folder -> os.startfile). The Qt windows stay invisible here, but Explorer
-    # is another program and its windows are real: on 2026-10-16 Herb came back to a desktop covered in
-    # Explorer windows on emptied raman_flow_* temp folders. src/conftest.py has silenced this for the
-    # test suite all along; a flow runs outside pytest, so it is silenced here too.
-    if hasattr(os, "startfile"):
-        os.startfile = lambda *a, **k: None
-    from raman.targeting import targeting_common as _tc_reveal
-    _tc_reveal.REVEAL_DISABLED = True         # the selecting reveal (explorer /select) too, 2026-10-20
-    # NOR THE OPERATOR'S OPEN RECENT LIST. A flow opens and saves throwaway experiments; pointing the
-    # per-user store at a temp file keeps them out of Herb's File ▸ Open Recent (src/conftest.py does the
-    # same for the test suite).
-    import tempfile
-    os.environ["RAMAN_RECENT_FILE"] = os.path.join(tempfile.mkdtemp(prefix="raman_flow_recent_"),
-                                                   "recent.json")
     import napari
     napari.run = lambda *a, **k: None
     from raman.app import napari_explorer

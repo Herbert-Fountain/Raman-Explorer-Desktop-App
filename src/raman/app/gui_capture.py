@@ -6,7 +6,7 @@ actual ModeRouter and screenshots each panel + the napari GL canvas — writing 
 and a report.md into an output dir. Designed so one invocation captures everything the reviewer needs,
 with no window ever appearing on screen (WA_DontShowOnScreen).
 
-    python -m gui_capture --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip --out out/gui
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_capture --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip --out out/gui
 
 Everything here is test-support; it never runs in the app's normal path.
 """
@@ -1393,10 +1393,10 @@ _SCENARIOS = {
 
 
 def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):
+    from raman.app import gui_env
+    gui_env.isolate()                                # before napari: off the operator's settings, and no Explorer
     os.environ.pop("QT_QPA_PLATFORM", None)          # native platform: real fonts + real GPU
     os.makedirs(out_dir, exist_ok=True)
-    from raman.targeting import targeting_common as _tc_reveal
-    _tc_reveal.REVEAL_DISABLED = True                 # a scenario that clicks an export opens no Explorer
 
     import napari
     napari.run = lambda *a, **k: None                # don't enter the blocking loop

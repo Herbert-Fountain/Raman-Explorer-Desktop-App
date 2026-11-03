@@ -11,13 +11,17 @@ through the same `_CAPTURE_READY` seam and then finds widgets **by their visible
 them, because that is what an operator does — they do not call `_on_place_region_boxes`, they look for
 a button that says "Place Boxes" and press it.
 
+Run everything here with `.venv\Scripts\python.exe -B` from the repo root (from a worktree, the main checkout's
+venv), never plain `python`: from a normal shell that is Herb's own interpreter, `C:\Python314`, where importing
+napari can rewrite his real settings file.
+
 ```bash
-PYTHONPATH=src python -m raman.app.gui_flows --flow slide_regions
-PYTHONPATH=src python -m raman.app.gui_flows --flow fl_channels        # Herb's LaminB1 Blue/Green/Red set
-PYTHONPATH=src python -m raman.app.gui_flows --flow loose_sessions     # a save IS an experiment; File ▸ open
-PYTHONPATH=src python -m raman.app.gui_flows --flow open_recent        # File ▸ Open Recent, one click each
-PYTHONPATH=src python -m raman.app.gui_flows --flow file_new_experiment  # File ▸ New Experiment: save, close, name
-PYTHONPATH=src python scripts/fl_channels_real_size.py                 # the same flow at whole-slide size
+PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow slide_regions
+PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow fl_channels        # Herb's LaminB1 Blue/Green/Red set
+PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow loose_sessions     # a save IS an experiment; File ▸ open
+PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow open_recent        # File ▸ Open Recent, one click each
+PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow file_new_experiment  # File ▸ New Experiment: save, close, name
+PYTHONPATH=src .venv/Scripts/python.exe -B scripts/fl_channels_real_size.py                 # the same flow at whole-slide size
 ```
 
 It prints PASS/FAIL per operator-visible step and **exits non-zero on any failure**, so it works as a
@@ -81,6 +85,13 @@ script.
 operator's app runs. Until 2026-09-14 the flows silently ran on PyQt5 because napari was imported first;
 set `QT_API=pyqt5` to check the other binding on purpose.
 
+**The environment guard.** `boot()` and `run_capture()` call `gui_env.isolate()` first, before napari is imported:
+`NAPARI_CONFIG` gets a copy of the settings file in a run folder under `%TEMP%\raman_zoom_eval`, the Open Recent list,
+recovery folder and crash log go there too, and no file manager opens. It prints one facts line, and it refuses if
+napari is already imported or `raman` is not under the working directory, so run from the tree under test. To check
+it held, take `gui_env.snapshot(gui_env.profile_paths())` before and after a run; `gui_env.changes` names anything
+touched.
+
 ## Why the native platform (not `offscreen`)
 
 The fast unit suite uses `QT_QPA_PLATFORM=offscreen`, which on Windows has **no font rasterizer and no
@@ -96,7 +107,7 @@ Boots the real, fully-wired app with a real session and screenshots every full-w
 own, so running the file by path fails with `ModuleNotFoundError: raman`):
 
 ```
-python -m raman.app.gui_capture \
+.venv/Scripts/python.exe -B -m raman.app.gui_capture \
   --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip \
   --out out/gui
 ```
@@ -144,12 +155,12 @@ Durable image + text goldens in `src/gui_golden/`. The static tour is blessed fo
 the tour but has no golden yet. Renders are **pixel-deterministic** on a given machine (verified:
 byte-identical across runs), so a tight tolerance holds.
 
-- **Run:** `RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py`
-- **Regenerate (after an intentional UI change):** `RAMAN_GUI_BLESS=1 RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py`
+- **Run:** `RAMAN_GUI_GOLDEN=1 .venv/Scripts/python.exe -B -m pytest src/test_gui_golden.py`
+- **Regenerate (after an intentional UI change):** `RAMAN_GUI_BLESS=1 RAMAN_GUI_GOLDEN=1 .venv/Scripts/python.exe -B -m pytest src/test_gui_golden.py`
 - **Different session:** `RAMAN_GUI_SESSION=/path/to/bundle.zip`
 
 **Interaction goldens.** Beyond the static tour, the suite pins *reactive* behavior via named scenarios
-(`python -m raman.app.gui_capture --scenario <name>`, registered in `_SCENARIOS`). `band_a_1700` drives Explore's Band A
+(`.venv/Scripts/python.exe -B -m raman.app.gui_capture --scenario <name>`, registered in `_SCENARIOS`). `band_a_1700` drives Explore's Band A
 center 1440→1700 and captures the result; its image + text goldens (`gui_golden/explore_band_a_1700.*`)
 lock in that the two-band scatter x-axis relabels to "1700 ± 50 cm⁻¹" and the spinbox reads 1700. Add a
 scenario by writing a `(objs, out_dir, settle_ms, cap)` function in `gui_capture._SCENARIOS` and a pair

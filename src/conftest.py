@@ -34,6 +34,10 @@ os.environ.setdefault("RAMAN_SYNC_COMPUTE", "1")
 import tempfile  # noqa: E402
 _RECENT_ROOT = tempfile.mkdtemp(prefix="raman-recent-")
 os.environ["RAMAN_RECENT_FILE"] = os.path.join(_RECENT_ROOT, "recent.json")
+# The same for napari's own settings file, which it reads at import and rewrites when a window closes, and for
+# Zoom Figure's recovery files. Subprocess tests inherit these too.
+os.environ["NAPARI_CONFIG"] = os.path.join(_RECENT_ROOT, "settings.yaml")
+os.environ["RAMAN_ZOOM_RECOVERY_DIR"] = os.path.join(_RECENT_ROOT, "zoom_recovery")
 
 import pytest  # noqa: E402  (after the env above, which must precede any Qt import)
 
