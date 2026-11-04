@@ -338,6 +338,14 @@ MAX_SUBSCRIPTS = 449       # measured after the merge, not inferred by adding th
                            # the deleted methods were not the global longest, which is still
                            # napari_explorer.main() at 796)
 
+# --- line ceilings for the Zoom Figure tab (2026-11-03) ------------------------------------
+# figure_board_panel.py is 1,545 lines and docs/CODEBASE_HEALTH.md names god-objects as this repo's disease, so the tab's
+# modules have a ceiling before they can grow past one (design section 8.2). "Under" is meant: a module AT its ceiling fails.
+ZOOM_MODULE_CEILING = 1500
+ZOOM_PANEL_CEILING = 500
+_ZOOM_PANEL = "zoom_figure_panel.py"
+_ZOOM_MODULES_NOT_NAMED_SO = {"channel_merge.py", "provenance.py", "saved_well.py"}
+
 
 def _src_modules():
     # Source modules now live under the raman/ package tree (src/raman/**). Locate the package via
@@ -387,3 +395,36 @@ def test_stringly_subscripts_do_not_grow():
     assert total <= MAX_SUBSCRIPTS, (
         f"`_state[`/`art[` subscripts grew to {total}; ceiling is {MAX_SUBSCRIPTS}. Migrate to "
         "typed accessors — or adjust MAX_SUBSCRIPTS here on purpose.")
+
+
+def _zoom_modules_over_ceiling(paths):
+    """``(file, lines, ceiling)`` for each of the tab's modules in ``paths`` that is not under its ceiling."""
+    over = []
+    for p in paths:
+        name = os.path.basename(p)
+        if name.startswith("zoom_") or name in _ZOOM_MODULES_NOT_NAMED_SO:
+            ceiling = ZOOM_PANEL_CEILING if name == _ZOOM_PANEL else ZOOM_MODULE_CEILING
+            with open(p, encoding="utf-8") as f:
+                lines = sum(1 for _ in f)
+            if lines >= ceiling:
+                over.append((name, lines, ceiling))
+    return over
+
+
+def test_zoom_modules_stay_under_their_ceilings():
+    over = _zoom_modules_over_ceiling(_src_modules())
+    assert not over, f"Over their line ceilings: {over}. Split them, as the design's section 8.2 asks."
+
+
+def test_a_zoom_module_at_its_ceiling_fails(tmp_path):
+    for name, ceiling in (("zoom_model.py", ZOOM_MODULE_CEILING), ("channel_merge.py", ZOOM_MODULE_CEILING),
+                          ("zoom_figure_panel.py", ZOOM_PANEL_CEILING)):
+        path = tmp_path / name
+        path.write_text("\n" * (ceiling - 1), encoding="utf-8")
+        assert _zoom_modules_over_ceiling([str(path)]) == []
+        path.write_text("\n" * ceiling, encoding="utf-8")
+        assert _zoom_modules_over_ceiling([str(path)]) == [(name, ceiling, ceiling)]
+    # The ceiling is for the zoom modules only: figure_board_panel.py, which is what they are set against, is 1,545.
+    other = tmp_path / "figure_board_panel.py"
+    other.write_text("\n" * ZOOM_MODULE_CEILING, encoding="utf-8")
+    assert _zoom_modules_over_ceiling([str(other)]) == []
