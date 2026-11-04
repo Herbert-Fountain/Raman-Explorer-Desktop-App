@@ -36,6 +36,8 @@ NOT_RUN = report.NOT_RUN
 _TREE = Path(__file__).resolve().parents[4]
 _PROBES = "docs/zoom_figure/probes/harness"
 _LONG_S = 2400
+#: What ``faulthandler`` writes when a process dies. ``code 0x...`` is an exception Windows reports and something handled, which nothing died of.
+_A_CRASH = re.compile(r"Windows fatal exception: (?!code)")
 _CHECKS = "raman.app.zoom_eval.checks"
 #: The bench's targets on the real panel, for GUI work and not feel (design section 10, Step 1).
 _MEDIAN_MS, _P95_MS = 20, 50
@@ -293,7 +295,8 @@ def judge_matrix(out, code, log) -> dict:
         return checks.said(FAIL, f"It Left No mutations.json: {_tail(log)}")
     not_killed = [f"{row['name']}: {row['result']}: {row['why'][:200]}" for row in rows if row["result"] != mutate.KILLED]
     status = {0: PASS, 2: NOT_RUN}.get(mutate.exit_code(rows), FAIL)
-    return checks.said(status, not_killed, {"rows": len(rows), "killed": sum(row["result"] == mutate.KILLED for row in rows)}, rows=rows)
+    died = [row["name"] for row in rows if row.get("died_first")]
+    return checks.said(status, not_killed, {"rows": len(rows), "killed": sum(row["result"] == mutate.KILLED for row in rows), "a_process_died_first_on": died}, rows=rows)
 
 
 def judge_parity(out, code, log) -> dict:
@@ -390,6 +393,22 @@ def _run_stage(stage, root) -> dict:
     return {**said, "seconds": round(time.perf_counter() - started, 1)}
 
 
+def crashes_under(root) -> list:
+    """A line for each log under ``root`` that a process wrote as it died: its path, and the thread it died on. A verdict can have landed by then, or been had
+    from a second try, so what a line says of its harness does not cover this."""
+    found = []
+    for folder, _names, files in os.walk(root):
+        for name in files:
+            if name in ("crash.log", "stderr.txt") or name.endswith(".log"):
+                path = os.path.join(folder, name)
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+                if _A_CRASH.search(text):
+                    thread = next((line.strip() for line in text.splitlines() if line.startswith("Current thread")), "")
+                    found.append(f"{path}: {thread}")
+    return sorted(found)
+
+
 def _trust(stage, selftests, rows):
     """True, False, or ``None`` for a stage nothing checks. A row of the matrix not run counts for nothing either way, since its file is missing for this line too."""
     verdicts = [selftests[name] == PASS for name in stage.needs if name in selftests]
@@ -441,6 +460,10 @@ def deliver(step, selftests, stages, root, *, skip=(), not_built=NOT_BUILT, home
         rep.add(name, report.NOT_BUILT, {"why": reason})
     touched = gui_env.changes(before, gui_env.snapshot(gui_env.profile_paths()))
     rep.add("The Operator's Own Files Over The Whole Run", FAIL if touched else PASS, {"touched": touched or "nothing"})
+    crashed = crashes_under(root)
+    rep.add("No Process Crashed On The Way", FAIL if crashed else PASS, {"crashed": crashed or "none"})
+    for line in crashed:
+        rep.herb(f"A Process Crashed During This Run, Whatever Its Line Says: {line}")
     if matrix:
         rep.section("Seeded Defects", _seeded_section(matrix))
     rep.section("Time Each Took", ["| Stage | Seconds |", "|---|---|", *[f"| {name} | {seconds} |" for name, seconds in times]])

@@ -4,6 +4,7 @@ The real table runs under ``python -m raman.app.zoom_eval.mutate``, and takes mi
 import hashlib
 import inspect
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -63,6 +64,19 @@ def hangs_on_the_defect(_out):
     return {"status": mutate.PASS, "why": ""}
 
 
+def dies_once_then_sees(out, *_args):
+    """A process that goes with no word at all, as the real app's boot did once in about 60, in a thread and nowhere near what was asked."""
+    marker = Path(out).parent / "died_once"
+    if not marker.exists():
+        marker.write_text("once", encoding="ascii")
+        os._exit(3)
+    return sees_the_defect(out)
+
+
+def always_dies(_out):
+    os._exit(3)
+
+
 def _defect(harness, patch, expect="the seed", args=()):
     return mutate.Defect("A Seeded Defect", f"{_HERE}:{harness}", f"{_HERE}:{patch}", expect, args)
 
@@ -70,7 +84,8 @@ def _defect(harness, patch, expect="the seed", args=()):
 _CASES = {"killed": _defect("sees_the_defect", "seed"), "survived": _defect("sees_the_defect", "seed_nothing"),
           "red when clean": _defect("always_red", "seed"), "wrong reason": _defect("red_for_something_else", "seed"),
           "never reached": _defect("sees_the_defect", "seed_unreached"), "fell over": _defect("falls_over_on_the_defect", "seed"),
-          "target gone": _defect("sees_the_defect", "seed_a_name_that_is_gone"), "no file": _defect("no_file", "seed")}
+          "target gone": _defect("sees_the_defect", "seed_a_name_that_is_gone"), "no file": _defect("no_file", "seed"),
+          "died once": _defect("dies_once_then_sees", "seed"), "always dies": _defect("always_dies", "seed")}
 
 
 @pytest.fixture(scope="module")
@@ -123,6 +138,20 @@ def test_a_missing_file_is_not_run_and_never_a_row_that_passed(found):
 
 def test_a_child_that_hangs_is_stopped_and_kills_nothing(found):
     assert found["hung"]["result"] == mutate.CRASHED and "2 s" in found["hung"]["why"]
+
+
+def test_a_process_that_dies_with_no_word_is_tried_once_more_and_says_so(found):
+    row = found["died once"]
+    assert row["result"] == mutate.KILLED and "Code 3" in row["died_first"], row
+
+
+def test_one_that_dies_again_kills_nothing(found):
+    row = found["always dies"]
+    assert row["result"] == mutate.CRASHED and "Left No Verdict" in row["why"] and "Code 3" in row["died_first"], row
+
+
+def test_a_row_that_died_nowhere_says_nothing_of_it(found):
+    assert found["killed"]["died_first"] == ""
 
 
 def test_one_clean_run_serves_each_harness_with_the_same_arguments(tmp_path):

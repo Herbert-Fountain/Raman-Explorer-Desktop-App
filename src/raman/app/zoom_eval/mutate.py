@@ -367,8 +367,18 @@ def _child_main(args) -> int:
 
 
 def run_child(harness, args, out, *, patch=None, timeout_s=_CHILD_TIMEOUT_S) -> dict:
-    """``harness(out, *args)`` in a process of its own, after ``patch``. Its verdict, with ``seconds`` and ``code``. One that left none, or did
-    not end, says so as :data:`CRASHED`."""
+    """``harness(out, *args)`` in a process of its own, after ``patch``. Its verdict, with ``seconds`` and ``code``. One that did not end says so as
+    :data:`CRASHED`. **One that died with no word at all has said nothing of the harness or the defect,** as the real app's boot did once in about 60 (an access
+    violation in ``_prewarm_analysis_imports``, far from anything a row asks), so it is tried once more, in a folder of its own, and ``died_first`` says so. The crash
+    stays on disk, where the runner's line finds it. A second death is :data:`CRASHED`."""
+    said = _one_child(harness, args, out, patch, timeout_s)
+    if not said.get("left_no_verdict"):
+        return said
+    again = _one_child(harness, args, f"{out}_again", patch, timeout_s)
+    return {**again, "died_first": said["why"], "numbers": {**again.get("numbers", {}), "a_process_died_first": said["why"]}}
+
+
+def _one_child(harness, args, out, patch, timeout_s) -> dict:
     os.makedirs(out, exist_ok=True)
     command = [sys.executable, "-B", "-m", "raman.app.zoom_eval.mutate", "--child", "--harness", harness, "--out", out]
     command += ["--patch", patch] if patch else []
@@ -387,7 +397,7 @@ def run_child(harness, args, out, *, patch=None, timeout_s=_CHILD_TIMEOUT_S) -> 
     verdict = os.path.join(out, _VERDICT)
     if not os.path.isfile(verdict):
         return {"status": CRASHED, "why": f"It Ended With Code {code} And Left No Verdict", "numbers": {}, "pictures": [], "reached": False,
-                "seconds": seconds, "code": code}
+                "seconds": seconds, "code": code, "left_no_verdict": True}
     with open(verdict, encoding="utf-8") as fh:
         said = {**json.load(fh), "seconds": seconds, "code": code}
     if code:                               # A verdict is on disk, and it stands. The way out still gets said.
@@ -420,7 +430,7 @@ def _result(defect, clean, seeded) -> tuple:
 
 
 def run(table, out_dir=None, *, timeout_s=_CHILD_TIMEOUT_S) -> list:
-    """Each row of ``table``: ``{name, harness, args, clean, clean_s, result, why, reached, seconds}``, with ``result`` one of :data:`KILLED`,
+    """Each row of ``table``: ``{name, harness, args, clean, clean_s, result, why, reached, seconds, died_first}``, with ``result`` one of :data:`KILLED`,
     :data:`SURVIVED`, :data:`RED_WHEN_CLEAN`, :data:`WRONG_REASON`, :data:`NEVER_REACHED`, :data:`CRASHED` and :data:`NOT_RUN`. A harness with
     the same arguments has one clean run. Nothing is written but under ``out_dir``, a new folder under the run folders by default."""
     out = Path(out_dir or Path(os.environ.get("TEMP", "."), "raman_zoom_eval", time.strftime("mutate_%Y%m%d_%H%M%S")))
@@ -437,7 +447,8 @@ def run(table, out_dir=None, *, timeout_s=_CHILD_TIMEOUT_S) -> list:
         result, why = _result(defect, clean, seeded)
         rows.append({"name": defect.name, "harness": defect.harness.rpartition(":")[2], "args": list(defect.args), "clean": clean["status"],
                      "clean_s": clean.get("seconds"), "result": result, "why": why, "reached": bool(seeded and seeded["reached"]),
-                     "seconds": seeded["seconds"] if seeded else None})
+                     "seconds": seeded["seconds"] if seeded else None,
+                     "died_first": clean.get("died_first") or (seeded or {}).get("died_first") or ""})
         print(json.dumps({key: rows[-1][key] for key in ("name", "harness", "clean", "result", "reached", "seconds")}), flush=True)
     return rows
 
@@ -448,10 +459,10 @@ def write_table(rows, out_dir) -> str:
     out.mkdir(parents=True, exist_ok=True)
     (out / "mutations.json").write_text(json.dumps(rows, indent=1), encoding="ascii")
     lines = ["# Seeded Defects", "", "Applied in a child's memory, and never to a source file. Numbers from a hidden window stop at the raster.", "",
-             "| Defect | Harness | On A Clean Case | With The Defect | Reached | What It Said | Seconds |", "|---|---|---|---|---|---|---|"]
+             "| Defect | Harness | On A Clean Case | With The Defect | Reached | What It Said | Seconds | A Process Died First |", "|---|---|---|---|---|---|---|---|"]
     for row in rows:
         said = row["why"].replace("|", "/").replace("\n", " ")[:300]
-        lines.append(f"| {row['name']} | {row['harness']} {' '.join(row['args'])} | {row['clean']} | {row['result']} | {row['reached']} | {said} | {row['seconds']} |")
+        lines.append(f"| {row['name']} | {row['harness']} {' '.join(row['args'])} | {row['clean']} | {row['result']} | {row['reached']} | {said} | {row['seconds']} | {row['died_first']} |")
     path = out / "mutations.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return str(path)

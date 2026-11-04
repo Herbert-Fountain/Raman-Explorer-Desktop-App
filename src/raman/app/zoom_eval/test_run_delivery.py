@@ -98,6 +98,22 @@ def test_what_is_in_the_real_recovery_folder_is_a_line_for_herb_and_not_a_pass(r
     assert (folder / "zoom_recovery_20261104_043152365_7540.zoomfigure.json").exists()
 
 
+def _says(name, words):
+    return Stage(name, name.lower(), command=("-c", f"print({words!r})"), judge=run_delivery._from_code)
+
+
+def test_a_process_that_crashed_along_the_way_fails_the_run_though_its_line_passed(run):
+    rep = run([], [_says("Harness", "Windows fatal exception: access violation")])
+    page = _page(rep)
+    assert rep.exit_code() == 1 and "**PASS** Harness" in page and "**FAIL** No Process Crashed On The Way" in page
+    assert "A Process Crashed" in page.split("## For Herb")[1]
+
+
+def test_what_windows_reports_and_nothing_died_of_is_no_crash(run):
+    rep = run([], [_says("Harness", "Windows fatal exception: code 0xe06d7363")])
+    assert rep.exit_code() == 0 and "**PASS** No Process Crashed On The Way" in _page(rep)
+
+
 def test_a_stage_skipped_by_hand_reads_not_run_and_a_part_cannot_pass_for_the_whole(run):
     rep = run([], [_stage("One", "passes"), _stage("Two", "fails")], skip=("Two",))
     assert rep.exit_code() == 2 and "**NOT RUN** Two" in _page(rep)
