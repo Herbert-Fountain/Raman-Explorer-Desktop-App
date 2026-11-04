@@ -171,9 +171,12 @@ G.move_chain = seeded('move_chain', CASES, g => {
   const args = [ch, g.ri(0, n - 1), (g.rnd() - 0.5) * W, (g.rnd() - 0.5) * H, W, H];
   return { in: clone(args), out: Core.moveChain(...args) };
 });
-G.box_from_anchor = seeded('box_from_anchor', CASES, g => {
+// One in ten is a straight drag, level with the anchor one way or the other: a box then grows right and down, which
+// a random float never lands on. The draws still happen, so the other cases stay as they were.
+G.box_from_anchor = seeded('box_from_anchor', CASES, (g, n) => {
   const p = { x: g.ri(0, 9000), y: g.ri(0, 9000), w: g.ri(1, 12000), h: g.ri(1, 12000) }, ax = g.ri(p.x, p.x + p.w), ay = g.ri(p.y, p.y + p.h);
-  const args = [ax, ay, ax + (g.rnd() - 0.5) * p.w, ay + (g.rnd() - 0.5) * p.h, p, g.pick(ASPECTS)];
+  const px = ax + (g.rnd() - 0.5) * p.w, py = ay + (g.rnd() - 0.5) * p.h;
+  const args = [ax, ay, n % 10 === 0 ? ax : px, n % 10 === 1 ? ay : py, p, g.pick(ASPECTS)];
   return { in: clone(args), out: Core.boxFromAnchor(...args) };
 });
 // A random new box for link i: inside its parent as a drag makes it, or fractional as a typed field can.
@@ -207,8 +210,16 @@ const A2 = (() => {
   return { nPanels: 4, zoomAspect: 1, panel1Mode: 'whole', style: defaultStyle(), pixelLinked: true, pixelSize: 0.5895,
     rows: [{ id: 1, label: 'A2', width: W, height: H, chain: Core.seedChain(W, H, 4, 1, 'whole'), pixelSize: null }] };
 })();
+const withScale = scale => { const st = clone(A2); Object.assign(st.style.scale, scale); return st; };
+const NEAR_SQUARE = Object.assign(clone(A2), { rows: [{ ...A2.rows[0], width: 2048, height: 2044, chain: Core.seedChain(2048, 2044, 4, 1, 'whole') }] });
 function layoutCases(name, run) {
-  const edge = [[A2, 1200], [A2, 437], [Object.assign(clone(A2), { rows: [] }), 300]];
+  // After the worked example, four rules the seeded figures never land on, each held by a check at the end: Auto with
+  // a length left over (the tool's scaleMode handler never clears it), a panel 1 just inside the aspect tolerance that
+  // must still follow its image, a bar under half a pixel that still draws 1 px, and a bar exactly as wide as fits.
+  const edge = [[A2, 1200], [A2, 437], [Object.assign(clone(A2), { rows: [] }), 300],
+    [withScale({ mode: 'auto', lengthUm: 200 }), 1200], [NEAR_SQUARE, 1200],
+    [withScale({ mode: 'manual', lengthUm: 1, panels: [0] }), 437],
+    [withScale({ mode: 'manual', lengthUm: 1080 * 0.5895 * 418 / 1200 }), 1200]];
   const made = seeded(name, LAYOUT_CASES, (g, n) => (n < edge.length ? edge[n] : [randomState(g), randomPanelH(g)]));
   return made.map(args => ({ in: clone(args), out: clone(run(...args)) }));
 }
@@ -303,13 +314,24 @@ for (const k of ['none', 'none:off', 'inside', 'empty', 'corner:nw', 'corner:ne'
 
 const reached = new Set();
 for (const c of G.figure_ops) {
-  for (const op of c.out) reached.add(op.role || op.k), op.role === 'label' && reached.add('label ' + op.anchor);
-  if (c.in[0].rows.length > 1) reached.add('several rows');
+  const st = c.in[0], scale = st.style.scale, L = Core.computeLayout(st, c.in[1]);
+  for (const op of c.out) {
+    reached.add(op.role || op.k), op.role === 'label' && reached.add('label ' + op.anchor);
+    if (op.role !== 'scalebar') continue;
+    if (scale.mode === 'auto' && scale.lengthUm > 0 && op.lengthUm !== scale.lengthUm) reached.add('Auto with a length left over');
+    if (op.barPx < 0.5 && op.w === 1) reached.add('bar under half a pixel');
+    if (op.w === L.rows[op.row].panels[op.panel].w - 2 * Core.pctPx(L.panelH, scale.margin)) reached.add('bar at the fit limit');
+  }
+  st.rows.forEach((row, r) => {
+    const crop = row.chain[0], off = Math.abs(crop.w / crop.h / st.zoomAspect - 1);
+    if (off <= 0.0025 && L.rows[r].panels[0].w !== Math.round(L.panelH * st.zoomAspect)) reached.add('panel 1 inside the tolerance');
+  });
+  if (st.rows.length > 1) reached.add('several rows');
   if (c.out.length && !c.out.some(op => op.role === 'frame')) reached.add('no frame');
   if (c.out.length && !c.out.some(op => op.role === 'scalebar')) reached.add('no bar');
 }
 console.log('figure_ops reaches', JSON.stringify([...reached]));
-for (const k of ['image', 'box', 'frame', 'label', 'label start', 'label end', 'scalebar', 'scaletext', 'several rows', 'no frame', 'no bar']) if (!reached.has(k)) throw new Error('figure_ops never reaches ' + k);
+for (const k of ['image', 'box', 'frame', 'label', 'label start', 'label end', 'scalebar', 'scaletext', 'several rows', 'no frame', 'no bar', 'Auto with a length left over', 'bar under half a pixel', 'bar at the fit limit', 'panel 1 inside the tolerance']) if (!reached.has(k)) throw new Error('figure_ops never reaches ' + k);
 
 const text = JSON.stringify(G);
 const gz = zlib.gzipSync(Buffer.from(text, 'utf8'), { level: 9 });

@@ -36,10 +36,14 @@ A2_STATE = {"nPanels": 4, "zoomAspect": 1, "style": _STYLE, "pixelLinked": True,
             "rows": [{"id": 1, "label": "A2", "width": 11576, "height": 11275, "chain": A2_CHAIN, "pixelSize": None}]}
 
 
-@pytest.fixture(scope="module")
-def goldens():
+def _read_goldens():
     with gzip.open(GOLDENS, "rt", encoding="utf-8") as f:
         return json.load(f)
+
+
+@pytest.fixture(scope="module")
+def goldens():
+    return _read_goldens()
 
 
 def _tool_layout(layout):
@@ -122,10 +126,14 @@ def test_zoom_levels_ops_are_byte_identical_to_the_tool(goldens):
                 == json.dumps(case["out"], ensure_ascii=False, separators=(",", ":"))), case
 
 
-def test_the_core_changes_nothing_it_is_given(goldens):
-    """Undo and the shared chains rest on this: the tool's refitDescendants and changeAspect edit in place."""
+def test_the_core_changes_nothing_it_is_given():
+    """Undo and the shared chains rest on this: the tool's refitDescendants and changeAspect edit in place.
+
+    It reads the file for itself. ``test_matches_real_zoomcore`` hands the shared fixture's inputs straight to the code,
+    so an edit in place lands in the fixture first, and the copy taken here would start from the edited input."""
+    pristine = _read_goldens()
     for fn in GOLDEN_FUNCTIONS:
-        for case in goldens[fn]:
+        for case in pristine[fn]:
             given = copy.deepcopy(case["in"])
             call(fn, given)
             assert given == case["in"], (fn, case)
