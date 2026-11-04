@@ -205,9 +205,10 @@ def _shown(part, panels) -> str:
             f"At {levels} Zoom Level{'' if levels == 1 else 's'}")
 
 
-def legend(S, panels=None, *, hidden=None) -> str:
+def legend(S, panels=None, *, hidden=None, annotated=True) -> str:
     """The Legend for ``panels``, or for the whole figure. ``hidden`` is what :func:`zoom_model.figure_status` takes,
-    since how much stain Merged hides takes pixels to know.
+    since how much stain Merged hides takes pixels to know. ``annotated`` is false for a file of bare panels, with no bar
+    whatever their places in the figure have, so that its scale is a number no bar uses.
 
     No Offset is stated first (spec section 5, decision 13), and otherwise the export floor is (spec 7.8), so where both
     are true the one that says the picture itself may be wrong goes ahead. However much is true it stays 5 sentences or
@@ -216,7 +217,7 @@ def legend(S, panels=None, *, hidden=None) -> str:
     part = _exported_part(S, panels)
     status = zm.figure_status(part, hidden=hidden)
     drawn = _drawn(part, panels)
-    typed, named = _scale_lines(part, panels)
+    typed, named = _scale_lines(part, panels) if annotated else ([], [])
     same_field = [f"Treated As Same Field: {_who(well, c)}" for well, c in drawn if c["same_field"]]
     disclosures = ([status.refusal] if status.not_ready else [])
     disclosures += _alignment_clauses(status, drawn, [zm.HOW_NO_OFFSET])
@@ -262,16 +263,16 @@ def _source_hashes(S, panels, hashes) -> dict:
     return {**found, **(hashes or {})}
 
 
-def record(S, panels=None, hashes=None) -> dict:
+def record(S, panels=None, hashes=None, *, annotated=True) -> dict:
     """How ``panels``, or the whole figure, were made, as JSON. ``hashes`` is ``{path: sha256}`` for anything checked
     since the figure took its own, and beats it. ``project`` is the document a project file holds, so that Open can
-    treat an export as one (spec 7.10)."""
+    treat an export as one (spec 7.10). ``annotated`` is as for :func:`legend`, and the id does not depend on it."""
     panels = zm.panels(S) if panels is None else panels
     return {"app": zm.APP, "id": _record_id(S, panels),
             "time": datetime.now().astimezone().isoformat(timespec="seconds"),
             "commit": provenance.git_commit_stamp(), "versions": provenance.versions(),
             "blend": {"name": S["blend"], "formula": _BLEND_FORMULAS[S["blend"]]},
-            "panels": _panel_rows(S, panels), "bars": _bars(S, panels),
+            "panels": _panel_rows(S, panels), "bars": _bars(S, panels) if annotated else [],
             "hashes": _source_hashes(S, panels, hashes),
             "project": {"app": zm.APP, "version": zm.VERSION, "state": json.loads(json.dumps(S))}}
 

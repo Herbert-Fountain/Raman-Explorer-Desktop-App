@@ -12,6 +12,7 @@ import struct
 import zlib
 import re
 import threading
+import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -86,9 +87,11 @@ def _ok():
     return {"ok": True, "offset": [3, 2], "inliers": 9, "tiles": 9, "precision_px": 0.5, "at_limit": False, "reason": ""}
 
 
-def figure_in(folder, *, stain_name="Hoechst", dic=None, stem="P5_B1", frame=FRAME):
+def figure_in(folder, *, stain_name="Hoechst", dic=None, stem="P5_B1", frame=FRAME, compression=None,
+              alignment=None):
     """A DIC and a stain in ``folder`` as one well, with all three rows showing and a bar to draw, so every op there is
-    goes into a file. Dark enough by default that a white label and bar show on it."""
+    goes into a file. Dark enough by default that a white label and bar show on it. ``compression`` is the DIC's, in tiles,
+    as the files on disk have it, and ``alignment`` what the aligner said of the pair."""
     folder.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(7)
     h, w = frame
@@ -97,11 +100,11 @@ def figure_in(folder, *, stain_name="Hoechst", dic=None, stem="P5_B1", frame=FRA
     top, bottom, left, right = h * 2 // 9, h * 2 // 3, w // 4, w * 5 // 6
     stain[top:bottom, left:right, 2] = 20000 + rng.random((bottom - top, right - left)) * 40000
     dic_path, stain_path = folder / f"{stem}_DIC.tif", folder / f"{stem}_Hoechst.tif"
-    tifffile.imwrite(dic_path, dic)
+    tifffile.imwrite(dic_path, dic, compression=compression, tile=(64, 64) if compression else None)
     tifffile.imwrite(stain_path, stain, photometric="rgb")
     files = (_placed(dic_path, "dic", "gray", 0, "DIC", frame),
              _placed(stain_path, "stain", "stain", 2, stain_name, frame))
-    S = zm.place_group(new_figure(), PlacedGroup(files, {("stain", "dic"): _ok()}))
+    S = zm.place_group(new_figure(), PlacedGroup(files, {("stain", "dic"): alignment or _ok()}))
     kinds = {kind: True for kind in zm.table_kinds(S)}
     S = zm.set_typed_scale(set_table(S, show=kinds), S["wells"][0]["id"], FIXTURE_UM_PER_PX)
     for key in S["shared"]:
@@ -130,6 +133,23 @@ def exported(S, folder, fmt="png", name="f"):
 
 def fail_if_called(*_args, **_kw):
     raise AssertionError("An export went through the pyramid")
+
+
+def at(p):
+    return p["row"], p["column"]
+
+
+def member_of(zip_path, name, folder):
+    """A member of a zip as a file of its own, for what reads a file to read."""
+    with zipfile.ZipFile(zip_path) as z:
+        (folder / "member.png").write_bytes(z.read(name))
+    return folder / "member.png"
+
+
+def legend_in(png):
+    """The Legend a PNG holds, which is what comes ahead of its record."""
+    with Image.open(png) as picture:
+        return picture.text["Description"].rpartition("\n")[0]
 
 
 # --- the plan's tests ------------------------------------------------------------------------------------
@@ -257,13 +277,105 @@ def test_the_svg_leads_with_its_record_and_its_panels_are_the_panels_from_disk(f
         assert np.array_equal(embedded[(p["row"], p["column"])], wanted), (p["row"], p["column"])
 
 
-def test_the_dpi_asked_for_is_on_the_file_and_in_its_record_and_changes_no_pixel(figure, tmp_path):
-    at_600, at_300 = tmp_path / "600.png", tmp_path / "300.png"
-    export_figure(snap(figure), at_600, "png")
-    export_figure(snap(figure), at_300, "png", dpi=300)
-    assert audit.check_file(at_300)["dpi"] == 300 and load_project(at_300)[0]["export"]["dpi"] == 300
-    assert load_project(at_300)[1] == []
-    assert np.array_equal(rgb_of(at_600), rgb_of(at_300))
+def _read_number(value):
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def _svg_drawn(path):
+    """What an SVG draws, in the order it draws it, as ``(tag, attributes, words)``, read as a parser finds it in the file,
+    so that a character reference has become its letter. A panel's base64 is left out: it is held to the panel above."""
+    drawn = []
+    with open(path, "rb") as f:
+        for _, element in ET.iterparse(f):
+            tag = element.tag.rpartition("}")[2]
+            if tag in ("rect", "image", "text"):
+                seen = {name: _read_number(value) for name, value in element.attrib.items() if not name.endswith("href")}
+                drawn.append((tag, seen, element.text))
+            element.clear()
+    return drawn
+
+
+def _svg_wanted(op):
+    """What ``op`` must come out as, worked out here from the op. A stroke is centered on its path and the canvas draws
+    inside its rectangle, so a line goes in by half its width, and solid when it would meet itself (contract section 9)."""
+    x, y, w, h = op.get("x"), op.get("y"), op.get("w"), op.get("h")
+    if op["k"] == "image":
+        return "image", {"id": f"row{op['row'] + 1}_panel{op['panel'] + 1}", "x": x, "y": y, "width": w, "height": h,
+                         "preserveAspectRatio": "none"}, None
+    if op["k"] == "text":
+        return "text", {"class": op["role"], "x": x, "y": y, "font-family": "Arial, Helvetica, sans-serif",
+                        "font-size": op["size"], "font-weight": "bold" if op["bold"] else "normal",
+                        "text-anchor": op["anchor"], "fill": op["color"]}, op["text"]
+    if op["k"] == "stroke" and 2 * op["t"] < min(w, h):
+        t = op["t"]
+        return "rect", {"class": op["role"], "x": x + t / 2, "y": y + t / 2, "width": w - t, "height": h - t,
+                        "fill": "none", "stroke": op["color"], "stroke-width": t}, None
+    return "rect", {"class": op["role"], "x": x, "y": y, "width": w, "height": h, "fill": op["color"]}, None
+
+
+@pytest.mark.parametrize("box_t", [1.7, 20], ids=["a box line", "a box too small for its line"])
+def test_the_svg_draws_each_op_of_the_drawing_list_where_and_how_it_says(figure, tmp_path, box_t):
+    """Element by element against ``figure_ops``, in its order: the export audit's SVG against the raster, with no browser,
+    since the raster paints the same list and what each does with an op is the rule in :func:`_svg_wanted`. Lines over 1 px,
+    or a stroke-width of 1 would pass, at a dpi that is not the figure's, or a physical size fixed at 600 would."""
+    figure["style"].update(frameT=2.5, boxT=box_t)
+    path = export_figure(snap(figure), tmp_path / "f.svg", "svg", dpi=300).path
+    layout = zm.figure_layout(figure)
+    w, h = layout.figure
+    ops = zg.figure_ops(figure, layout)
+    assert {op["k"] for op in ops} == {"image", "stroke", "fill", "text"}
+    assert any(2 * op["t"] >= min(op["w"], op["h"]) for op in ops if op.get("role") == "box") == (box_t == 20)
+    background, *drawn = _svg_drawn(path)
+    assert background == ("rect", {"id": "background", "x": 0, "y": 0, "width": w, "height": h,
+                                   "fill": figure["style"]["bg"]}, None)
+    assert len(drawn) == len(ops)
+    for op, seen in zip(ops, drawn):
+        assert seen == _svg_wanted(op), op
+    a = audit.check_file(path)
+    assert a["width_mm"] == pytest.approx(w / 300 * 25.4, abs=0.001)
+    assert a["height_mm"] == pytest.approx(h / 300 * 25.4, abs=0.001)
+
+
+def _figure_route(fmt):
+    return lambda S, folder, **options: export_figure(snap(S), folder / ("f" + SUFFIX[fmt]), fmt, **options).path
+
+
+def _one_panel_route(S, folder, **options):
+    return export_panels(snap(S), folder / "p.png", panels=[(0, 1)], **options).path
+
+
+def _zip_member_route(S, folder, **options):
+    return member_of(export_panels(snap(S), folder / "all.zip", **options).path, "B1_DIC_row1_panel2.png", folder)
+
+
+ROUTES = {**{fmt: _figure_route(fmt) for fmt in FORMATS}, "one panel": _one_panel_route, "zip member": _zip_member_route}
+
+
+def _dpi_on(path, figure):
+    """What the file says. An SVG says it in its physical size."""
+    a = audit.check_file(path)
+    return zm.figure_layout(figure).figure[0] / a["width_mm"] * 25.4 if path.suffix == ".svg" else a["dpi"]
+
+
+def _pixels_in(path):
+    if path.suffix == ".svg":
+        return np.concatenate([panel.ravel() for _at, panel in sorted(audit.svg_panels(path).items())])
+    return tifffile.imread(path) if path.suffix == ".tif" else rgb_of(path)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_the_dpi_asked_for_is_on_the_file_and_in_its_record_and_changes_no_pixel(figure, tmp_path, route):
+    """Each route has its own code for it, and an upgraded version 1 project stays at 300."""
+    (tmp_path / "600").mkdir()
+    (tmp_path / "300").mkdir()
+    at_600, at_300 = ROUTES[route](figure, tmp_path / "600"), ROUTES[route](figure, tmp_path / "300", dpi=300)
+    assert _dpi_on(at_600, figure) == pytest.approx(600, abs=0.1) and _dpi_on(at_300, figure) == pytest.approx(300, abs=0.1)
+    back, notes = load_project(at_300)
+    assert notes == [] and back["export"]["dpi"] == 300
+    assert np.array_equal(_pixels_in(at_600), _pixels_in(at_300))
 
 
 def test_a_figure_keeps_its_own_dpi_when_none_is_asked_for(figure, tmp_path):
@@ -271,17 +383,23 @@ def test_a_figure_keeps_its_own_dpi_when_none_is_asked_for(figure, tmp_path):
     assert audit.check_file(exported(figure, tmp_path).path)["dpi"] == 300
 
 
-def test_the_legend_states_the_hidden_share_at_export_size(tmp_path_factory, tmp_path):
+@pytest.mark.parametrize("route", [*FORMATS, "merged panel"])
+def test_the_legend_states_the_hidden_share_at_export_size(tmp_path_factory, tmp_path, route):
     """A DIC at the top of its range on its left half, under a stain at the top of its own: Screen shows white and hides
     the stain there, and with no row of its own nothing else shows it. The boxes go on the bright half and then the dark,
-    so that the last panel hides nothing and the figure's number is still the largest. It is in the file too."""
+    so that the last panel hides nothing and the figure's number is still the largest. It is in the file too, each format
+    and a panel by itself having their own code for it, and a panel's number is its own."""
     dic = np.zeros(FRAME, np.uint16)
     dic[:, :120] = 60000
     S = set_table(figure_in(tmp_path_factory.mktemp("bright"), dic=dic), show={HOECHST_KEY: False})
     S["wells"][0]["chain"][1:] = [{"x": 70, "y": 50, "w": 40, "h": 40}, {"x": 75, "y": 55, "w": 20, "h": 20},
                                   {"x": 150, "y": 60, "w": 20, "h": 20}]
-    result = exported(S, tmp_path)
-    assert result.hidden == zoom_render.hidden_shares(S, zm.panels(S), zoom_sources.read_window)
+    if route == "merged panel":
+        drawn = [next(p for p in zm.panels(S) if p["view"] == MERGED and p["level"] == 1)]
+        result = export_panels(snap(S), tmp_path / "p.png", panels=[at(drawn[0])])
+    else:
+        drawn, result = zm.panels(S), exported(S, tmp_path, route)
+    assert result.hidden == zoom_render.hidden_shares(S, drawn, zoom_sources.read_window)
     assert result.hidden == {(S["wells"][0]["id"], HOECHST_KEY): pytest.approx(1)}
     assert "Up To 100% Of Hoechst Reads As White In A Merged Panel" in result.legend
     assert result.legend in Path(result.path).read_bytes().decode("latin-1")
@@ -338,6 +456,37 @@ def test_a_frame_qt_cannot_make_is_said_in_words_and_never_written_as_a_blank(fi
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("export", [exported, lambda S, folder: export_panels(snap(S), folder / "all.zip")],
+                         ids=["the figure", "the panels"])
+def test_a_read_that_runs_out_of_memory_says_so_and_does_not_blame_the_file(figure, tmp_path, monkeypatch, export):
+    def no_memory(*_window, **_options):
+        raise MemoryError
+    monkeypatch.setattr(zoom_sources, "read_window", no_memory)
+    with pytest.raises(Refused, match="Not Enough Memory.*Lower The Panel Height"):
+        export(figure, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("route", ["the figure", "a panel"])
+def test_an_export_never_replaces_a_file_the_figure_is_made_from(tmp_path, route):
+    """Raw files sit in the folder a TIFF is likely to go to, and one wrong click and the Save dialog's confirmation would
+    put an 8-bit figure in place of one. To Windows a name spelled in other capitals is the same file."""
+    S = figure_in(tmp_path)
+    file = S["wells"][0]["channels"][0]["file"]
+    if route == "a panel":          # A panel goes only to a PNG, and a PNG can be a source.
+        file["path"] = str(tmp_path / "P5_B1_DIC.png")
+        Path(file["path"]).write_bytes(b"the raw picture")
+    source = Path(file["path"])
+    before = source.read_bytes(), sorted(os.listdir(tmp_path))
+    spelled = Path(str(source).upper()) if os.name == "nt" else source
+    with pytest.raises(Refused, match=re.escape(spelled.name) + " Is A Source Of This Figure, So It Was Not Replaced"):
+        if route == "a panel":
+            export_panels(snap(S), spelled, panels=[(0, 1)])
+        else:
+            export_figure(snap(S), spelled, "tiff")
+    assert (source.read_bytes(), sorted(os.listdir(tmp_path))) == before
+
+
 def test_a_suffix_that_is_not_its_format_is_a_bug_in_the_caller(figure, tmp_path):
     """Open goes by the suffix, so a TIFF named .png would read as damaged two years on."""
     with pytest.raises(ValueError, match="f.png"):
@@ -353,6 +502,28 @@ def test_a_file_that_cannot_be_read_names_itself_and_nothing_lands(figure, tmp_p
     monkeypatch.setattr(zoom_sources, "read_window", failing)
     with pytest.raises(Refused, match="P5_B1_DIC.tif Is Not Available, So Nothing Was Exported"):
         exported(figure, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def _damage_keeping_identity(path):
+    """Bad bytes through the middle of a file, with its size and time as they were, as a failing disk or a bad copy leaves
+    it. So the reader finds the file it was told of, and it is the codec that finds the rest."""
+    st = os.stat(path)
+    data = bytearray(path.read_bytes())
+    third = len(data) // 3
+    data[third:2 * third] = b"\xff" * third
+    path.write_bytes(data)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+@pytest.mark.parametrize("compression", ["lzw", "zlib"], ids=["LZW", "Deflate"])
+def test_a_damaged_compressed_file_names_itself_and_nothing_lands(tmp_path_factory, tmp_path, compression):
+    """The spec lists both among the layouts on disk, and a codec's error is its own: neither is an OSError or a ValueError.
+    Any failed read means Not Available, as in the engine, and the sentence is what reaches Herb."""
+    S = figure_in(tmp_path_factory.mktemp("damaged"), compression=compression)
+    _damage_keeping_identity(Path(S["wells"][0]["channels"][0]["file"]["path"]))
+    with pytest.raises(Refused, match="P5_B1_DIC.tif Is Not Available, So Nothing Was Exported"):
+        exported(S, tmp_path)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -547,6 +718,54 @@ def test_a_panel_of_a_well_with_all_its_files_exports_while_another_well_has_los
     p = next(p for p in zm.panels(second) if p["well"] == second["wells"][0]["id"] and not p["blank"])
     result = export_panels(snap(second), tmp_path / "p.png", panels=[(p["row"], p["column"])])
     assert audit.check_file(result.path)["record_id"] == result.record_id
+
+
+@pytest.mark.parametrize("as_zip", [False, True], ids=["one panel", "a zip member"])
+def test_a_bare_panel_claims_no_bar_and_states_no_scale_though_its_place_in_the_figure_has_one(figure, tmp_path, as_zip):
+    """It is the panel with no annotations (contract section 20), so its record and its legend must say so. A number no bar
+    uses says nothing. Its id stays the panel's, so that reopening holds."""
+    p = next(p for p in zm.panels(figure) if p["show_bar"])
+    assert zcap.record(figure, [p])["bars"] and "Scale" in zcap.legend(figure, [p])
+    if as_zip:
+        result = export_panels(snap(figure), tmp_path / "all.zip")
+        path = member_of(result.path, f"B1_DIC_row1_panel{p['column'] + 1}.png", tmp_path)
+    else:
+        result = export_panels(snap(figure), tmp_path / "p.png", panels=[at(p)])
+        path = result.path
+        assert result.legend == legend_in(path)
+    assert imgdiff.compare(path, panel_rgb(figure, p, zoom_sources.read_window))["max"] == 0
+    held = zcap.read_record(path)
+    assert held["bars"] == [] and held["id"] == zcap._record_id(figure, [p])
+    assert "Scale" not in legend_in(path) and "Scale" not in result.legend
+    assert load_project(path)[1] == []
+
+
+def _placed_not_aligned(folder):
+    return figure_in(folder, alignment={**_ok(), "ok": False, "offset": [41, -3]})
+
+
+def _placed_then_gone(folder):
+    return _gone(figure_in(folder))
+
+
+@pytest.mark.parametrize("placed, view_alone", [(_placed_not_aligned, HOECHST_KEY), (_placed_then_gone, zc.ROLE_GRAY)],
+                         ids=["could not align", "a file has gone"])
+def test_a_panel_or_a_zip_that_draws_what_cannot_stand_is_refused_and_a_row_that_can_stand_exports(tmp_path_factory, tmp_path,
+                                                                                                  placed, view_alone):
+    """Spec decision 13: a Merged panel of a stain not aligned must not land as a file, and neither may a panel whose file
+    has gone. A stain alone has nothing to be misaligned against, and a row with its file has its pixels."""
+    S = placed(tmp_path_factory.mktemp("spoiled"))
+    panels = zm.panels(S)
+    merged = next(p for p in panels if p["view"] == MERGED)
+    for target, chosen, asked in ((tmp_path / "merged.png", [merged], [at(merged)]), (tmp_path / "all.zip", panels, None)):
+        wanted = export_refusal(S, [(p["well"], p["view"]) for p in chosen])
+        assert wanted.startswith("Not Ready: B1 ")
+        with pytest.raises(Refused, match=re.escape(wanted)):
+            export_panels(snap(S), target, panels=asked)
+        assert list(tmp_path.iterdir()) == []
+    alone = next(p for p in panels if p["view"] == view_alone)
+    result = export_panels(snap(S), tmp_path / "alone.png", panels=[at(alone)])
+    assert imgdiff.compare(result.path, panel_rgb(S, alone, zoom_sources.read_window))["max"] == 0
 
 
 @pytest.mark.parametrize("name, panels", [("two.png", [(0, 0), (0, 1)]), ("one.tif", [(0, 0)])],

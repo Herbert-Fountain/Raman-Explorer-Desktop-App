@@ -13,9 +13,9 @@ is done, which is at most a few panels' worth of float32. ``zoom_render.hidden_s
 Merged panel a second time, which is the only work done twice.
 
 **A file lands whole.** It is written to a temp file beside the target and goes in by ``safe_replace``, so a cancel, a full
-disk or a target held open leaves what was there as it was, and no temp. A sentence for Herb comes out as
-:class:`zoom_model.Refused`, which is also what ``export_refusal`` says when an export must not start, and a cancel as
-:class:`Cancelled`. Cancel is asked between panels and again after encoding, and an encode already running is not stopped:
+disk or a target held open leaves what was there as it was, and no temp, and a file the figure is made from is never the
+target. A sentence for Herb comes out as :class:`zoom_model.Refused`, which is also what ``export_refusal`` says when an
+export must not start, and a cancel as :class:`Cancelled`. Cancel is asked between panels and again after encoding, and an encode already running is not stopped:
 neither Pillow nor tifffile has a hook for it. A refused replace says so once its budget is spent.
 
 **This runs on the export's worker,** and touches no Qt except a ``QImage`` to paint on, which is safe from any thread, text
@@ -124,7 +124,9 @@ class _Reads:
             try:
                 self._kept[key] = zoom_sources.read_window(identity, plane, x, y, w, h, out_w=out_w, out_h=out_h,
                                                            interp=interp)
-            except (OSError, ValueError, tifffile.TiffFileError) as error:
+            except MemoryError:     # The export's own sentence is for this, and the file is not at fault.
+                raise
+            except Exception as error:  # Kept broad, as the engine's are: a damaged file fails inside a codec in its own way.
                 raise zm.Refused(f"{os.path.basename(identity.path)} Is Not Available, So Nothing Was Exported.") from error
         return self._kept[key]
 
@@ -155,6 +157,15 @@ def _target(path, suffixes) -> Path:
 def _refuse_if(refusal):
     if refusal:
         raise zm.Refused(refusal)
+
+
+def _source_refusal(S, path) -> str | None:
+    """Why ``path`` must not be replaced, or ``None``. Raw files sit in the folder a TIFF is likely to go to, and nothing
+    here can undo an 8-bit figure put in place of one. Any file of the figure counts, drawn in this export or not."""
+    sources = {os.path.normcase(os.path.abspath(c["file"]["path"])) for well in S["wells"] for c in well["channels"]}
+    if os.path.normcase(path) in sources:
+        return f"{path.name} Is A Source Of This Figure, So It Was Not Replaced. Choose Another Name."
+    return None
 
 
 def _filled(panels) -> list:
@@ -357,12 +368,13 @@ def export_figure(snapshot, path, fmt, *, dpi=None, on_progress=None, should_sto
     ``dpi`` is the figure's own unless it is asked for here, and changes no pixel. ``on_progress`` is handed a
     :class:`Progress`, so the ``report`` that ``ZoomEngine.export`` hands its work can go straight in, with its
     ``should_stop``. Raises what ``zoom_model.export_refusal`` says as :class:`zoom_model.Refused`, as it does for a file
-    that cannot be read or written, with a sentence to show as it stands, and :class:`Cancelled`."""
+    that cannot be read or written and for a target that is a source of the figure, with a sentence to show as it stands,
+    and :class:`Cancelled`."""
     if fmt not in _SUFFIXES:
         raise ValueError(f"Unknown format {fmt!r}: expected one of {sorted(_SUFFIXES)}")
     path = _target(path, _SUFFIXES[fmt])
     S = _own_copy(snapshot, dpi)
-    _refuse_if(zm.export_refusal(S))
+    _refuse_if(_source_refusal(S, path) or zm.export_refusal(S))
     layout = zm.figure_layout(S)
     ops = zg.figure_ops(S, layout)
     steps = _Steps(len(_filled(layout.panels)) + _STEPS_AFTER_PANELS, on_progress, should_stop)
@@ -403,23 +415,25 @@ def _chosen_panels(S, wanted) -> list:
 
 
 def _panel_png(S, p, rgb, shares, dpi) -> bytes:
-    """One panel, with no annotations, at its size in the figure, and a record of its own (contract section 20)."""
+    """One panel, with no annotations, at its size in the figure, and a record of its own (contract section 20), which
+    says so: the bar its place in the figure has is not in this file."""
     out = io.BytesIO()
-    _write_png(out, rgb, dpi, zcap.legend(S, [p], hidden=shares), zcap.record(S, [p]))
+    _write_png(out, rgb, dpi, zcap.legend(S, [p], hidden=shares, annotated=False), zcap.record(S, [p], annotated=False))
     return out.getvalue()
 
 
 def export_panels(snapshot, path, *, panels=None, dpi=None, on_progress=None, should_stop=None) -> ExportResult:
     """Panels by themselves: ``panels`` is ``[(row, column)]``, every filled one if ``None``. One panel's button gives a
     ``.png``, and the rest a ``.zip`` of one PNG each, stored and not deflated, since a PNG is already compressed. What it
-    raises and what it takes are as :func:`export_figure`. Refusal looks only at what is being exported."""
+    raises and what it takes are as :func:`export_figure`. Refusal looks only at what is being exported, apart from a
+    source of the figure as the target."""
     S = _own_copy(snapshot, dpi)
     path = _target(path, (_ONE_PANEL, _MANY_PANELS))
     chosen = _chosen_panels(S, panels)
     as_zip = path.suffix.lower() == _MANY_PANELS
     if not as_zip and len(chosen) != 1:
         raise ValueError(f"{path.name} holds one panel, and {len(chosen)} were asked for")
-    _refuse_if(zm.export_refusal(S, [(p["well"], p["view"]) for p in chosen]))
+    _refuse_if(_source_refusal(S, path) or zm.export_refusal(S, [(p["well"], p["view"]) for p in chosen]))
     steps = _Steps(len(chosen) + _STEPS_AFTER_PANELS, on_progress, should_stop)
     file_dpi = S["export"]["dpi"]
     hidden = {}
@@ -439,8 +453,8 @@ def export_panels(snapshot, path, *, panels=None, dpi=None, on_progress=None, sh
     except MemoryError as error:
         raise zm.Refused("There Is Not Enough Memory For These Panels. Lower The Panel Height.") from error
     size = None if as_zip else (chosen[0]["img"]["w"], chosen[0]["img"]["h"])
-    return ExportResult(path, "zip" if as_zip else "png", size, file_dpi, zcap.legend(S, chosen, hidden=hidden),
-                        zcap._record_id(S, chosen), hidden)
+    return ExportResult(path, "zip" if as_zip else "png", size, file_dpi,
+                        zcap.legend(S, chosen, hidden=hidden, annotated=False), zcap._record_id(S, chosen), hidden)
 
 
 def printed_size(S, dpi=None) -> dict:
