@@ -24,7 +24,7 @@
 - UI text: Title Case, spelled out, no ellipsis, "Color", no dashes in sentences, "Saved" only for the project. Figure text Arial, sidebar Segoe UI. Every control has an `objectName` and a tooltip.
 - New modules do not import napari. `fn` in `run_task` touches no Qt except `QImage` painting.
 - Never read `pixel_size_um`, `PIXEL_SIZE_DEFAULT_UM`, the hidden widget or `captures[id].um_per_px`. No hard-coded pixel size anywhere.
-- The evaluation harness adds about 300 tests and 30 s to the fast suite, already spent in Step 0. The feature itself adds under 60 s and about 250 tests on top. No timing is a pass or fail in CI.
+- The evaluation harness adds about 300 tests and 30 s to the fast suite, already spent in Step 0. The feature itself adds under 60 s on top. Time is the ceiling that holds: keep a module's tests under about 3 s. The count was planned at about 250, but geometry, contrast and the reader alone reached 197 items in 2.3 s, mostly parametrized cases, so the count is reported rather than enforced. Add only tests that catch a real failure. No timing is a pass or fail in CI.
 - Each commit that changes behaviour carries a dated `RESEARCH_NOTEBOOK.md` entry, then `python tools/notebook_toc.py`. Notebook entries here are short.
 - End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
