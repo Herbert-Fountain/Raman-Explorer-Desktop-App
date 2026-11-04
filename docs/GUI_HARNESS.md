@@ -149,10 +149,13 @@ own, so running the file by path fails with `ModuleNotFoundError: raman`):
   --out out/gui
 ```
 
-Produces `out/gui/{experiment,targeting_setup,explore,results,help}.png` (one per entry in
+Produces `out/gui/{experiment,targeting_setup,explore,results,machine_learning,help,zoom_figure}.png` (one per entry in
 `gui_capture.CENTRAL_MODES`), `*.tree.txt` (widget hierarchy + input values), and `report.md` (summary
 consumable in one pass). It drives the **real** `ModeRouter`, so it also exercises the live mode-switch
-code. No mode shows the bare napari canvas any more, so nothing captures it.
+code. No mode shows the bare napari canvas any more, so nothing captures it. `--session` is optional: with none, each mode
+is captured as it opens, which is all the Zoom Figure tab needs, since it is bound to no well. Read a session only from a temp
+copy if a run may be reading it while a real save lands. It exits non-zero if anything failed or nothing was captured, so a
+run can gate. `--scenario zoom_figure` also adds the real P5 B1 pair, and with E: not connected reports that as an error.
 
 How it works: patches `napari.run` to a no-op, sets `napari_explorer._CAPTURE_READY` (a pre-run seam in
 `main()` that hands the tool the live objects and returns instead of showing the window), loads the

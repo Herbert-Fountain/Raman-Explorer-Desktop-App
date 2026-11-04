@@ -21,6 +21,9 @@ Downscaled to 1600 px wide. Photo-heavy panels are JPEG, UI-heavy panels are PNG
 The menubar swaps one central widget: **File · Experiment · Targeting Setup · Explore · Results** (plus
 Help). Only one mode is live at a time.
 
+The Zoom Figure tab, right of Machine Learning since 2026-11-04, is bound to no well and has no picture here yet. Run
+`gui_capture --scenario zoom_figure` to see it, and `docs/ZOOM_FIGURE.md` says what it does.
+
 ### `experiment.png` — Experiment
 The 24-well plate (rows A–D × columns 1–6), drawn as a real microplate: rounded body, A1 corner notch,
 row/column labels, recessed wells. Well colour encodes status — grey *empty*, amber *configured*, green

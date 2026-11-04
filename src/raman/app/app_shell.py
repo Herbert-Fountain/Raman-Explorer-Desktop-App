@@ -41,7 +41,7 @@ class ModeStyler:
 from collections import namedtuple
 
 #: A declarative window-mode spec. ``kind`` is metadata: ``"dock"`` (Setup/Analysis — restore the napari
-#: canvas + toggle docks) vs ``"central"`` (Targeting/Explore/Results/Help — swap a full-window panel).
+#: canvas + toggle docks) vs ``"central"`` (Targeting/Explore/Results/Help/Zoom Figure — swap a full-window panel).
 #: ``enter`` is the mode's VERBATIM orchestration closure. The modes are genuinely heterogeneous (Explore
 #: runs autobuild after styling, Analysis lazily creates + raises its dock, Results has a reuse-token
 #: cache), so the router calls each mode's own enter rather than imposing one rigid template — a template

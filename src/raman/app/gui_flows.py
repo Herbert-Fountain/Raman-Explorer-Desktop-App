@@ -43,6 +43,7 @@ is usable as a validation gate and a missing file never reads as a pass.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -6209,6 +6210,390 @@ def flow_scale_bar_refusal(objs, workdir, session=None, shot=None, **_unused):
     return True
 
 
+#: The P5 B1 pair the design measured: 29, 23 px, on the Zoom Figure tab's morning route.
+DEFAULT_B1_DIC = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_Positive_Control.tif"
+DEFAULT_B1_STAIN = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_PC_Hoechst.tif"
+DEFAULT_B2_DIC = r"E:\11_2_26 Date\P5_10_27_26_B2_P21_PC_DIC.tif"
+DEFAULT_B2_STAIN = r"E:\11_2_26 Date\P5_10_27_26_B2_P21_PC_Hoechst.tif"
+#: Flows whose end checks the operator's own files, the tripwire. It reads the whole of ~/.raman_cell_explorer, so one of Herb's own
+#: saves trips it too: read what it names before blaming the code.
+_TRIPWIRED_FLOWS = frozenset({"zoom_figure"})
+_ZOOM_READ_S = 300
+
+
+class _ZoomFlowRecord:
+    """What ``flow_zoom_figure`` leaves to read, in the run's own folder: ``NN_<step>.png``, a tree and the state per step, with
+    ``steps.jsonl`` and ``index.md`` over them."""
+
+    def __init__(self, folder, window):
+        self.folder, self.window = folder, window
+        self.rows = []
+        os.makedirs(folder, exist_ok=True)
+
+    def shot(self, name, ok, detail="", panel=None):
+        """One step and its picture, tree and state: the panel's if it is up, else the window's."""
+        from raman.app.zoom_eval import rig
+        step(name, ok, detail)
+        stem = f"{len(self.rows):02d}_{re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_')[:60]}"
+        root = panel if panel is not None else self.window
+        root.grab().save(os.path.join(self.folder, f"{stem}.png"))
+        Path(self.folder, f"{stem}.tree.txt").write_text(rig._tree(root), encoding="utf-8")
+        if panel is not None:
+            Path(self.folder, f"{stem}.state.json").write_text(panel.state_json(), encoding="ascii")
+        self.rows.append({"step": name, "ok": bool(ok), "detail": str(detail), "stem": stem})
+
+    def write(self):
+        with open(os.path.join(self.folder, "steps.jsonl"), "w", encoding="utf-8") as fh:
+            for row in self.rows:
+                fh.write(json.dumps(row) + "\n")
+        lines = ["# Zoom Figure flow", "", "| Step | | Picture |", "|---|---|---|"]
+        lines += [f"| {row['step']} | {'PASS' if row['ok'] else 'FAIL'} | {row['stem']}.png |" for row in self.rows]
+        Path(self.folder, "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _zoom_wait(panel):
+    from raman.core.qt_wait import wait_for
+    return wait_for(panel.when_idle, timeout_s=_ZOOM_READ_S)
+
+
+def _zoom_add(panel, paths):
+    """Add Files through the operator's picker and the panel's real worker. Says what the picker's owner was."""
+    with FileDialogAnswer().open_many(paths) as answers:
+        press(panel, "Add Files")
+        landed = _zoom_wait(panel)
+    return landed, answers.bad_parents
+
+
+def _zoom_press_saving(panel, label, path):
+    """A press whose picker answers ``path``, and the captions it was asked under."""
+    with FileDialogAnswer(save_paths=[str(path)]) as picker:
+        press(panel, label)
+        _zoom_wait(panel)
+    return [call[1] for call in picker.calls]
+
+
+def _zoom_export(panel, label, path):
+    """An export pressed, to its end, as a hand would wait for it."""
+    from raman.core.qt_wait import wait_for
+    with FileDialogAnswer(save_paths=[str(path)]):
+        press(panel, label)
+        wait_for(lambda: panel.exports.view().running, timeout_s=5)
+        return wait_for(lambda: not panel.exports.view().running, timeout_s=_ZOOM_READ_S)
+
+
+def _zoom_edit(panel):
+    """A hand's edit: a box a little to the right, as the arrow key moves it, one undo step."""
+    from qtpy.QtCore import QEvent, Qt
+    from qtpy.QtGui import QKeyEvent
+    from qtpy.QtWidgets import QApplication
+    before = panel.state_json()
+    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        QApplication.sendEvent(panel.canvas, QKeyEvent(kind, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
+    QApplication.processEvents()
+    return panel.state_json() != before
+
+
+def _zoom_pick_box_edit(panel):
+    """The selected box of the first row, then one edit, so an arrow has something to move."""
+    panel.select_box(1)
+    return _zoom_edit(panel)
+
+
+def flow_zoom_figure(objs, workdir, b1_dic=None, b1_stain=None, **_unused):
+    """The whole job on the Zoom Figure tab, in the real app, on the real P5 B1 pair (design section 9.2, Real-app flow):
+
+        python -m raman.app.gui_flows --flow zoom_figure
+
+    1. Zoom Figure through the menu bar: the router really changes, with no swap, no dialog, no veto and no experiment.
+    2. Add Files on the pair, through the picker: one well, ``Aligned: 29, 23``, with Merged, DIC and Hoechst drawn.
+    3. Export TIFF: a file that says what it is. Save: a project that opens.
+    4. Leave and come back, with nothing running, with an export running and with a reading running: the work stays.
+    5. The floppy, Ctrl+S and Ctrl+Shift+S on the tab save the figure and never the well, and on another tab the well and never
+       the figure, with a real well's bundle read to the byte each way.
+    6. New, then Open on the project: the same figure back.
+    7. An edit, then the X: Save / Close Without Saving / Cancel, and Cancel keeps the window.
+
+    A hidden window never holds focus and has no active window, so Ctrl+S reaches the app's ``QShortcut`` here by its own
+    signal: Qt's key routing to it is not tried, and neither is a real picker. ``main`` holds the guards and the tripwire. A file
+    that is not there is NOT RUN, which exits 2."""
+    from qtpy.QtWidgets import QApplication
+    from raman.app import gui_probe
+    from raman.app.zoom_eval import audit, rig
+    from raman.app.zoom_figure_panel import ZoomFigurePanel
+    from raman.core.qt_wait import wait_for
+    from raman.session import zoom_project as zp
+    b1_dic, b1_stain = b1_dic or DEFAULT_B1_DIC, b1_stain or DEFAULT_B1_STAIN
+    window, hwnd = the_main_window(objs)
+    router, controller, tw = objs["mode_router"], objs["experiment_controller"], objs["targeting_window"]
+    state = tw._state
+    out = os.path.join(os.path.dirname(os.environ["NAPARI_CONFIG"]), "zoom_figure_flow")
+    record = _ZoomFlowRecord(out, window)
+    guard = SlotErrorGuard()
+    guard.__enter__()
+    menubar = window.menuBar()
+    try:
+        # --- 1. the tab ---------------------------------------------------------------------------------------------------
+        visible = rig._visible_windows()
+        before = (router.current, state.get("active_well_id"), controller.experiment_folder())
+        current = menu_switch(objs, "Zoom Figure")
+        panel = window.centralWidget()
+        record.shot("[1] Zoom Figure Opens The Real Panel, The Router Really Changed",
+                    current == "Zoom Figure" and before[0] != "Zoom Figure" and isinstance(panel, ZoomFigurePanel) and not visible,
+                    f"router {before[0]} to {current}; central {type(panel).__name__}; visible {visible}")
+        if not isinstance(panel, ZoomFigurePanel):
+            return False
+        record.shot("[1] No Well Was Swapped And No Experiment Appeared",
+                    (state.get("active_well_id"), controller.experiment_folder()) == before[1:],
+                    f"well {state.get('active_well_id')}, experiment {controller.experiment_folder()}", panel)
+        tip = menubar._save_button.toolTip()
+        record.shot("[1] The Floppy's Tooltip Says It Saves The Figure", "Zoom Figure" in tip, tip, panel)
+
+        if not (os.path.isfile(b1_dic) and os.path.isfile(b1_stain)):
+            step_not_run("The real P5 B1 pair", f"{b1_dic} or {b1_stain} is not there. Is E: connected?")
+            return False
+
+        # --- 2. the figure ------------------------------------------------------------------------------------------------
+        landed, bad_parents = _zoom_add(panel, [b1_dic, b1_stain])
+        S = panel.state()
+        channels = [c for well in S["wells"] for c in well["channels"]]
+        stain = next((c for c in channels if c["name"] == "Hoechst"), None)
+        words = _zoom_state_words(panel, stain)
+        record.shot("[2] Add Files Lands The Pair As One Well, Aligned At 29, 23",
+                    landed and not bad_parents and len(S["wells"]) == 1 and stain is not None and stain["offset"] == [29, 23]
+                    and words.startswith("Aligned: 29, 23"),
+                    f"wells {len(S['wells'])}; state {words!r}; owner problems {bad_parents}", panel)
+        drawn_at_first = {row["view"] for row in panel.layout_rects()}
+        for row in panel.table._rows.values():            # Merged is ticked already, as the design has it
+            if not row.show.isChecked():
+                row.show.click()
+        ticked = _zoom_wait(panel)
+        views = {row["view"] for row in panel.layout_rects()}
+        qualities = {row["quality"] for row in panel.panel_quality()}
+        record.shot("[2] Merged, DIC And Hoechst Ticked, Three Rows, With No Panel Still Waiting For Its Pixels",
+                    drawn_at_first == {"Merged"} and ticked and len(views) == 3 and "waiting" not in qualities,
+                    f"at first {sorted(map(str, drawn_at_first))}; views {sorted(map(str, views))}; quality {sorted(qualities)}", panel)
+
+        # --- 3. export and save -------------------------------------------------------------------------------------------
+        tiff = os.path.join(out, "b1.tif")
+        ended = _zoom_export(panel, "Export TIFF", tiff)
+        facts = audit.check_file(tiff) if os.path.isfile(tiff) else {}
+        record.shot("[3] Export TIFF Lands 8-Bit RGB, LZW, With Its Record",
+                    ended and facts.get("compression") == "LZW" and facts.get("bits") == 8 and facts.get("record_id"),
+                    {key: facts.get(key) for key in ("compression", "bits", "samples", "dpi", "icc", "record_id")}, panel)
+        project = os.path.join(out, "b1.zoomfigure.json")
+        captions = _zoom_press_saving(panel, "Save", project)
+        opened = zp.load_project(project)[0] if os.path.isfile(project) else None
+        record.shot("[3] Save Lands A Project That Opens, And The Figure Is Saved",
+                    opened is not None and not panel.is_unsaved() and captions == ["Save The Zoom Figure"],
+                    f"captions {captions}; unsaved {panel.is_unsaved()}", panel)
+
+        # --- 4. leaving and coming back -----------------------------------------------------------------------------------
+        document = panel.state_json()
+        menu_switch(objs, "Experiment")
+        back = menu_switch(objs, "Zoom Figure")
+        record.shot("[4] Leaving And Coming Back Keeps The Panel And The Figure",
+                    back == "Zoom Figure" and window.centralWidget() is panel and panel.state_json() == document, "", panel)
+
+        again = os.path.join(out, "b1_while_away.tif")
+        with FileDialogAnswer(save_paths=[again]):
+            press(panel, "Export TIFF")
+            wait_for(lambda: panel.exports.view().running, timeout_s=5)
+        was_running = panel.exports.view().running
+        menu_switch(objs, "Experiment")
+        wait_for(lambda: not panel.exports.view().running, timeout_s=_ZOOM_READ_S)
+        menu_switch(objs, "Zoom Figure")
+        facts = audit.check_file(again) if os.path.isfile(again) else {}
+        record.shot("[4] An Export Left Running Lands While Away, And Its Line Is There On Return",
+                    was_running and facts.get("compression") == "LZW" and window.centralWidget() is panel
+                    and panel.exports.view().last_name == os.path.basename(again), f"ran {was_running}; {panel.exports.view().last_name}", panel)
+
+        if os.path.isfile(DEFAULT_B2_DIC) and os.path.isfile(DEFAULT_B2_STAIN):
+            with FileDialogAnswer().open_many([DEFAULT_B2_DIC, DEFAULT_B2_STAIN]):
+                press(panel, "Add Files")
+                wait_for(lambda: panel.jobs.engine.status().reading is not None, timeout_s=30)
+            reading = panel.jobs.engine.status().reading is not None
+            menu_switch(objs, "Experiment")
+            landed = _zoom_wait(panel)
+            menu_switch(objs, "Zoom Figure")
+            S = panel.state()
+            wells = [c["offset"] for well in S["wells"] for c in well["channels"] if c["name"] == "Hoechst"]
+            record.shot("[4] A Reading Left Running Lands While Away, As A Second Well",
+                        reading and landed and len(S["wells"]) == 2 and [51, 49] in wells, f"read {reading}; Hoechst {wells}", panel)
+            press(panel, "Undo")
+            _zoom_wait(panel)
+        else:
+            step_not_run("[4] A reading left running", "the P5 B2 pair is not there")
+
+        # --- 5. whose save it is, both ways, on a real well's bundle --------------------------------------------------------
+        figure_saved = _zoom_routing(objs, panel, project, out, record)
+        if not figure_saved:
+            return False
+
+        # --- 6. reopen ----------------------------------------------------------------------------------------------------
+        menu_switch(objs, "Zoom Figure")
+        saved_text = json.dumps(zp.load_project(project)[0], sort_keys=True)
+        press(panel, "New")
+        emptied = not panel.state()["wells"]
+        with FileDialogAnswer(open_paths=[project]):
+            press(panel, "Open")
+            _zoom_wait(panel)
+        qualities = {row["quality"] for row in panel.panel_quality()}
+        record.shot("[6] New, Then Open On The Project, Brings The Same Figure Back",
+                    emptied and panel.state_json() == saved_text and not panel.is_unsaved() and "waiting" not in qualities,
+                    f"emptied {emptied}; same {panel.state_json() == saved_text}; quality {sorted(qualities)}", panel)
+
+        # --- 7. the close asks --------------------------------------------------------------------------------------------
+        edited = _zoom_pick_box_edit(panel)
+        with MessageBoxDriver(three_way="cancel") as boxes:
+            press_close(hwnd, "x")
+            wait_for(lambda: bool(boxes.texts), timeout_s=30)
+            gui_probe.settle(300)
+        three = ["Cancel", "Close Without Saving", "Save"]
+        record.shot("[7] The X Asks About The Unsaved Figure, And Cancel Keeps The Window",
+                    edited and panel.is_unsaved() and boxes.texts[:1] == ["The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"]
+                    and boxes.buttons[:1] == [three] and not window_is_closed(window), f"{boxes.texts} {boxes.buttons}", panel)
+        step("No Slot Raised", not guard.errors, [str(error) for error in guard.errors])
+        QApplication.processEvents()
+        return True
+    finally:
+        guard.__exit__(None, None, None)
+        record.write()
+        print(f"  pictures, trees and state: {out}", flush=True)
+
+
+def _zoom_typed_scale_reaches_no_well(objs, panel, bundle, out, record):
+    """A sentinel typed on the figure, looked for where a well keeps what it knows, then taken back (design section 9.1)."""
+    import zipfile
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QLineEdit
+    from raman.app.zoom_eval import scale_audit
+    from raman.session import experiment_store as _store
+    tw, ctrl = objs["targeting_window"], objs["experiment_controller"]
+    before = bundle.read_bytes()
+    dirty = bool(tw._state.get("_dirty"))
+    panel.folds["Scale Bar"].set_open(True)
+    field = panel.findChild(QLineEdit, "field_pixel_size")
+    type_text(field, str(scale_audit.SENTINEL))
+    QTest.keyClick(field, Qt.Key.Key_Return)              # a hidden window never holds focus, so Return commits it
+    _zoom_settle()
+    with zipfile.ZipFile(bundle) as bundled:
+        manifest = json.loads(bundled.read("manifest.json"))
+    with open(_store.index_path(str(ctrl.get_experiment().folder)), encoding="utf-8") as fh:
+        index = json.load(fh)
+    report = scale_audit.leak_report(os.path.join(out, "leak"), app_state=dict(tw._state), manifest=manifest, index=index)
+    typed = panel.state()["wells"][0]["scale"]["um_per_px"]
+    record.shot("[5] A Typed Pixel Size Stays In The Figure, And No Well Changes",
+                typed == scale_audit.SENTINEL and not report["found_outside_the_figure"] and bundle.read_bytes() == before
+                and bool(tw._state.get("_dirty")) == dirty, report, panel)
+    press(panel, "Undo")
+    _zoom_wait(panel)
+
+
+def _zoom_state_words(panel, c) -> str:
+    from raman.session import zoom_model as zm
+    return zm.figure_status(panel.state()).channel_states[c["id"]]["text"] if c else ""
+
+
+def _zoom_routing(objs, panel, project, out, record) -> bool:
+    """Item 10 of the design, both ways, on a well of a real experiment: read to the byte, since a flag could lie."""
+    from raman.core.qt_wait import wait_for
+    from raman.session import image_layout as _il
+    window = objs["viewer"].window._qt_window
+    tw = objs["targeting_window"]
+    menubar = window.menuBar()
+    with DialogRecorder():
+        ctrl, root = fresh_experiment(objs, out, "Routing Plate")
+        with MessageBoxDriver(answer_yes=True):
+            ctrl.on_open_well("B3")
+        menu_switch(objs, "Targeting Setup")
+        tiff = make_cropped_well(os.path.join(out, "B3 cropped well 10x.tif"))
+        add_the_tiff(tw, root, tiff, _il.ONE_WELL)
+        with MessageBoxDriver(answer_yes=True):
+            press_the_floppy(objs)
+            wait_saved(tw)
+    bundle = Path(out) / "Routing Plate.rexp" / "wells" / "B3.zip"
+    if not bundle.is_file():
+        step("[5] A well to save against", False, f"{bundle} did not land")
+        return False
+    tw._state["blank_px"] = [[3.0, 3.0]]                 # a savable edit
+    well_bytes, project_bytes = bundle.read_bytes(), Path(project).read_bytes()
+
+    menu_switch(objs, "Zoom Figure")
+    _zoom_typed_scale_reaches_no_well(objs, panel, bundle, out, record)
+    edited = _zoom_pick_box_edit(panel)
+    menubar._save_button.click()
+    wait_for(lambda: not panel.is_unsaved(), timeout_s=30)
+    floppy_figure = Path(project).read_bytes() != project_bytes
+    _zoom_settle()
+    record.shot("[5] The Floppy On The Tab Saves The Figure, And The Well's Bundle Does Not Move",
+                edited and floppy_figure and not panel.is_unsaved() and bundle.read_bytes() == well_bytes
+                and bool(tw._state.get("_dirty")) and not tw._state.get("_saving"), f"figure moved {floppy_figure}", panel)
+
+    project_bytes = Path(project).read_bytes()
+    edited = _zoom_edit(panel)
+    menubar._save_shortcut.activated.emit()
+    wait_for(lambda: not panel.is_unsaved(), timeout_s=30)
+    ctrl_s_figure = Path(project).read_bytes() != project_bytes
+    _zoom_settle()
+    record.shot("[5] Ctrl+S On The Tab Saves The Figure, And The Well's Bundle Does Not Move",
+                edited and ctrl_s_figure and bundle.read_bytes() == well_bytes and bool(tw._state.get("_dirty")),
+                f"figure moved {ctrl_s_figure}", panel)
+
+    project_as = Path(out) / "b1_save_as.zoomfigure.json"
+    with FileDialogAnswer(save_paths=[str(project_as)]) as picker:
+        menubar._save_as_shortcut.activated.emit()
+        _zoom_settle()
+    record.shot("[5] Ctrl+Shift+S On The Tab Is The Figure's Save As, And The Well's Bundle Does Not Move",
+                project_as.is_file() and [call[1] for call in picker.calls] == ["Save The Zoom Figure"]
+                and bundle.read_bytes() == well_bytes, [call[1] for call in picker.calls], panel)
+
+    # Back to the first name, as the rest of the flow reads it. A press, and nothing of the well.
+    panel.files.path = str(project)
+    project_bytes = Path(project).read_bytes()
+    edited = _zoom_edit(panel)
+    figure_text = panel.state_json()
+    menu_switch(objs, "Targeting Setup")
+    with MessageBoxDriver(answer_yes=True):
+        menubar._save_shortcut.activated.emit()
+        wait_saved(tw)
+    record.shot("[5] Ctrl+S On Another Tab Saves The Well, And The Figure's Project Does Not Move",
+                edited and bundle.read_bytes() != well_bytes and not tw._state.get("_dirty")
+                and Path(project).read_bytes() == project_bytes and panel.is_unsaved() and panel.state_json() == figure_text,
+                f"dirty {tw._state.get('_dirty')}", None)
+
+    tw._state["blank_px"] = [[4.0, 4.0]]
+    well_bytes = bundle.read_bytes()
+    with MessageBoxDriver(answer_yes=True):
+        menubar._save_button.click()
+        wait_saved(tw)
+    record.shot("[5] The Floppy On Another Tab Saves The Well, And The Figure's Project Does Not Move",
+                bundle.read_bytes() != well_bytes and Path(project).read_bytes() == project_bytes and panel.is_unsaved(),
+                f"tip {menubar._save_button.toolTip()!r}", None)
+    tip = menubar._save_button.toolTip()
+    step("[5] The Floppy's Tooltip Is The Well's Again On Another Tab", tip == "Save session (Ctrl+S)", tip)
+
+    with FileDialogAnswer() as picker:                   # answered Cancel: only its caption is wanted
+        menubar._save_as_shortcut.activated.emit()
+        _zoom_settle()
+    captions = [call[1] for call in picker.calls]
+    record.shot("[5] Ctrl+Shift+S On Another Tab Is The Session's Save As, And Never The Figure's",
+                bool(captions) and "Save The Zoom Figure" not in captions and Path(project).read_bytes() == project_bytes,
+                captions, None)
+
+    # The figure's last edit, kept, so the flow's reopen reads what was saved.
+    menu_switch(objs, "Zoom Figure")
+    menubar._save_button.click()
+    wait_for(lambda: not panel.is_unsaved(), timeout_s=30)
+    return True
+
+
+def _zoom_settle():
+    """What a hand's next look is: everything queued has happened."""
+    from raman.app import gui_probe
+    gui_probe.settle(200)
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
@@ -6219,7 +6604,7 @@ FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "file_new_experiment": flow_file_new_experiment,
          "close_with_unsaved_work": flow_close_with_unsaved_work,
          "close_a_clean_session": flow_close_a_clean_session, "plate_layout": flow_plate_layout,
-         "scale_bar_refusal": flow_scale_bar_refusal}
+         "scale_bar_refusal": flow_scale_bar_refusal, "zoom_figure": flow_zoom_figure}
 
 
 def main(argv=None):
@@ -6233,6 +6618,8 @@ def main(argv=None):
     ap.add_argument("--fl-blue", default=DEFAULT_FL["blue"], help="tiff to add in the Blue row")
     ap.add_argument("--fl-green", default=DEFAULT_FL["green"], help="tiff to add in the Green row")
     ap.add_argument("--fl-red", default=DEFAULT_FL["red"], help="tiff to add in the Red row")
+    ap.add_argument("--b1-dic", default=DEFAULT_B1_DIC, help="zoom_figure: the bright field or DIC of the pair")
+    ap.add_argument("--b1-stain", default=DEFAULT_B1_STAIN, help="zoom_figure: the stain of the pair")
     ap.add_argument("--save-wells", action="store_true",
                     help="also press 'Save Slide Wells' (re-reads the slide to cut each coverslip)")
     ap.add_argument("--segment", action="store_true",
@@ -6265,8 +6652,9 @@ def main(argv=None):
     if args.workdir:
         os.makedirs(args.workdir, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="raman_flow_", dir=args.workdir or None)
-    rc = {"code": 1}
     print(f"\nFLOW: {args.flow}   (workdir {workdir})\n" + "-" * 78, flush=True)
+    from raman.app import gui_env
+    tripwire = gui_env.snapshot(gui_env.profile_paths()) if args.flow in _TRIPWIRED_FLOWS else None
 
     def on_ready(objs):
         # EVERY flow runs inside the undriven-modal guard, so a modal nobody answers fails the flow
@@ -6279,20 +6667,22 @@ def main(argv=None):
                                  fl={"blue": args.fl_blue, "green": args.fl_green,
                                      "red": args.fl_red},
                                  save_wells=args.save_wells, segment=args.segment, wells=args.wells,
-                                 session=args.session, shot=args.shot,
+                                 session=args.session, shot=args.shot, b1_dic=args.b1_dic, b1_stain=args.b1_stain,
                                  rss={"steady": args.rss_steady_mb, "peak": args.rss_peak_mb,
                                       "release_slack": args.rss_release_slack_mb,
                                       "reopen_peak": args.rss_reopen_peak_mb})
         except Exception as exc:
             step(f"flow {args.flow} ran to completion", False, f"{type(exc).__name__}: {exc}")
             traceback.print_exc()
-        finally:
-            rc["code"] = report()
 
     boot(on_ready)
+    if tripwire is not None:
+        touched = gui_env.changes(tripwire, gui_env.snapshot(gui_env.profile_paths()))
+        step("The Operator's Own Files Were Left Alone", not touched, touched)
+    code = report()
     if not args.keep:
         shutil.rmtree(workdir, ignore_errors=True)
-    return rc["code"]
+    return code
 
 
 if __name__ == "__main__":

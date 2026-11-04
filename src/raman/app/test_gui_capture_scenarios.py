@@ -6,6 +6,8 @@ caught cheaply. In particular `perplexity_live` is the headless way to review th
 perplexity animation (colored scatter + the side colorbar) on real data; losing it would silently
 send verification back to manual in-app checks.
 """
+import pytest
+
 from raman.app import gui_capture
 
 
@@ -13,6 +15,35 @@ def test_all_scenarios_are_callable():
     assert gui_capture._SCENARIOS, "the scenario registry must not be empty"
     for name, fn in gui_capture._SCENARIOS.items():
         assert callable(fn), f"scenario {name!r} is not callable"
+
+
+def test_zoom_figure_is_a_mode_of_the_tour_and_a_scenario():
+    assert "Zoom Figure" in gui_capture.CENTRAL_MODES
+    assert gui_capture._SCENARIOS["zoom_figure"] is gui_capture._scenario_zoom_figure
+
+
+@pytest.mark.parametrize("meta, results, code", [
+    ({}, [{"png": "a.png", "error": None}], 0),
+    ({}, [], 1),                                                # nothing captured is no clean run
+    ({}, [{"png": "a.png", "error": None}, {"png": None, "error": "RuntimeError: NOT RUN"}], 1),
+    ({}, [{"png": None, "error": None}], 1),
+    ({"load_error": "no load path"}, [{"png": "a.png", "error": None}], 1),
+    ({"scenario_error": "unknown scenario"}, [], 1),
+])
+def test_a_capture_exits_non_zero_on_any_error(meta, results, code):
+    assert gui_capture.exit_code(meta, results) == code
+
+
+def test_main_needs_no_session_and_hands_back_the_exit_code(monkeypatch, tmp_path):
+    asked = {}
+
+    def _run(session, out, settle_ms, scenario):
+        asked["session"] = session
+        return out, {"session": session}, [{"name": "Zoom Figure", "kind": "central", "png": None, "error": "boom"}]
+
+    monkeypatch.setattr(gui_capture, "run_capture", _run)
+    assert gui_capture.main(["--out", str(tmp_path)]) == 1
+    assert asked["session"] is None
 
 
 def test_band_assignments_scenario_is_registered():
