@@ -645,7 +645,7 @@ def test_a_stain_never_joins_the_wrong_gray_file_when_its_own_could_not_be_read(
     assert _placed(tab_model) == [[(lyophilized, HOW_REFERENCE, [0, 0])], [(overlay, HOW_REFERENCE, [0, 0])]]
     assert reader.measures == []
     assert engine.notes == [f"{dic} Is Not Available, So It Was Not Added.",
-                            f"{hoechst} Was Not Added, Since {dic} Could Not Be Read."]
+                            f"{hoechst} Was Not Added, Since {dic} Could Not Be Read. {zoom_engine._ADD_ONLY_WHAT_IS_MISSING}"]
     assert sorted(os.path.basename(path) for path in tab_model.scans) == [overlay, lyophilized]
 
     os.replace(paths[1] + ".away", paths[1])
@@ -663,8 +663,8 @@ def test_a_file_that_fails_holds_back_only_its_own_groups_stains(tab_model, engi
     assert tab_model.delivered == ["add", "add"] and tab_model.steps == 1, "a group with nothing left makes no step"
     assert [measure[0] for measure in reader.measures] == [_B2_HOECHST]
     assert engine.notes == [f"{_DIC} Is Not Available, So It Was Not Added.",
-                            f"{_HOECHST} Was Not Added, Since {_DIC} Could Not Be Read.",
-                            f"{_B1_LAMIN} Was Not Added, Since {_DIC} Could Not Be Read."]
+                            f"{_HOECHST} Was Not Added, Since {_DIC} Could Not Be Read. {zoom_engine._ADD_ONLY_WHAT_IS_MISSING}",
+                            f"{_B1_LAMIN} Was Not Added, Since {_DIC} Could Not Be Read. {zoom_engine._ADD_ONLY_WHAT_IS_MISSING}"]
 
 
 def test_a_measure_that_fails_leaves_its_stain_not_checked(tab_model, engine, reader, b1_pair):
@@ -883,3 +883,18 @@ def test_an_export_lands_inline_under_sync_compute(inline):
     ended = []
     assert inline.export(lambda should_stop, report: "written", on_done=ended.append, on_error=ended.append)
     assert ended == ["written"] and inline.idle()
+
+
+def test_a_pass_for_a_file_already_held_gives_its_scan_or_says_it_is_no_longer_that_file(tmp_path, engine, tab_model):
+    """Open and Look Again read what a project names, and a pass does not hash, so the stored size and time are all that
+    says it is the same file. A file saved over since must not draw under the old one's boxes as if it were."""
+    path = _write_gray(_folder(tmp_path) / _DIC)
+    held = zoom_sources.identity(path)
+    engine.scan_file("same", held)
+    wait_idle(engine)
+    assert tab_model.buffers["same"].identity == held and not engine.notes
+    os.utime(path, ns=(held.mtime_ns + 5000, held.mtime_ns + 5000))
+    engine.scan_file("changed", held)
+    wait_idle(engine)
+    assert "changed" not in tab_model.buffers
+    assert engine.notes == [f"{_DIC} Is Not Available, So The Last Image Stays."]

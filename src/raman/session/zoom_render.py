@@ -51,6 +51,21 @@ class _Layer:
     color: tuple | None
 
 
+@dataclass(frozen=True)
+class PanelRead:
+    """One read a panel asks for, as :func:`zoom_sources.read_window` takes it. Hashable, so it is the preview's raw cache
+    key: file identity, plane, file window, output size and interpolation, and no orientation (spec 8.2)."""
+    identity: FileIdentity
+    plane: int
+    x: float
+    y: float
+    w: float
+    h: float
+    out_w: int
+    out_h: int
+    interp: str
+
+
 def _unit_color(name) -> tuple | None:
     """A stored color name as floats from 0 to 1, ``None`` for a channel with no color. A name nobody defined is a damaged
     project, and drawing it in some color of our choosing would be a wrong picture, so it is an error."""
@@ -85,17 +100,35 @@ def file_window(well, channel, box) -> tuple:
     return (rx - dx) * sx, (ry - dy) * sy, rw * sx, rh * sy
 
 
-def _read(S, well, channel, plane, panel, reader) -> tuple:
-    """``(values, coverage)`` of one plane under ``panel``, as the panel shows them. A quarter turn is read at the output
-    size swapped, then turned to it."""
+def _read_of(S, well, channel, plane, panel) -> PanelRead:
+    """What one plane under ``panel`` asks its reader for. A quarter turn is read at the output size swapped, then turned to
+    it."""
     o = well["orientation"]
     img = panel["img"]
     out_w, out_h = (img["h"], img["w"]) if int(o["rot"]) % 180 else (img["w"], img["h"])
     x, y, w, h = file_window(well, channel, panel["box"])
     f = channel["file"]
-    values, coverage = reader(FileIdentity(f["path"], f["size"], f["mtime_ns"], f["sha256"]), plane, x, y, w, h,
-                              out_w=out_w, out_h=out_h, interp=S["interp"])
+    return PanelRead(FileIdentity(f["path"], f["size"], f["mtime_ns"], f["sha256"]), plane, x, y, w, h, out_w, out_h,
+                     S["interp"])
+
+
+def _read(S, well, channel, plane, panel, reader) -> tuple:
+    """``(values, coverage)`` of one plane under ``panel``, as the panel shows them."""
+    o = well["orientation"]
+    r = _read_of(S, well, channel, plane, panel)
+    values, coverage = reader(r.identity, r.plane, r.x, r.y, r.w, r.h, out_w=r.out_w, out_h=r.out_h, interp=r.interp)
     return orient(values, o["flip_h"], o["flip_v"], o["rot"]), orient(coverage, o["flip_h"], o["flip_v"], o["rot"])
+
+
+def _planes_of(channel) -> tuple:
+    return (0, 1, 2) if channel["role"] == zc.ROLE_OVERLAY else (channel["file"]["plane"],)
+
+
+def panel_reads(S, panel) -> list:
+    """Every read :func:`panel_rgb` will ask its reader for, in its order, and none made: what a preview caches by, and what
+    a refine reads ahead of time so that a Merged panel swaps once. Nothing for a blank cell."""
+    well = zm._find_well(S, panel["well"])
+    return [_read_of(S, well, c, plane, panel) for c in zm.view_channels(S, well, panel["view"]) for plane in _planes_of(c)]
 
 
 def _layers(S, well, channels, panel, reader) -> list:
@@ -104,7 +137,7 @@ def _layers(S, well, channels, panel, reader) -> list:
     for c in channels:
         contrast = zm.resolved_contrast(S, c)
         overlay = c["role"] == zc.ROLE_OVERLAY
-        for k, plane in enumerate((0, 1, 2) if overlay else (c["file"]["plane"],)):
+        for k, plane in enumerate(_planes_of(c)):
             raw, coverage = _read(S, well, c, plane, panel, reader)
             layers.append(_Layer(f"{c['id']}:{plane}" if overlay else c["id"], c, raw, coverage, contrast["min"][k],
                                  contrast["max"][k], contrast["gamma"], contrast["invert"],

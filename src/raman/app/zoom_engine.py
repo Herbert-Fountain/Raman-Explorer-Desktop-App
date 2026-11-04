@@ -64,6 +64,8 @@ _PASS_TRIES = 3
 _THE_IMAGE_STAYS = "So The Last Image Stays"
 _NOT_ADDED = "So It Was Not Added"
 _NOT_ALIGNED = "So It Was Not Aligned"
+#: A second press of the whole group would add its gray files again, each as a new well, so the sentence says which to add.
+_ADD_ONLY_WHAT_IS_MISSING = "Add Only The Files Still Missing."
 
 # What the worker sends, as ``task.report((job, what, value))``.
 _RESULT = "result"
@@ -197,7 +199,8 @@ def _hold_back_stains(job, placed, scans, failed) -> list:
             del scans[file.path]
             job.files_read.discard(_file_key(file.path))
             job.report(_NOTE, (_file_key(file.path), f"{os.path.basename(file.path)} Was Not Added, "
-                                                     f"Since {os.path.basename(failed)} Could Not Be Read."))
+                                                     f"Since {os.path.basename(failed)} Could Not Be Read. "
+                                                     f"{_ADD_ONLY_WHAT_IS_MISSING}"))
     return [file for file in placed if file.kind != "stain"]
 
 
@@ -298,6 +301,19 @@ class ZoomEngine:
             job.report(_READING, Reading("Aligning", stain.path, 0, 0, None, 1, 1))
             return self.reader.measure(dic, stain, plane, confirmed=confirmed)
         self.request(key, KIND_ALIGN, work, PRIORITY_READ)
+
+    def scan_file(self, key, identity):
+        """One file's pass for a channel the figure already holds, as after Open or Look Again, with ``on_result(key,
+        Scan)``, or ``None`` once told to stop. No hash: its ``identity`` already has what the figure stored, and a file
+        that is no longer that one is :class:`zoom_sources.FileChanged`, and a note."""
+        def work(job):
+            job.on_file(identity.path)
+            scan = self.reader.scan(identity.path, on_progress=_bar(job, identity.path, 1, 1),
+                                    should_stop=lambda: job.cancelled)
+            if scan is not None and (scan.identity.size, scan.identity.mtime_ns) != (identity.size, identity.mtime_ns):
+                raise zoom_sources.FileChanged(identity.path)
+            return scan
+        self.request(key, KIND_PASS, work, PRIORITY_READ)
 
     # --- no longer wanting -----------------------------------------------------------------------------------
 

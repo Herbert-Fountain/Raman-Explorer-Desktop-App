@@ -724,3 +724,20 @@ def test_none_of_them_pulls_in_qt_or_napari(tmp_path):
     out = subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path)], capture_output=True, text=True,
                          env=dict(os.environ, PYTHONPATH=src), check=True)
     assert out.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("rot", [0, 90])
+def test_a_panels_reads_are_what_it_then_asks_for(coord_fixture, rot):
+    """A refine reads these ahead of time and a preview caches by them, so a read that differed from the one the panel
+    asks for would never be found, and the panel would stay on the pyramid for good."""
+    S = figure_on(coord_fixture, (True, False, rot))
+    asked = []
+
+    def recording(identity, plane, x, y, w, h, *, out_w, out_h, interp="bilinear"):
+        asked.append(zoom_render.PanelRead(identity, plane, x, y, w, h, out_w, out_h, interp))
+        return reader(identity, plane, x, y, w, h, out_w=out_w, out_h=out_h, interp=interp)
+
+    for panel in zm.panels(S, 64):
+        asked.clear()
+        panel_rgb(S, panel, recording)
+        assert asked and asked == zoom_render.panel_reads(S, panel)
