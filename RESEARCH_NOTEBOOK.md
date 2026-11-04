@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-515 entries across 6 months, newest first — the same order as the notebook itself.
+516 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 3 entries
+### 2026-11 — 4 entries
 
+- 2026-11-03 — [The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing](#2026-11-03--the-evaluation-rig-refuses-a-setup-that-would-mislead-and-the-image-compare-cannot-read-a-difference-as-nothing)
 - 2026-11-03 — [No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks](#2026-11-03--no-qt-picker-can-reach-the-operators-screen-from-a-flow-and-press-refuses-what-a-modal-window-blocks)
 - 2026-11-03 — [The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass](#2026-11-03--the-harness-presses-a-button-the-way-a-hand-reaches-it-and-a-missing-input-is-not-run-never-a-pass)
 - 2026-11-03 — [A harness run keeps off the operator's napari settings, and a tripwire checks that it did](#2026-11-03--a-harness-run-keeps-off-the-operators-napari-settings-and-a-tripwire-checks-that-it-did)
@@ -555,6 +556,51 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing
+
+### Motivation
+
+Each later step of the Zoom Figure tab is judged on pictures and timings taken without napari, so a wrong setup would make all
+of them quietly wrong: the offscreen platform has no fonts, a process with no visible window drifts to a 15.6 ms timer, and a
+compare that rounds or crops can call two different pictures equal. Design section 9.2 asks for a rig that refuses such a
+setup, and for a report that cannot say PASS over a failed self-test.
+
+### What was implemented
+
+- **`zoom_eval.rig`:** `start_app` goes through `gui_env.isolate`, sets the platform and scale, sets `IGNORE_TIMER_RESOLUTION`,
+  pins the color scheme, loads fonts offscreen, and enters `UndrivenModalGuard` and `RealDialogGuard` for the life of the
+  process. It prints one facts line, and refuses a timer floor over 5 ms (not on CI), a window on the real screen, or a scale
+  other than the one asked for. `capture` writes the whole picture capped at 1500 px, overlapping crops at 1:1, and a tree with
+  no depth limit that says enabled and y. `--selftest` captures a sample form and exits non-zero on any refusal.
+- **`zoom_eval.imgdiff`:** `compare` gives max, mean, rms, percent differing, bounding box and best shift, and a side by side
+  and a difference picture that shrinks by max.
+- **`zoom_eval.report`:** one page per step. A line with a failed self-test reads `FAIL (self-test)`, and the verdict is the
+  worst line, so a NOT RUN is not a pass and an empty page is not a clean one.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes.
+
+The display's own factor is turned off and `QT_SCALE_FACTOR` set alone, so the scale asked for is the scale on any display.
+Measured on the 150% display: `QT_SCALE_FACTOR=1.5` by itself reads 2.25, since it multiplies the display's factor, and with
+that factor off it reads 1.5 and a small form's grab equals the native 150% in every pixel. Offscreen behaves the same. The
+offscreen platform has no theme, so `setColorScheme` does nothing there: its pictures stay light Fusion, whatever Windows says.
+
+The compare departs from the prototype wherever the prototype read a difference as nothing. Its numbers rounded to 5 places,
+its shrink dropped the rows left over from a whole number of blocks, and it compared two sizes on their common part, which
+reads max 0 for an export one row short. It also called a flat picture shifted by (-4, -4). Pixels only one image has now count
+as differing at full scale, RGB against opaque RGBA reads equal, and against translucent RGBA does not.
+
+### Verification
+
+- `test_imgdiff.py`, `test_report.py` and `test_rig.py`: 73 pass and 1 is skipped (it applies only off Windows). Anything that
+  starts the application runs in a child process.
+- The self-test passes hidden on `windows` at 150% and 100%, and offscreen: floor 2.0 ms, no window visible, Herb's settings
+  files unchanged by the tripwire. The pictures were read, and every label is legible in the shrunk whole and in the crop.
+- 37 defects seeded in a temp copy, one at a time (no guards, no isolate, a refusal exiting zero, the prototype's four faults,
+  and so on): each turned a test red. The native test was left out of that run, because a mutant dropping the hidden flag would
+  have put a real window on Herb's screen. The full suite was not run in this step.
 
 ## 2026-11-03 — No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks
 
