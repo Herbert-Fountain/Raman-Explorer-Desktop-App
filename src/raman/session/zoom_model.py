@@ -15,7 +15,9 @@ JSON round trip that aliasing would not.
 
 **:func:`figure_status` is the only place any note, refusal or state is computed,** so the footer, the done message and
 the export handler cannot disagree. :func:`export_refusal` is the one predicate behind ``not_ready``. A number that
-takes pixels to know, such as how much stain Merged hides, is handed in rather than worked out here.
+takes pixels to know, such as how much stain Merged hides, is handed in rather than worked out here. Nothing here reads
+a disk either: ``zoom_project.check_files`` writes ``file_problem`` on a channel whose file has gone or changed, and it
+is absent while the file is fine, so a figure with all its files has the record id it always had.
 
 Pixel size: a well's ``scale`` starts at None and only something with a named source fills it. Nothing here defaults
 one, so no figure can draw a bar with no basis, and a typed value stays on its well and in this document. """
@@ -65,6 +67,11 @@ SCALE_NONE = "None"
 _SCALE_AMBER = frozenset({SCALE_TYPED, SCALE_NONE})
 # What a pixel can be, in um: a picometer to a meter. Past these a typed value is a slip, and a bar's arithmetic breaks.
 _PIXEL_SIZE_RANGE = (1e-6, 1e6)
+
+# Why a channel's file cannot be drawn, as a channel's ``file_problem``. The words are the ones the footer says.
+FILE_MISSING = "File Missing"
+FILE_CHANGED = "File Changed"
+DRIVE_NOT_CONNECTED = "Drive {} Not Connected"
 
 NOTHING_TO_EXPORT = "Nothing To Export Yet"
 
@@ -947,8 +954,17 @@ def _well_refuses(cells) -> bool:
                for view, channels in cells for c in channels)
 
 
-def _wells_not_aligned(S, targets=None) -> list:
-    return [well for well in S["wells"] if _well_refuses(_cells(S, well, targets))]
+def _not_ready(S, targets=None) -> list:
+    """``(well, reason)`` for all that stops this export. A file that cannot be read stops it wherever it is drawn, a
+    lone channel too, since there are no pixels to draw."""
+    found = []
+    for well in S["wells"]:
+        cells = _cells(S, well, targets)
+        if _well_refuses(cells):
+            found.append((well, "Alignment"))
+        problems = (c.get("file_problem") for _, channels in cells for c in channels)
+        found += [(well, problem) for problem in dict.fromkeys(problems) if problem]
+    return found
 
 
 def export_refusal(S, targets=None) -> str | None:
@@ -956,9 +972,9 @@ def export_refusal(S, targets=None) -> str | None:
     such as one panel's button. A disabled button is not a refusal in this app, so a press comes here and the footer
     says it."""
     targets = None if targets is None else set(targets)
-    wells = _wells_not_aligned(S, targets)
-    if wells:
-        return "Not Ready: " + ", ".join(f"{_well_name(S, w)} Alignment" for w in wells)
+    not_ready = _not_ready(S, targets)
+    if not_ready:
+        return "Not Ready: " + ", ".join(f"{_well_name(S, well)} {reason}" for well, reason in not_ready)
     if not any(_cells(S, well, targets) for well in S["wells"]):
         return NOTHING_TO_EXPORT
     if targets is None and S["layout"] == LAYOUT_ZOOM:
@@ -1009,16 +1025,18 @@ def _state_text(c) -> str:
 
 def _actions(well, c) -> list:
     """What a refused channel offers, in the order of spec 7.4. Try only when there is something to try, and Treat As
-    Same Field in its place when a yes is what would give something to try (spec 7.3)."""
+    Same Field in its place when a yes is what would give something to try (spec 7.3). A file that cannot be read offers
+    Relink ahead of them all, since nothing else can be checked without it."""
+    relink = ["Relink"] if c.get("file_problem") else []
     if c["how"] not in _HOW_REFUSES:
-        return []
+        return relink
     actions = ["Check By Eye", "Use No Offset"]
     if _can_try(c):
         dx, dy = c["aligner"]["offset"]
         actions.insert(0, f"Try {dx}, {dy}")
     if _may_treat_as_same_field(well, c):
         actions.insert(0, "Treat As Same Field")
-    return actions
+    return relink + actions
 
 
 def _signal_text(c) -> str:
@@ -1031,11 +1049,16 @@ def _signal_text(c) -> str:
 
 def _channel_state(well, c) -> dict:
     return {"text": _state_text(c), "refuses": c["how"] in _HOW_REFUSES, "amber": c["how"] in _HOW_AMBER,
-            "actions": _actions(well, c), "reason": (c["aligner"] or {}).get("reason") or "", "signal": _signal_text(c)}
+            "actions": _actions(well, c), "reason": (c["aligner"] or {}).get("reason") or "", "signal": _signal_text(c),
+            "file": c.get("file_problem") or ""}
 
 
 def _well_state(well) -> dict:
-    """The worst of a well's channels, for its one line. A well in trouble opens by itself."""
+    """The worst of a well's channels, for its one line. A well in trouble opens by itself. A file that cannot be read
+    comes ahead of any alignment, which cannot be checked without it."""
+    problem = next((c["file_problem"] for c in well["channels"] if c.get("file_problem")), None)
+    if problem:
+        return {"text": problem, "trouble": True}
     hows = {c["how"] for c in well["channels"]}
     worst = next((how for how in _HOW_WORST_FIRST if how in hows), "")
     return {"text": worst, "trouble": worst in _HOW_REFUSES}
@@ -1164,6 +1187,18 @@ def _min_is_white_note(S) -> list:
     return [f"These Files Say Min Is White, So They Open Inverted: {', '.join(names)}"] if names else []
 
 
+def _file_notes(S) -> list:
+    """Spec 7.11, inline: one line per cause, drawn or not, each with its file's name, since that is all an old project
+    has to look for it by."""
+    by_problem = {}
+    for well in S["wells"]:
+        for c in well["channels"]:
+            if c.get("file_problem"):
+                name = ntpath.basename(c["file"]["path"])
+                by_problem.setdefault(c["file_problem"], []).append(f"{_well_name(S, well)} {c['name']} ({name})")
+    return [f"{problem}: {', '.join(names)}" for problem, names in by_problem.items()]
+
+
 def _blank_note(S) -> list:
     wells = [_well_name(S, w) for w in S["wells"] if not all(view_channels(S, w, v) for v in views_for(S, w))]
     return [f"These Wells Have Blank Panels: {', '.join(wells)}"] if wells else []
@@ -1231,7 +1266,8 @@ class Status:
     - ``amber``: those of all these lines to draw in amber.
     - ``notes``: one amber note per cause, on the page rather than in the footer.
     - ``hidden_wells``: ``[well_id]`` of the wells whose stain Merged hides, for Use Stain On Top beside that line.
-    - ``channel_states``: ``{channel_id: {text, refuses, amber, actions, reason, signal}}``.
+    - ``channel_states``: ``{channel_id: {text, refuses, amber, actions, reason, signal, file}}``. ``refuses`` is about
+      alignment, and ``file`` says why the file cannot be read, or is blank.
     - ``well_states``: ``{well_id: {text, trouble}}``, for each well's one line.
     - ``section_headers``: ``{fold title: state}``.
     """
@@ -1260,12 +1296,13 @@ def figure_status(S, *, hidden=None) -> Status:
     amber = [text for text, is_amber in alignment + scale + contrast if is_amber]
     firsts = [refusal or (alignment[0][0] if alignment else None), scale[0][0] if scale else None,
               hidden_first or (contrast[0][0] if contrast else None)]
-    notes =_blank_note(S) + _zero_share_notes(S) + [text for _, text in hidden_lines] + _min_is_white_note(S)
+    notes = (_file_notes(S) + _blank_note(S) + _zero_share_notes(S) + [text for _, text in hidden_lines]
+             + _min_is_white_note(S))
     if S["layout"] == LAYOUT_ZOOM and S["wells"]:
         layout = figure_layout(S)
         notes += _bar_note(S, layout) + _reduction_note(S, layout)
     return Status(ready=refusal is None, refusal=refusal,
-                  not_ready=[(w["id"], _well_name(S, w), "Alignment") for w in _wells_not_aligned(S)],
+                  not_ready=[(well["id"], _well_name(S, well), reason) for well, reason in _not_ready(S)],
                   scale_lines=[text for text, _ in scale], contrast_lines=[text for text, _ in contrast],
                   alignment_lines=[text for text, _ in alignment], check_lines=[line for line in firsts if line],
                   amber=(amber + ([refusal] if refusal and refusal != NOTHING_TO_EXPORT else [])

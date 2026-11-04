@@ -1,0 +1,224 @@
+{
+ "app": "ZoomFigure",
+ "version": 1,
+ "state": {
+  "app": "ZoomFigure",
+  "version": 1,
+  "nPanels": 4,
+  "panel1Mode": "whole",
+  "zoomAspect": 1,
+  "interp": "bilinear",
+  "sameContrast": true,
+  "contrastSource": "pooled",
+  "shared": {
+   "1:uint16": {
+    "min": [
+     1889
+    ],
+    "max": [
+     56987
+    ],
+    "gamma": 1,
+    "invert": false,
+    "linked": false,
+    "auto": false
+   }
+  },
+  "autoPct": [
+   0.1,
+   99.9
+  ],
+  "pixelLinked": true,
+  "pixelSize": 0.5895,
+  "style": {
+   "frameColors": [
+    "#000000",
+    "#ff0000",
+    "#ffff00",
+    "#ffff00",
+    "#ffff00",
+    "#ffff00"
+   ],
+   "frameT": 0.8,
+   "boxT": 0.7,
+   "gap": 0.7,
+   "margin": 1,
+   "bg": "#ffffff",
+   "rowAlign": "right",
+   "label": {
+    "size": 7,
+    "inset": 5,
+    "corner": "tl",
+    "color": "#ffffff",
+    "bold": true
+   },
+   "scale": {
+    "mode": "auto",
+    "lengthUm": null,
+    "panels": "last",
+    "color": "#ffffff",
+    "thick": 1.4,
+    "textSize": 9,
+    "margin": 5,
+    "gap": 3
+   }
+  },
+  "export": {
+   "panelH": 1200,
+   "dpi": 300
+  },
+  "rows": [
+   {
+    "id": 1,
+    "fileName": "P5_10_27_26_A2_lyophilized.tif",
+    "fileSize": 277357207,
+    "width": 11576,
+    "height": 11275,
+    "channels": 1,
+    "dtype": "uint16",
+    "bits": 16,
+    "label": "A2",
+    "chain": [
+     {
+      "x": 0,
+      "y": 0,
+      "w": 11576,
+      "h": 11275
+     },
+     {
+      "x": 2184,
+      "y": 3752,
+      "w": 3600,
+      "h": 3600
+     },
+     {
+      "x": 3464,
+      "y": 5168,
+      "w": 1500,
+      "h": 1500
+     },
+     {
+      "x": 4008,
+      "y": 5744,
+      "w": 612,
+      "h": 612
+     }
+    ],
+    "contrast": {
+     "min": [
+      14254
+     ],
+     "max": [
+      53304
+     ],
+     "gamma": 1,
+     "invert": false,
+     "linked": false,
+     "auto": true
+    },
+    "pixelSize": null
+   },
+   {
+    "id": 2,
+    "fileName": "P5_10_27_26_B2_lyophilized.tif",
+    "fileSize": 277357207,
+    "width": 11580,
+    "height": 11282,
+    "channels": 1,
+    "dtype": "uint16",
+    "bits": 16,
+    "label": "B2",
+    "chain": [
+     {
+      "x": 0,
+      "y": 0,
+      "w": 11580,
+      "h": 11282
+     },
+     {
+      "x": 4848,
+      "y": 1984,
+      "w": 3600,
+      "h": 3600
+     },
+     {
+      "x": 5136,
+      "y": 2456,
+      "w": 1500,
+      "h": 1500
+     },
+     {
+      "x": 5584,
+      "y": 2984,
+      "w": 612,
+      "h": 612
+     }
+    ],
+    "contrast": {
+     "min": [
+      16831
+     ],
+     "max": [
+      53365
+     ],
+     "gamma": 1,
+     "invert": false,
+     "linked": false,
+     "auto": true
+    },
+    "pixelSize": null
+   },
+   {
+    "id": 3,
+    "fileName": "P5_10_27_26_C2_lyophilized.tif",
+    "fileSize": 265298215,
+    "width": 11559,
+    "height": 11264,
+    "channels": 1,
+    "dtype": "uint16",
+    "bits": 16,
+    "label": "C2",
+    "chain": [
+     {
+      "x": 0,
+      "y": 0,
+      "w": 11559,
+      "h": 11264
+     },
+     {
+      "x": 2808,
+      "y": 3960,
+      "w": 3600,
+      "h": 3600
+     },
+     {
+      "x": 3096,
+      "y": 4248,
+      "w": 1500,
+      "h": 1500
+     },
+     {
+      "x": 3552,
+      "y": 4368,
+      "w": 612,
+      "h": 612
+     }
+    ],
+    "contrast": {
+     "min": [
+      3677
+     ],
+     "max": [
+      54426
+     ],
+     "gamma": 1,
+     "invert": false,
+     "linked": false,
+     "auto": true
+    },
+    "pixelSize": null
+   }
+  ],
+  "nextId": 4
+ }
+}

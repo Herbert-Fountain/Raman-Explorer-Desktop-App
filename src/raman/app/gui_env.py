@@ -6,7 +6,8 @@ Explorer window. :func:`isolate` points all of that at one run folder BEFORE nap
 start if it is too late for that or if ``raman`` is another tree's code. :func:`snapshot` and :func:`changes` are
 the tripwire: a snapshot of :func:`profile_paths` before a run and one after, and any path named was touched.
 
-Only the standard library at import, since this has to load before napari and before Qt.
+Only the standard library at import, and one constant of ours that needs nothing else, since this has to load before
+napari and before Qt.
 """
 from __future__ import annotations
 
@@ -20,8 +21,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-#: Names the folder the Zoom Figure tab keeps its recovery files in, for a run that must not write the real one.
-RECOVERY_ENV = "RAMAN_ZOOM_RECOVERY_DIR"
+from raman.core.zoom_recovery_env import RECOVERY_ENV
 
 #: Under the system temp folder: a run's folder when the caller names none. Run output never goes in the repo.
 _RUNS_FOLDER = "raman_zoom_eval"
