@@ -275,7 +275,11 @@ class FigureJobs:
             panel.commit(S)
         if zm._text(S) == before:                # Spec 7.4: a refused re-run changes nothing and only reports.
             _, c = zm._find_channel(S, channel_id)
-            panel.say(f"{c['name']} Was Not Moved: {result.reason}")
+            if result.ok:
+                dx, dy = result.offset
+                panel.say(f"{c['name']} Measured Again: The Same {dx}, {dy} Px.")
+            else:
+                panel.say(f"{c['name']} Was Not Moved: {result.reason}")
             panel.sync()
 
 

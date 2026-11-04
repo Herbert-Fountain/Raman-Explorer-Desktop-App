@@ -257,10 +257,13 @@ def set_panels(S, count) -> dict:
 
 
 def set_aspect(S, aspect) -> dict:
-    """The zoom panels' width over height, every box keeping its area and centre as nearly as its parent allows."""
+    """The zoom panels' width over height, every box keeping its area and centre as nearly as its parent allows. The aspect
+    already in force moves nothing, since the rounding would."""
     if aspect is None or not aspect > 0:
         raise zm.Refused("Aspect Ratio Must Be A Positive Number.")
     S = zm._copy(S)
+    if zg.clamp(aspect, *_ASPECT_RANGE) == S["zoomAspect"]:
+        return S
     S["zoomAspect"] = zg.clamp(aspect, *_ASPECT_RANGE)
     for well in S["wells"]:
         well["chain"] = zg.change_aspect(well["chain"], S["zoomAspect"])

@@ -160,6 +160,15 @@ def test_fewer_panels_take_their_bars_with_them_and_more_seed_inside_the_last():
     assert last["x"] <= new["x"] and new["x"] + new["w"] <= last["x"] + last["w"]
 
 
+def test_the_aspect_it_already_has_moves_no_box():
+    """Custom and back to Square, in the list, is a hand changing its mind, and a box must not creep for it (found by the census)."""
+    S = placed_b1()
+    chain = [dict(box) for box in S["wells"][0]["chain"]]
+    chain[1]["w"] += 1                 # A box that misses its aspect by a pixel, as a small crop or a parent's edge can make one.
+    S = zo.set_chain(S, "w1", chain)
+    assert zo.set_aspect(S, S["zoomAspect"])["wells"][0]["chain"] == chain
+
+
 def test_the_aspect_is_limited_and_a_nonsense_one_refused():
     S = zo.set_aspect(placed_b1(), 16 / 9)
     box = _chain(S)[1]

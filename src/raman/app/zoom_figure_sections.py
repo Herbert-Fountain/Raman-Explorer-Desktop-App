@@ -18,7 +18,7 @@ from qtpy.QtWidgets import QGridLayout, QLabel, QSizePolicy, QToolButton, QWidge
 from raman.app import dialogs, zoom_export
 from raman.app.figure_board_panel import _WrappedLabel
 from raman.app.zoom_sections import (_INDENT, _INNER_W, _SWATCH, NumberField, _button, _color_icon, _column, _combo, _flag,
-                                     _muted, _row, _say_on, _set_combo, _set_tick, _swatch_style, _tab, _tick)
+                                     _muted, _row, _say_on, _set_combo, _set_style, _set_tick, _swatch_style, _tab, _tick)
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session import zoom_caption as zcap
 from raman.session import zoom_contrast as zc
@@ -537,7 +537,8 @@ class _ColorRow(QWidget):
         self._color = color
         for name, swatch in self._swatches.items():
             ring = "2px solid #2C6E8F" if name == color.lower() else "1px solid #8A8A90"
-            swatch.setStyleSheet(f"QToolButton {{ background: {name}; border: {ring}; border-radius: 2px; }}")
+            _set_style(swatch, f"QToolButton {{ background: {name}; border: {ring}; border-radius: 2px; }}")
+            swatch.setProperty("on", name == color.lower())
 
 
 class _ColorButton(QToolButton):
@@ -558,7 +559,7 @@ class _ColorButton(QToolButton):
 
     def set_color(self, color):
         self._color = color
-        self.setStyleSheet(_swatch_style(color))
+        _set_style(self, _swatch_style(color))
 
 
 class StyleSection(QWidget):

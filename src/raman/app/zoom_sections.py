@@ -342,6 +342,12 @@ def _swatch_style(color) -> str:
     return f"QToolButton {{ background: {color}; border: 1px solid #8A8A90; border-radius: 2px; }}"
 
 
+def _set_style(widget, style):
+    """Only when it differs: a style sheet set again polishes the widget again, and a sync reaches dozens of swatches."""
+    if widget.styleSheet() != style:
+        widget.setStyleSheet(style)
+
+
 def color_css(name) -> str:
     """A channel's color as a swatch shows it: the color it is drawn in, and gray for a channel with none."""
     if name is None:
@@ -637,7 +643,7 @@ class _ChannelBlock(QWidget):
         is_reference = c["id"] == well["reference"]
         self._name.setText(c["name"])
         self._name.setToolTip(os.path.basename(c["file"]["path"]))
-        self._swatch.setStyleSheet(_swatch_style(color_css(c["color"])))
+        _set_style(self._swatch, _swatch_style(color_css(c["color"])))
         self._swatch.setEnabled(is_stain)
         self._swatch.setToolTip("Choose This Stain's Color" if is_stain else "Only A Stain Has A Color To Choose")
         if not is_stain:
@@ -736,8 +742,9 @@ class _WellBlock(QFrame):
         self._label_field = _text_field("field_well_label", "What This Well Is Called On Its Line And On The Figure",
                                         lambda text: self._actions.rename_well(self._id, text), edits)
         row.addWidget(self._label_field, 1)
-        row.addWidget(_button("Move Up", "btn_move_well_up", "Move This Well Up A Row. Wells Order Is Figure Order, And Says "
-                              "Which Well Comes First For Contrast", lambda: self._actions.move_well_up(self._id), edits))
+        self._move_up = _button("Move Up", "btn_move_well_up", "Move This Well Up A Row. Wells Order Is Figure Order, And Says "
+                                "Which Well Comes First For Contrast", lambda: self._actions.move_well_up(self._id), edits)
+        row.addWidget(self._move_up)
         row.addWidget(_button("Remove Well", "btn_remove_well", "Remove This Well And Its Channels From The Figure",
                               lambda: self._actions.remove_well(self._id), edits))
         return edits
@@ -754,6 +761,7 @@ class _WellBlock(QFrame):
         _flag(self, "trouble", state["trouble"])
         self._sync_offer(offer)
         self._edits.setVisible(is_open and selected)
+        self._move_up.setVisible(well is not view.S["wells"][0])
         if is_open and selected:
             _set_field(self._label_field, well["label"])
         return self._sync_channels(view, well, is_open, selected, look_again_taken)

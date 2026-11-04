@@ -43,6 +43,22 @@ def choose(panel, name, words):
     QApplication.processEvents()
 
 
+def test_align_again_with_the_same_answer_says_what_it_found(panel_with_b1):
+    """The census read Hoechst Was Not Moved, and then nothing, on a re-run that had no refusal to report."""
+    panel = panel_with_b1
+    panel.wells._actions.align_again(channel(panel, "Hoechst")["id"])
+    settled(panel)
+    assert "Hoechst Measured Again: The Same 29, 23 Px." in panel.messages()
+
+
+def test_a_refused_re_run_still_says_why(panel_with_b1, fake_align):
+    panel = panel_with_b1
+    fake_align.answers[_HOECHST] = _refused()
+    panel.wells._actions.align_again(channel(panel, "Hoechst")["id"])
+    settled(panel)
+    assert "Hoechst Was Not Moved: 5 of 12 agreed" in panel.messages()
+
+
 def named(panel, name, cls=QAbstractButton):
     widget = panel.findChild(cls, name)
     assert widget is not None, name
