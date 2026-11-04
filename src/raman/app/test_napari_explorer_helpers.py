@@ -644,18 +644,18 @@ def _zoom_figure_controller(owner="owner"):
 
 def test_zoom_figure_builds_once_and_keeps_its_panel(monkeypatch):
     """The figure survives leaving the tab: this is Help's lifetime, not Machine Learning's rebuild."""
-    from raman.app import zoom_feel_spike
+    from raman.app import zoom_figure_panel
     built = []
 
     class _Panel:
-        def __init__(self):
+        def __init__(self, **_kw):
             built.append(self)
             self.entered_times = 0
 
-        def entered(self):
+        def refresh_from_app(self):
             self.entered_times += 1
 
-    monkeypatch.setattr(zoom_feel_spike, "FeelPanel", _Panel)
+    monkeypatch.setattr(zoom_figure_panel, "build_zoom_figure_panel", _Panel)
     controller, shown, styled = _zoom_figure_controller()
     controller.switch()
     controller.switch()
@@ -666,13 +666,13 @@ def test_zoom_figure_builds_once_and_keeps_its_panel(monkeypatch):
 def test_zoom_figure_shows_a_build_failure_and_stays_where_it_was(monkeypatch):
     """A builder that raises must not be a click into the void: ``_safe_switch_mode`` only logs. It raises on after
     saying so, so the router does not record a tab that never appeared."""
-    from raman.app import dialogs, zoom_feel_spike
+    from raman.app import dialogs, zoom_figure_panel
     said = []
 
-    def _no_panel():
+    def _no_panel(**_kw):
         raise OSError("no panel today")
 
-    monkeypatch.setattr(zoom_feel_spike, "FeelPanel", _no_panel)
+    monkeypatch.setattr(zoom_figure_panel, "build_zoom_figure_panel", _no_panel)
     monkeypatch.setattr(dialogs, "error", lambda owner, text: said.append((owner, text)))
     controller, shown, styled = _zoom_figure_controller(owner="the owner")
     with pytest.raises(OSError):

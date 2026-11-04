@@ -1,0 +1,1017 @@
+"""The panel, on small files it writes itself, as an operator would press it: by label, through ``gui_flows.press``, in a
+hidden window. The real pass, hash and read run, inline as conftest has them unless a test asks for its threads. Only the
+aligner answers at once, since these files are too small to measure, so what it says is what each test needs. The hidden stain
+reads and blends every Merged panel at export size, a quarter of a second even on these, so it runs only where a test asks for
+``hidden_job``. Real files, real threads and real timings are the rig's (``docs/zoom_figure/probes/harness``)."""
+import hashlib
+import json
+import os
+import shutil
+import time
+from threading import Event
+
+import numpy as np
+import pytest
+import tifffile
+from qtpy.QtCore import QEvent, QPointF, Qt
+from qtpy.QtGui import QKeyEvent
+from qtpy.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit
+
+from raman.app import dialogs, gui_flows, zoom_engine, zoom_figure_jobs, zoom_figure_panel
+from raman.app.zoom_figure_panel import build_zoom_figure_panel
+from raman.core import qt_wait, qt_worker
+from raman.imaging import zoom_sources
+from raman.imaging.zoom_align import AlignResult
+from raman.session import zoom_caption as zcap
+from raman.session import zoom_contrast as zc
+from raman.session import zoom_model as zm
+from raman.session import zoom_project as zp
+from raman.session import zoom_render as zr
+from raman.session.test_zoom_caption import write_with_record
+from raman.session.zoom_model import export_refusal, figure_status
+from raman.session.zoom_project import needs_save_as
+
+_H, _W = 96, 128
+_DIC = "P5_B1_DIC.tif"
+_HOECHST = "P5_B1_Hoechst.tif"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+_REAL_SCAN = zoom_sources.scan
+_REAL_JUDGE = zoom_figure_panel.panels_to_judge
+
+
+@pytest.fixture(autouse=True)
+def _no_hidden_stain_unless_asked(monkeypatch):
+    monkeypatch.setattr(zoom_figure_panel, "panels_to_judge", lambda _S: [])
+
+
+@pytest.fixture
+def hidden_job(monkeypatch):
+    monkeypatch.setattr(zoom_figure_panel, "panels_to_judge", _REAL_JUDGE)
+
+
+@pytest.fixture(autouse=True)
+def _a_folder_of_its_own(tmp_path, monkeypatch):
+    """Recovery copies per test, so what one test wrote is never another's crash, and no debounce to wait out."""
+    monkeypatch.setenv(zp.RECOVERY_ENV, str(tmp_path / "recovery"))
+    monkeypatch.setattr(zoom_figure_jobs, "_REFINE_DEBOUNCE_MS", 0)
+    monkeypatch.setattr(zoom_figure_jobs, "_HIDDEN_DEBOUNCE_MS", 0)
+
+
+class _FakeAlign:
+    """Stands in for ``zoom_align.measure``. ``answers`` is ``{stain file name: result fields}``, and with no yes a file the
+    app's rules place only on a yes gets the real thing's refusal, with no offset."""
+
+    def __init__(self):
+        self.answers = {}
+        self.confirmed = None
+        self.asked = []
+        self.needs_yes = False
+
+    def __call__(self, dic, stain, plane, *, confirmed=False, window=None):
+        self.confirmed = confirmed
+        self.asked.append(os.path.basename(stain.path))
+        if self.needs_yes and not confirmed:
+            return AlignResult(False, None, 0, 0, None, False, "placed only once you confirm it", stain.sha256, dic.sha256)
+        answer = self.answers.get(os.path.basename(stain.path), _aligned())
+        return AlignResult(stain_sha=stain.sha256, dic_sha=dic.sha256, **answer)
+
+
+def _aligned(offset=(29, 23)):
+    return dict(ok=True, offset=list(offset), inliers=27, tiles=28, precision_px=0.5, at_limit=False, reason="")
+
+
+def _refused(offset=(41, -3)):
+    return dict(ok=False, offset=list(offset), inliers=5, tiles=12, precision_px=2.0, at_limit=False, reason="5 of 12 agreed")
+
+
+@pytest.fixture
+def fake_align(monkeypatch):
+    fake = _FakeAlign()
+    monkeypatch.setattr(zoom_engine.zoom_align, "measure", fake)
+    return fake
+
+
+def _gray(path, seed=1, shape=(_H, _W)):
+    tifffile.imwrite(path, np.random.default_rng(seed).integers(1000, 9000, shape, dtype=np.uint16))
+    return str(path)
+
+
+def _stain(path, seed=2, shape=(_H, _W), plane=2):
+    data = np.zeros((*shape, 3), np.uint16)
+    data[..., plane] = np.random.default_rng(seed).integers(1000, 60000, shape)
+    tifffile.imwrite(path, data, photometric="rgb")
+    return str(path)
+
+
+def _overlay(path, shape=(_H, _W)):
+    data = np.random.default_rng(3).integers(1000, 9000, (*shape, 3), dtype=np.uint16)
+    tifffile.imwrite(path, data, photometric="rgb")
+    return str(path)
+
+
+@pytest.fixture
+def folder(tmp_path):
+    folder = tmp_path / "Raman & Zoom"           # a space and an ampersand, like this repo's own path
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def b1_pair(folder):
+    return [_gray(folder / _DIC), _stain(folder / _HOECHST)]
+
+
+@pytest.fixture
+def make_panel(request):
+    """A panel, hidden, as many as a test asks for, each stopped at its end. A file picker is whatever the test hands in."""
+    made = []
+
+    def make(**kw):
+        given = {"get_experiment": lambda: pytest.fail("no experiment is open"), "experiment_folder": lambda: None,
+                 "selected_well": lambda: None, "owner": None, "cfg": {}, **kw}
+        panel = build_zoom_figure_panel(**given)
+        panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        panel.resize(1200, 800)
+        panel.show()
+        QApplication.processEvents()
+        made.append(panel)
+        return panel
+
+    yield make
+    for panel in made:
+        panel.dispose()
+        qt_wait.wait_for(panel.jobs.engine.idle, timeout_s=30)
+        panel.close()
+        panel.deleteLater()
+    QApplication.processEvents()
+
+
+@pytest.fixture
+def panel(make_panel, fake_align):
+    return make_panel()
+
+
+def settled(panel):
+    assert qt_wait.wait_for(panel.when_idle, timeout_s=30, poll_s=0.002), qt_wait.stall_diagnosis()
+    return panel
+
+
+def state(panel):
+    return json.loads(panel.state_json())
+
+
+def press(panel, label):
+    gui_flows.press(panel, label)
+    QApplication.processEvents()
+    return panel
+
+
+def visible_buttons(panel):
+    return {b.text() for b in panel.findChildren(QAbstractButton) if b.isVisibleTo(panel) and b.text()}
+
+
+def amber_lines(panel):
+    return [w.text() for w in panel.findChildren(QLabel) if w.isVisibleTo(panel) and w.property("amber")]
+
+
+def channel(panel, name):
+    return next(c for w in state(panel)["wells"] for c in w["channels"] if c["name"] == name)
+
+
+def stain_state(panel, name="Hoechst"):
+    S = state(panel)
+    return figure_status(S).channel_states[channel(panel, name)["id"]]
+
+
+def add(panel, *paths):
+    panel.add_files(paths)
+    return settled(panel)
+
+
+@pytest.fixture
+def panel_with_b1(panel, b1_pair):
+    return add(panel, *b1_pair)
+
+
+def _red_box_centre(panel, row=0):
+    """The middle of the box on the row's first panel, in the canvas's own coordinates."""
+    p = next(r for r in panel.layout_rects() if r["row"] == row and r["level"] == 0)
+    dpr = panel.canvas.devicePixelRatioF()
+    crop, box, img = p["box"], p["next_box"], p["img"]
+    x = img["x"] + (box["x"] + box["w"] / 2 - crop["x"]) * img["w"] / crop["w"]
+    y = img["y"] + (box["y"] + box["h"] / 2 - crop["y"]) * img["h"] / crop["h"]
+    return x / dpr, y / dpr
+
+
+def drag_box(panel, dx=12, dy=7, *, then_back=False):
+    """A real drag of the first box, through ``sendEvent``, so nothing moves the operator's cursor."""
+    x, y = _red_box_centre(panel)
+    canvas, left, none = panel.canvas, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonPress, QPointF(x, y), left, left)
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseMove, QPointF(x + dx, y + dy), none, left)
+    if then_back:
+        gui_flows._send_mouse(canvas, QEvent.Type.MouseMove, QPointF(x, y), none, left)
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonRelease, QPointF(x, y) if then_back else QPointF(x + dx, y + dy),
+                          left, none)
+    QApplication.processEvents()
+
+
+# --- wells: the plan's tests ----------------------------------------------------------------------------------------------
+
+def test_add_files_places_b1_as_one_merged_well(panel, b1_pair):
+    gui_flows.drop_files(panel, b1_pair)
+    settled(panel)
+    assert [w["label"] for w in state(panel)["wells"]] == ["B1"]
+    S = state(panel)
+    assert [zm.view_name(S, v) for v in zm.views_for(S, S["wells"][0])] == [zm.MERGED]
+
+
+def test_two_presses_offer_combine(panel, b1_pair):
+    add(panel, b1_pair[0])
+    add(panel, b1_pair[1])
+    assert "Hoechst Belongs With B1 DIC?" in panel.messages()
+    assert "Combine" in visible_buttons(panel)
+
+
+def test_a_figure_edit_leaves_the_well_alone(make_panel, fake_align, b1_pair, tmp_path):
+    """An experiment open, a well selected, and a drag: the figure moves, and neither the app's state nor the well's bundle
+    knows. ``get_experiment`` is not even asked, since it can build a plate that was never saved."""
+    bundle = tmp_path / "well.zip"
+    bundle.write_bytes(b"a well's saved data")
+    before = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    app_state = {"active_well_id": "A1"}
+    panel = make_panel(experiment_folder=lambda: str(tmp_path), selected_well=lambda: app_state["active_well_id"])
+    add(panel, *b1_pair)
+    chain = state(panel)["wells"][0]["chain"]
+    drag_box(panel)
+    settled(panel)
+    assert state(panel)["wells"][0]["chain"] != chain
+    assert app_state == {"active_well_id": "A1"} and not app_state.get("_dirty")
+    assert hashlib.sha256(bundle.read_bytes()).hexdigest() == before
+
+
+def test_a_finished_overlay_opens_linked_and_alone(panel, folder):
+    add(panel, _gray(folder / "XY01_DIC.tif"), _overlay(folder / "XY01_Overlay.tif"))
+    S = state(panel)
+    assert len(S["wells"]) == 2
+    contrast = zm.resolved_contrast(S, channel(panel, "Overlay"))
+    assert contrast["linked"] and len(contrast["min"]) == 3
+
+
+def test_add_files_marks_the_project_not_saved(make_panel, fake_align, b1_pair, tmp_path):
+    panel = make_panel(pick_save_path=lambda _suggested: str(tmp_path / "empty.zoomfigure.json"))
+    assert panel.save_project() and not panel.is_unsaved()
+    add(panel, *b1_pair)
+    assert panel.is_unsaved()
+    assert panel.findChild(QLabel, "zoom_project_state").text() == "Project Not Saved"
+
+
+def test_a_group_with_nothing_left_is_no_edit(panel, folder, b1_pair):
+    """The engine delivers an empty group when every file failed, and that must not read as unsaved."""
+    add(panel, str(folder / "not_there.tif"))
+    assert not panel.is_unsaved() and panel.jobs.engine.notes and panel._history.steps() == (0, 0)
+
+
+def test_a_refused_well_opens_itself_with_its_three_choices(panel, fake_align, b1_pair):
+    fake_align.answers[_HOECHST] = _refused()
+    add(panel, *b1_pair)
+    assert {"Try 41, -3", "Check By Eye", "Use No Offset"} <= visible_buttons(panel)
+    assert "Not Ready: B1 Alignment" in amber_lines(panel)
+
+
+def test_a_refused_wells_choices_do_what_they_say(panel, fake_align, b1_pair):
+    fake_align.answers[_HOECHST] = _refused()
+    add(panel, *b1_pair)
+    press(panel, "Try 41, -3")
+    assert stain_state(panel)["text"] == "Best Match: 41, -3 px (5 Of 12 Regions)" and "Try 41, -3" not in visible_buttons(panel)
+    panel.undo()
+    press(panel, "Use No Offset")
+    assert channel(panel, "Hoechst")["how"] == zm.HOW_NO_OFFSET and not state_refuses(panel)
+
+
+def state_refuses(panel):
+    return export_refusal(state(panel))
+
+
+def test_check_by_eye_says_it_is_coming_and_harms_nothing(panel, fake_align, b1_pair):
+    """Task 21 replaces this, and the census's allowed list goes with it."""
+    fake_align.answers[_HOECHST] = _refused()
+    add(panel, *b1_pair)
+    before = panel.state_json()
+    press(panel, "Check By Eye")
+    assert panel.state_json() == before and any("Check By Eye" in m for m in panel.messages())
+
+
+def test_treat_as_same_field_measures_again_and_lands_its_refusal(panel, fake_align, folder):
+    fake_align.needs_yes = True
+    fake_align.answers["P4_D1_Hoechst.tif"] = _refused((63, 150))
+    add(panel, _gray(folder / "P4_D1_DIC.tif", shape=(100, 120)), _stain(folder / "P4_D1_Hoechst.tif", shape=(96, 119)))
+    assert fake_align.confirmed is False and "Treat As Same Field" in visible_buttons(panel)
+    press(panel, "Treat As Same Field")
+    settled(panel)
+    assert fake_align.confirmed and {"Try 63, 150", "Check By Eye", "Use No Offset"} <= visible_buttons(panel)
+    assert channel(panel, "Hoechst")["same_field"]
+    fake_align.confirmed = None
+    panel.wells._actions.align_again(channel(panel, "Hoechst")["id"])
+    settled(panel)
+    assert fake_align.confirmed                      # a re-run carries the yes, or it would answer with no offset
+
+
+def test_treat_as_same_field_is_one_undo_with_its_measure(panel, fake_align, folder):
+    fake_align.needs_yes = True
+    add(panel, _gray(folder / "P4_D1_DIC.tif", shape=(100, 120)), _stain(folder / "P4_D1_Hoechst.tif", shape=(96, 119)))
+    steps = panel._history.steps()[0]
+    press(panel, "Treat As Same Field")
+    settled(panel)
+    assert panel._history.steps()[0] == steps + 1
+    panel.undo()
+    assert not channel(panel, "Hoechst")["same_field"]
+
+
+def test_show_f1_opens_the_well_at_fault_when_two_share_its_label(panel, fake_align, folder):
+    fake_align.answers["F1_Hoechst.tif"] = _refused()
+    one, two = folder / "one", folder / "two"
+    one.mkdir(), two.mkdir()
+    add(panel, _gray(one / "F1_DIC.tif"), _gray(two / "F1_DIC.tif", seed=9))
+    add(panel, _gray(one / "A1_DIC.tif", seed=4), _stain(one / "A1_Hoechst.tif", seed=5))
+    fake_align.answers["F1_Hoechst.tif"] = _refused()
+    add(panel, _gray(one / "F1_DIC.tif"), _stain(one / "F1_Hoechst.tif", seed=6))
+    S = state(panel)
+    fault = figure_status(S).not_ready[0][0]
+    assert [w["label"] for w in S["wells"]].count("F1") == 3 and S["wells"][0]["id"] != fault
+    panel.select_well(S["wells"][0]["id"])
+    press(panel, "Show F1")
+    assert panel.selection()["well"] == fault
+
+
+def test_a_chip_goes_to_its_well_by_id(panel, fake_align, b1_pair):
+    fake_align.answers[_HOECHST] = _refused()
+    add(panel, *b1_pair)
+    panel.canvas.chip_pressed.emit("w1")
+    assert panel.selection()["well"] == "w1"
+
+
+# --- moving and combining ------------------------------------------------------------------------------------------------
+
+def test_combine_measures_and_is_one_undo_step(panel, b1_pair):
+    add(panel, b1_pair[0])
+    add(panel, b1_pair[1])
+    press(panel, "Combine")
+    settled(panel)
+    assert len(state(panel)["wells"]) == 1 and channel(panel, "Hoechst")["how"] == zm.HOW_ALIGNED
+    panel.undo()
+    assert len(state(panel)["wells"]) == 2
+
+
+def test_a_move_to_a_new_well_and_back_reports_a_refusal_in_a_sentence(panel_with_b1):
+    panel = panel_with_b1
+    dic = channel(panel, "DIC")
+    panel.wells._actions.remove_channel(dic["id"])          # a reference goes last
+    assert any("Is The Reference" in m for m in panel.messages())
+    panel.wells._actions.move_channel(channel(panel, "Hoechst")["id"], None)
+    assert [len(w["channels"]) for w in state(panel)["wells"]] == [1, 1]
+
+
+def test_a_choice_made_while_a_measure_runs_is_not_replaced_when_it_ends(make_panel, fake_align, b1_pair, monkeypatch):
+    """A job asked for one channel always lands, so the choice has to end it."""
+    previous = qt_worker.set_synchronous(False)
+    try:
+        panel = make_panel()
+        add(panel, *b1_pair)
+        hoechst = channel(panel, "Hoechst")["id"]
+        panel.wells._actions.align_again(hoechst)
+        panel.wells._actions.channel_action(hoechst, "Use No Offset")
+        settled(panel)
+        assert channel(panel, "Hoechst")["how"] == zm.HOW_NO_OFFSET
+    finally:
+        qt_worker.set_synchronous(previous)
+
+
+# --- relink and Look Again -----------------------------------------------------------------------------------------------
+
+def _v1_project(path, rows):
+    doc = {"app": "ZoomFigure", "version": 1, "state": {"nPanels": 2, "pixelLinked": True, "rows": rows}}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def _v1_row(file_path, label):
+    size = os.path.getsize(file_path)
+    return {"fileName": os.path.basename(file_path), "fileSize": size, "width": _W, "height": _H, "channels": 1,
+            "dtype": "uint16", "label": label,
+            "contrast": {"min": [5], "max": [900], "gamma": 1, "invert": False, "linked": False, "auto": False}}
+
+
+@pytest.fixture
+def v1_files(folder):
+    return [_gray(folder / "A2.tif"), _gray(folder / "B2.tif", seed=2)]
+
+
+@pytest.fixture
+def panel_with_v1(make_panel, fake_align, v1_files, tmp_path):
+    project = _v1_project(tmp_path / "old_project.json", [_v1_row(v1_files[0], "A2"), _v1_row(v1_files[1], "B2")])
+    panel = make_panel(pick_save_path=lambda _suggested: str(tmp_path / "new.zoomfigure.json"))
+    assert panel.open_path(project)
+    return settled(panel)
+
+
+def relink_each(panel, files):
+    for path in files:
+        name = os.path.basename(path)
+        target = next(c["id"] for w in state(panel)["wells"] for c in w["channels"] if os.path.basename(c["file"]["path"]) == name)
+        panel.jobs.relink(target, path)
+
+
+def test_relink_lets_an_opened_version_1_project_export(panel_with_v1, v1_files):
+    assert export_refusal(state(panel_with_v1)).startswith("Not Ready")
+    relink_each(panel_with_v1, v1_files)
+    settled(panel_with_v1)
+    assert export_refusal(state(panel_with_v1)) is None and not panel_with_v1.is_unsaved()
+    assert panel_with_v1._history.steps()[0] == 2         # Relink is a step, as in the tool
+
+
+def test_relink_says_a_name_it_does_not_know(panel_with_v1, folder):
+    panel = panel_with_v1
+    panel.jobs.relink(state(panel)["wells"][0]["channels"][0]["id"], _gray(folder / "C9.tif"))
+    settled(panel)
+    assert "C9.tif Is Not Part Of This Project, So It Was Ignored." in panel.messages()
+    assert export_refusal(state(panel)).startswith("Not Ready")
+
+
+def _gone(panel, name=_HOECHST, folder=None):
+    os.remove(folder / name)
+    panel.files.look_again()
+    return settled(panel)
+
+
+@pytest.fixture
+def panel_with_gone_stain(panel_with_b1, folder, tmp_path):
+    shutil.copy2(folder / _HOECHST, tmp_path / "saved_copy.tif")
+    return _gone(panel_with_b1, folder=folder)
+
+
+def test_relink_keeps_the_alignment_on_a_match_and_re_checks_otherwise(panel_with_gone_stain, folder, tmp_path):
+    panel = panel_with_gone_stain
+    stain = channel(panel, "Hoechst")["id"]
+    same = tmp_path / "same.tif"
+    shutil.copy2(tmp_path / "saved_copy.tif", same)
+    panel.jobs.relink(stain, same)
+    settled(panel)
+    assert stain_state(panel)["text"].startswith("Aligned: 29, 23 px")
+    panel.jobs.relink(stain, _stain(tmp_path / "other.tif", seed=8))
+    settled(panel)
+    assert any("Different" in line for line in amber_lines(panel))
+    assert "other.tif" in channel(panel, "Hoechst")["file"]["path"]
+
+
+def test_the_relink_button_asks_for_the_file(make_panel, fake_align, b1_pair, folder, tmp_path):
+    moved = tmp_path / "moved.tif"
+    shutil.copy2(b1_pair[1], moved)
+    panel = make_panel(pick_open_files=lambda: [str(moved)])
+    add(panel, *b1_pair)
+    _gone(panel, folder=folder)
+    assert "Relink" in visible_buttons(panel)
+    press(panel, "Relink")
+    settled(panel)
+    assert channel(panel, "Hoechst")["file"]["path"] == str(moved) and not figure_status(state(panel)).not_ready
+
+
+def test_a_file_added_that_is_what_a_gone_channel_lost_fills_it(panel_with_gone_stain, folder, tmp_path):
+    panel = panel_with_gone_stain
+    again = tmp_path / "again"
+    again.mkdir()
+    shutil.copy2(tmp_path / "saved_copy.tif", again / _HOECHST)
+    add(panel, str(again / _HOECHST))
+    assert len(state(panel)["wells"]) == 1 and not figure_status(state(panel)).not_ready
+    assert channel(panel, "Hoechst")["offset"] == [29, 23]
+
+
+@pytest.fixture
+def panel_with_no_drive(make_panel, fake_align, b1_pair, tmp_path, monkeypatch):
+    """A project whose drive is not connected. ``_file_problem`` is the one place that asks a disk."""
+    panel = make_panel(pick_save_path=lambda _suggested: str(tmp_path / "b1.zoomfigure.json"))
+    add(panel, *b1_pair)
+    assert panel.save_project()
+    real = zp._file_problem
+    monkeypatch.setattr(zp, "_file_problem", lambda file: zm.DRIVE_NOT_CONNECTED.format("E:"))
+    assert panel.open_path(tmp_path / "b1.zoomfigure.json")
+    settled(panel)
+    panel.drive_back = lambda: monkeypatch.setattr(zp, "_file_problem", real)
+    return panel
+
+
+def test_look_again_after_the_drive_returns_is_no_edit(panel_with_no_drive):
+    panel = panel_with_no_drive
+    assert figure_status(state(panel)).not_ready and not panel.is_unsaved()
+    assert sorted(visible_buttons(panel) & {"Look Again", "Relink"}) == ["Look Again", "Relink"]
+    panel.drive_back()
+    press(panel, "Look Again")
+    assert not figure_status(state(panel)).not_ready
+    assert not panel.is_unsaved() and panel._history.steps() == (0, 0)
+
+
+def test_undo_does_not_bring_back_what_the_disk_said_then(panel_with_no_drive):
+    panel = panel_with_no_drive
+    drag_box(panel)
+    panel.drive_back()
+    press(panel, "Look Again")
+    panel.undo()
+    assert not figure_status(state(panel)).not_ready
+
+
+def test_undo_keeps_redo_though_the_disk_moved(panel_with_b1):
+    panel = panel_with_b1
+    drag_box(panel)
+    moved = state(panel)["wells"][0]["chain"]
+    panel.undo()
+    panel.redo()
+    assert state(panel)["wells"][0]["chain"] == moved
+
+
+# --- the Recover Figure line ---------------------------------------------------------------------------------------------
+
+def _copy_of_a_crash(S, pid, *, age_days=0):
+    folder = os.environ[zp.RECOVERY_ENV]
+    os.makedirs(folder, exist_ok=True)
+    when = time.time() - age_days * 86400 - 5
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(when)) + f"{pid % 1000:03d}"
+    path = os.path.join(folder, f"zoom_recovery_{stamp}_{pid}.zoomfigure.json")
+    zp.save_project(S, path)
+    os.utime(path, (when, when))
+    return path
+
+
+def _a_figure_with(b1_pair):
+    placed = [zm.PlacedFile.from_scan(zoom_sources.scan(p), sha256=f"sha{i}") for i, p in enumerate(b1_pair)]
+    return zm.place_group(zm.new_figure(), zm.PlacedGroup(tuple(placed), {}))
+
+
+def test_recover_figure_is_offered_until_answered_and_prunes_only_then(make_panel, fake_align, b1_pair):
+    _copy_of_a_crash(_a_figure_with(b1_pair), 101)
+    past_its_age = _copy_of_a_crash(zm.new_figure(), 102, age_days=30)
+    assert "Recover Figure" in visible_buttons(make_panel()) and os.path.exists(past_its_age)
+    press(make_panel(), "Dismiss")
+    assert "Recover Figure" not in visible_buttons(make_panel()) and not os.path.exists(past_its_age)
+
+
+def test_recover_figure_opens_it_as_an_unsaved_figure_with_no_path(make_panel, fake_align, b1_pair):
+    copy = _copy_of_a_crash(_a_figure_with(b1_pair), 101)
+    panel = make_panel()
+    press(panel, "Recover Figure")
+    settled(panel)
+    assert [w["label"] for w in state(panel)["wells"]] == ["B1"]
+    assert panel.is_unsaved() and panel.files.path is None and "Recover Figure" not in visible_buttons(panel)
+    assert os.path.exists(copy)
+
+
+def test_a_recovery_copy_goes_after_a_step_and_this_runs_is_never_offered(panel_with_b1, make_panel):
+    before = len(zp.recovery_candidates())
+    drag_box(panel_with_b1)
+    assert len(zp.recovery_candidates()) == before + 1
+    assert "Recover Figure" not in visible_buttons(make_panel())
+
+
+def test_a_recovery_copy_that_cannot_be_written_does_not_stop_the_edit(panel_with_b1, monkeypatch):
+    def no_room(_S):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(zp, "write_recovery", no_room)
+    drag_box(panel_with_b1)
+    assert panel_with_b1.is_unsaved() and any("Recovery" in m for m in panel_with_b1.messages())
+
+
+# --- saving --------------------------------------------------------------------------------------------------------------
+
+def test_save_as_takes_the_upgrade_mark_off(panel_with_v1, tmp_path):
+    assert needs_save_as(state(panel_with_v1))
+    assert panel_with_v1.save_project()                   # with no file of its own yet, Save asks
+    assert not needs_save_as(state(panel_with_v1)) and not panel_with_v1.is_unsaved()
+    assert (tmp_path / "new.zoomfigure.json").exists()
+
+
+def test_undo_past_a_save_as_does_not_bring_the_mark_back(panel_with_v1, v1_files):
+    relink_each(panel_with_v1, v1_files[:1])
+    settled(panel_with_v1)
+    assert panel_with_v1.save_project()
+    panel_with_v1.undo()
+    assert not needs_save_as(state(panel_with_v1))
+
+
+def test_a_figure_from_an_export_or_a_recovery_copy_goes_to_save_as(make_panel, fake_align, b1_pair, tmp_path):
+    S = _a_figure_with(b1_pair)
+    an_export = write_with_record(tmp_path, "png", zcap.record(S))
+    a_recovery_copy = _copy_of_a_crash(S, 101)
+    before = open(a_recovery_copy, "rb").read()
+    asks = []
+    panel = make_panel(pick_save_path=lambda suggested: asks.append(suggested) or "")
+    for path in (an_export, a_recovery_copy):
+        assert panel.open_path(path)
+        assert not panel.save_project()
+    assert len(asks) == 2 and open(a_recovery_copy, "rb").read() == before
+
+
+def test_an_export_counts_as_saved_and_a_recovery_copy_does_not(make_panel, fake_align, b1_pair, tmp_path):
+    S = _a_figure_with(b1_pair)
+    panel = make_panel()
+    panel.open_path(write_with_record(tmp_path, "png", zcap.record(S)))
+    assert not panel.is_unsaved()
+    panel.open_path(_copy_of_a_crash(S, 101))
+    assert panel.is_unsaved()
+
+
+def test_opening_over_unsaved_work_asks_first(make_panel, fake_align, b1_pair, tmp_path, monkeypatch):
+    panel = make_panel(pick_save_path=lambda _suggested: str(tmp_path / "b1.zoomfigure.json"))
+    add(panel, *b1_pair)
+    assert panel.save_project()
+    drag_box(panel)
+    monkeypatch.setattr(dialogs, "question", lambda *_a, **_k: False)
+    moved = panel.state_json()
+    assert not panel.open_path(tmp_path / "b1.zoomfigure.json") and panel.state_json() == moved
+    monkeypatch.setattr(dialogs, "question", lambda *_a, **_k: True)
+    assert panel.open_path(tmp_path / "b1.zoomfigure.json") and panel.state_json() != moved
+
+
+def test_a_dropped_project_opens_as_a_project(make_panel, fake_align, b1_pair, tmp_path):
+    path = tmp_path / "b1.zoomfigure.json"
+    zp.save_project(_a_figure_with(b1_pair), path)
+    panel = make_panel()
+    gui_flows.drop_files(panel, [path])
+    settled(panel)
+    assert panel.files.path == str(path) and [w["label"] for w in state(panel)["wells"]] == ["B1"]
+
+
+def test_cancel_stops_what_is_being_read_and_nothing_lands(make_panel, fake_align, b1_pair, monkeypatch):
+    previous = qt_worker.set_synchronous(False)
+    reached, go_on = Event(), Event()
+
+    def held(path, *, on_progress=None, should_stop=None, **options):
+        on_progress(1, 2)
+        reached.set()
+        go_on.wait(30)
+        return _REAL_SCAN(path, on_progress=on_progress, should_stop=should_stop, **options)
+
+    monkeypatch.setattr(zoom_sources, "scan", held)
+    try:
+        panel = make_panel()
+        panel.add_files(b1_pair)
+        assert qt_wait.wait_for(reached.is_set, timeout_s=30)
+        assert qt_wait.wait_for(lambda: panel.strip.isVisibleTo(panel), timeout_s=30)
+        press(panel, "Cancel")
+        go_on.set()
+        settled(panel)
+        assert not state(panel)["wells"] and not panel.strip.isVisibleTo(panel)
+    finally:
+        go_on.set()
+        qt_worker.set_synchronous(previous)
+
+
+def test_the_reading_strip_says_what_is_known(make_panel, fake_align, b1_pair, monkeypatch):
+    previous = qt_worker.set_synchronous(False)
+    reached, go_on = Event(), Event()
+
+    def held(path, *, on_progress=None, should_stop=None, **options):
+        on_progress(380 * 10 ** 6, 761 * 10 ** 6)
+        reached.set()
+        go_on.wait(30)
+        return _REAL_SCAN(path, **options)
+
+    monkeypatch.setattr(zoom_sources, "scan", held)
+    try:
+        panel = make_panel()
+        panel.add_files(b1_pair)
+        assert qt_wait.wait_for(reached.is_set, timeout_s=30)
+        assert qt_wait.wait_for(lambda: panel.strip.isVisibleTo(panel), timeout_s=30)
+        words = panel.strip.words.text()
+        assert words.startswith(f"Reading {os.path.basename(b1_pair[0])}, 380 Of 761 MB, About ")
+        assert words.endswith("s Left, File 1 Of 2") and panel.canvas.words() == words
+    finally:
+        go_on.set()
+        settled(panel)
+        qt_worker.set_synchronous(previous)
+
+
+def test_a_press_on_a_row_selects_its_well(make_panel, fake_align, folder):
+    panel = make_panel()
+    add(panel, _gray(folder / "A1_DIC.tif"), _gray(folder / "A2_DIC.tif", seed=9))
+    rects = panel.layout_rects()
+    second = next(r for r in rects if r["row"] == 1 and r["level"] == 3)
+    dpr = panel.canvas.devicePixelRatioF()
+    at = QPointF((second["img"]["x"] + 5) / dpr, (second["img"]["y"] + 5) / dpr)
+    left = Qt.MouseButton.LeftButton
+    gui_flows._send_mouse(panel.canvas, QEvent.Type.MouseButtonPress, at, left, left)
+    gui_flows._send_mouse(panel.canvas, QEvent.Type.MouseButtonRelease, at, left, Qt.MouseButton.NoButton)
+    assert panel.selection()["well"] == second["well"] != rects[0]["well"]
+
+
+def test_the_figure_s_undo_key_reaches_the_document(panel_with_b1):
+    panel = panel_with_b1
+    chain = state(panel)["wells"][0]["chain"]
+    drag_box(panel)
+    panel.canvas.undo_step.emit(-1)
+    assert state(panel)["wells"][0]["chain"] == chain
+    panel.canvas.undo_step.emit(1)
+    assert state(panel)["wells"][0]["chain"] != chain
+
+
+def test_new_is_one_undo_step_and_pending_files_vanish(make_panel, fake_align, b1_pair):
+    previous = qt_worker.set_synchronous(False)
+    try:
+        panel = make_panel()
+        add(panel, *b1_pair)
+        panel.add_files(b1_pair)
+        press(panel, "New")
+        settled(panel)
+        assert not state(panel)["wells"]
+        panel.undo()
+        assert [w["label"] for w in state(panel)["wells"]] == ["B1"]
+    finally:
+        qt_worker.set_synchronous(previous)
+
+
+# --- pixels --------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def big_enough(monkeypatch):
+    """A factor over 1 on these small files, so that the pyramid and the file's own pixels are not the same thing."""
+    monkeypatch.setattr(zoom_sources, "_OVERVIEW_TARGET", 32)
+
+
+def _quality(panel):
+    return [row["quality"] for row in panel.panel_quality()]
+
+
+def _figure_pixels(panel):
+    """What the canvas draws, as RGB, and the panels' rectangles to look at it through."""
+    image = panel.canvas.grab().toImage().convertToFormat(panel.canvas.grab().toImage().Format.Format_RGB888)
+    h, w = image.height(), image.width()
+    pixels = np.frombuffer(image.constBits(), np.uint8, h * image.bytesPerLine()).reshape(h, image.bytesPerLine())
+    return pixels[:, :w * 3].reshape(h, w, 3).copy()
+
+
+def test_a_figure_draws_the_stain_where_its_offset_puts_it(panel, fake_align, folder):
+    """Hoechst only in one small square of its file: on panel 1 of Merged it must sit there plus the offset, in blue."""
+    fake_align.answers[_HOECHST] = _aligned((30, 20))
+    data = np.zeros((_H, _W, 3), np.uint16)
+    data[10:20, 10:20, 2] = 60000
+    tifffile.imwrite(folder / _HOECHST, data, photometric="rgb")
+    tifffile.imwrite(folder / _DIC, np.full((_H, _W), 1000, np.uint16))
+    add(panel, str(folder / _DIC), str(folder / _HOECHST))
+    pixels = _figure_pixels(panel)
+    p = next(r for r in panel.layout_rects() if r["level"] == 0)
+    img = p["img"]
+    sx, sy = img["w"] / _W, img["h"] / _H
+    at = pixels[int(img["y"] + 35 * sy), int(img["x"] + 45 * sx)]
+    elsewhere = pixels[int(img["y"] + 70 * sy), int(img["x"] + 100 * sx)]
+    assert at[2] > 200 and at[2] > at[0] + 50 and elsewhere[2] == elsewhere[0]
+
+
+def test_a_settled_panel_shows_exact_pixels_and_a_drag_shows_the_pyramid_first(big_enough, make_panel, fake_align, b1_pair):
+    panel = make_panel()
+    add(panel, *b1_pair)
+    assert "exact" in _quality(panel) and "waiting" not in _quality(panel)
+    x, y = _red_box_centre(panel)
+    canvas, left = panel.canvas, Qt.MouseButton.LeftButton
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonPress, QPointF(x, y), left, left)
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseMove, QPointF(x + 15, y + 15), Qt.MouseButton.NoButton, left)
+    assert "waiting" in _quality(panel)                    # the boxes below moved, and nothing has read them yet
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonRelease, QPointF(x + 15, y + 15), left, Qt.MouseButton.NoButton)
+    settled(panel)
+    assert "waiting" not in _quality(panel)
+
+
+def test_a_drag_out_and_back_still_gets_its_exact_pixels_though_it_makes_no_step(big_enough, make_panel, fake_align, b1_pair):
+    panel = make_panel()
+    add(panel, *b1_pair)
+    steps = panel._history.steps()
+    drag_box(panel, then_back=True)
+    settled(panel)
+    assert panel._history.steps() == steps and "waiting" not in _quality(panel)
+
+
+def test_a_merged_panel_stays_on_the_pyramid_until_all_its_reads_are_exact(big_enough, make_panel, fake_align, b1_pair):
+    panel = make_panel()
+    add(panel, *b1_pair)
+    pixels = panel.pixels
+    p = next(p for p in panel._layout.panels if pixels.quality(p) == "exact")
+    reads = zr.panel_reads(state(panel), p)
+    assert len(reads) == 2
+    pixels._exact.pop(reads[0])
+    assert pixels.quality(p) == "waiting"
+
+
+def test_the_engine_drops_a_refine_for_where_a_box_was(big_enough, make_panel, fake_align, b1_pair):
+    previous = qt_worker.set_synchronous(False)
+    try:
+        panel = make_panel()
+        add(panel, *b1_pair)
+        drag_box(panel, 15, 15)
+        panel.jobs.refine_now()
+        panel.jobs.on_drag_started()
+        assert not {k for k in panel.jobs.engine.status().keys if k[0] == "refine"}
+    finally:
+        qt_worker.set_synchronous(previous)
+
+
+def test_several_rows_scroll_with_no_resize_loop_and_keep_their_width(make_panel, fake_align, folder):
+    panel = make_panel()
+    paths = []
+    for i, label in enumerate(("A1", "A2", "A3", "A4", "A5", "A6")):
+        paths.append(_gray(folder / f"{label}_DIC.tif", seed=i))
+    add(panel, *paths)
+    QApplication.processEvents()
+    height = panel._layout.panel_h
+    assert panel.canvas_area.verticalScrollBar().maximum() > 0
+    calls = []
+    real = panel.canvas.set_view
+    panel.canvas.set_view = lambda *a: (calls.append(1), real(*a))[1]
+    panel.resize(1200, 700)
+    for _ in range(20):
+        QApplication.processEvents()
+    assert panel._layout.panel_h == height                 # only the height changed, and several rows scroll
+    assert len(calls) == 0
+
+
+def test_a_wider_window_gets_a_taller_figure_once(make_panel, fake_align, b1_pair):
+    panel = make_panel()
+    add(panel, *b1_pair)
+    height = panel._layout.panel_h
+    panel.resize(1500, 800)
+    for _ in range(20):
+        QApplication.processEvents()
+    assert panel._layout.panel_h > height
+
+
+# --- the hidden stain ----------------------------------------------------------------------------------------------------
+
+def _bright_nuclei(folder):
+    """A stain whose every stained pixel lands on bright DIC, so that Screen reads it as white."""
+    tifffile.imwrite(folder / _DIC, np.full((_H, _W), 60000, np.uint16))
+    data = np.zeros((_H, _W, 3), np.uint16)
+    data[:, :, 2] = 60000
+    tifffile.imwrite(folder / _HOECHST, data, photometric="rgb")
+    return [str(folder / _DIC), str(folder / _HOECHST)]
+
+
+def test_the_hidden_stain_says_so_in_amber_and_refuses_nothing(hidden_job, panel, folder):
+    add(panel, *_bright_nuclei(folder))
+    assert any("Reads As White" in line for line in amber_lines(panel))
+    assert "Use Stain On Top" in visible_buttons(panel) and export_refusal(state(panel)) is None
+
+
+def test_use_stain_on_top_ends_the_line_at_once(hidden_job, panel, folder):
+    add(panel, *_bright_nuclei(folder))
+    gui_flows.press(panel, "Use Stain On Top")
+    assert state(panel)["blend"] == "on_top" and not any("Reads As White" in line for line in amber_lines(panel))
+    settled(panel)
+    assert "Use Stain On Top" not in visible_buttons(panel)
+
+
+def test_a_hidden_stain_job_goes_when_the_state_moves(hidden_job, make_panel, fake_align, b1_pair):
+    previous = qt_worker.set_synchronous(False)
+    try:
+        panel = make_panel()
+        add(panel, *b1_pair)
+        panel.jobs._start_hidden()
+        key = panel.jobs._hidden_key
+        assert key is not None
+        drag_box(panel)
+        assert key not in panel.jobs.engine.status().keys
+    finally:
+        qt_worker.set_synchronous(previous)
+
+
+def test_a_box_drag_reads_panel_one_again_for_no_hidden_share(hidden_job, panel_with_b1, monkeypatch):
+    from raman.app import zoom_preview
+    judged = []
+    real = zoom_preview.zr.hidden_shares
+
+    def counting(S, panels, reader):
+        judged.append(panels[0]["level"])
+        return real(S, panels, reader)
+
+    monkeypatch.setattr(zoom_preview.zr, "hidden_shares", counting)
+    drag_box(panel_with_b1)
+    settled(panel_with_b1)
+    assert judged and 0 not in judged
+
+
+# --- the engine's sentences ----------------------------------------------------------------------------------------------
+
+def test_a_stain_held_back_says_so_above_export(panel, folder):
+    """Its group's other files are export-ready with the stain missing, so the sentence has to be in the pinned footer."""
+    paths = [_gray(folder / _DIC), str(folder / "P5_B1_LaminB1_gone.tif"), _stain(folder / _HOECHST)]
+    add(panel, *paths)
+    held = [w.text() for w in panel.footer.findChildren(QLabel, "zoom_engine_note") if w.isVisibleTo(panel)]
+    assert any("Was Not Added" in line and "Add Only The Files Still Missing" in line for line in held)
+    assert export_refusal(state(panel)) is None
+
+
+# --- keys ----------------------------------------------------------------------------------------------------------------
+
+def _make_active(window):
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        QApplication.setActiveWindow(window)
+
+
+def test_every_button_gives_an_arrow_to_the_figure_and_keeps_focus(panel_with_b1, fake_align):
+    """A button takes an arrow to hand focus to its neighbour, before its parent is asked, so an unrouted one drops the nudge
+    and moves focus to where the next Space would press it (contract section 23). Walked on a well opened and selected, so
+    its swatches and its edits are there too."""
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    panel.canvas.set_selection(0, 1)
+    _make_active(panel)
+    try:
+        buttons = [b for b in panel.findChildren(QAbstractButton) if b.isVisibleTo(panel) and b.isEnabled()]
+        assert len(buttons) >= 10
+        for button in buttons:
+            button.setFocus()
+            assert QApplication.focusWidget() is button, button.objectName()
+            before = state(panel)["wells"][0]["chain"]
+            QApplication.sendEvent(button, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier))
+            assert state(panel)["wells"][0]["chain"] != before, button.objectName()
+            assert QApplication.focusWidget() is button, button.objectName()
+    finally:
+        _make_active(None)
+
+
+def test_a_name_field_keeps_its_ctrl_z_and_a_drop_passes_it(panel_with_b1):
+    """Text fields are not on the route (contract section 22), and a line edit would swallow a dropped path."""
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    field = panel.findChild(QLineEdit, "field_channel_name")
+    assert not field.acceptDrops()
+
+
+def test_the_frame_log_holds_the_real_scale_a_drag_and_keys_that_reach_the_panel(make_panel, fake_align, b1_pair, tmp_path,
+                                                                                 monkeypatch):
+    log = tmp_path / "frames.jsonl"
+    monkeypatch.setenv("RAMAN_ZOOM_FRAMES", str(log))
+    panel = make_panel()
+    add(panel, *b1_pair)
+    panel.canvas.grab()
+    drag_box(panel)
+    panel.canvas.grab()
+    QApplication.sendEvent(panel, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F7, Qt.KeyboardModifier.NoModifier))
+    panel.canvas.frames.flush()
+    lines = [json.loads(line) for line in log.read_text(encoding="ascii").splitlines()]
+    kinds = {line["kind"] for line in lines}
+    assert {"start", "paint", "move", "key"} <= kinds
+    assert next(line for line in lines if line["kind"] == "start")["dpr"] == panel.canvas.devicePixelRatioF()
+    assert any(line.get("key") == "F7" for line in lines if line["kind"] == "key")
+
+
+# --- what a line edits ---------------------------------------------------------------------------------------------------
+
+def test_a_rename_that_moves_a_contrast_group_says_so(panel_with_b1):
+    panel = panel_with_b1
+    panel.wells._actions.rename_channel(channel(panel, "Hoechst")["id"], "Lamin")
+    assert channel(panel, "Lamin")["contrast_key"].startswith("lamin:")
+    assert "Lamin Now Has Its Own Contrast." in panel.messages()
+
+
+def test_a_field_with_focus_keeps_what_is_being_typed(panel_with_b1):
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    field = panel.findChild(QLineEdit, "field_channel_name")
+    _make_active(panel)
+    try:
+        field.setFocus()
+        field.setText("Half Ty")
+        panel.sync()
+        assert field.text() == "Half Ty"
+    finally:
+        _make_active(None)
+
+
+def test_a_swatch_changes_the_stain_and_the_picture(panel_with_b1):
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    block = panel.wells.block_of("w1")._channels[channel(panel, "Hoechst")["id"]]
+    swatch = block.findChild(QAbstractButton, "swatch_red")
+    before = _figure_pixels(panel)
+    swatch.click()
+    settled(panel)
+    assert channel(panel, "Hoechst")["color"] == "Red"
+    assert not np.array_equal(_figure_pixels(panel), before)
+
+
+def test_role_words_are_the_models(panel_with_b1):
+    panel = panel_with_b1
+    assert channel(panel, "DIC")["role"] == zc.ROLE_GRAY
+    panel.wells._actions.set_role(channel(panel, "Hoechst")["id"], zc.ROLE_GRAY)
+    assert any("Cannot Be Its Bright Field Or DIC" in m for m in panel.messages())
+
+
+def test_no_recovery_copy_is_written_for_an_empty_figure(panel_with_b1):
+    before = len(zp.recovery_candidates())
+    press(panel_with_b1, "New")
+    assert len(zp.recovery_candidates()) == before

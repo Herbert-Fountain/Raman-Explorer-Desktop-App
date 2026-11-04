@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-525 entries across 6 months, newest first — the same order as the notebook itself.
+526 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 13 entries
+### 2026-11 — 14 entries
 
+- 2026-11-04 — [The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels](#2026-11-04--the-zoom-figure-tab-is-the-real-panel-the-wells-the-figures-own-document-and-real-pixels)
 - 2026-11-03 — [The trial panel's frame log no longer counts a hand at rest, and its words move during the first read](#2026-11-03--the-trial-panels-frame-log-no-longer-counts-a-hand-at-rest-and-its-words-move-during-the-first-read)
 - 2026-11-03 — [A well save waits up to 5 s for a reader at its final replace](#2026-11-03--a-well-save-waits-up-to-5-s-for-a-reader-at-its-final-replace)
 - 2026-11-03 — [A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels](#2026-11-03--a-zoom-figure-tab-in-the-menu-bar-for-now-a-trial-panel-to-judge-by-hand-how-a-native-drag-feels)
@@ -565,6 +566,41 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-04 — The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels
+
+### Motivation
+
+Step 1's trial panel only had to answer whether a native drag could feel right, on two named files. The tab now has to hold a real
+figure: any files, Add Files and Combine, each channel's alignment state and what it offers, New, Open and Save, and recovery. Herb's
+drag check in the morning runs on this panel, so Add Files has to work by then. This is still on the branch and reaches the app Herb
+runs only on his word.
+
+### What was implemented
+
+`zoom_figure_panel.py` holds the document and the one data flow: a control calls an operation, the operation commits, and everything
+syncs from the state and `figure_status`. `zoom_sections.py` is the sidebar, `zoom_preview.py` the pixels, `zoom_figure_jobs.py` what is
+asked of the one job engine, and `zoom_figure_files.py` Open, Save, Look Again and the Recover Figure line. `zoom_ops.py` holds the new
+operations, and `zoom_project.relink` a relink with its hash rule. The trial panel and its two job names are gone. Layout, Table,
+Boxes, Contrast, Scale, Style and Export Options are fold headers with their state and no contents yet, and the export buttons are not
+wired yet, so they say so.
+
+### Methodological decisions
+
+No pixel changes route: every panel still goes through `zoom_render.panel_rgb`, and only its reader differs, so a preview and an export
+cannot disagree about where a stain sits. A Merged panel stays on the overview until all its reads are exact, then swaps once. By the
+tool's rule a panel whose crop is at least twice the overview's factor per output pixel, typically panel 1, stays on the overview on
+screen, and an export never uses it. The hidden-stain number is measured at export size off the GUI thread and refuses nothing. Under one
+blend the last number stands until the next lands, so its line does not blink on every drag, which means that for a moment after a drag
+it can be the previous box's number. A relink keeps a stored alignment only when the SHA-256 matches. A different file goes back to Not
+Checked and is measured again unless the offset was set by hand, and a new reference does that to all the stains of its well.
+
+### Verification
+
+`test_zoom_figure_panel.py` presses the panel by label in a hidden window, with real small files. On the real P5 B1 pair, hidden, on the
+windows platform at 1.5, Add Files through the picker placed one Merged well aligned at 29, 23 px, 27 of 28 regions, as the design
+measured, and the real app booted hidden with the tab showing the same figure, no dialog and no change to the operator's files. Those
+numbers stop at the raster: how a drag looks on a real display is Herb's to judge.
 
 ## 2026-11-03 — The trial panel's frame log no longer counts a hand at rest, and its words move during the first read
 

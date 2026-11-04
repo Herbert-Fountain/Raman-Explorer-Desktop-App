@@ -70,7 +70,12 @@ GUI_PATH = (
     "napari_explorer.py",
     "explore_window.py",
     "embedding_cache.py",
-    "zoom_feel_spike.py",
+    "zoom_engine.py",
+    "zoom_figure_canvas.py",
+    "zoom_figure_files.py",
+    "zoom_figure_panel.py",
+    "zoom_preview.py",
+    "zoom_sections.py",
 )
 
 # module -> prints outside the `if __name__ == "__main__":` block, as counted by `_library_prints` below.

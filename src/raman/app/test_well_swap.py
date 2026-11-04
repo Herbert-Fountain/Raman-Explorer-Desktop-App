@@ -1360,9 +1360,6 @@ _SAFE_GROUPS: set[str] = {
     # reads the well BUNDLES through its own injected loader rather than the active well's state, so
     # a swap changes nothing about what it produces.
     "figure-board-export",
-    # The Zoom Figure feel check's exact pixels. It reads two named files, not a well, and writes only into
-    # that panel's own buffers. A swap has nothing to do with it, and a newer drag supersedes it.
-    "zoom-feel-refine",
 }
 
 # Un-grouped run_task workers, each classified swap-safe. A worker that writes SAVABLE _state/_art must
@@ -1372,8 +1369,6 @@ _UNGROUPED_CLASSIFICATION = {
                        "(aborting a half-written save would corrupt the well)",
     "session-load":    "interactive file-dialog load, guarded by _state['_restoring'] and mutually "
                        "exclusive with a swap (which uses _load_session_path directly)",
-    "zoom-feel-pass":  "the Zoom Figure feel check's streaming pass of two named files. Touches no _state and no "
-                       "_art, is not bound to a well, and lands only in that panel's own memory",
     "zoom-figure-read":
                        "the Zoom Figure tab's reads and alignment, one worker draining the engine's list. Touches no "
                        "_state and no _art: it reads files the figure names, whichever well is open, and lands only "

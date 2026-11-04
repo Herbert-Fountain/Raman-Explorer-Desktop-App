@@ -1,0 +1,744 @@
+"""zoom_sections.py — the Zoom Figure's sidebar, one small class per section, each with ``sync(view)``.
+
+A section holds no document. A control calls a method of ``actions``, the panel, which calls one operation and commits what
+comes back, and every section is then told the new :class:`PanelView`. So what a section shows can only be what the state
+and ``zoom_model.figure_status`` say.
+
+**A section never rebuilds a widget a hand may be on.** Pressing a button first takes focus from a field, which commits it,
+which syncs: rebuilding there deletes the button under the press, which is what swallowed clicks in the tool (contract
+section 22). So a line is kept by its well's or channel's id, its words are set in place, and a button goes only when what it
+would do has gone. A field with focus keeps what is being typed.
+
+Look and words follow the mock Herb approved (``design_research\\sheet_3_mock_screens.png``) and the app's tokens: the
+``#exp_root`` QSS, Segoe UI, no ellipsis, Title Case, and a tooltip and an ``objectName`` on every control.
+"""
+from __future__ import annotations
+
+import math
+import os
+import time
+from dataclasses import dataclass
+
+from qtpy.QtCore import QSignalBlocker, Qt
+from qtpy.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
+                            QToolButton, QVBoxLayout, QWidget)
+
+from raman.app.figure_board_panel import _WrappedLabel
+from raman.core.app_logging import get_logger as _get_logger
+from raman.session import zoom_contrast as zc
+from raman.session import zoom_model as zm
+from raman.session import zoom_ops as zo
+from raman.session import zoom_render as zr
+
+_logger = _get_logger("raman.app.zoom_sections")
+
+SIDEBAR_W = 360
+_MARGIN = 12
+_INNER_W = SIDEBAR_W - 2 * _MARGIN - 18      # 18 for the scroll bar a long sidebar gets, or a line would run under it
+_FOLD_TITLE_W = 104
+_INDENT = 16
+_CHANNEL_NAME_W = 58
+_SWATCH = 14
+_GRAY_SWATCH = "#808080"
+
+# The app's light tokens (experiment_panel), so the tab reads as one of its panels.
+_ACCENT = "#2C6E8F"
+_INK = "#1F2933"
+_MUTED = "#6E6E74"
+_HAIRLINE = "#E5E5E9"
+_AMBER_TEXT, _AMBER_FILL, _AMBER_EDGE = "#9A7420", "#FBF1DC", "#EBD9A6"
+
+ROOT_QSS = f"""
+#zoom_figure_root {{ font-family: 'Segoe UI', 'Segoe UI Symbol', sans-serif; background: #F4F4F2; }}
+QLabel {{ color: #333333; font-size: 12px; background: transparent; }}
+QLabel[muted="true"] {{ color: {_MUTED}; }}
+QLabel[amber="true"] {{ color: {_AMBER_TEXT}; font-weight: 600; }}
+QLabel#zoom_title {{ color: {_INK}; font-size: 15px; font-weight: 600; }}
+QLabel#zoom_wells_title, QLabel#zoom_well_label {{ color: {_INK}; font-weight: 600; }}
+QFrame#zoom_header {{ background: #F4F4F2; border-bottom: 1px solid {_HAIRLINE}; }}
+QFrame#zoom_footer {{ background: #F4F4F2; border-top: 1px solid #C9C9CF; }}
+QFrame#zoom_reading_strip {{ background: #FFFFFF; border-bottom: 1px solid {_HAIRLINE}; }}
+QFrame[trouble="true"] {{ background: {_AMBER_FILL}; border-top: 1px solid {_AMBER_EDGE};
+                          border-bottom: 1px solid {_AMBER_EDGE}; }}
+QLineEdit, QComboBox {{ font-size: 12px; padding: 2px 5px; background: #FFFFFF; border: 1px solid #C9C9CF;
+                        border-radius: 4px; color: #333333; }}
+QLineEdit:focus, QComboBox:focus {{ border-color: {_ACCENT}; }}
+QPushButton {{ font-size: 12px; padding: 2px 8px; background: #FFFFFF; border: 1px solid #C9C9CF; border-radius: 3px;
+               color: #333333; }}
+QPushButton:hover {{ background: #EEF3F6; }}
+QPushButton:disabled {{ background: #F4F4F6; color: #A6A6AC; }}
+QPushButton[primary="true"] {{ background: {_ACCENT}; border-color: {_ACCENT}; color: white; font-weight: 600; }}
+QToolButton {{ border: none; background: transparent; font-size: 12px; color: {_INK}; }}
+QToolButton#zoom_fold {{ font-weight: 600; }}
+QScrollArea {{ border: none; background: #F4F4F2; }}
+QWidget#zoom_sidebar, QWidget#zoom_sidebar_content {{ background: #F4F4F2; }}
+"""
+
+#: Each fold's title, in the order of spec 7.2. ``zoom_model.figure_status`` says the state of each under this name.
+FOLD_TITLES = ("Boxes", "Contrast", "Scale Bar", "Style", "Export Options")
+
+
+@dataclass(frozen=True)
+class PanelView:
+    """All a section is told, each time anything changes.
+
+    - ``S``, ``status``: the document and ``figure_status`` of it.
+    - ``engine``: ``zoom_engine.EngineStatus``.
+    - ``selected_well``: the well whose line shows its edits, or ``None``.
+    - ``unsaved``, ``has_project``, ``can_undo``, ``can_redo``: for the header.
+    - ``said``: what the last control had to say, once.
+    - ``recover``: the recovery copy on offer, or ``None``.
+    """
+    S: dict
+    status: zm.Status
+    engine: object
+    selected_well: str | None
+    unsaved: bool
+    has_project: bool
+    can_undo: bool
+    can_redo: bool
+    said: tuple
+    recover: str | None
+
+
+def _flag(widget, name, on):
+    """A style property, applied now: Qt reads one only when a widget is polished."""
+    if widget.property(name) != bool(on):
+        widget.setProperty(name, bool(on))
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
+def _button(text, name, tip, slot, parent, *, primary=False) -> QPushButton:
+    button = QPushButton(text, parent)
+    button.setObjectName(name)
+    button.setToolTip(tip)
+    button.setAutoDefault(False)
+    button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+    _flag(button, "primary", primary)
+    button.clicked.connect(lambda _checked=False: slot())
+    return button
+
+
+def _row(parent=None, margins=(0, 0, 0, 0), spacing=6) -> QHBoxLayout:
+    row = QHBoxLayout(parent)
+    row.setContentsMargins(*margins)
+    row.setSpacing(spacing)
+    return row
+
+
+def _column(parent=None, margins=(0, 0, 0, 0), spacing=4) -> QVBoxLayout:
+    column = QVBoxLayout(parent)
+    column.setContentsMargins(*margins)
+    column.setSpacing(spacing)
+    return column
+
+
+def _place(layout, index, widget):
+    """``widget`` at ``index``, touching the layout only if it is not there already."""
+    if layout.indexOf(widget) != index:
+        layout.insertWidget(index, widget)
+
+
+def _text_field(name, tip, on_done, parent) -> QLineEdit:
+    """A field of words, whose Ctrl+Z is its own (contract section 22), and which a drop passes through to the tab."""
+    field = QLineEdit(parent)
+    field.setObjectName(name)
+    field.setToolTip(tip)
+    field.setAcceptDrops(False)
+    field.editingFinished.connect(lambda: on_done(field.text()))
+    return field
+
+
+def _set_field(field, text):
+    """An ordinary refresh does not overwrite a field in use (contract section 22)."""
+    if not field.hasFocus() and field.text() != text:
+        with QSignalBlocker(field):
+            field.setText(text)
+
+
+def _combo(name, tip, parent) -> QComboBox:
+    combo = QComboBox(parent)
+    combo.setObjectName(name)
+    combo.setToolTip(tip)
+    return combo
+
+
+def _swatch_style(color) -> str:
+    return f"QToolButton {{ background: {color}; border: 1px solid #8A8A90; border-radius: 2px; }}"
+
+
+def color_css(name) -> str:
+    """A channel's color as a swatch shows it: the color it is drawn in, and gray for a channel with none."""
+    if name is None:
+        return _GRAY_SWATCH
+    r, g, b = zr._COLORS[str(name).casefold()]
+    return f"rgb({r}, {g}, {b})"
+
+
+# --- a fold ---------------------------------------------------------------------------------------------------------------
+
+class Fold(QWidget):
+    """A section's header and its body. The header says the section's state, so a folded section still gives the answer
+    (spec 7.2). ``body_layout`` is where the section goes. A fold stays as a hand left it, for as long as the tab lives."""
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.setObjectName(f"zoom_fold_{title.replace(' ', '_').lower()}")
+        self._title = title
+        column = _column(self, spacing=0)
+        header = _row(spacing=4)
+        self.button = QToolButton(self)
+        self.button.setObjectName("zoom_fold")
+        self.button.setText(title)
+        self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.button.setFixedWidth(_FOLD_TITLE_W)
+        self.button.setToolTip(f"Open Or Fold {title}")
+        self.button.clicked.connect(lambda _checked=False: self.set_open(not self.body.isVisibleTo(self)))
+        header.addWidget(self.button)
+        self.state = _WrappedLabel(_INNER_W - _FOLD_TITLE_W - 4, self)
+        self.state.setObjectName(f"zoom_fold_state_{title.replace(' ', '_').lower()}")
+        _flag(self.state, "muted", True)
+        header.addWidget(self.state)
+        header.addStretch(1)
+        column.addLayout(header)
+        self.body = QWidget(self)
+        self.body.setObjectName(f"zoom_fold_body_{title.replace(' ', '_').lower()}")
+        self.body_layout = _column(self.body, margins=(_INDENT, 2, 0, 4))
+        column.addWidget(self.body)
+        self.set_open(False)
+
+    def set_open(self, is_open):
+        self.body.setVisible(is_open)
+        self.button.setArrowType(Qt.ArrowType.DownArrow if is_open else Qt.ArrowType.RightArrow)
+
+    def sync(self, view):
+        words = view.status.section_headers.get(self._title, "")
+        if self.state.text() != words:
+            self.state.setText(words)
+        amber = bool(words) and any(words in line for line in view.status.amber)
+        _flag(self.state, "amber", amber)
+        _flag(self.state, "muted", not amber)
+
+
+# --- pinned at the top ----------------------------------------------------------------------------------------------------
+
+class HeaderBar(QFrame):
+    """Undo, Redo, New, Open, Save with its state and Add Files: what never scrolls (spec 7.2)."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_header")
+        column = _column(self, margins=(_MARGIN, 8, _MARGIN, 8), spacing=6)
+        title = _row()
+        words = QLabel("Zoom Figure", self)
+        words.setObjectName("zoom_title")
+        title.addWidget(words)
+        title.addStretch(1)
+        self.undo = _button("Undo", "btn_undo", "Undo The Last Change To This Figure, Ctrl+Z", actions.undo, self)
+        self.redo = _button("Redo", "btn_redo", "Redo What Was Undone, Ctrl+Y", actions.redo, self)
+        title.addWidget(self.undo)
+        title.addWidget(self.redo)
+        column.addLayout(title)
+        project = _row()
+        for text, name, tip, slot in (
+                ("New", "btn_new", "Start An Empty Figure. Undo Brings This One Back", actions.new_figure),
+                ("Open", "btn_open", "Open A Project, Or An Exported TIFF, PNG Or SVG, As A Figure", actions.open_figure),
+                ("Save", "btn_save", "Save This Figure As A Project", actions.save_project),
+                ("Save As", "btn_save_as", "Save This Figure As A Project Under A New Name", actions.save_project_as)):
+            project.addWidget(_button(text, name, tip, slot, self))
+        project.addStretch(1)
+        self.state = QLabel("", self)
+        self.state.setObjectName("zoom_project_state")
+        _flag(self.state, "muted", True)
+        project.addWidget(self.state)
+        column.addLayout(project)
+        add = _row()
+        add.addWidget(_button("Add Files", "btn_add_files", "Add Channel Files Or Finished Overlays To This Figure. "
+                              "Files Of One Field Chosen Together Make One Well", actions.add_files, self))
+        add.addStretch(1)
+        column.addLayout(add)
+
+    def sync(self, view):
+        self.state.setText("Saved" if view.has_project and not view.unsaved else "Project Not Saved")
+        self.undo.setEnabled(view.can_undo)
+        self.redo.setEnabled(view.can_redo)
+
+
+# --- notes, and the Recover Figure line ------------------------------------------------------------------------------------
+
+def _when(path) -> str:
+    """When a recovery copy was made, as a person reads it. Its file name says nothing to anyone."""
+    try:
+        return time.strftime("Last Changed %b %d At %H:%M", time.localtime(os.path.getmtime(path)))
+    except OSError:
+        return "Last Changed At A Time No Longer Known"
+
+
+
+class NotesSection(QWidget):
+    """One amber line per cause, at the top of what scrolls (spec 7.2), and the Recover Figure line until it is answered
+    (spec 7.11). What a control said goes first, and stays until the next edit."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_notes")
+        self._column = _column(self, margins=(0, 0, 0, 4))
+        self._lines = []
+        self._recover_told = None
+        self.recover = QFrame(self)
+        self.recover.setObjectName("zoom_recover_line")
+        _flag(self.recover, "trouble", True)
+        recover = _column(self.recover, margins=(6, 4, 6, 4))
+        self.recover_words = _WrappedLabel(_INNER_W - 12, self.recover)
+        self.recover_words.setObjectName("zoom_recover_words")
+        recover.addWidget(self.recover_words)
+        buttons = _row()
+        buttons.addWidget(_button("Recover Figure", "btn_recover_figure", "Open This Copy As An Unsaved Figure",
+                                  actions.recover_figure, self.recover))
+        buttons.addWidget(_button("Dismiss", "btn_dismiss_recovery", "Do Not Offer These Copies Again. They Stay On Disk "
+                                  "For Up To 14 Days", actions.dismiss_recovery, self.recover))
+        buttons.addStretch(1)
+        recover.addLayout(buttons)
+        self._column.addWidget(self.recover)
+
+    def sync(self, view):
+        """A line the Export Check already says is not said twice: the hidden stain's will be common, and has to stay calm."""
+        notes = [note for note in view.status.notes if note not in view.status.check_lines]
+        lines = list(dict.fromkeys([*view.said, *notes]))
+        while len(self._lines) < len(lines):
+            label = _WrappedLabel(_INNER_W, self)
+            label.setObjectName("zoom_note")
+            _flag(label, "amber", True)
+            self._column.addWidget(label)
+            self._lines.append(label)
+        for i, label in enumerate(self._lines):
+            words = lines[i] if i < len(lines) else ""
+            if label.text() != words:
+                label.setText(words)
+            label.setVisible(bool(words))
+        self.recover.setVisible(view.recover is not None)
+        if view.recover is not None and view.recover != self._recover_told:
+            self._recover_told = view.recover
+            self.recover_words.setText(f"A Figure From An Earlier Run Can Be Recovered, {_when(view.recover)}")
+
+
+# --- the wells ------------------------------------------------------------------------------------------------------------
+
+def _action_tip(label) -> str:
+    if label.startswith("Try "):
+        return "Use The Aligner's Best Match. It Will Be Stated In The Legend"
+    return {"Check By Eye": "Line The Stain Up On The Nuclei By Eye",
+            "Use No Offset": "Draw The Stain Where The File Puts It. It Is Stated First In The Legend",
+            "Treat As Same Field": "Take This File As The Same Field Despite Its Size, And Measure It",
+            "Look Again": "See Whether The Drive Or File Is Back",
+            "Relink": "Choose Where This File Is Now"}.get(label, label)
+
+
+class _ActionRow(QWidget):
+    """A channel's actions, in the order ``figure_status`` lists them. A button stays while its action does."""
+
+    def __init__(self, actions, channel_id, parent=None):
+        super().__init__(parent)
+        self._actions, self._channel_id = actions, channel_id
+        self._row = _row(self, margins=(_INDENT, 0, 0, 0))
+        self._buttons = {}
+        self._row.addStretch(1)
+
+    def set_actions(self, labels):
+        for label in [label for label in self._buttons if label not in labels]:
+            self._buttons.pop(label).deleteLater()
+        for i, label in enumerate(labels):
+            button = self._buttons.get(label)
+            if button is None:
+                button = _button(label, f"btn_{label.split(' ')[0].lower()}_action", _action_tip(label),
+                                 lambda chosen=label: self._actions.channel_action(self._channel_id, chosen), self)
+                self._buttons[label] = button
+            _place(self._row, i, button)
+        self.setVisible(bool(labels))
+
+
+class _ChannelBlock(QWidget):
+    """One channel of an opened well: its name, swatch and state, what it offers, and for the selected well its edits."""
+
+    def __init__(self, actions, channel_id, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_channel_block")
+        self._actions, self._id = actions, channel_id
+        column = _column(self, margins=(_INDENT, 0, 0, 2), spacing=2)
+        line = _row()
+        self._name = QLabel("", self)
+        self._name.setObjectName("zoom_channel_name")
+        self._name.setFixedWidth(_CHANNEL_NAME_W)
+        line.addWidget(self._name)
+        self._swatch = QToolButton(self)
+        self._swatch.setObjectName("zoom_channel_swatch")
+        self._swatch.setFixedSize(_SWATCH, _SWATCH)
+        self._swatch.clicked.connect(lambda _checked=False: self._palette.setVisible(not self._palette.isVisibleTo(self)))
+        line.addWidget(self._swatch)
+        self._state = _WrappedLabel(_INNER_W - _INDENT - _CHANNEL_NAME_W - _SWATCH - 76, self)
+        self._state.setObjectName("zoom_channel_state")
+        line.addWidget(self._state)
+        line.addStretch(1)
+        # Check By Eye arrives with Task 21, and until then says so rather than doing nothing.
+        self._adjust = _button("Adjust", "btn_adjust", "Open Check By Eye For This Stain",
+                               lambda: actions.channel_action(channel_id, "Check By Eye"), self)
+        line.addWidget(self._adjust)
+        column.addLayout(line)
+        column.addWidget(self._build_palette())
+        self._offers = _ActionRow(actions, channel_id, self)
+        column.addWidget(self._offers)
+        column.addWidget(self._build_edits())
+
+    def _build_palette(self):
+        self._palette = QWidget(self)
+        self._palette.setObjectName("zoom_channel_palette")
+        row = _row(self._palette, margins=(_CHANNEL_NAME_W + 6, 0, 0, 0), spacing=3)
+        for color in zo.STAIN_COLORS:
+            swatch = QToolButton(self._palette)
+            swatch.setObjectName(f"swatch_{color.lower()}")
+            swatch.setToolTip(f"Draw This Stain In {color}")
+            swatch.setFixedSize(_SWATCH, _SWATCH)
+            swatch.setStyleSheet(_swatch_style(color_css(color)))
+            swatch.clicked.connect(lambda _checked=False, chosen=color: self._choose_color(chosen))
+            row.addWidget(swatch)
+        row.addStretch(1)
+        self._palette.setVisible(False)
+        return self._palette
+
+    def _choose_color(self, color):
+        self._palette.setVisible(False)
+        self._actions.set_stain_color(self._id, color)
+
+    def _build_edits(self):
+        self._edits = QWidget(self)
+        self._edits.setObjectName("zoom_channel_edits")
+        column = _column(self._edits, spacing=3)
+        names = _row()
+        self._field = _text_field("field_channel_name", "This Channel's Name. A Stain's Name Decides Who Shares Its "
+                                  "Contrast", lambda text: self._actions.rename_channel(self._id, text), self._edits)
+        names.addWidget(self._field, 1)
+        self._role = _combo("cmb_channel_role", "Whether This Channel Is Bright Field Or DIC, Or A Stain", self._edits)
+        self._role.addItem("Bright Field Or DIC", zc.ROLE_GRAY)
+        self._role.addItem("Stain", zc.ROLE_STAIN)
+        self._role.activated.connect(lambda i: self._actions.set_role(self._id, self._role.itemData(i)))
+        names.addWidget(self._role)
+        column.addLayout(names)
+        moves = _row()
+        self._move = _combo("cmb_move_to", "Move This Channel To Another Well Or A New One, And Measure It There",
+                            self._edits)
+        self._move.activated.connect(self._moved)
+        moves.addWidget(self._move, 1)
+        self._align = _button("Align Again", "btn_align_again", "Measure This Stain Against Its Well's Bright Field Or DIC "
+                              "Again", lambda: self._actions.align_again(self._id), self._edits)
+        moves.addWidget(self._align)
+        moves.addWidget(_button("Remove", "btn_remove_channel", "Remove This Channel From Its Well. A Reference Goes Last",
+                                lambda: self._actions.remove_channel(self._id), self._edits))
+        column.addLayout(moves)
+        return self._edits
+
+    def _moved(self, index):
+        if index > 0:
+            self._actions.move_channel(self._id, self._move.itemData(index))
+
+    def sync(self, view, well, c, *, selected, offers_look_again):
+        S, state = view.S, view.status.channel_states[c["id"]]
+        is_stain = c["role"] == zc.ROLE_STAIN
+        is_reference = c["id"] == well["reference"]
+        self._name.setText(c["name"])
+        self._name.setToolTip(os.path.basename(c["file"]["path"]))
+        self._swatch.setStyleSheet(_swatch_style(color_css(c["color"])))
+        self._swatch.setEnabled(is_stain)
+        self._swatch.setToolTip("Choose This Stain's Color" if is_stain else "Only A Stain Has A Color To Choose")
+        if not is_stain:
+            self._palette.setVisible(False)
+        words = state["file"] or state["text"]
+        if self._state.text() != words:
+            self._state.setText(words)
+        self._state.setToolTip(state["reason"] or os.path.basename(c["file"]["path"]))
+        _flag(self._state, "amber", state["refuses"] or state["amber"] or bool(state["file"]))
+        self._adjust.setVisible(is_stain and not is_reference)
+        labels = [a for a in state["actions"] if a != "Look Again" or offers_look_again]
+        self._offers.set_actions(labels)
+        self._edits.setVisible(selected)
+        if selected:
+            self._sync_edits(S, well, c, is_reference)
+
+    def _sync_edits(self, S, well, c, is_reference):
+        _set_field(self._field, c["name"])
+        is_overlay = c["role"] == zc.ROLE_OVERLAY
+        self._role.setVisible(not is_overlay)
+        self._move.setVisible(not is_overlay)
+        with QSignalBlocker(self._role):
+            self._role.setCurrentIndex(self._role.findData(c["role"]))
+        with QSignalBlocker(self._move):
+            self._move.clear()
+            self._move.addItem("Move To", None)
+            for other in S["wells"]:
+                if other["id"] != well["id"] and not zm._is_overlay_well(other):
+                    self._move.addItem(zm._well_name(S, other), other["id"])
+            self._move.addItem("New Well", None)
+            self._move.setCurrentIndex(0)
+        self._align.setVisible(not is_reference and zm._reference(well)["role"] == zc.ROLE_GRAY)
+
+
+class _WellBlock(QFrame):
+    """One line per well with its state, and its channels once opened (spec 7.3). A well in trouble is amber."""
+
+    def __init__(self, actions, well_id, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_well_block")
+        self._actions, self._id = actions, well_id
+        self._channels = {}
+        self._column = _column(self, margins=(0, 1, 0, 1), spacing=2)
+        line = _row(spacing=4)
+        self._arrow = QToolButton(self)
+        self._arrow.setObjectName("btn_well_fold")
+        self._arrow.setToolTip("Open Or Fold This Well, And Select It")
+        self._arrow.clicked.connect(lambda _checked=False: actions.toggle_well(well_id))
+        line.addWidget(self._arrow)
+        self._label = QLabel("", self)
+        self._label.setObjectName("zoom_well_label")
+        line.addWidget(self._label)
+        self._names = QLabel("", self)
+        self._names.setObjectName("zoom_well_channels")
+        _flag(self._names, "muted", True)
+        self._names.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        line.addWidget(self._names, 1)
+        self._state = QLabel("", self)
+        self._state.setObjectName("zoom_well_state")
+        self._state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        line.addWidget(self._state)
+        self._column.addLayout(line)
+        self._offer = None
+        self._column.addWidget(QWidget(self))        # where a Combine line goes: see _sync_offer
+        self._edits = self._build_edits()
+        self._column.addWidget(self._edits)
+
+    def _sync_offer(self, offer):
+        """Spec 7.3: one line at the stain-only well. Made when there is one, and gone when not, since a button that is only
+        hidden still reads as a second Combine to anything counting them."""
+        if offer is None:
+            if self._offer is not None:
+                self._offer.deleteLater()
+                self._offer = None
+            return
+        if self._offer is None:
+            self._offer = QWidget(self)
+            self._offer.setObjectName("zoom_combine_offer")
+            row = _row(self._offer, margins=(_INDENT, 0, 0, 0))
+            self._offer_words = _WrappedLabel(_INNER_W - _INDENT - 76, self._offer)
+            self._offer_words.setObjectName("zoom_combine_words")
+            row.addWidget(self._offer_words)
+            row.addStretch(1)
+            row.addWidget(_button("Combine", "btn_combine", "Move This Stain Onto That Bright Field Or DIC, And Measure It",
+                                  lambda: self._actions.combine(*self._combine), self._offer))
+            self._column.insertWidget(1, self._offer)
+        self._combine = (offer.stain_well, offer.dic_well)
+        self._offer_words.setText(offer.text)
+
+    def _build_edits(self):
+        edits = QWidget(self)
+        edits.setObjectName("zoom_well_edits")
+        row = _row(edits, margins=(_INDENT, 0, 0, 2))
+        words = QLabel("Label", edits)
+        row.addWidget(words)
+        self._label_field = _text_field("field_well_label", "What This Well Is Called On Its Line And On The Figure",
+                                        lambda text: self._actions.rename_well(self._id, text), edits)
+        row.addWidget(self._label_field, 1)
+        row.addWidget(_button("Remove Well", "btn_remove_well", "Remove This Well And Its Channels From The Figure",
+                              lambda: self._actions.remove_well(self._id), edits))
+        return edits
+
+    def sync(self, view, well, *, is_open, selected, offer, look_again_taken):
+        state = view.status.well_states[well["id"]]
+        channels = well["channels"]
+        self._arrow.setArrowType(Qt.ArrowType.DownArrow if is_open else Qt.ArrowType.RightArrow)
+        self._label.setText(zm._well_name(view.S, well))
+        self._names.setText(", ".join(c["name"] for c in channels))
+        self._state.setText(state["text"])
+        amber = state["trouble"] or any(view.status.channel_states[c["id"]]["amber"] for c in channels)
+        _flag(self._state, "amber", amber)
+        _flag(self, "trouble", state["trouble"])
+        self._sync_offer(offer)
+        self._edits.setVisible(is_open and selected)
+        if is_open and selected:
+            _set_field(self._label_field, well["label"])
+        return self._sync_channels(view, well, is_open, selected, look_again_taken)
+
+    def _sync_channels(self, view, well, is_open, selected, look_again_taken) -> bool:
+        ids = [c["id"] for c in well["channels"]]
+        for gone in [i for i in self._channels if i not in ids]:
+            self._channels.pop(gone).deleteLater()
+        for i, c in enumerate(well["channels"]):
+            block = self._channels.get(c["id"])
+            if block is None:
+                block = self._channels[c["id"]] = _ChannelBlock(self._actions, c["id"], self)
+            _place(self._column, i + 2 + (self._offer is not None), block)
+            block.setVisible(is_open)
+            offers = is_open and not look_again_taken
+            block.sync(view, well, c, selected=selected, offers_look_again=offers)
+            # Look Again asks about every file at once (spec 7.11), so it is one button however many files have gone.
+            look_again_taken = look_again_taken or (is_open and "Look Again" in view.status.channel_states[c["id"]]["actions"])
+        return look_again_taken
+
+
+class WellsSection(QWidget):
+    """The one-line list of wells, a well in trouble opening by itself (spec 7.2). A hand can fold one again, and a well
+    that gets into trouble again opens again."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_wells")
+        self._actions = actions
+        self._column = _column(self, margins=(0, 0, 0, 4), spacing=1)
+        title = QLabel("Wells", self)
+        title.setObjectName("zoom_wells_title")
+        self._column.addWidget(title)
+        self._blocks = {}
+        self._open = set()
+        self._in_trouble = set()
+
+    def toggle(self, well_id):
+        self._open.symmetric_difference_update({well_id})
+
+    def open_well(self, well_id):
+        self._open.add(well_id)
+
+    def block_of(self, well_id):
+        return self._blocks.get(well_id)
+
+    def sync(self, view):
+        S, status = view.S, view.status
+        ids = [well["id"] for well in S["wells"]]
+        for gone in [i for i in self._blocks if i not in ids]:
+            self._blocks.pop(gone).deleteLater()
+        self._open &= set(ids)
+        offers = {offer.stain_well: offer for offer in zm.combine_offer(S)}
+        look_again_taken = False
+        for i, well in enumerate(S["wells"]):
+            well_id = well["id"]
+            trouble = status.well_states[well_id]["trouble"]
+            if trouble and well_id not in self._in_trouble:
+                self._open.add(well_id)
+            (self._in_trouble.add if trouble else self._in_trouble.discard)(well_id)
+            block = self._blocks.get(well_id)
+            if block is None:
+                block = self._blocks[well_id] = _WellBlock(self._actions, well_id, self)
+            _place(self._column, i + 1, block)
+            look_again_taken = block.sync(view, well, is_open=well_id in self._open,
+                                          selected=well_id == view.selected_well, offer=offers.get(well_id),
+                                          look_again_taken=look_again_taken)
+        self._in_trouble &= set(ids)
+
+
+# --- pinned at the foot ---------------------------------------------------------------------------------------------------
+
+class ExportFooter(QFrame):
+    """What the export will carry and the buttons that make it: pinned, never scrolled (spec 7.2). The Export Check is
+    ``figure_status``'s, at most three lines. A sentence from the engine, about a file not read or a stain held back, is
+    here too, since an export-ready figure may be missing what it says."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_footer")
+        self._actions = actions
+        self._not_ready = None
+        column = _column(self, margins=(_MARGIN, 8, _MARGIN, 10), spacing=3)
+        self._notes = []
+        self._lines = []
+        self._column = column
+        for i in range(3):
+            label = _WrappedLabel(_INNER_W, self)
+            label.setObjectName(f"zoom_check_line_{i + 1}")
+            self._lines.append(label)
+            column.addWidget(label)
+        help_row = _row()
+        help_row.addStretch(1)
+        self.stain_on_top = _button("Use Stain On Top", "btn_use_stain_on_top", "Draw Merged With Blend Stain On Top, Which "
+                                    "Hides No Stain", actions.use_stain_on_top, self)
+        help_row.addWidget(self.stain_on_top)
+        self.show_well = _button("Show", "btn_show_not_ready", "Open The Well That Stops This Export", self._show, self,
+                                 primary=True)
+        help_row.addWidget(self.show_well)
+        column.addLayout(help_row)
+        buttons = _row()
+        self.tiff = _button("Export TIFF", "btn_export_tiff", "Export The Figure As An 8-Bit TIFF With Its Record",
+                            lambda: actions.export_pressed("tiff"), self, primary=True)
+        self.png = _button("PNG", "btn_export_png", "Export The Figure As A PNG With Its Record",
+                           lambda: actions.export_pressed("png"), self)
+        self.svg = _button("SVG", "btn_export_svg", "Export The Figure As An SVG With Its Record",
+                           lambda: actions.export_pressed("svg"), self)
+        for button in (self.tiff, self.png, self.svg):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        column.addLayout(buttons)
+
+    def _show(self):
+        if self._not_ready is not None:
+            self._actions.show_well(self._not_ready)
+
+    def _sync_engine_notes(self, notes):
+        while len(self._notes) < len(notes):
+            label = _WrappedLabel(_INNER_W, self)
+            label.setObjectName("zoom_engine_note")
+            _flag(label, "amber", True)
+            self._column.insertWidget(len(self._notes), label)
+            self._notes.append(label)
+        for i, label in enumerate(self._notes):
+            words = notes[i] if i < len(notes) else ""
+            if label.text() != words:
+                label.setText(words)
+            label.setVisible(bool(words))
+
+    def sync(self, view):
+        status = view.status
+        self._sync_engine_notes(view.engine.notes)
+        for i, label in enumerate(self._lines):
+            words = status.check_lines[i] if i < len(status.check_lines) else ""
+            if label.text() != words:
+                label.setText(words)
+            label.setVisible(bool(words))
+            _flag(label, "amber", words in status.amber)
+        first = status.not_ready[0] if status.not_ready else None
+        self._not_ready = first[0] if first else None
+        self.show_well.setVisible(first is not None)
+        if first is not None:
+            self.show_well.setText(f"Show {first[1]}")
+        self.stain_on_top.setVisible(bool(status.hidden_wells))
+        _flag(self.tiff, "primary", first is None)
+
+
+# --- above the canvas -----------------------------------------------------------------------------------------------------
+
+def reading_words(reading) -> str:
+    """``Reading B1_Hoechst.tif, 340 Of 761 MB, About 5 s Left, File 2 Of 4``, with only what is known yet (spec 7.2)."""
+    parts = [f"{reading.doing} {os.path.basename(reading.path)}"]
+    if reading.total:
+        parts.append(f"{reading.done / 1e6:.0f} Of {reading.total / 1e6:.0f} MB")
+    if reading.seconds_left is not None:
+        parts.append(f"About {math.ceil(reading.seconds_left)} s Left")
+    if reading.files > 1:
+        parts.append(f"File {reading.file} Of {reading.files}")
+    return ", ".join(parts)
+
+
+class ReadingStrip(QFrame):
+    """What is being read, with a real Cancel, above the canvas. Only there while something is."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_reading_strip")
+        row = _row(self, margins=(12, 4, 12, 4))
+        self.words = QLabel("", self)
+        self.words.setObjectName("zoom_reading_words")
+        row.addWidget(self.words, 1)
+        row.addWidget(_button("Cancel", "btn_cancel_reading", "Stop Reading These Files. Nothing Part Read Is Placed",
+                              actions.cancel_reading, self))
+        self.setVisible(False)
+
+    def sync(self, view):
+        reading = view.engine.reading
+        self.setVisible(reading is not None)
+        if reading is not None:
+            self.words.setText(reading_words(reading))

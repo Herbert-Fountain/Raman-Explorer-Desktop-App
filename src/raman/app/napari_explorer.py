@@ -2868,22 +2868,23 @@ def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style
     build that fails says so through ``dialogs.error``, since ``_safe_switch_mode`` only logs, and raises on, so
     the router does not record a tab that never appeared.
 
-    For now the panel is the throwaway feel check of Step 1, which reads two named files and neither asks for an
-    experiment nor looks at ``cfg``. ``get_experiment`` is to be called only when ``experiment_folder()`` is not
-    None: with no folder it builds a plate that was never saved."""
+    ``get_experiment`` is to be called only when ``experiment_folder()`` is not None: with no folder it builds a
+    plate that was never saved. Nothing asks which well is selected yet: saved wells arrive with Delivery 3."""
     from types import SimpleNamespace
     held = {"widget": None}
 
     def switch():
         if held["widget"] is None:
             try:
-                from raman.app.zoom_feel_spike import FeelPanel
-                held["widget"] = FeelPanel()
+                from raman.app.zoom_figure_panel import build_zoom_figure_panel
+                held["widget"] = build_zoom_figure_panel(get_experiment=get_experiment,
+                                                         experiment_folder=experiment_folder,
+                                                         selected_well=lambda: None, owner=owner, cfg=cfg)
             except Exception as exc:
                 from raman.app import dialogs
                 dialogs.error(owner, f"The Zoom Figure Tab Could Not Be Built: {exc}")
                 raise
-        held["widget"].entered()
+        held["widget"].refresh_from_app()
         show_central_override(held["widget"])
         set_active_mode_style("Zoom Figure")
 

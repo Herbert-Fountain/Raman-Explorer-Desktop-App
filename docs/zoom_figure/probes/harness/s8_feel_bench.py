@@ -205,6 +205,7 @@ def main(argv=None):
     facts = rig.start_app(platform="windows", scale=1.5, run_dir=os.path.join(out, "run"))
     from raman.app import gui_env
     from raman.app.zoom_eval import bench, report
+    # Step 1's record. The feel check it benches went when Task 20 replaced it: run this from 27efe9c or before.
     from raman.app.zoom_feel_spike import DIC_PATH, FeelPanel, STAIN_PATH
     if not (os.path.isfile(DIC_PATH) and os.path.isfile(STAIN_PATH)):
         rep = report.Report("Step 1, the feel bench", out)

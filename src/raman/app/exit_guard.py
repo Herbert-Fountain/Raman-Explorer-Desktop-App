@@ -96,7 +96,7 @@ LEAVES_NOTHING = frozenset({
     "ask-compare", "ask-correlate", "ask-nuc-cyt", "ask-nuc-cyt-equiv", "ask-equiv",
     "group-stats", "shape_clusters", "cell-field-map", "perp-sweep", "well-comparison",
     "cell-figure-preview", "figure-board-read", "trends-records", "open-reachability", "embed-precompute",
-    "zoom-feel-pass", "zoom-feel-refine", "zoom-figure-read",
+    "zoom-figure-read",
 })
 
 

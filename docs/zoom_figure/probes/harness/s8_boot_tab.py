@@ -1,15 +1,16 @@
-"""Step 1, the real app, hidden: does the tab appear beside the others, and does pressing it leave the app alone?
+"""The real app, hidden: does the tab appear beside the others, and does pressing it leave the app alone?
 
 Boots the real app through the capture seam (``gui_flows.boot``, so ``gui_env.isolate`` comes first and the window is
 ``WA_DontShowOnScreen``), with no session and no experiment, and presses Zoom Figure's own menu entry. Checks the tab is
-right of Machine Learning, the router and the bullet moved, no well was opened, no experiment appeared, no dialog tried to
-open, the pixels of the real files are on the canvas, and leaving and coming back keeps the panel and its boxes. Writes
-``zoom_figure.png`` to read and takes the tripwire before and after. A watchdog ends the process at 3 minutes, because a
-boot that long has gone wrong and must be looked at, not waited for.
+right of Machine Learning, the router and the bullet moved, the central widget is the real panel, no well was opened, no
+experiment appeared and no dialog tried to open. Then Add Files on the real P5 B1 pair through the operator's picker, pixels
+on the canvas, and leaving and coming back keeps the panel and its boxes. Writes ``zoom_figure.png`` to read and takes the
+tripwire before and after. A watchdog ends the process at 3 minutes, because a boot that long has gone wrong and must be
+looked at, not waited for.
 
 Run from the worktree root with src on PYTHONPATH, under the venv, output outside the repo:
 
-    .venv\\Scripts\\python.exe -B docs\\zoom_figure\\probes\\harness\\s8_boot_tab.py --out %TEMP%\\raman_zoom_eval\\task8\\boot
+    .venv\\Scripts\\python.exe -B docs\\zoom_figure\\probes\\harness\\s8_boot_tab.py --out %TEMP%\\raman_zoom_eval\\task20\\boot
 """
 import argparse
 import json
@@ -19,6 +20,8 @@ import threading
 import time
 
 _WATCHDOG_S = 180
+DIC_PATH = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_Positive_Control.tif"
+STAIN_PATH = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_PC_Hoechst.tif"
 
 
 def _hard_stop():
@@ -68,8 +71,8 @@ def _drive(objs, out, facts):
     from qtpy.QtWidgets import QApplication
     from raman.app import gui_flows, gui_probe
     from raman.app.zoom_eval import rig
+    from raman.app.zoom_figure_panel import ZoomFigurePanel
     from raman.core import qt_wait
-    from raman.app.zoom_feel_spike import DIC_PATH, FeelPanel, STAIN_PATH
 
     window = objs["viewer"].window._qt_window
     window.show()                                         # WA_DontShowOnScreen is set in the seam: invisible
@@ -89,7 +92,7 @@ def _drive(objs, out, facts):
     current = gui_flows.menu_switch(objs, "Zoom Figure")
     gui_flows.step("the router went to Zoom Figure", current == "Zoom Figure", current)
     central = window.centralWidget()
-    gui_flows.step("the central widget is the panel", isinstance(central, FeelPanel), type(central).__name__)
+    gui_flows.step("the central widget is the real panel", isinstance(central, ZoomFigurePanel), type(central).__name__)
     bullets = [a.text() for a in window.menuBar().actions() if a.text().startswith("\N{BLACK CIRCLE}")]
     facts["bullets"] = bullets
     gui_flows.step("the bullet is on Zoom Figure alone", bullets == ["\N{BLACK CIRCLE} &Zoom Figure"], bullets)
@@ -97,23 +100,32 @@ def _drive(objs, out, facts):
                    state.get("active_well_id"))
     gui_flows.step("no experiment appeared", controller.experiment_folder() == folder_before,
                    controller.experiment_folder())
+    gui_flows.step("the empty tab says what to do", "Add Files" in central.canvas.words(), central.canvas.words())
+    rig.capture(central, out, "empty_tab")
 
     if not (os.path.isfile(DIC_PATH) and os.path.isfile(STAIN_PATH)):
         gui_flows.step_not_run("the real files on the canvas", "E: is not connected")
-        said = central.findChild(type(central._status), "zoom_feel_status").text()
-        gui_flows.step("the panel says so in words", "Cannot Find" in said, said)
     else:
         t0 = time.perf_counter()
-        landed = qt_wait.wait_for(central.is_idle, timeout_s=90)
+        with gui_flows.FileDialogAnswer().open_many([DIC_PATH, STAIN_PATH]) as answers:
+            gui_flows.press(central, "Add Files")
+            landed = qt_wait.wait_for(central.when_idle, timeout_s=120)
         facts["read_s"] = round(time.perf_counter() - t0, 1)
-        gui_flows.step("both passes and the refine landed", landed and central.figure.ready(), facts["read_s"])
+        facts["picker_bad_parents"] = answers.bad_parents
+        gui_flows.step("the picker had a real window as its owner", not answers.bad_parents, answers.bad_parents)
+        S = json.loads(central.state_json())
+        gui_flows.step("both passes, the aligner and the refine landed", landed and len(S["wells"]) == 1, facts["read_s"])
+        stain = next(c for c in S["wells"][0]["channels"] if c["name"] == "Hoechst")
+        facts["hoechst"] = {key: stain[key] for key in ("how", "offset", "color")}
+        gui_flows.step("the Hoechst lines up as the design measured", stain["offset"] == [29, 23], stain["offset"])
         central.canvas.repaint()
         QApplication.processEvents()
-        pixels = central.figure.pixels
-        gui_flows.step("the figure has pictures in it", pixels is not None and pixels[..., :3].std() > 5)
+        grab = central.canvas.grab().toImage()
+        gui_flows.step("the figure has pictures in it", not grab.isNull() and grab.pixelColor(200, 200) != grab.pixelColor(2, 2))
         facts["dpr"] = central.canvas.devicePixelRatioF()
-        facts["figure"] = list(central.figure.layout.figure)
-        facts["exact_levels"] = sorted(central.figure.exact_levels())
+        facts["layout"] = central.layout_rects()[:1]
+        facts["quality"] = [row["quality"] for row in central.panel_quality()]
+        facts["messages"] = central.messages()
 
     rig_paths = rig.capture(central, out, "zoom_figure")
     facts["png"] = rig_paths["png"]
@@ -122,11 +134,11 @@ def _drive(objs, out, facts):
     facts["window_png"] = window_grab
 
     # Leave and come back: the figure survives, and leaving does not disturb anything.
-    held, chain = central, [dict(b) for b in central.figure.chain] if central.figure.chain else None
+    held, document = central, central.state_json()
     gui_flows.menu_switch(objs, "Machine Learning")
     back = gui_flows.menu_switch(objs, "Zoom Figure")
     gui_flows.step("coming back shows the same panel, boxes and all",
-                   back == "Zoom Figure" and window.centralWidget() is held and held.figure.chain == chain)
+                   back == "Zoom Figure" and window.centralWidget() is held and held.state_json() == document)
     gui_flows.step("still no well was opened or swapped", state.get("active_well_id") == active_before,
                    state.get("active_well_id"))
     facts["frames_env"] = os.environ.get("RAMAN_ZOOM_FRAMES")
