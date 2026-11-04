@@ -85,6 +85,13 @@ class FigurePixels:
     def has_scan(self, identity) -> bool:
         return _scan_key(identity) in self.scans
 
+    def hists_of(self, channel) -> tuple | None:
+        """``(histograms by plane, value range)`` of a channel's file, or ``None`` before its pass has landed: what
+        ``zoom_ops`` works out Auto, Full Range and a pool from, since ``S`` holds no histogram."""
+        file = channel["file"]
+        scan = self.scans.get((file["path"], file["size"], file["mtime_ns"]))
+        return None if scan is None else (scan.hists, scan.value_range)
+
     def keep_scans_of(self, S):
         """A scan is up to 132 MB, kept as long as a figure names its file. Only New and Open let any go, so an undo after
         them reads the file again rather than holding every file ever opened."""

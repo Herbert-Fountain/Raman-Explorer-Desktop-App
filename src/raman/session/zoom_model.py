@@ -81,6 +81,7 @@ _SPARSE_ZERO = 0.9         # Above this share of exact zero a stain shows its nu
 _ZERO_DIFFERS = 0.5        # 50 points of exact zero apart across wells of one stain is named (spec 7.8).
 _REDUCTION_DIFFERS = 1.1   # Rows sharing contrast may differ this much in reduction factor (spec 7.8).
 _HIDDEN_SHARE = 0.05       # Above this share of stain reading gray, Merged says so (spec 7.7, a starting value).
+_BAR_ROUNDS = 0.02         # A typed length whose bar rounds further off than this says so (spec 7.9).
 
 _ROLE_OF_KIND = {"gray": zc.ROLE_GRAY, "stain": zc.ROLE_STAIN, "overlay": zc.ROLE_OVERLAY}
 _COLOR_OF_PLANE = ("Red", "Green", "Blue")
@@ -1240,6 +1241,18 @@ def _bar_note(S, layout) -> list:
     return [f"A Bar This Long Does Not Fit {names}, So It Is Not Drawn There. Enter A Shorter Length."]
 
 
+def _rounding_note(S, layout) -> list:
+    """Spec 7.9: one message for a typed length that a whole number of pixels misses by more than 2%. The record has what was
+    drawn. An automatic length is a round number by choice, so it has nothing to say."""
+    if S["style"]["scale"]["mode"] != "manual":
+        return []
+    for op in zg.figure_ops(S, layout):
+        if op.get("role") == "scalebar" and abs(op["w"] - op["barPx"]) > _BAR_ROUNDS * op["barPx"]:
+            return [f"A {zg.format_length(op['lengthUm'])} Bar Comes To {op['barPx']:.1f} Px At This Height, So It Is Drawn "
+                    f"{op['w']} Px, More Than 2% Off."]
+    return []
+
+
 def _reduction_note(S, layout) -> list:
     """Spec 7.8. A sparse stain dims as it is reduced, so rows of one view at one zoom level that differ in reduction by
     more than 10% are not showing the same brightness at the same contrast. A factor below 1 is an enlargement, which
@@ -1320,7 +1333,7 @@ def figure_status(S, *, hidden=None) -> Status:
              + _min_is_white_note(S))
     if S["layout"] == LAYOUT_ZOOM and S["wells"]:
         layout = figure_layout(S)
-        notes += _bar_note(S, layout) + _reduction_note(S, layout)
+        notes += _bar_note(S, layout) + _rounding_note(S, layout) + _reduction_note(S, layout)
     return Status(ready=refusal is None, refusal=refusal,
                   not_ready=[(well["id"], _well_name(S, well), reason) for well, reason in _not_ready(S)],
                   scale_lines=[text for text, _ in scale], contrast_lines=[text for text, _ in contrast],
