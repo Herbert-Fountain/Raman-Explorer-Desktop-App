@@ -18,10 +18,14 @@ leaves nothing behind.
 
 **Any exception from a read means Not Available,** not only OSError: a file cut short raises tifffile's TiffFileError, a
 codec's own error, ValueError or struct.error. It is caught at the job's edge, whatever was on screen stays, and
-:attr:`ZoomEngine.notes` says so until that file reads again. One bad file never ends the worker.
+:attr:`ZoomEngine.notes` says so until that file reads again. One bad file never ends the worker. The job's edge cannot
+tell that from a bug in what the job does after a good read, so the log carries the traceback. A job that fails before
+it names a file has read nothing, so that is a bug and goes only to the log: no sentence blames a file it never touched.
 
 **Nothing is placed until its pass and its alignment have both ended** (spec section 7.3), so
-:meth:`ZoomEngine.add_files` delivers a group whole, and a Merged panel is never half right.
+:meth:`ZoomEngine.add_files` delivers a group whole, and a Merged panel is never half right. A stain's partner depends
+on every gray file of its group, so a group with a file that could not be read holds its stains back, and says so,
+rather than offer a number from a pair that is not a pair. A second press brings them in.
 """
 from __future__ import annotations
 
@@ -96,7 +100,8 @@ def channel_identity(channel) -> zoom_sources.FileIdentity:
 class FilesRead:
     """One group of an Add Files press, once every pass and alignment in it has ended. ``group`` goes to
     ``zoom_model.place_group`` and ``placement_notes``, as one history step. ``scans`` is ``{path: zoom_sources.Scan}``,
-    which a drag frame draws from. A file that could not be read is in neither, and :attr:`ZoomEngine.notes` says so."""
+    which a drag frame draws from. A file that could not be read is in neither, nor is a stain held back because of it,
+    and :attr:`ZoomEngine.notes` says so of both. A group with nothing left still comes, and makes no history step."""
     group: PlacedGroup
     scans: dict
 
@@ -126,6 +131,12 @@ class EngineStatus:
     exporting: bool
 
 
+def _file_key(path) -> str:
+    """What a note is filed under: the whole path, since before-Raman and after-Raman sets share their file names, in
+    one spelling, since a file dialog's slashes are not the ones an OSError gives back. Its sentence says the name."""
+    return os.path.normcase(os.path.abspath(path))
+
+
 @dataclass(eq=False)
 class _Job:
     """One request, as the worker sees it. A ``fn`` that takes an argument is handed this: it may ask :attr:`cancelled`
@@ -140,7 +151,7 @@ class _Job:
     steps: object = None
     task: object = None
     reading: Reading | None = None
-    file_name: str | None = None
+    file_path: str | None = None
     files_read: set = field(default_factory=set)
     consequence: str = _THE_IMAGE_STAYS
 
@@ -150,14 +161,14 @@ class _Job:
         engine = self.engine
         return engine._stop.is_set() or engine._wanted.get(self.key) is not self
 
-    def on_file(self, name):
-        self.file_name = name
-        self.files_read.add(name)
+    def on_file(self, path):
+        self.file_path = path
+        self.files_read.add(_file_key(path))
 
     def read_window(self, identity, *window, **options):
         """``zoom_sources.read_window`` through the engine's reader, naming the file first. It has the shape
         ``zoom_render.panel_rgb`` takes as its ``reader``, so a refine job is ``panel_rgb(S, panel, job.read_window)``."""
-        self.on_file(os.path.basename(identity.path))
+        self.on_file(identity.path)
         return self.engine.reader.read_window(identity, *window, **options)
 
     def report(self, what, value=None):
@@ -165,15 +176,29 @@ class _Job:
 
     def deliver(self, value):
         """``value`` to ``on_result``, with the files it came from, whose notes it takes back."""
-        names = tuple(self.files_read)
+        files = tuple(self.files_read)
         self.files_read.clear()
-        self.report(_RESULT, (value, names))
+        self.report(_RESULT, (value, files))
 
 
-def _name_of(job, exc) -> str:
-    """The file a failure was about: the one the error names if it does, since a measure reads two."""
+def _path_of(job, exc) -> str | None:
+    """The file a failure was about: the one the error names if it does, since a measure reads two. None if the job had
+    not reached a file."""
     filename = getattr(exc, "filename", None)
-    return os.path.basename(filename) if isinstance(filename, str) else job.file_name or "A File"
+    return filename if isinstance(filename, str) else job.file_path
+
+
+def _hold_back_stains(job, placed, scans, failed) -> list:
+    """``placed`` without its stains, each saying so, and with its scan let go. The file that failed has no known kind
+    and may be the gray file a stain belongs with (spec section 7.3), so a stain placed now could join the wrong one.
+    Its sentence stays until a later press adds it, so this press's delivery must not take it back."""
+    for file in placed:
+        if file.kind == "stain":
+            del scans[file.path]
+            job.files_read.discard(_file_key(file.path))
+            job.report(_NOTE, (_file_key(file.path), f"{os.path.basename(file.path)} Was Not Added, "
+                                                     f"Since {os.path.basename(failed)} Could Not Be Read."))
+    return [file for file in placed if file.kind != "stain"]
 
 
 def _pairs_to_measure(files) -> list:
@@ -229,7 +254,7 @@ class ZoomEngine:
         self._armed = False         # a start is on its way from the event loop
         self._draining = False      # a worker is looking at the list, or is about to
         self._workers = 0           # workers whose end has not been delivered yet
-        self._notes = {}            # file name -> its sentence
+        self._notes = {}            # a file's _file_key -> its sentence
         self._exporting = False
         self._export_stop = None
 
@@ -268,7 +293,7 @@ class ZoomEngine:
         ``on_result(key, AlignResult)`` for ``zoom_model.apply_alignment``. ``apply_alignment`` with a ``channel_id``
         always lands, so a choice made by hand while this runs has to :meth:`cancel` this key."""
         def work(job):
-            job.on_file(os.path.basename(stain.path))
+            job.on_file(stain.path)
             job.consequence = _NOT_ALIGNED
             job.report(_READING, Reading("Aligning", stain.path, 0, 0, None, 1, 1))
             return self.reader.measure(dic, stain, plane, confirmed=confirmed)
@@ -319,7 +344,7 @@ class ZoomEngine:
 
     @property
     def notes(self) -> list:
-        """One sentence per file that could not be read, until it reads again or :meth:`clear_notes`."""
+        """One sentence per file not read or held back, until it reads again or :meth:`clear_notes`."""
         return list(self._notes.values())
 
     def clear_notes(self):
@@ -358,9 +383,12 @@ class ZoomEngine:
     def _start_worker(self):
         with self._lock:
             self._armed = False
-            if self._draining or not self._pending or self._stop.is_set():
-                return
-            self._draining = True
+            nothing_to_start = self._draining or not self._pending or self._stop.is_set()
+            if not nothing_to_start:
+                self._draining = True
+        if nothing_to_start:
+            self._say()         # what was asked for went in the same tick, so this start was all ``idle`` waited on
+            return
         self._workers += 1
         qt_worker.run_task(self._drain, on_progress=self._on_report, on_done=self._on_worker_end,
                            on_error=self._on_worker_failed, owner=self._owner, name=_ZOOM_READ, on_quit=self._stop.set)
@@ -408,10 +436,13 @@ class ZoomEngine:
             job.report(_ENDED)
 
     def _not_available(self, job, exc, consequence):
-        name = _name_of(job, exc)
-        job.files_read.discard(name)
-        _logger.warning("Zoom Figure: %s is not available: %r", name, exc)
-        job.report(_NOTE, (name, f"{name} Is Not Available, {consequence}."))
+        path = _path_of(job, exc)
+        if path is None:
+            _logger.error("a Zoom Figure job failed before it named a file: %r", job.key, exc_info=exc)
+            return
+        job.files_read.discard(_file_key(path))
+        _logger.warning("Zoom Figure: %s is not available: %r", path, exc, exc_info=exc)
+        job.report(_NOTE, (_file_key(path), f"{os.path.basename(path)} Is Not Available, {consequence}."))
 
     def _on_report(self, report):
         """On the main thread. ``qt_worker`` logs a slot that raises at debug level, which nobody would ever read."""
@@ -423,9 +454,9 @@ class ZoomEngine:
                 if what == _ENDED:
                     del self._wanted[job.key]
             if what == _RESULT:
-                answer, names = value
-                for name in names:
-                    self._notes.pop(name, None)
+                answer, files = value
+                for file_key in files:
+                    self._notes.pop(file_key, None)
                 self._on_result(job.key, answer)
             elif what == _NOTE:
                 self._notes[value[0]] = value[1]
@@ -451,21 +482,26 @@ class ZoomEngine:
     # --- Add Files ---------------------------------------------------------------------------------------------
 
     def _read_steps(self, job, paths):
-        """Every group of one press, a step per file and per measure. A file that fails says so and the rest go on, and
-        a measure that fails leaves its stain Not Checked, which refuses an export."""
+        """Every group of one press, a step per file and per measure. A file that fails says so and the rest go on,
+        except its group's stains, which wait for a second press. A measure that fails leaves its stain Not Checked,
+        which refuses an export."""
         groups = group_files(paths)
         files, number = sum(map(len, groups)), 0
         for group in groups:
-            placed, scans = [], {}
+            placed, scans, failed = [], {}, []
             for path in group:
                 number += 1
                 read = self._read_file(job, path, number, files)
                 if job.cancelled:
                     return
-                if read is not None:
+                if read is None:
+                    failed.append(path)
+                else:
                     placed.append(read[0])
                     scans[read[0].path] = read[1]
                 yield
+            if failed:
+                placed = _hold_back_stains(job, placed, scans, failed[0])
             alignments = {}
             for dic, stain in _pairs_to_measure(placed):
                 result = self._measure_pair(job, dic, stain, number, files)
@@ -477,7 +513,7 @@ class ZoomEngine:
             yield FilesRead(PlacedGroup(tuple(placed), alignments), scans)
 
     def _read_file(self, job, path, number, files):
-        job.on_file(os.path.basename(path))
+        job.on_file(path)
         try:
             return self._pass_and_hash(job, path, number, files)
         except Exception as exc:
@@ -503,7 +539,7 @@ class ZoomEngine:
         raise zoom_sources.FileChanged(path)
 
     def _measure_pair(self, job, dic, stain, number, files):
-        job.on_file(os.path.basename(stain.path))
+        job.on_file(stain.path)
         job.report(_READING, Reading("Aligning", stain.path, 0, 0, None, number, files))
         try:
             return self.reader.measure(_placed_identity(dic), _placed_identity(stain), stain.plane)
@@ -527,7 +563,10 @@ class ZoomEngine:
             def landed(value):
                 self._exporting = False
                 if not self._stop.is_set():
-                    callback(value)
+                    try:
+                        callback(value)
+                    except Exception:
+                        _logger.exception("the Zoom Figure panel could not take in the end of its export")
                 self._say()
             return landed
         qt_worker.run_task(lambda task: work(stop.is_set, task.report), on_done=ended(on_done),

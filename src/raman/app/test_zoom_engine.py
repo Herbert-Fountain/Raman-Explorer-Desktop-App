@@ -1,7 +1,7 @@
 """The engine, on small files it writes itself, with the smallest stand-in for the panel it will serve. ``_Tab`` holds a
 figure and its last buffers and answers ``on_result`` and ``on_status`` the way a panel will, so these read as what Herb
 would see: pending files vanish quietly, a late result does not land, and a file gone from the drive keeps its image and
-says so. The aligner answers at once here, except in the one test that runs the real one, and a gate holds a job part
+says so. The aligner answers at once here, except where a test says it runs the real one, and a gate holds a job part
 way wherever a test needs to press something while it runs. Real files and timings are the evaluation's."""
 import dataclasses
 import hashlib
@@ -20,11 +20,15 @@ from raman.app.zoom_engine import ZoomEngine
 from raman.core import qt_wait, qt_worker
 from raman.imaging import zoom_sources
 from raman.imaging.zoom_align import AlignResult
-from raman.session.zoom_model import (HOW_ALIGNED, HOW_BY_HAND, HOW_COULD_NOT_ALIGN, HOW_SAME_SIZE, History, PlacedFile,
-                                      PlacedGroup, apply_alignment, figure_status, new_figure, place_group, set_by_hand)
+from raman.session.zoom_model import (HOW_ALIGNED, HOW_BY_HAND, HOW_COULD_NOT_ALIGN, HOW_NOT_CHECKED, HOW_REFERENCE,
+                                      HOW_SAME_SIZE, History, PlacedFile, PlacedGroup, apply_alignment, figure_status,
+                                      new_figure, place_group, set_by_hand)
 
 _DIC = "P5_B1_DIC.tif"
 _HOECHST = "P5_B1_Hoechst.tif"
+_B1_LAMIN = "P5_B1_LaminB1.tif"
+_B2_DIC = "P5_B2_DIC.tif"
+_B2_HOECHST = "P5_B2_Hoechst.tif"
 _HEIGHT, _WIDTH = 96, 128
 
 _ORDER = []
@@ -53,13 +57,19 @@ class _Gate:
 class _Reader:
     """The real pass and hash, and an aligner that answers at once. ``calls`` says what ran, in order, on the worker.
     :meth:`hold` puts a gate in front of the next such call. ``saves`` is how many times a save lands in each.
-    ``whole_passes`` is the files a pass reached the end of, since a pass told to stop gives back None."""
+    ``whole_passes`` is the files a pass reached the end of, since a pass told to stop gives back None. ``measures`` is
+    what each measure was asked: the stain, its plane, the yes, and whether each file came with its hash, since one
+    without has to be hashed again. ``offsets`` is what a stain's measure answers and ``gone`` the stains whose raises,
+    both by file name."""
 
     def __init__(self):
         self.calls = []
         self.gates = {}
         self.saves = {"scan": 0, "hash": 0}
         self.whole_passes = []
+        self.measures = []
+        self.offsets = {}
+        self.gone = set()
 
     def hold(self, what):
         gate = self.gates[what] = _Gate()
@@ -95,7 +105,11 @@ class _Reader:
 
     def measure(self, dic, stain, plane, *, confirmed=False):
         self._reach("measure", stain.path)
-        return AlignResult(True, [29, 23], 27, 28, 0.5, False, "", stain.sha256, dic.sha256)
+        name = os.path.basename(stain.path)
+        self.measures.append((name, plane, confirmed, bool(dic.sha256), bool(stain.sha256)))
+        if name in self.gone:
+            raise FileNotFoundError(2, "gone", stain.path)
+        return AlignResult(True, self.offsets.get(name, [29, 23]), 27, 28, 0.5, False, "", stain.sha256, dic.sha256)
 
 
 class _Tab:
@@ -156,11 +170,14 @@ def show(tab, path):
     tab.buffers[("refine", channel["id"])] = zoom_sources.pyramid_window(scan, 0, 0, 0, _WIDTH, _HEIGHT, 32, 24)
 
 
+def _read_whole(job, ident):
+    return job.read_window(ident, 0, 0, 0, _WIDTH, _HEIGHT, out_w=32, out_h=24)
+
+
 def request_refine(tab, engine):
     channel = tab.S["wells"][0]["channels"][0]
     ident = zoom_engine.channel_identity(channel)
-    engine.request(("refine", channel["id"]), "refine",
-                   lambda job: job.read_window(ident, 0, 0, 0, _WIDTH, _HEIGHT, out_w=32, out_h=24), 0)
+    engine.request(("refine", channel["id"]), "refine", lambda job: _read_whole(job, ident), 0)
 
 
 def panel_buffer(tab):
@@ -175,20 +192,33 @@ def _hoechst(tab):
     return tab.S["wells"][0]["channels"][1]
 
 
+def _placed(tab):
+    """Every well, as ``(file name, how, offset)`` for each of its channels."""
+    return [[(os.path.basename(c["file"]["path"]), c["how"], c["offset"]) for c in well["channels"]]
+            for well in tab.S["wells"]]
+
+
+def _align_stain(tab, engine, **options):
+    """Align Again on the first well's first stain."""
+    dic, stain = tab.S["wells"][0]["channels"][:2]
+    engine.align(("align", stain["id"]), zoom_engine.channel_identity(dic), zoom_engine.channel_identity(stain),
+                 stain["file"]["plane"], **options)
+
+
 def _doing(tab):
     reading = tab.statuses[-1].reading if tab.statuses else None
     return reading.doing if reading else None
 
 
-def _write_gray(path):
-    data = np.random.default_rng(1).integers(1000, 9000, (_HEIGHT, _WIDTH), dtype=np.uint16)
+def _write_gray(path, seed=1):
+    data = np.random.default_rng(seed).integers(1000, 9000, (_HEIGHT, _WIDTH), dtype=np.uint16)
     tifffile.imwrite(path, data)
     return str(path)
 
 
-def _write_stain(path, **options):
+def _write_stain(path, plane=2, seed=2, **options):
     data = np.zeros((_HEIGHT, _WIDTH, 3), np.uint16)
-    data[..., 2] = np.random.default_rng(2).integers(1000, 9000, (_HEIGHT, _WIDTH))
+    data[..., plane] = np.random.default_rng(seed).integers(1000, 9000, (_HEIGHT, _WIDTH))
     tifffile.imwrite(path, data, photometric="rgb", **options)
     return str(path)
 
@@ -256,6 +286,15 @@ def order():
 def b1_pair(tmp_path):
     folder = _folder(tmp_path)
     return [_write_gray(folder / _DIC), _write_stain(folder / _HOECHST)]
+
+
+@pytest.fixture
+def plate(tmp_path):
+    """What Herb usually chooses: all the files of a plate, in one press. B1's DIC has two stains, the second green."""
+    folder = _folder(tmp_path)
+    return [_write_gray(folder / _DIC), _write_stain(folder / _HOECHST),
+            _write_stain(folder / _B1_LAMIN, plane=1, seed=3),
+            _write_gray(folder / _B2_DIC, seed=4), _write_stain(folder / _B2_HOECHST, seed=5)]
 
 
 @pytest.fixture
@@ -353,15 +392,17 @@ def test_a_choice_made_while_align_again_runs_stays(tab_model, engine, reader, b
 # --- what cannot be interrupted ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("press", ["cancel_all", "stop"])
-def test_a_measure_already_running_finishes_and_is_dropped(tab_model, engine, reader, b1_pair, press):
+def test_a_measure_already_running_finishes_and_is_dropped(tab_model, engine, reader, b1_pair, order, press):
     gate = reader.hold("measure")
     add_files(tab_model, engine, b1_pair)
     _wait(gate.reached.is_set)
+    engine.request("waiting", "refine", job("waiting"), 0)
     getattr(engine, press)()                  # returns, with the measure still holding its thread
     assert not engine.idle(), "a thread still measuring is not idle, whatever has been cancelled"
+    assert engine.status().keys == frozenset(), "what was waiting has gone already"
     gate.open.set()
     wait_idle(engine)
-    assert tab_model.S["wells"] == [] and tab_model.delivered == []
+    assert tab_model.S["wells"] == [] and tab_model.delivered == [] and order == []
 
 
 def test_nothing_starts_after_stop(engine, delivered, order):
@@ -429,6 +470,41 @@ def test_nothing_is_placed_until_its_pass_and_alignment_have_both_ended(tab_mode
     assert sorted(os.path.basename(path) for path in tab_model.scans) == [_DIC, _HOECHST]
 
 
+def test_one_press_of_a_plate_lands_every_well_with_each_stains_own_number(tab_model, engine, reader, plate):
+    """Herb's usual press, as one job over its groups. A break here would lose wells and say nothing."""
+    reader.offsets = {_HOECHST: [1, 2], _B1_LAMIN: [3, 4], _B2_HOECHST: [5, 6]}
+    add_files(tab_model, engine, plate)
+    wait_idle(engine)
+    assert _placed(tab_model) == [
+        [(_DIC, HOW_REFERENCE, [0, 0]), (_HOECHST, HOW_ALIGNED, [1, 2]), (_B1_LAMIN, HOW_ALIGNED, [3, 4])],
+        [(_B2_DIC, HOW_REFERENCE, [0, 0]), (_B2_HOECHST, HOW_ALIGNED, [5, 6])]]
+    assert tab_model.delivered == ["add", "add"] and tab_model.steps == 2, "each group lands as its own history step"
+    assert reader.measures == [(_HOECHST, 2, False, True, True), (_B1_LAMIN, 1, False, True, True),
+                               (_B2_HOECHST, 2, False, True, True)], "each on its own plane, and no file hashed again"
+    bars = [s.reading for s in tab_model.statuses if s.reading is not None and s.reading.doing == "Reading"]
+    assert {(b.file, b.files, os.path.basename(b.path)) for b in bars} == {
+        (1, 5, _DIC), (2, 5, _HOECHST), (3, 5, _B1_LAMIN), (4, 5, _B2_DIC), (5, 5, _B2_HOECHST)}, "File N Of M"
+
+
+def test_a_measure_that_fails_in_one_group_leaves_the_next_group_whole(tab_model, engine, reader, plate):
+    reader.gone = {_HOECHST}
+    add_files(tab_model, engine, plate)
+    wait_idle(engine)
+    assert _placed(tab_model) == [
+        [(_DIC, HOW_REFERENCE, [0, 0]), (_HOECHST, HOW_NOT_CHECKED, [0, 0]), (_B1_LAMIN, HOW_ALIGNED, [29, 23])],
+        [(_B2_DIC, HOW_REFERENCE, [0, 0]), (_B2_HOECHST, HOW_ALIGNED, [29, 23])]]
+    assert engine.notes == [f"{_HOECHST} Is Not Available, So It Was Not Aligned."]
+
+
+def test_align_again_measures_the_channels_own_plane_with_the_yes_it_was_given(tab_model, engine, reader, b1_pair):
+    """Handed on from Task 11: without the yes, Treat As Same Field answers with no offset for ever."""
+    add_files(tab_model, engine, b1_pair)
+    wait_idle(engine)
+    _align_stain(tab_model, engine, confirmed=True)
+    wait_idle(engine)
+    assert reader.measures[-1] == (_HOECHST, 2, True, True, True)
+
+
 def test_the_aligner_runs_only_on_a_stain_with_a_bright_field(tab_model, engine, reader, tmp_path):
     folder = _folder(tmp_path)
     add_files(tab_model, engine, [_write_stain(folder / "B1_Hoechst.tif"), _write_stain(folder / "B1_Blue.tif")])
@@ -448,6 +524,19 @@ def test_the_real_aligner_is_reached_through_the_disk_reader(tab_model, b1_pair)
     assert engine.notes == []
     assert _hoechst(tab_model)["how"] in (HOW_ALIGNED, HOW_COULD_NOT_ALIGN)
     assert _hoechst(tab_model)["aligner"]["dic_sha"] == tab_model.S["wells"][0]["channels"][0]["file"]["sha256"]
+
+
+def test_the_disk_reader_passes_the_yes_to_the_real_aligner(tmp_path):
+    """A stain 4% too tall is measured only with Treat As Same Field's yes, or that button gives no offset for ever."""
+    folder = _folder(tmp_path)
+    tall = np.zeros((100, _WIDTH, 3), np.uint16)
+    tall[..., 2] = 5000
+    tifffile.imwrite(folder / _HOECHST, tall, photometric="rgb")
+    dic = zoom_sources.identity(_write_gray(folder / _DIC), with_hash=True)
+    stain = zoom_sources.identity(folder / _HOECHST, with_hash=True)
+    measure = zoom_engine.DiskReader().measure
+    assert "once you confirm" in measure(dic, stain, 2).reason
+    assert "once you confirm" not in measure(dic, stain, 2, confirmed=True).reason
 
 
 def test_the_bar_counts_each_files_bytes(tab_model, engine, b1_pair):
@@ -486,6 +575,8 @@ def test_a_vanished_file_keeps_the_last_image_and_says_so(tab_model, engine, tmp
                                                                                + engine.notes)
     assert panel_buffer(tab_model) is before
     assert engine.notes == [f"{_DIC} Is Not Available, So The Last Image Stays."] == tab_model.statuses[-1].notes
+    engine.clear_notes()
+    assert engine.notes == [] == tab_model.statuses[-1].notes
 
 
 class _ACodecsOwnError(Exception):
@@ -493,10 +584,13 @@ class _ACodecsOwnError(Exception):
 
 
 @pytest.mark.parametrize("failure", [tifffile.TiffFileError("corrupted tile"), ValueError("x.tif has no readable picture"),
-                                     struct.error("unpack requires a buffer"), zoom_sources.FileChanged("x.tif"),
+                                     struct.error("unpack requires a buffer"), zoom_sources.FileChanged("Bad.tif"),
                                      PermissionError("held"), _ACodecsOwnError("Inflate returned -3"), MemoryError()],
                          ids=lambda failure: type(failure).__name__)
-def test_any_failure_of_a_read_means_not_available_and_the_worker_goes_on(tab_model, engine, failure):
+def test_any_failure_of_a_read_means_not_available_and_the_worker_goes_on(tab_model, engine, failure, monkeypatch):
+    logged = mock.Mock()
+    monkeypatch.setattr(zoom_engine, "_logger", logged)
+
     def bad(job):
         job.on_file("Bad.tif")
         raise failure
@@ -505,6 +599,21 @@ def test_any_failure_of_a_read_means_not_available_and_the_worker_goes_on(tab_mo
     wait_idle(engine)
     assert tab_model.delivered == ["good"]
     assert engine.notes == ["Bad.tif Is Not Available, So The Last Image Stays."]
+    assert logged.warning.call_args.kwargs["exc_info"] is failure, "only the log can tell a pulled drive from a bug"
+
+
+def test_a_job_that_fails_before_it_names_a_file_blames_no_file(tab_model, engine, monkeypatch):
+    """Nothing was read, so it is a bug, and no job would ever read a file called A File to take the sentence back."""
+    logged = mock.Mock()
+    monkeypatch.setattr(zoom_engine, "_logger", logged)
+    failure = KeyError("no such channel")
+
+    def bug():
+        raise failure
+    engine.request("bug", "refine", bug, 0)
+    wait_idle(engine)
+    assert engine.notes == [] and tab_model.statuses[-1].idle
+    assert logged.error.call_args.kwargs["exc_info"] is failure
 
 
 @pytest.mark.parametrize("options", [{}, {"compression": "zlib"}], ids=["plain", "deflate"])
@@ -519,30 +628,123 @@ def test_a_file_cut_short_says_so_by_name_and_the_rest_of_its_group_lands(tab_mo
     assert engine.notes == [f"{_HOECHST} Is Not Available, So It Was Not Added."]
 
 
+def test_a_stain_never_joins_the_wrong_gray_file_when_its_own_could_not_be_read(tab_model, engine, reader, tmp_path):
+    """Spec 7.3's own example. ``B2_P21_PC_Hoechst`` belongs with ``B2_P21_PC_DIC``, so with that file unread it must
+    not join ``B2_lyophilized``, where the aligner would be asked about a pair that is not one and the well would offer
+    a number from it. The paths come as a file dialog gives them, in forward slashes, which an OSError's are not."""
+    folder = _folder(tmp_path)
+    lyophilized, dic = "P5_B2_lyophilized.tif", "P5_B2_P21_PC_DIC.tif"
+    hoechst, overlay = "P5_B2_P21_PC_Hoechst.tif", "P5_B2_Overlay.tif"
+    paths = [_write_gray(folder / lyophilized), _write_gray(folder / dic, seed=3), _write_stain(folder / hoechst)]
+    three_planes = np.random.default_rng(4).integers(1000, 9000, (_HEIGHT, _WIDTH, 3), dtype=np.uint16)
+    tifffile.imwrite(folder / overlay, three_planes, photometric="rgb")
+    paths = [path.replace(os.sep, "/") for path in [*paths, str(folder / overlay)]]
+    os.replace(paths[1], paths[1] + ".away")
+    add_files(tab_model, engine, paths)
+    wait_idle(engine)
+    assert _placed(tab_model) == [[(lyophilized, HOW_REFERENCE, [0, 0])], [(overlay, HOW_REFERENCE, [0, 0])]]
+    assert reader.measures == []
+    assert engine.notes == [f"{dic} Is Not Available, So It Was Not Added.",
+                            f"{hoechst} Was Not Added, Since {dic} Could Not Be Read."]
+    assert sorted(os.path.basename(path) for path in tab_model.scans) == [overlay, lyophilized]
+
+    os.replace(paths[1] + ".away", paths[1])
+    engine.add_files("again", paths[1:3])
+    wait_idle(engine)
+    assert _placed(tab_model)[-1] == [(dic, HOW_REFERENCE, [0, 0]), (hoechst, HOW_ALIGNED, [29, 23])]
+    assert engine.notes == [], "a second press brings it in, and takes back what the first said"
+
+
+def test_a_file_that_fails_holds_back_only_its_own_groups_stains(tab_model, engine, reader, plate):
+    os.remove(plate[0])
+    add_files(tab_model, engine, plate)
+    wait_idle(engine)
+    assert _placed(tab_model) == [[(_B2_DIC, HOW_REFERENCE, [0, 0]), (_B2_HOECHST, HOW_ALIGNED, [29, 23])]]
+    assert tab_model.delivered == ["add", "add"] and tab_model.steps == 1, "a group with nothing left makes no step"
+    assert [measure[0] for measure in reader.measures] == [_B2_HOECHST]
+    assert engine.notes == [f"{_DIC} Is Not Available, So It Was Not Added.",
+                            f"{_HOECHST} Was Not Added, Since {_DIC} Could Not Be Read.",
+                            f"{_B1_LAMIN} Was Not Added, Since {_DIC} Could Not Be Read."]
+
+
 def test_a_measure_that_fails_leaves_its_stain_not_checked(tab_model, engine, reader, b1_pair):
-    def gone(_dic, stain, _plane):
-        raise FileNotFoundError(2, "gone", stain.path)
-    reader.measure = gone
+    reader.gone = {_HOECHST}
     add_files(tab_model, engine, b1_pair)
     wait_idle(engine)
+    assert _hoechst(tab_model)["how"] == HOW_NOT_CHECKED
     assert not figure_status(tab_model.S).ready, "a stain nobody measured must not export as if aligned"
     assert engine.notes == [f"{_HOECHST} Is Not Available, So It Was Not Aligned."]
 
 
-def test_the_note_goes_once_the_file_reads_again(engine):
-    """The drive is plugged back in."""
-    def bad(job):
-        job.on_file("Bad.tif")
-        raise OSError("the drive went away")
+def test_align_again_that_fails_says_it_was_not_aligned_and_changes_nothing(tab_model, engine, reader, b1_pair):
+    add_files(tab_model, engine, b1_pair)
+    wait_idle(engine)
+    reader.gone = {_HOECHST}
+    _align_stain(tab_model, engine)
+    wait_idle(engine)
+    assert engine.notes == [f"{_HOECHST} Is Not Available, So It Was Not Aligned."]
+    assert _hoechst(tab_model)["how"] == HOW_ALIGNED
 
-    def good(job):
-        job.on_file("Bad.tif")
-    engine.request("a", "refine", bad, 0)
+
+def test_a_failure_nobody_wants_any_more_says_nothing(tab_model, engine, reader, b1_pair):
+    """New, pressed during a measure that then fails: a sentence about the old figure would sit on the fresh one."""
+    reader.gone = {_HOECHST}
+    gate = reader.hold("measure")
+    add_files(tab_model, engine, b1_pair)
+    _wait(gate.reached.is_set)
+    press_new(tab_model, engine)
+    gate.open.set()
+    wait_idle(engine)
+    assert engine.notes == [] == tab_model.statuses[-1].notes
+
+
+def test_the_note_goes_once_the_file_reads_again(tab_model, engine, tmp_tiff):
+    """The drive is plugged back in."""
+    show(tab_model, tmp_tiff)
+    os.replace(tmp_tiff, tmp_tiff + ".away")
+    request_refine(tab_model, engine)
     wait_idle(engine)
     assert engine.notes
-    engine.request("b", "refine", good, 0)
+    os.replace(tmp_tiff + ".away", tmp_tiff)
+    request_refine(tab_model, engine)
     wait_idle(engine)
     assert engine.notes == []
+
+
+def test_a_good_read_of_the_same_name_in_another_folder_keeps_the_note(tab_model, engine, tmp_path):
+    """Before-Raman and after-Raman sets share their file names, and a note is about one file."""
+    (tmp_path / "before").mkdir()
+    (tmp_path / "after").mkdir()
+    gone = zoom_sources.identity(_write_gray(tmp_path / "before" / _DIC))
+    there = zoom_sources.identity(_write_gray(tmp_path / "after" / _DIC))
+    os.remove(gone.path)
+    engine.request("gone", "refine", lambda job: _read_whole(job, gone), 0)
+    wait_idle(engine)
+    engine.request("there", "refine", lambda job: _read_whole(job, there), 0)
+    wait_idle(engine)
+    assert tab_model.delivered == ["there"]
+    assert engine.notes == [f"{_DIC} Is Not Available, So The Last Image Stays."]
+
+
+def test_a_save_on_the_dic_before_its_measure_is_said_of_the_dic(tab_model, engine, reader, b1_pair):
+    """Through the real aligner, whose FileChanged is what names the file. The job only knows the stain it was on."""
+    def saved_first(dic, stain, plane, **options):
+        os.utime(dic.path, ns=(1, 1))
+        return zoom_engine.DiskReader().measure(dic, stain, plane, **options)
+    reader.measure = saved_first
+    add_files(tab_model, engine, b1_pair)
+    wait_idle(engine)
+    assert engine.notes == [f"{_DIC} Is Not Available, So It Was Not Aligned."]
+    assert _hoechst(tab_model)["how"] == HOW_NOT_CHECKED
+
+
+def test_a_request_dropped_in_the_tick_it_was_made_still_ends_on_a_true_status(tab_model, engine):
+    """The strip and the buttons follow ``on_status``, so its last word has to be true whatever came before it."""
+    engine.request("a", "refine", lambda: 1, 0)
+    engine.want_only({"b"})
+    assert not engine.idle(), "its start is still on its way from the event loop"
+    wait_idle(engine)
+    assert tab_model.statuses[-1].idle and tab_model.delivered == []
 
 
 def test_a_panel_that_raises_stops_nothing_and_is_logged(threads, reader, monkeypatch):
@@ -586,7 +788,11 @@ def test_under_sync_compute_everything_lands_before_the_call_returns(tab_model, 
     assert qt_worker.is_synchronous()
     add_files(tab_model, inline, b1_pair)
     assert _hoechst(tab_model)["how"] == HOW_ALIGNED and tab_model.delivered == ["add"] and inline.idle()
-    inline.request("bad", "refine", lambda: 1 / 0, 0)
+
+    def bad(job):
+        job.on_file("Bad.tif")
+        raise OSError("the drive went away")
+    inline.request("bad", "refine", bad, 0)
     assert "Not Available" in " ".join(inline.notes) and inline.idle()
 
 
@@ -613,7 +819,8 @@ class _Cancelled(Exception):
     pass
 
 
-def test_the_export_is_its_own_job_and_refuses_a_close_by_name(engine):
+@pytest.mark.parametrize("told_to_stop", [False, True], ids=["New leaves it alone", "cancelled by name"])
+def test_the_export_is_its_own_job_and_refuses_a_close_by_name(tab_model, engine, told_to_stop):
     gate = _Gate()
     ended, progress = [], []
 
@@ -626,14 +833,50 @@ def test_the_export_is_its_own_job_and_refuses_a_close_by_name(engine):
     assert engine.export(work, on_done=ended.append, on_error=ended.append, on_progress=progress.append)
     _wait(gate.reached.is_set)
     assert exit_guard.running_job(None) == "Exporting the zoom figure"
+    assert tab_model.statuses[-1].exporting
     assert not engine.export(work, on_done=ended.append, on_error=ended.append), "one export at a time"
     engine.cancel_all()                       # New drops the reads: an export has its own copy of the figure
     assert not engine.idle()
-    engine.cancel_export()
+    if told_to_stop:
+        engine.cancel_export()
     gate.open.set()
     wait_idle(engine)
-    assert len(ended) == 1 and isinstance(ended[0], _Cancelled), "a cancel still ends, or a button stays disabled"
+    assert len(ended) == 1, "a cancel still ends, or a button stays disabled"
+    assert isinstance(ended[0], _Cancelled) if told_to_stop else ended == ["written"]
     assert progress == [0.5]
+    assert tab_model.statuses[-1].exporting is False
+
+
+@pytest.mark.parametrize("ending, heard", [(ZoomEngine.stop, []),
+                                           (lambda _engine: qt_worker.await_live_tasks(timeout_s=0), ["ended"])],
+                         ids=["the panel goes", "the app exits"])
+def test_an_export_is_told_to_stop_as_the_panel_goes_or_the_app_exits(engine, ending, heard):
+    """It removes its own temp file once told. The panel that went hears nothing."""
+    gate = _Gate()
+    told, ended = [], []
+
+    def work(should_stop, _report):
+        gate()
+        told.append(should_stop())
+        return "ended"
+    assert engine.export(work, on_done=ended.append, on_error=ended.append)
+    _wait(gate.reached.is_set)
+    ending(engine)
+    gate.open.set()
+    wait_idle(engine)
+    assert told == [True] and ended == heard
+
+
+def test_an_export_whose_panel_raises_is_logged_and_still_ends_on_a_true_status(tab_model, engine, monkeypatch):
+    """Or a button following ``exporting`` stays disabled for ever, and the traceback goes only to stderr."""
+    logged = mock.Mock()
+    monkeypatch.setattr(zoom_engine, "_logger", logged)
+
+    def panel(_value):
+        raise RuntimeError("a bug in the panel")
+    assert engine.export(lambda should_stop, report: "written", on_done=panel, on_error=panel)
+    wait_idle(engine)
+    assert tab_model.statuses[-1].exporting is False and logged.exception.called
 
 
 def test_an_export_lands_inline_under_sync_compute(inline):

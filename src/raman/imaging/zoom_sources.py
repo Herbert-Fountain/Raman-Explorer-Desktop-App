@@ -47,6 +47,10 @@ class FileChanged(OSError):
 
     def __init__(self, path):
         super().__init__(f"{path} changed since it was read.")
+        self.filename = path        # as any OSError names its file: a measure reads two, and the engine says which
+
+    def __str__(self):
+        return self.args[0]         # or a filename with no errno reads ``[Errno None] None: 'x.tif'``
 
 
 @dataclass(frozen=True)

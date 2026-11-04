@@ -413,6 +413,13 @@ def test_a_pass_lets_go_between_batches_and_notices_the_file_changed(tiled_tiff)
         scan(tiled_tiff.path, on_progress=save_during_the_pass)
 
 
+def test_file_changed_names_its_file_and_keeps_its_sentence():
+    """A measure reads two files, and ``filename`` is how an OSError says which. Python's own message for an OSError
+    with a filename and no errno is ``[Errno None] None: 'x.tif'``, so the sentence has to be kept on purpose."""
+    changed = FileChanged("x.tif")
+    assert changed.filename == "x.tif" and str(changed) == "x.tif changed since it was read."
+
+
 def _save_on_the_third_open(ident):
     """An ``open`` that lands a save just before its third call, which on Windows only a reader that let go allows."""
     opens = []
