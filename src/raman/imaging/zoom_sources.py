@@ -84,7 +84,8 @@ class _Stopped(Exception):
 
 
 def identity(path, with_hash=False) -> FileIdentity:
-    """A file's identity now. ``with_hash`` adds the SHA-256, read in batches so a save can still land during it."""
+    """A file's identity now. ``with_hash`` adds the SHA-256, read in batches and digested with the file closed, so a save
+    can still land during it: the digest is the gap it lands in, where a re-open alone is a few microseconds."""
     path = os.path.abspath(os.fspath(path))
     st = os.stat(path)
     ident = FileIdentity(path, st.st_size, st.st_mtime_ns)
@@ -94,7 +95,8 @@ def identity(path, with_hash=False) -> FileIdentity:
     for start in range(0, st.st_size, _HASH_BATCH_BYTES):
         with _open_bytes(ident) as fh:
             fh.seek(start)
-            digest.update(fh.read(_HASH_BATCH_BYTES))
+            data = fh.read(_HASH_BATCH_BYTES)
+        digest.update(data)
     return replace(ident, sha256=digest.hexdigest())
 
 
@@ -118,8 +120,12 @@ def _open_bytes(ident):
 
 
 def _page_of(tf, path):
-    """``(page, H, W, samples)`` of key 0 of series 0. A picture has at most 4 samples, as in the tool (contract 16)."""
-    page = tf.series[0][0]
+    """``(page, H, W, samples)`` of key 0 of series 0. A picture has at most 4 samples, as in the tool (contract 16). A
+    Keyence file keeps its directory and tile tables at its end, so one cut short has no series, or a page that has lost
+    the tables of where its pixels are. tifffile only logs those, and a page with no offsets would read as a blank picture."""
+    page = tf.series[0][0] if tf.series else None
+    if page is None or not page.dataoffsets or len(page.dataoffsets) != len(page.databytecounts):
+        raise ValueError(f"{path} holds no readable picture, so it may be cut short.")
     if page.axes == "YX":
         h, w, s = (*page.shape, 1)
     elif page.axes == "YXS":

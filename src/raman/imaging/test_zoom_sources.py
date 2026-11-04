@@ -8,6 +8,7 @@ import hashlib
 import itertools
 import os
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -441,6 +442,61 @@ def test_a_hash_lets_go_between_batches(tiled_tiff, monkeypatch):
     monkeypatch.setattr(zs, "open", _save_on_the_third_open(tiled_tiff), raising=False)
     with pytest.raises(FileChanged):
         identity(tiled_tiff.path, with_hash=True)
+
+
+def test_a_hash_digests_with_the_file_closed(tiled_tiff, monkeypatch):
+    """The reading holds the file and the digesting need not. Hashing inside the hold left a save a gap of microseconds
+    between batches: 5 of 5 refused at 5 s on a 761 MB copy read at USB speed, and 5 of 5 landed once it was moved out."""
+    monkeypatch.setattr(zs, "_HASH_BATCH_BYTES", 1000)    # the real one is 64 MB, far past any file written here
+    handles, real_sha256 = [], hashlib.sha256
+
+    def recording_open(*a, **k):
+        handles.append(open(*a, **k))
+        return handles[-1]
+
+    class Spy:
+        def __init__(self):
+            self.real = real_sha256()
+
+        def update(self, data):
+            assert handles and all(fh.closed for fh in handles)
+            self.real.update(data)
+
+        def hexdigest(self):
+            return self.real.hexdigest()
+
+    monkeypatch.setattr(zs, "open", recording_open, raising=False)
+    monkeypatch.setattr(zs.hashlib, "sha256", Spy)
+    assert identity(tiled_tiff.path, with_hash=True).sha256
+    assert len(handles) > 1
+
+
+#: A BigTIFF header whose first directory is past the end, the shape of a Keyence file cut short: its directory is at its
+#: end (150,994,960 of 150,999,943 bytes on the real P4 F1 DIC), so it is lost to a cut anywhere short of that.
+_NO_DIRECTORY = b"II+\x00\x08\x00\x00\x00" + struct.pack("<Q", 1 << 30) + bytes(4096)
+
+
+def _in_its_table(ident, table):
+    """A file's bytes, cut inside one of the tables saying where its tiles are and how long."""
+    with tifffile.TiffFile(ident.path) as tf:
+        at = tf.pages[0].tags[table].valueoffset
+    with open(ident.path, "rb") as f:
+        return f.read(at + 8)
+
+
+@pytest.mark.parametrize("read", [scan, lambda p: read_window(identity(p), 0, 0, 0, 10, 10, out_w=10, out_h=10)],
+                         ids=["scan", "read_window"])
+@pytest.mark.parametrize("cut", [lambda ident: _NO_DIRECTORY, lambda ident: _in_its_table(ident, "TileOffsets"),
+                                 lambda ident: _in_its_table(ident, "TileByteCounts")],
+                         ids=["no_directory", "tile_offsets", "tile_byte_counts"])
+def test_a_file_that_lost_its_directory_says_so_by_name(tiled_tiff, tmp_path, read, cut):
+    """tifffile only logs these. No series read as a bare IndexError with no path, a page with no offsets read as a blank
+    picture, with nothing to say the file was cut, and one with no byte counts as an IndexError from a scan."""
+    path = tmp_path / "cut.tif"
+    path.write_bytes(cut(tiled_tiff))
+    with pytest.raises(ValueError, match="cut short") as caught:
+        read(path)
+    assert str(path) in str(caught.value)
 
 
 def test_changed_file_is_noticed(tiled_tiff):

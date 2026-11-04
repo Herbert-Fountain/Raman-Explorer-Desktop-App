@@ -77,9 +77,11 @@ def measure(dic, stain, plane, *, confirmed=False, window=None) -> AlignResult:
     without reading the pixels. ``window``, ``(x, y, w, h)`` in reference pixels, measures only that part, for a crop
     well, whose whole capture is often refused where its own window is accepted.
 
-    Raises :class:`FileChanged` if either file is no longer what its identity says, OSError if one has gone, and
-    tifffile's or numpy's own error on a file cut short: a caller saying a file is unavailable must catch more than
-    OSError. ValueError on a plane the file does not have or a window outside the reference."""
+    Raises :class:`FileChanged` if either file is no longer what its identity says, and OSError if one has gone. A file cut
+    short raises none of those, so a caller saying a file is unavailable must catch more than OSError. ValueError, naming
+    the file, if its directory or tile tables are lost: a Keyence file keeps them at its end, so nearly any cut does that.
+    ``tifffile.TiffFileError`` if the directory is broken, the pixels run out, or the file is 0 or 1 bytes. ``struct.error``
+    if it is 2 to 15 bytes. ValueError also on a plane the file does not have or a window outside the reference."""
     dic, stain = _hashed(dic), _hashed(stain)
     dic_layout, stain_layout = _layout(dic), _layout(stain)
     bf_hw, stain_hw = dic_layout[:2], stain_layout[:2]

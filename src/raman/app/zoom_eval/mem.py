@@ -98,8 +98,10 @@ def _try_open(k32, path, access, flags=0):
 
 
 def is_held(path) -> bool:
-    """Would ``os.replace`` over ``path`` be refused right now? Opens it for DELETE and closes it, which changes nothing.
-    Any failure but a sharing violation raises: a path that cannot be asked about is not a file nobody holds."""
+    """Does a holder refuse ``os.replace`` over ``path`` right now? Opens it for DELETE and closes it, which changes nothing.
+    True is certain. False speaks only for holders that did not share delete, which is every Python reader: a program
+    that shares delete reads False here and the replace is still refused, so False is not "nobody holds this file". Any
+    failure but a sharing violation raises: a path that cannot be asked about is not a file nobody holds."""
     import ctypes
     k32 = _kernel32()
     handle, error = _try_open(k32, os.path.abspath(os.fspath(path)), _DELETE)

@@ -8,6 +8,7 @@ import dataclasses
 import hashlib
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -19,7 +20,7 @@ import pytest
 import tifffile
 
 from raman.core.safe_replace import replace_retrying
-from raman.imaging import zoom_align
+from raman.imaging import zoom_align, zoom_sources as zs
 from raman.imaging.fl_autoalign import estimate_fl_offset
 from raman.imaging.fl_channels import _canvas_to_bf
 from raman.imaging.zoom_align import measure
@@ -73,12 +74,12 @@ class Pair:
     stain: object
 
 
-def _write_pair(folder, name, dic, stain, red=None):
-    """A gray bright field and an RGB stain in blue, with ``red`` in the red plane if given, as files on disk."""
+def _write_pair(folder, name, dic, stain, plane=2, other=None):
+    """A gray bright field and an RGB stain in ``plane``, with ``other`` in the other planes if given, as files on disk."""
     rgb = np.zeros((*stain.shape, 3), np.uint16)
-    rgb[..., 2] = stain
-    if red is not None:
-        rgb[..., 0] = red[:stain.shape[0], :stain.shape[1]]
+    if other is not None:
+        rgb[...] = other[:stain.shape[0], :stain.shape[1], None]
+    rgb[..., plane] = stain
     tifffile.imwrite(str(folder / f"{name}_dic.tif"), dic, tile=(64, 64))
     tifffile.imwrite(str(folder / f"{name}_stain.tif"), rgb, photometric="rgb", tile=(64, 64))
     return Pair(identity(folder / f"{name}_dic.tif"), identity(folder / f"{name}_stain.tif"))
@@ -91,8 +92,8 @@ def pair_folder(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def nuclei_pair(frame, other_stain, pair_folder):
-    """The red plane holds another field entirely, so reading the wrong plane gives a wrong answer."""
-    return _write_pair(pair_folder, "nuclei", *_cut(frame, 29, 23, _SHORTER), red=other_stain)
+    """The other planes hold another field entirely, so reading the wrong plane gives a wrong answer."""
+    return _write_pair(pair_folder, "nuclei", *_cut(frame, 29, 23, _SHORTER), other=other_stain)
 
 
 @pytest.fixture(scope="module")
@@ -100,14 +101,50 @@ def noisy_pair(frame, other_stain, pair_folder):
     return _write_pair(pair_folder, "noisy", _cut(frame, 0, 0, _DIC_HW)[0], other_stain[:_SHORTER[0], :_SHORTER[1]])
 
 
+def _sha(ident):
+    with open(ident.path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def test_synthetic_pair_with_known_offset(nuclei_pair):
     r = measure(nuclei_pair.dic, nuclei_pair.stain, 2)
+    assert r.ok and r.offset == [29, 23]
+
+
+@pytest.mark.parametrize("plane", [0, 1])
+def test_the_plane_asked_for_is_the_one_measured(frame, other_stain, pair_folder, plane):
+    """Red and Green are real stains too, and here blue holds another field."""
+    p = _write_pair(pair_folder, f"plane_{plane}", *_cut(frame, 29, 23, _SHORTER), plane=plane, other=other_stain)
+    r = measure(p.dic, p.stain, plane)
     assert r.ok and r.offset == [29, 23]
 
 
 def test_refusal_keeps_the_best_offset(noisy_pair):
     r = measure(noisy_pair.dic, noisy_pair.stain, 2)
     assert not r.ok and r.offset is not None and r.reason
+
+
+@pytest.mark.parametrize("blank, window, says", [(True, None, "structure"), (False, (0, 0, 150, 150), "too small")],
+                         ids=["blank_stain", "small_window"])
+def test_nothing_to_match_on_gives_no_offset_and_says_why(frame, pair_folder, blank, window, says):
+    """The aligner's early returns, which have no ``precision_px`` at all. This is Could Not Align, with nothing to try."""
+    dic, stain = _cut(frame, 29, 23, _SHORTER)
+    p = _write_pair(pair_folder, f"nothing_{blank}", dic, np.zeros_like(stain) if blank else stain)
+    r = measure(p.dic, p.stain, 2, window=window)
+    assert not r.ok and r.offset is None and r.inliers == r.tiles == 0 and r.precision_px is None and says in r.reason
+
+
+def test_the_aligner_gets_both_planes_in_the_files_own_data_type(nuclei_pair, monkeypatch):
+    """Why this reaches past ``read_window``, which gives float32: whole planes in that would double the peak."""
+    seen = []
+
+    def spy(bf, fl):
+        seen.extend((bf.dtype, fl.dtype))
+        return {"ok": False, "offset": None, "inliers": 0, "tiles": 0, "at_limit": False, "reason": "spied on"}
+
+    monkeypatch.setattr(zoom_align, "estimate_fl_offset", spy)
+    measure(nuclei_pair.dic, nuclei_pair.stain, 2)
+    assert seen == [np.uint16, np.uint16]
 
 
 def test_a_stain_larger_than_its_reference_is_cropped_and_not_stretched(frame, pair_folder):
@@ -126,16 +163,14 @@ def test_the_result_is_the_aligners_on_the_same_placed_planes_and_names_both_fil
     for key in ("ok", "offset", "inliers", "tiles", "precision_px", "at_limit", "reason"):
         assert getattr(r, key) == want[key], key
     assert r.at_limit == at_limit
-    for got, ident in ((r.dic_sha, p.dic), (r.stain_sha, p.stain)):
-        with open(ident.path, "rb") as f:
-            assert got == hashlib.sha256(f.read()).hexdigest()
+    assert (r.dic_sha, r.stain_sha) == (_sha(p.dic), _sha(p.stain))
 
 
 def test_a_wider_canvas_is_measured_only_once_confirmed(frame, pair_folder):
     """P4 D1, 3.3% short: the app places it only after the operator confirms, and so does this."""
     p = _write_pair(pair_folder, "wider", *_cut(frame, 29, 23, (450, 500)))
     refused = measure(p.dic, p.stain, 2)
-    assert not refused.ok and refused.offset is None and refused.stain_sha and refused.dic_sha
+    assert not refused.ok and refused.offset is None and (refused.dic_sha, refused.stain_sha) == (_sha(p.dic), _sha(p.stain))
     assert "450 x 500" in refused.reason and "confirm" in refused.reason
     r = measure(p.dic, p.stain, 2, confirmed=True)
     assert r.ok and r.offset == [29, 23]
@@ -192,13 +227,48 @@ def test_a_file_changed_since_its_identity_is_noticed(tmp_path, stale, hashed):
 
 
 def test_a_file_cut_short_raises_and_gives_no_result(nuclei_pair, tmp_path):
-    """Its own identity matches, so nothing says it changed. The reader raises tifffile's own error, not an OSError, and
-    that must reach the caller: padded with zeros, it would still give an offset."""
+    """Its own identity matches, so nothing says it changed. With its directory first, as tifffile writes it, the pixels run
+    out and the reader raises tifffile's own error, not an OSError. That must reach the caller: padded with zeros, it
+    would still give an offset."""
     cut = tmp_path / "cut.tif"
     with open(nuclei_pair.dic.path, "rb") as f:
         cut.write_bytes(f.read()[:200_000])
     with pytest.raises(tifffile.TiffFileError):
         measure(identity(cut), nuclei_pair.stain, 2)
+
+
+#: A BigTIFF header whose first directory is past the end, the shape of a Keyence file cut short: its directory is at its
+#: end (150,994,960 of 150,999,943 bytes on the real P4 F1 DIC), so it is lost to a cut anywhere short of that.
+_NO_DIRECTORY = b"II+\x00\x08\x00\x00\x00" + struct.pack("<Q", 1 << 30) + bytes(4096)
+
+
+def _in_its_tile_table(ident):
+    """A file's bytes, cut inside the table saying where its tiles are, which a Keyence file also keeps at its end."""
+    with tifffile.TiffFile(ident.path) as tf:
+        at = tf.pages[0].tags["TileOffsets"].valueoffset
+    with open(ident.path, "rb") as f:
+        return f.read(at + 8)
+
+
+@pytest.mark.parametrize("which", ["dic", "stain"])
+@pytest.mark.parametrize("cut", [lambda ident: _NO_DIRECTORY, _in_its_tile_table], ids=["no_directory", "tile_table"])
+def test_a_file_that_lost_its_directory_says_so_by_name(nuclei_pair, tmp_path, which, cut):
+    """tifffile only logs either of these. No series read as a bare IndexError with no path, and a page with no tile table
+    read as a blank plane, whose result blamed the stain for having no structure."""
+    path = tmp_path / "cut.tif"
+    path.write_bytes(cut(getattr(nuclei_pair, which)))
+    files = {"dic": nuclei_pair.dic, "stain": nuclei_pair.stain, which: identity(path)}
+    with pytest.raises(ValueError, match="cut short") as caught:
+        measure(files["dic"], files["stain"], 2)
+    assert str(path) in str(caught.value)
+
+
+@pytest.mark.parametrize("size, error", [(1, tifffile.TiffFileError), (2, struct.error), (15, struct.error)])
+def test_a_file_of_a_few_bytes_raises_what_measure_says_it_does(nuclei_pair, tmp_path, size, error):
+    path = tmp_path / "few.tif"
+    path.write_bytes(_NO_DIRECTORY[:size])
+    with pytest.raises(error):
+        measure(identity(path), nuclei_pair.stain, 2)
 
 
 def test_the_aligner_pulls_in_neither_qt_nor_napari(nuclei_pair):
@@ -228,6 +298,33 @@ def copy_of(ident):
     copy = ident.path + ".copy"
     shutil.copyfile(ident.path, copy)
     return copy
+
+
+def _save_before_opening(ident, nth):
+    """An ``open`` that lands a save over a file just before its ``nth`` opening of it, which on Windows only a reader that
+    let go allows."""
+    opens = []
+
+    def opener(name, *a, **k):
+        if name == ident.path:
+            opens.append(1)
+            if len(opens) == nth:
+                copy, st = copy_of(ident), os.stat(ident.path)
+                os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+                os.replace(copy, ident.path)
+        return open(name, *a, **k)
+    return opener
+
+
+@pytest.mark.parametrize("saved", ["dic", "stain"])
+def test_a_save_landing_part_way_through_a_plane_raises_file_changed(frame, tmp_path, monkeypatch, saved):
+    """Why a plane goes through the reader's batches: read in one hold, it would refuse the save until it was done, seconds
+    on a USB drive. A file's opens are its hash, its layout, then one per batch, so the fourth is the plane's second batch."""
+    p = _write_pair(tmp_path, "saved", *_cut(frame, 29, 23, _SHORTER))
+    monkeypatch.setattr(zs, "_WINDOW_BATCH_ROWS", 64)
+    monkeypatch.setattr(zs, "open", _save_before_opening(getattr(p, saved), 4), raising=False)
+    with pytest.raises(FileChanged):
+        measure(p.dic, p.stain, 2)
 
 
 @contextlib.contextmanager

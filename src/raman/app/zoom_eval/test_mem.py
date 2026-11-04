@@ -77,6 +77,22 @@ def test_is_held_predicts_os_replace(small_tiff, opener):
 
 
 @_windows
+def test_is_held_cannot_see_a_holder_that_shares_delete_and_the_replace_is_still_refused(small_tiff):
+    """The limit its docstring states. False speaks only for holders that did not share delete, as a native program may."""
+    new = small_tiff.with_suffix(".new")
+    new.write_bytes(small_tiff.read_bytes())
+    k32 = mem._kernel32()
+    handle, error = mem._try_open(k32, str(small_tiff), mem._GENERIC_READ)      # shares read, write and delete
+    assert not error
+    try:
+        assert not mem.is_held(small_tiff)
+        with pytest.raises(PermissionError):
+            os.replace(new, small_tiff)
+    finally:
+        k32.CloseHandle(handle)
+
+
+@_windows
 def test_a_path_that_cannot_be_asked_about_raises_and_is_not_a_file_nobody_holds(tmp_path):
     with pytest.raises(FileNotFoundError):
         mem.is_held(tmp_path / "gone.tif")
