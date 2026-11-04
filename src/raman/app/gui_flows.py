@@ -5616,8 +5616,8 @@ def flow_scale_bar_refusal(objs, workdir, session=None, shot=None, **_unused):
     Opens the well, zooms to where its bar belongs, ticks Scale Bar by its label, and checks the window paints
     no bar and shows the reason. Then it picks the 10x objective in the box and checks the bar appears, by itself,
     at the length that scale gives, which is also the control that this way of reading the pixels can see a bar.
-    It saves nothing, so a copy of a real well stays as it was. The well is real data and is not tracked, so
-    ``--session`` is required."""
+    Last it presses Remove and checks nothing of the bar outlives the image. It saves nothing, so a copy of a real
+    well stays as it was. The well is real data and is not tracked, so ``--session`` is required."""
     from qtpy.QtWidgets import QCheckBox
     from raman.app import gui_probe
     from raman.imaging.image_scale import KEYENCE_S11_K, measurement_scale
@@ -5695,6 +5695,13 @@ def flow_scale_bar_refusal(objs, workdir, session=None, shot=None, **_unused):
     if shot:
         stem, ext = os.path.splitext(str(shot))
         root.grab().save(f"{stem}_with_a_scale{ext}")
+
+    click_named(root, "btn_remove_bf")
+    gui_probe.settle(500)
+    step("Remove takes the bar down with the image, and the box reads the reset settings",
+         not tw._scalebar_roi.isVisible() and not tw._scalebar_text.isVisible() and not box.isChecked()
+         and not label.isVisibleTo(root),
+         f"bar drawn {tw._scalebar_roi.isVisible()}; box ticked {box.isChecked()}; sentence {label.text()!r}")
     return True
 
 

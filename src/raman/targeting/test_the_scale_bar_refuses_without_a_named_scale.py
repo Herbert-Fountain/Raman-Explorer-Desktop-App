@@ -68,16 +68,20 @@ def _length(tw):
 
 def _said(tw):
     """The refusal the operator can read beside the tick box, or "" while none is shown."""
-    label = getattr(tw, "_lbl_scale_bar_refused", None)
-    return "" if label is None or label.isHidden() else label.text()
+    label = tw._lbl_scale_bar_refused
+    return "" if label.isHidden() else label.text()
 
 
 def _save_and_reopen(state_owner):
+    """Save with the bar on, then reopen from a window that has it OFF, as when coming from another well. Left on,
+    the scale's own re-decision draws the bar and a restore that never applied the saved settings would still pass."""
     tw = state_owner.tw
     out = state_owner.tmp / "session.zip"
     tw._state["session_path"] = str(out)
     tw._state["_session_bf_path"] = tw._state["bf_path"]  # a real save/open records the image with the file
     tw._save_session()
+    tw._chk_scalebar.setChecked(False)
+    assert not _drawn(tw), "control: the bar is off before the reopen"
     tw._load_session_path(str(out))
     return out
 
@@ -173,6 +177,82 @@ def test_a_capture_fit_measured_in_another_well_draws_the_bar(bare):
     assert _iscale.measurement_scale(tw._state) == (pytest.approx(_FIT), _iscale.SCALE_SOURCE_CAPTURE_FIT)
     tw._chk_scalebar.setChecked(True)
     assert _drawn(tw), "a fit measured elsewhere in this capture is a named scale, and the bar refused it"
+    assert _length(tw) == pytest.approx(_BAR_UM / _FIT, rel=1e-6)
+
+
+def test_remove_takes_a_drawn_bar_down_with_the_image(bare):
+    """``reset_well_state`` replaces the bar's settings, and no overlay refresher used to read them back, so
+    "50 µm" stayed on an empty canvas with its box ticked (review finding, 2026-11-03)."""
+    tw = bare.tw
+    _pick_10x(tw)
+    tw._chk_scalebar.setChecked(True)
+    assert _drawn(tw), "control: a named scale, a drawn bar"
+    tw._remove_bf()
+    assert tw._state["scale_bar"]["visible"] is False, "control: the reset put the settings back to defaults"
+    assert not _drawn(tw), "the bar stayed on the canvas after its image was removed"
+    assert not tw._chk_scalebar.isChecked(), "the box is ticked over a setting that says the bar is off"
+
+
+def test_remove_takes_a_refusal_down_with_the_image(bare):
+    tw = bare.tw
+    tw._chk_scalebar.setChecked(True)
+    assert _said(tw), "control: refused"
+    tw._remove_bf()
+    assert _said(tw) == "", f"the sentence is about an image that is gone: {_said(tw)!r}"
+
+
+def test_a_new_image_after_remove_shows_what_the_box_says(bare):
+    """The state this used to reach: a ticked box, no bar and no reason, with a named scale in force."""
+    tw = bare.tw
+    tw._chk_scalebar.setChecked(True)
+    tw._remove_bf()
+    path = bare.tmp / "BF_next.tif"
+    tifffile.imwrite(str(path), _ws_pixels())
+    tw._apply_bf_loaded(tw._read_bf_arrays(str(path)))
+    _pick_10x(tw)
+    assert _iscale.measurement_scale(tw._state)[0] == pytest.approx(_OBJECTIVE_10X), "control: a named scale"
+    assert tw._chk_scalebar.isChecked() == _drawn(tw), (
+        f"box ticked: {tw._chk_scalebar.isChecked()}, bar drawn: {_drawn(tw)}, reason: {_said(tw)!r}")
+
+
+def test_the_bar_controls_read_the_reset_settings_after_remove(bare):
+    """The spin boxes emit only on a change, so a box left at the old value could not be set back to it."""
+    tw = bare.tw
+    tw._sb_um.setValue(25.0)
+    tw._sb_thick.setValue(15)
+    tw._sb_font.setValue(60)
+    tw._remove_bf()
+    assert (tw._sb_um.value(), tw._sb_thick.value(), tw._sb_font.value()) == (50.0, 6, 12), (
+        "the boxes show settings the reset discarded")
+
+
+def test_opening_an_empty_well_takes_the_bar_down(_app, tmp_path, monkeypatch):
+    """The other route through ``reset_well_state``, through the real well open."""
+    from raman.core import qt_worker
+    from raman.targeting.test_opening_a_slide_cut_well import _make_well_slide, _open
+    monkeypatch.setattr(qt_worker, "run_in_thread", lambda fn, done, name=None: done(fn()))
+    slide = _make_well_slide(tmp_path, monkeypatch, fit_um_per_px=None)
+    _open(slide, "B2")
+    slide.tw._chk_scalebar.setChecked(True)
+    assert _drawn(slide.tw), "control: B2 has a measured scale and draws its bar"
+    _open(slide, "C1")
+    assert slide.tw._state.get("bf_img") is None, "control: C1 holds no image"
+    assert not _drawn(slide.tw), "the previous well's bar is on an empty well"
+    assert not slide.tw._chk_scalebar.isChecked(), "the box is ticked over a setting that says the bar is off"
+    assert _said(slide.tw) == ""
+
+
+def test_a_well_with_only_a_recorded_fit_reopens_with_its_bar(bare):
+    """A committed well's shape: a fitted scale with no live landmarks, so no landmark fit can bring it back."""
+    tw = bare.tw
+    tw._state["fit_um_per_px"] = _FIT
+    tw._chk_scalebar.setChecked(True)
+    assert _length(tw) == pytest.approx(_BAR_UM / _FIT, rel=1e-6), "control: drawn at the fit"
+    _save_and_reopen(bare)
+    assert tw._state["fit_um_per_px"] == pytest.approx(_FIT), "control: the fit came back with the file"
+    assert not tw._state.get("um_per_px") and tw._corner_count() == 0, "control: with no landmarks behind it"
+    assert tw._chk_scalebar.isChecked(), "the box did not come back with the well's saved settings"
+    assert _drawn(tw), f"the restored fit did not bring the bar back: {_said(tw)!r}"
     assert _length(tw) == pytest.approx(_BAR_UM / _FIT, rel=1e-6)
 
 

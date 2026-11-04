@@ -601,6 +601,13 @@ Every run below opened copies of the real wells, or read the real zips for readi
   well diameter and the landmark fit all re-decide it through `_restate_scale_in_force`, and a reopen re-decides it after
   the scale is back. It goes away again on a new image with no scale. The widget's `valueChanged` connection to the bar
   was removed, because the widget is no longer an input to it.
+- **Resetting a well is different: the settings themselves go back to defaults.** `reset_well_state` (Remove, and
+  opening an empty or never-saved well) sets the bar to off and replaces its length and look, and nothing read those
+  settings back. So "50 µm" stayed on a blank canvas, a refusal stayed under the box for an image that was gone, and the
+  next image could show a ticked box, a named scale, no bar and no reason. `_sync_scale_bar_controls` now makes the box
+  and the three settings read the state and re-decides the bar. It is one of `well_swap.OVERLAY_REFRESHERS`, and the
+  session restore's own copy of the same lines now calls it. So after a reset the box comes off, because the settings
+  say the bar is off. The stale bar predates this work; the refusal is what made it matter.
 - **A new flow,** `python -m raman.app.gui_flows --flow scale_bar_refusal --session <well.zip>`, drives this in the real
   app and reads the bar off the painted pixels.
 
@@ -615,9 +622,9 @@ Found while here and left alone, because each is a decision of its own and none 
   the same function, and is used only to cap the size of the dots on screen.
 - **`_sensor_scale_um_per_px`** (`targeting_sensor_placement.py`) uses the landmark fit, else the widget, and never
   consults `measurement_scale`. Its grid preview and its time budget can therefore be stated at 0.363, and its hint
-  "calibrate landmarks to resolve µm→px" can never show, because the widget is never empty. Its export refuses without
-  three complete landmarks, so the placeholder does not reach a stage coordinate. No no-scale bundle holds a sensor
-  block.
+  "calibrate landmarks to resolve µm→px" shows only until the first grid refresh, because after the window is built
+  the widget always answers. Its export refuses without three complete landmarks, so the placeholder does not reach a
+  stage coordinate. No no-scale bundle holds a sensor block.
 - **`experiments/pointfl_colocalization_experiment.py:197`** reads `manifest["pixel_size_um"]` as `um_per_px` for the
   Raman spot radius. It is a standalone script, not the app, and its header records the 0.363 as an audited fact, which
   the 2026-07-29 and 2026-09-23 entries show it is not.
@@ -661,22 +668,26 @@ Found while here and left alone, because each is a decision of its own and none 
   137.74 px from the saved placeholder". Guards that a named scale still draws (objective, landmark fit, capture fit,
   a cut well's measured scale, and reopening with a bar on) passed before and after. Pure tests of the refusal are in
   `test_image_scale.py`.
-- **In the real app,** on copies of A2 and of B2, through the new flow on the native platform: 9 of 9 and 10 of 10 steps.
+- **An independent review before the merge** found the stale bar on Remove and on an empty well (above), which failed
+  first as "the bar stayed on the canvas after its image was removed" and "box ticked: True, bar drawn: False, reason:
+  ''". It also corrected a false claim here about the sensor hint, and found that the reopen test could not fail. A
+  mutation run confirmed that last one: with the restore's closing refreshes disabled that test still passed, and so did
+  the first guard written to replace it. The reopen now starts from a window with the bar off and checks the box, and
+  with those refreshes disabled the reopen tests go red. A later step of the restore also redraws the bar correctly, so
+  the bar itself survives that mutation; it is the box that needs the closing refresh.
+- **In the real app,** on copies of A2 and of B2, through the new flow on the native platform: 10 of 10 and 11 of 11 steps.
   The tick paints a new white run of 0 px where the placeholder bar would run 275 px. Picking 10× then paints 132 px and
   127 px where 132 px plus the pen's caps is wanted, which is also the control that this reading of the pixels can see
-  a bar. The first version of this check passed vacuously, because it read the plot's own white edge as a 1375 px run. It
-  was caught on reading the numbers and now compares against the frame before the tick. The sentence was read in a
-  screenshot, whole and directly under the tick box.
+  a bar. Pressing Remove leaves no bar, no sentence and no tick. The first version of the pixel check passed vacuously,
+  because it read the plot's own white edge as a 1375 px run. It was caught on reading the numbers and now compares
+  against the frame before the tick. The sentence was read in a screenshot, whole and directly under the tick box.
 - **Side effects.** Every run used `.venv` with `NAPARI_CONFIG` pointed at a scratch file, and the scratch file was
   written, so the redirect was in effect. The operator's own napari settings (`Python314_…`) still show their last
   write of 2026-11-02, and the `.venv` copy's hash is unchanged (`00b85b0f…`). No new crash dump. The real zips were
   only read as zips and copied, never opened in a window, and the A2 and B2 dates are unchanged. The operator's app was
   running throughout and was not touched. Reading a zip can make a save of that same file fail on Windows, so a failed
   save during those few minutes would have this as its cause.
-- **The full suite,** `pytest src`: 7440 passed, 54 skipped and 3 failed, all three this work's own bookkeeping: this entry's
-  line missing from the generated table of contents (2 tests), and the new flow missing from the list of registered
-  flow names `test_gui_flows.py` pins. Both were corrected and those two files re-run; see the commit. After that run the
-  only source edits were to a comment and a docstring.
+- **The full suite,** `pytest src`, on this work's final code: 7450 passed, 54 skipped, none failed.
 
 ## 2026-10-27 — Display Layers: cells can no longer be drawn by hand, and the panel's labels are spelled out
 

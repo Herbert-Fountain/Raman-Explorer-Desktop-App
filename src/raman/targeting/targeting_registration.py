@@ -612,6 +612,26 @@ class RegistrationMixin(_Base):
         except Exception:
             _logger.debug("scale bar label placement failed", exc_info=True)
 
+    def _sync_scale_bar_controls(self):
+        """Make the Scale Bar tick box and its three settings read ``state["scale_bar"]``, then re-decide the bar.
+
+        For whatever replaces those settings: a session restore, and ``reset_well_state``, which is why this
+        is one of ``well_swap.OVERLAY_REFRESHERS``. Without it Remove and an empty well left "50 µm" on a blank
+        canvas, or a ticked box over settings that say the bar is off, with a named scale in force and no bar
+        and no reason on the next image (review finding, 2026-11-03). Signals blocked, because the settings
+        are being read back and not chosen."""
+        from raman.core import scale_bar as _sb
+        sb = self._state.get("scale_bar") or _sb.default_settings()
+        for _widget, _put, _value in (
+                (self._chk_scalebar, self._chk_scalebar.setChecked, bool(sb.get("visible"))),
+                (self._sb_um, self._sb_um.setValue, float(sb.get("length_um", 50.0))),
+                (self._sb_font, self._sb_font.setValue, int(sb.get("font_size", 12))),
+                (self._sb_thick, self._sb_thick.setValue, int(sb.get("thickness", 6)))):
+            _widget.blockSignals(True)
+            _put(_value)
+            _widget.blockSignals(False)
+        self._refresh_scale_bar()
+
     def _refresh_scale_bar(self):
         import pyqtgraph as _pg_setup
         from raman.core import scale_bar as _sb

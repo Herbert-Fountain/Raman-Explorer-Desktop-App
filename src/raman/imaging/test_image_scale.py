@@ -190,3 +190,10 @@ def test_scale_bar_refusal_says_so_when_there_is_no_scale(state):
 def test_scale_bar_refusal_names_the_number_when_its_origin_is_unknown(source):
     said = isc.scale_bar_refusal({"image_um_per_px": 0.7, "image_um_per_px_source": source})
     assert "0.7000" in said and "no pixel size" not in said
+
+
+def test_every_scale_source_can_be_named_so_a_bar_never_refuses_a_real_one():
+    """A new source tag added without its words would make a legitimate scale refuse as one with no origin."""
+    tags = [v for k, v in vars(isc).items() if k.startswith("SCALE_SOURCE_") and k != "SCALE_SOURCE_WORDS"]
+    assert len(tags) >= 5, f"control: found the tags themselves: {tags}"
+    assert [t for t in tags if t not in isc.SCALE_SOURCE_WORDS] == []
