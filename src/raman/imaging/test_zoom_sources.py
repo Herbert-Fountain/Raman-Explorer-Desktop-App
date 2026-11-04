@@ -34,6 +34,7 @@ def _rgb(r=None, g=None, b=None):
 GRAY = _BRIGHT
 BLUE_ONLY = _rgb(b=_NUCLEI)
 GREEN_ONLY = _rgb(g=_NUCLEI)
+RED_ONLY = _rgb(r=_NUCLEI)
 RGG_B = _rgb(_BRIGHT, _BRIGHT, np.maximum(_BRIGHT, _NUCLEI))
 ALL_DIFFERENT = _rgb(_BRIGHT, _BRIGHT // 2, _NUCLEI)
 ALL_ZERO = _rgb()
@@ -226,6 +227,24 @@ def test_the_plane_and_the_95_percent_rule(make_tiff, planes, kind, plane):
     assert (s.kind, s.plane) == (kind, plane)
 
 
+_ONE_PIXEL_OFF_GRAY = R_EQ_G_EQ_B.copy()
+_ONE_PIXEL_OFF_GRAY[2, 3, 2] += 1
+_FLOAT_BLUE_ONE_RED_ROW = _rgb(b=_BRIGHT).astype(np.float32)
+_FLOAT_BLUE_ONE_RED_ROW[60, :, 0] = 35000
+
+
+# 16 batches each, where the files above are one batch and compare their planes only once.
+@pytest.mark.parametrize("planes, kind, plane", [
+    (RED_ONLY, "stain", 0),                    # G and B never match R while it has signal, and do once it has none
+    (BLUE_ONLY, "stain", 2),                   # B matches R in the batches past the nuclei, and only there
+    (_ONE_PIXEL_OFF_GRAY, "overlay", None),    # one pixel in the first batch is all that makes it not gray
+    (_FLOAT_BLUE_ONE_RED_ROW, "stain", 2),     # a running sum: 98% blue, though its last batch alone is 80%
+])
+def test_the_kind_comes_from_every_batch(make_tiff, planes, kind, plane):
+    s = scan(make_tiff(planes, rowsperstrip=4), batch_rows=4)
+    assert (s.kind, s.plane) == (kind, plane)
+
+
 def test_hot_pixels_in_an_empty_plane_do_not_change_the_kind(blue_with_hot_green):
     assert scan(blue_with_hot_green).kind == "stain"
 
@@ -355,6 +374,20 @@ def test_progress_reaches_the_end_and_a_stop_returns_nothing(tiled_tiff):
     assert scan(tiled_tiff.path, should_stop=lambda: True) is None
 
 
+@pytest.mark.parametrize("a", [_NUCLEI, _NUCLEI.astype(np.float32)])     # a float file's stop lands in its range pass
+def test_a_stop_part_way_through_a_pass_returns_nothing(make_tiff, a):
+    calls = []
+    assert scan(make_tiff(a, rowsperstrip=4), batch_rows=4, should_stop=lambda: calls.append(1) or len(calls) > 3) is None
+    assert len(calls) == 4
+
+
+def test_a_float_files_two_passes_end_at_the_total(make_tiff):
+    seen = []
+    scan(make_tiff(_NUCLEI.astype(np.float32), rowsperstrip=4), batch_rows=4, on_progress=lambda done, total: seen.append((done, total)))
+    assert seen[-1][0] == seen[-1][1]
+    assert [d for d, _ in seen] == sorted(d for d, _ in seen)    # one bar across both passes, not twice from zero
+
+
 # ---- letting go of the file ---------------------------------------------------------------------------------
 
 
@@ -447,10 +480,22 @@ def test_identity_hashes_only_when_asked(tiled_tiff):
     assert identity(tiled_tiff.path, with_hash=True) == dataclasses.replace(tiled_tiff, sha256=want)
 
 
+def test_a_hash_read_in_batches_is_the_files_hash(make_tiff, monkeypatch):
+    p = make_tiff(_NUCLEI)
+    monkeypatch.setattr(zs, "_HASH_BATCH_BYTES", 1000)    # the real one is 64 MB, far past any file written here
+    with open(p, "rb") as f:
+        assert identity(p, with_hash=True).sha256 == hashlib.sha256(f.read()).hexdigest()
+
+
 # ---- the pyramid --------------------------------------------------------------------------------------------
 
 
 _SLOPE = np.fromfunction(lambda r, c: 3 * c + 5 * r, (202, 302), dtype=np.int64).astype(np.uint16)
+
+
+def _slope_at_cell_centres(x, y, w, h, out_w, out_h):
+    """What _SLOPE holds at each output cell's centre, a pixel's own value being at that pixel's centre."""
+    return 3 * (x + (np.arange(out_w) + 0.5) * w / out_w - 0.5) + 5 * (y + (np.arange(out_h) + 0.5) * h / out_h - 0.5)[:, None]
 
 
 @pytest.fixture
@@ -461,13 +506,25 @@ def slope_scan(make_tiff):
 @pytest.mark.parametrize("x, y, w, h, out_w, out_h", [
     (102, 50, 160, 120, 40, 30),     # half a level 4 cell off on both axes: a shift of 2 px would read 6 and 10 off
     (102, 20, 160, 160, 10, 10),     # level 16
-    (30, 26, 80, 80, 40, 40),        # enlarged, from factor 1
+    (30, 26, 80, 80, 40, 40),        # reduced 2 times, from factor 1
 ])
 def test_pyramid_window_honours_fractional_offsets(slope_scan, x, y, w, h, out_w, out_h):
     v, cov = pyramid_window(slope_scan, 0, x, y, w, h, out_w, out_h)
     assert v.dtype == np.float32 and cov.min() == 1 and v.shape == (out_h, out_w)
-    want = 3 * (x + (np.arange(out_w) + 0.5) * w / out_w - 0.5) + 5 * (y + (np.arange(out_h) + 0.5) * h / out_h - 0.5)[:, None]
-    assert abs(v - want).max() <= 1.0
+    assert abs(v - _slope_at_cell_centres(x, y, w, h, out_w, out_h)).max() <= 1.0
+
+
+def test_pyramid_window_enlarged_from_a_coarse_level_keeps_its_fraction_and_is_bilinear(make_tiff, monkeypatch):
+    monkeypatch.setattr(zs, "_OVERVIEW_TARGET", 40)       # f = 1 would read the file's own pixels, never a coarse level
+    s = scan(make_tiff(_SLOPE))
+    assert s.f == 8
+    window = 102, 50, 40, 30, 160, 120                    # 4 times enlarged: level 4, half a cell off on both axes
+    v, cov = pyramid_window(s, 0, *window)
+    assert cov.min() == 1
+    assert abs(v - _slope_at_cell_centres(*window))[:112].max() <= 1.0
+    # Row 112 is past the centre of the window's last cell. A pyramid level runs on beyond the window, so only the
+    # clamp keeps a drag frame from reading what the settled picture cannot: the contract's bottom edge.
+    assert np.array_equal(v[112:], np.tile(v[112], (8, 1)))
 
 
 def test_pyramid_window_blank_outside_and_no_smear_at_the_true_file_edge(slope_scan):
