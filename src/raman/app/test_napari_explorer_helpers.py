@@ -713,17 +713,12 @@ class _PanelStandIn:
 
     def __init__(self, figure_saves, figure_saves_as, unsaved=False):
         self.save_project, self.save_project_as = figure_saves, figure_saves_as
-        self.files = types.SimpleNamespace(end_of_run=lambda: None, not_saved_because="")
+        self.files = types.SimpleNamespace(end_of_run=lambda: None, not_saved_because="", unsaved_at_the_close=lambda: self.unsaved)
+        self.check = types.SimpleNamespace(has_moves=lambda: self.moved)
         self.unsaved, self.moved = unsaved, False
 
     def refresh_from_app(self):
         pass
-
-    def unsaved_at_the_close(self):
-        return self.unsaved
-
-    def moves_not_done(self):
-        return self.moved
 
 
 @pytest.fixture

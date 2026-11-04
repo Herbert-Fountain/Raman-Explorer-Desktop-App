@@ -8,6 +8,8 @@ it is unsaved. What ``zoom_project`` leaves to its caller is here, each with its
   later delete the figure. An export counts as saved for the close question, and a recovery copy does not (spec 7.10).
 * **After a Save As lands,** the state and the clean copy lose ``upgraded_from``. ``save_project`` takes the mark off only what
   it writes, so otherwise ``needs_save_as`` stays true and Save keeps asking.
+* **A save takes what is on the screen:** a number being typed goes in, and a stain moved in Check By Eye is Done first. The close
+  asks about both (:meth:`FigureFiles.unsaved_at_the_close`), which ``is_unsaved`` cannot see, since neither is in the figure yet.
 * **``write_recovery`` raises OSError.** It is caught here and said once: a copy that cannot be written must not stop the edit
   it protects.
 * **The Recover Figure line** is answered in its own small record, and pruning waits for that answer. A run that ended with
@@ -24,6 +26,7 @@ from pathlib import Path
 
 from raman.app import dialogs
 from raman.app.zoom_engine import channel_identity
+from raman.app.zoom_sections import NumberField
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session import zoom_caption as zcap
 from raman.session import zoom_model as zm
@@ -122,6 +125,27 @@ class FigureFiles:
 
     # --- saving -------------------------------------------------------------------------------------------------------
 
+    def commit_typing(self):
+        """A number still being typed goes in, by the path Return or leaving its field takes. The floppy takes no focus and a shortcut
+        moves none, so nothing else ends the typing before a save writes the figure without it and reads saved. By the field's text
+        and not its focus, so this holds on a hidden window as well, which never has any. Only one field at a time can be in use, and
+        what it commits may rebuild the others."""
+        field = next((field for field in self._panel.findChildren(NumberField) if field.is_typing()), None)
+        if field is not None:
+            field.finish_typing()
+
+    def unsaved_at_the_close(self) -> bool:
+        """What the close asks about: the figure, with what is being typed in it, or a stain moved in Check By Eye and not yet Done."""
+        self.commit_typing()
+        return self._panel.is_unsaved() or self._panel.check.has_moves()
+
+    def _take_what_is_on_the_screen(self):
+        """A save writes what a person is looking at, and this comes before it reads the figure."""
+        self.commit_typing()
+        if self._panel.check.has_moves():
+            self._panel.check.done()
+            self._panel.flash("Check By Eye Closed With Its Move Kept, Since A Save Takes What Is On The Screen")
+
     def _write(self, S, path) -> bool:
         self.make_room_for(path)
         try:
@@ -139,6 +163,7 @@ class FigureFiles:
     def save_project(self) -> bool:
         """Save, unless there is no project yet, or an old one's name to keep clear of. A figure with no path saves nowhere
         by itself: a recovery copy or an export is not its file."""
+        self._take_what_is_on_the_screen()
         S = self._panel.state()
         self.not_saved_because = ""
         if self.path is None or zp.needs_save_as(S):
@@ -150,6 +175,7 @@ class FigureFiles:
         return True
 
     def save_project_as(self) -> bool:
+        self._take_what_is_on_the_screen()
         S = self._panel.state()
         self.not_saved_because = ""
         path = self._pick_save(S)

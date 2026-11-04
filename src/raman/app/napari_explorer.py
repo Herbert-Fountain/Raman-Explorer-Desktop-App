@@ -2939,8 +2939,8 @@ def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style
     if router is not None:
         router.add_pre_switch(leaving)
     if exit_controller is not None:
-        exit_controller.zoom_figure_unsaved = lambda: held["widget"] is not None and held["widget"].unsaved_at_the_close()
-        exit_controller.zoom_figure_moves_not_done = lambda: held["widget"] is not None and held["widget"].moves_not_done()
+        exit_controller.zoom_figure_unsaved = lambda: held["widget"] is not None and held["widget"].files.unsaved_at_the_close()
+        exit_controller.zoom_figure_moves_not_done = lambda: held["widget"] is not None and held["widget"].check.has_moves()
         exit_controller.zoom_figure_save = save_before_closing
     return SimpleNamespace(switch=switch, held=held, routed_saves=routed_saves)
 

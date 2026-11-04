@@ -694,6 +694,22 @@ def test_text_that_is_no_number_says_so_and_a_save_still_lands(panel_with_b1, tm
     assert field.text() == "" and zp.load_project(panel.files.path)[0]["wells"][0]["scale"]["um_per_px"] is None
 
 
+def test_the_line_opens_the_newest_copy_so_a_replaced_figure_may_be_on_disk_only(panel_with_b1, make_panel, the_next_launch, tmp_path, monkeypatch):
+    """What the spec's line and the page say of it: the figure edited after the Open has the newest copy, and the line opens that."""
+    panel = panel_with_b1
+    path = tmp_path / "other.zoomfigure.json"
+    zp.save_project(state(panel), path)
+    drag_box(panel)
+    replaced = zp.recovery_candidates()[0]
+    monkeypatch.setattr(dialogs, "question", lambda *_a, **_k: True)
+    assert panel.open_path(path)
+    drag_box(panel, dx=-9, dy=5)
+    panel.files.end_of_run()
+    the_next_launch()
+    offered = make_panel().files.offered_recovery
+    assert offered == zp.recovery_candidates()[0] and offered != replaced and os.path.exists(replaced)
+
+
 def test_a_figure_that_could_not_be_saved_says_why_for_the_close(panel_with_b1, tmp_path):
     panel = panel_with_b1
     (tmp_path / "a.zoomfigure.json").mkdir()                             # a folder of that name, so the replace cannot land
