@@ -146,9 +146,12 @@ def test_drag_times_the_handler_and_the_paint_of_the_widget_itself(sample_canvas
     assert r["paint_gap"]["median"] >= 30, "paint to paint holds the handler and the paint, not the paint alone"
 
 
-def test_one_stall_shows_in_the_handler_and_the_heartbeat(sample_canvas):
-    sample_canvas.stall_at, sample_canvas.stall_ms = 8, 120
-    r = bench.run_drag(sample_canvas, line_points(20))    # with no cadence the stall can land before the first beat
+@pytest.mark.parametrize("stall_at, cadence_ms", [(8, 16), (1, 0)])
+def test_one_stall_shows_in_the_handler_and_the_heartbeat(sample_canvas, stall_at, cadence_ms):
+    """A flood's first move runs before the first beat, so a stall there needs a stamp from before the loop to be a
+    gap at all."""
+    sample_canvas.stall_at, sample_canvas.stall_ms = stall_at, 120
+    r = bench.run_drag(sample_canvas, line_points(20), cadence_ms=cadence_ms)
     assert r["handler"]["max"] >= 120 and r["handler"]["over_50"] >= 1
     assert r["heartbeat"]["longest"] >= 120
 

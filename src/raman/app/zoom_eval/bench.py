@@ -245,6 +245,7 @@ def _drive(widget, clock, points, cadence_ms, after_move=None):
         QTest.mousePress(handle, left, plain, spots[0])
         heartbeat.start()
         driver.start()
+        beats.append(time.perf_counter())     # with no cadence the first moves come before the first beat, unseen
         loop.exec()
     finally:
         heartbeat.stop()
