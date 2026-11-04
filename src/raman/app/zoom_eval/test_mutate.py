@@ -65,7 +65,7 @@ def hangs_on_the_defect(_out):
 
 
 def dies_once_then_sees(out, *_args):
-    """A process that goes with no word at all, as the real app's boot did once in about 60, in a thread and nowhere near what was asked."""
+    """A process that goes with no word at all, as the real app's boot did once in about 100, in a thread and nowhere near what was asked."""
     marker = Path(out).parent / "died_once"
     if not marker.exists():
         marker.write_text("once", encoding="ascii")

@@ -426,8 +426,8 @@ def deliver(step, selftests, stages, root, *, skip=(), not_built=NOT_BUILT, home
     os.makedirs(root, exist_ok=True)
     before = gui_env.snapshot(gui_env.profile_paths())
     rep = report.Report(step, root)
-    rep.top(_HIDDEN_WORDS)
-    rep.top("**Only A Person At A Real Screen Can Check:** " + "; ".join(REAL_SCREEN_ONLY) + ".")
+    rep.above_the_lines(_HIDDEN_WORDS)
+    rep.above_the_lines("**Only A Person At A Real Screen Can Check:** " + "; ".join(REAL_SCREEN_ONLY) + ".")
     trusted, matrix, times = {}, [], []
 
     def one(stage, *, is_selftest=False):
@@ -469,7 +469,7 @@ def deliver(step, selftests, stages, root, *, skip=(), not_built=NOT_BUILT, home
     rep.section("Time Each Took", ["| Stage | Seconds |", "|---|---|", *[f"| {name} | {seconds} |" for name, seconds in times]])
     found = rep.real_recovery_left(home=home)
     if found:
-        rep.top(f"**For Herb, And Not A Pass:** {found} File{'s Are' if found > 1 else ' Is'} In Your Real Recovery Folder, Yours To Delete. See For Herb Below.")
+        rep.above_the_lines(f"**For Herb, And Not A Pass:** {found} File{'s Are' if found > 1 else ' Is'} In Your Real Recovery Folder, Yours To Delete. See For Herb Below.")
     for item in REAL_SCREEN_ONLY:
         rep.herb(f"To Check On A Real Screen: {item}")
     print(rep.write(), flush=True)

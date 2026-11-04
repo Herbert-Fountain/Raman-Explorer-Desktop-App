@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-529 entries across 6 months, newest first — the same order as the notebook itself.
+530 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 17 entries
+### 2026-11 — 18 entries
 
+- 2026-11-04 — [The Zoom Figure's Delivery 1 evaluation: seeded defects, one runner, sharpness, and the interpreter Herb runs](#2026-11-04--the-zoom-figures-delivery-1-evaluation-seeded-defects-one-runner-sharpness-and-the-interpreter-herb-runs)
 - 2026-11-04 — [Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye](#2026-11-04--delivery-1-of-the-zoom-figure-tab-the-tab-in-the-app-its-close-and-real-wells-read-by-eye)
 - 2026-11-04 — [Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide](#2026-11-04--check-by-eye-a-stain-lined-up-on-the-nuclei-by-hand-and-hold-to-hide)
 - 2026-11-04 — [The Zoom Figure sidebar is whole, and the footer exports](#2026-11-04--the-zoom-figure-sidebar-is-whole-and-the-footer-exports)
@@ -569,6 +570,59 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-04 — The Zoom Figure's Delivery 1 evaluation: seeded defects, one runner, sharpness, and the interpreter Herb runs
+
+### Motivation
+
+Herb has caught green tests over an unusable feature before, and Task 18's first report said all its mutants were caught when 34 of a reviewer's 60 were not. So Delivery 1 is
+not put to him on the harnesses' word until each has been made to turn red on the defect it exists for, and until the same code has been run on the interpreter his app runs on.
+
+### What
+
+`zoom_eval/mutate.py` applies seeded defects in a child's memory, never in a source file, and `zoom_eval/checks.py` makes each harness one call that hands back a verdict and
+is told nothing of what was seeded. `zoom_eval/sharpness.py` asks of a settled panel what it is drawn from, whether it is in device pixels, and how its high-frequency energy
+stands against a reference made with tifffile and numpy. `zoom_eval/run_delivery.py` runs each self-test first and then every harness that applies, and writes one `report.md`.
+`docs/zoom_figure/probes/harness/s23_parity.py` compares the two interpreters. `gui_env.end_now` ends a harness's process with no DLL detach, because `os._exit` read an access
+violation over a verdict already on disk: on 6 of 45 processes in one run, all 6 offscreen after an export, and once on the census on the real platform.
+
+### Methodological decisions
+
+**Nothing here changes what the tab draws or what a figure states.** These are harnesses.
+
+**KILLED is hard to come by.** A row needs its harness green on the clean case, red with the defect in, saying what the row expects, and the defect really reached. Red for
+another reason, red with the defect never reached, and a harness that fell over are each named for what they are. A process that dies with no word has said nothing of either, so it
+is tried once more and says so.
+
+**An overview panel is held to a floor, not to the reference.** The plan says `panel_quality` is exact after idle. It is not, by the tool's own rule (contract: `crop.w / outW >= 2f`, "typically
+panel 1", which stays on the overview on screen and never in an export), so each row's whole-image panel reads `overview`. A panel that reads exact is held to the reference within 0.2 of its energy
+and an overview only to a floor of 0.2, and the runner says the softness in words for Herb. What enlarges has no reference here and is not compared.
+
+**Parity is to the byte, with a control.** Each interpreter takes its own pass of each file. The venv runs twice, so that a difference between builds is not taken for one between runs.
+
+**No flow runs under `C:\Python314` while Herb's app is open:** `NAPARI_CONFIG` does not cover napari's icon cache, and a flow would rewrite `%LOCALAPPDATA%\napari\Cache\Python314_*\_themes` under a
+running app. That check falls to Herb at checkpoint 2.
+
+### Verification
+
+Every number here comes from a hidden window, so it stops at the raster.
+
+**All 16 seeded defects were KILLED,** each on a harness green on its clean case: the plan's ten, and six that reviews on this branch showed a harness could not see at first. A full run of the runner exits 0, with 32 lines passing, none failing and none not run. Five read not built yet and count neither way: Measured, From File, the truth check in Channels and on a crop well, and the frame recorder. In that run the real close reads 20 of 20 exit 0, the census 199 rows with only its two allowed controls changing nothing, the sheets 13 rows at worst RMS 0.019, and the real flow 24 of 24. The bench reads a box drag at medians of 15.5 to 16.6 ms and p95s under 20, which is GUI work and no measure of feel. A first full run failed on two of the runner's own judgements, and a second on the crash below. Both are dealt with.
+
+**Sharpness on the real P5 B1,** Merged, DIC and Hoechst ticked. At scale 1 and at 1.5, 9 of 12 panels read exact, with high-frequency energy 1.0 of the reference on each one compared (at 1.5 the
+three deepest enlarge and are not compared), and the 3 whole-image panels read overview, at 0.34 to 0.46 of the reference at scale 1 and 0.50 to 0.61 at 1.5. On screen the whole image is softer than an
+export of it, as it is in the tool. Grabs, frames and buffers are in device pixels at both, and at least 94.9% of each panel's grab is its buffer pixel for pixel, the rest being boxes and labels.
+
+**Python parity.** `C:\Python314` holds OpenCV 4.13.0 and imagecodecs 2026.5.10, and the venv OpenCV 5.0.0 and imagecodecs 2026.6.26. The ten Qt-free test modules pass under `C:\Python314`, 1001 tests, none skipped, with
+napari, qtpy, PySide6 and pytestqt absent at the end of each process. On P5 B1, P5 B2, P4 A1, Well A1 40x, P4 F1 and P4 D1 the aligner's offset, region counts, precision and refusal are identical, and so are each
+pass's histograms, overview and pyramid, each panel's raw reads, each contrast and each hidden share. **Of 96 real panels, 92 are identical to the byte and 4 differ, each in one pixel, by one level of
+255 in one plane**: two on the preview's route (P5 B1 and P5 B2) and two on the export's (Well A1 40x Hoechst alone, levels 0 and 1). The raw reads under them are identical, so this is a rounding tie falling the other way in what
+OpenCV composes, and the venv read twice gives the same bytes, so it is the build and not the run. For Herb's figures: an export from his interpreter can differ from what was checked here by that much, which no eye and no number
+this tab states can see. It is listed in `parity.json` with each pixel named, and it is not behind a tolerance.
+
+**A finding that is no part of this branch.** In one full run a boot of the real app died with an access violation before any window: `crash.log` has thread `_prewarm_analysis_imports` "Garbage-collecting" during
+`import sklearn`, while the GUI thread built the Experiment panel's plot. So the collector ran off the GUI thread during a boot, which is how a Qt object comes to die on the wrong thread. That thread predates this branch and the tab was not yet built.
+It is 1 boot in about 100 across this task's runs. No work can be lost at that moment, and it is not fixed here: it is app-wide and Herb's to weigh. Hence the runner's line for any process that crashes.
 
 ## 2026-11-04 — Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye
 

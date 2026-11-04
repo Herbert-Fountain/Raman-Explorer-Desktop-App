@@ -75,7 +75,7 @@ class Report:
                                         else "self-test failed" if failed_selftest else "self-test passed"})
         return shown
 
-    def top(self, line: str) -> None:
+    def above_the_lines(self, line: str) -> None:
         """Words that go above the lines, for what the whole page has to be read with."""
         self._top.append(line)
 

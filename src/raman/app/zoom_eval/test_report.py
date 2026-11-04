@@ -217,7 +217,7 @@ def test_a_failed_selftest_fails_the_exit_code(tmp_path):
 def test_what_goes_at_the_top_comes_before_the_lines_and_a_section_after_them(tmp_path):
     rep = report.Report("step", str(tmp_path))
     rep.add("bench", report.PASS)
-    rep.top("Every Number Here Stops At The Raster.")
+    rep.above_the_lines("Every Number Here Stops At The Raster.")
     rep.section("Seeded Defects", ["| a | b |"])
     rep.herb("Look at it.")
     page = _read(rep)

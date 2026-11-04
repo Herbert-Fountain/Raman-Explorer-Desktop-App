@@ -368,7 +368,7 @@ def _child_main(args) -> int:
 
 def run_child(harness, args, out, *, patch=None, timeout_s=_CHILD_TIMEOUT_S) -> dict:
     """``harness(out, *args)`` in a process of its own, after ``patch``. Its verdict, with ``seconds`` and ``code``. One that did not end says so as
-    :data:`CRASHED`. **One that died with no word at all has said nothing of the harness or the defect,** as the real app's boot did once in about 60 (an access
+    :data:`CRASHED`. **One that died with no word at all has said nothing of the harness or the defect,** as the real app's boot did once in about 100 (an access
     violation in ``_prewarm_analysis_imports``, far from anything a row asks), so it is tried once more, in a folder of its own, and ``died_first`` says so. The crash
     stays on disk, where the runner's line finds it. A second death is :data:`CRASHED`."""
     said = _one_child(harness, args, out, patch, timeout_s)
