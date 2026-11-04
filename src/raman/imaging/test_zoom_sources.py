@@ -412,24 +412,35 @@ def test_a_pass_lets_go_between_batches_and_notices_the_file_changed(tiled_tiff)
         scan(tiled_tiff.path, on_progress=save_during_the_pass)
 
 
+def _save_on_the_third_open(ident):
+    """An ``open`` that lands a save just before its third call, which on Windows only a reader that let go allows."""
+    opens = []
+
+    def opener(*a, **k):
+        opens.append(1)
+        if len(opens) == 3:
+            copy = copy_of(ident)
+            st = os.stat(ident.path)
+            os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+            os.replace(copy, ident.path)
+        return open(*a, **k)
+    return opener
+
+
 def test_a_long_window_lets_go_between_batches(tiled_tiff, monkeypatch):
     whole = read_window(tiled_tiff, 1, 10, 3, 200, 200, out_w=50, out_h=50)[0]
     monkeypatch.setattr(zs, "_WINDOW_BATCH_ROWS", 16)
     assert np.array_equal(read_window(tiled_tiff, 1, 10, 3, 200, 200, out_w=50, out_h=50)[0], whole)
-    opens = []
-
-    def save_on_the_third_open(*a, **k):
-        opens.append(1)
-        if len(opens) == 3:
-            copy = copy_of(tiled_tiff)
-            st = os.stat(tiled_tiff.path)
-            os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
-            os.replace(copy, tiled_tiff.path)
-        return open(*a, **k)
-
-    monkeypatch.setattr(zs, "open", save_on_the_third_open, raising=False)
+    monkeypatch.setattr(zs, "open", _save_on_the_third_open(tiled_tiff), raising=False)
     with pytest.raises(FileChanged):
         read_window(tiled_tiff, 1, 10, 3, 200, 200, out_w=50, out_h=50)
+
+
+def test_a_hash_lets_go_between_batches(tiled_tiff, monkeypatch):
+    monkeypatch.setattr(zs, "_HASH_BATCH_BYTES", 1000)    # the real one is 64 MB, far past any file written here
+    monkeypatch.setattr(zs, "open", _save_on_the_third_open(tiled_tiff), raising=False)
+    with pytest.raises(FileChanged):
+        identity(tiled_tiff.path, with_hash=True)
 
 
 def test_changed_file_is_noticed(tiled_tiff):
