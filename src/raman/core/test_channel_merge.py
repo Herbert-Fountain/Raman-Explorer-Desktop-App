@@ -7,13 +7,18 @@ that rounding a raw value to a whole count would move the picture.
 """
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 
 from raman.core import channel_merge as cm
+from raman.imaging.zoom_sources import orient
 
 BLUE, GREEN, RED = (40 / 255, 90 / 255, 1.0), (0.0, 220 / 255, 0.0), (1.0, 40 / 255, 40 / 255)
 SHAPE = (240, 320)
+#: flip_h, flip_v, clockwise. After a plain quarter turn, every turn a saved well has (design section 6).
+TURNS = {"rot 90": (False, False, 90), "flip_h + 270": (True, False, 270), "flip_v + 90": (False, True, 90),
+         "flip_h + 90": (True, False, 90)}
 
 
 def _dic(rng, shape):
@@ -172,6 +177,14 @@ def test_fast_route_is_within_one_level_of_float(real_like_panels):
     assert np.abs(m_fast(real_like_panels).astype(int) - np.rint(m_float(real_like_panels) * 255)).max() <= 1
 
 
+@pytest.mark.parametrize("keys", [["c", "a", "b"], ["c", "b", "a"]])
+def test_stain_on_top_stacks_in_the_order_asked(keys):
+    """Asked out of key order: Screen's sort must not reach this blend, or a figure's stacking follows key names."""
+    channels, gray_key, _ = _panels("float32 averages with gamma")
+    p = SimpleNamespace(channels=channels, gray_key=gray_key, stain_keys=keys, blend="on_top")
+    assert np.abs(m_fast(p).astype(int) - np.rint(m_float(p) * 255)).max() <= 1
+
+
 @pytest.mark.parametrize("blend", cm.BLENDS)
 def test_a_used_merger_gives_the_bytes_of_a_fresh_one(blend):
     """Whatever a Merger kept for a drag, what it draws is what an export's new Merger draws from the same inputs."""
@@ -218,6 +231,52 @@ def test_the_fast_route_does_not_depend_on_stain_order_either(overlapping_megapi
 
 
 @pytest.mark.parametrize("blend", cm.BLENDS)
+@pytest.mark.parametrize("supply", [lambda a: a, lambda a: orient(a, False, False, 0),
+                                    lambda a: orient(a, True, False, 270)],
+                         ids=["the same array", "a new view each tick", "a new turned view each tick"])
+def test_a_tick_computes_only_the_channel_that_changed(monkeypatch, supply, blend):
+    """``orient`` makes a new view on every call, turned or not. Taken for new pixels, every channel is computed again
+    on every tick of a drag: the bytes stay right, so nothing else notices that the drag got slow."""
+    channels, gray_key, keys = _panels("inverted gray hanging off its file")
+    merger = cm.Merger()
+
+    def tick(hi):
+        channels["a"]["hi"] = hi
+        _set_all(merger, {k: {**ch, "raw": supply(ch["raw"]),
+                              "coverage": None if ch["coverage"] is None else supply(ch["coverage"])}
+                          for k, ch in channels.items()})
+        merger.compose(blend, gray_key, keys)
+
+    tick(65535)
+    tick(65535)                  # a compose that finds a channel unchanged is the one that keeps it
+    contrasts, weighted = [], []
+    contrast, add_weighted = cm._contrast, cv2.addWeighted
+    monkeypatch.setattr(cm, "_contrast",
+                        lambda raw, lo, hi, *rest: contrasts.append(hi) or contrast(raw, lo, hi, *rest))
+    monkeypatch.setattr(cv2, "addWeighted", lambda *args: weighted.append(1) or add_weighted(*args))
+    tick(30000)
+    assert contrasts == [30000.0]
+    if blend == "screen":        # the other channels' factors are kept too, so only BLUE's values are made
+        assert len(weighted) == len(set(BLUE))
+
+
+@pytest.mark.parametrize("other_view", [np.transpose, lambda a: a[:20]],
+                         ids=["turned in place", "cropped at its corner"])
+def test_another_view_of_the_same_buffer_is_a_change(other_view):
+    """What was kept is found by buffer, so a view starting at the same pixel must not be taken for the same picture."""
+    raw = np.random.default_rng(4).random((30, 30), dtype=np.float32)
+
+    def set_on(merger, plane):
+        merger.set_channel("g", plane, 0, 1, 1, None, None)
+        return merger.compose("screen", "g", [])
+
+    used = cm.Merger()
+    set_on(used, raw)
+    set_on(used, raw)
+    assert np.array_equal(set_on(used, other_view(raw)), set_on(cm.Merger(), other_view(raw)))
+
+
+@pytest.mark.parametrize("blend", cm.BLENDS)
 def test_8_bit_output_rounds_rather_than_truncates(blend):
     """Within 1 level would let a truncating cast through, and that darkens half of all pixels (contract section 11)."""
     m = cm.Merger(); m.set_channel("g", np.array([[0.6, 1.6, 253.6]], np.float32), 0, 255, 1, None, None)
@@ -233,6 +292,22 @@ def test_nan_in_a_float_file_contributes_nothing(blend):
     assert np.array_equal(m.compose(blend, "g", ["s"]), m.compose(blend, "g", []))
 
 
+@pytest.mark.parametrize("blend", cm.BLENDS)
+@pytest.mark.parametrize("turn", TURNS.values(), ids=TURNS.keys())
+def test_a_turned_view_with_gamma_draws_what_its_copy_draws(turn, blend):
+    """A quarter turn is a view transposed in memory, and cv2.pow cannot write into that layout. Values and coverage are
+    turned before blending (design section 7.5), so a turned well with gamma would raise, in preview and export."""
+    g, s, c = (np.random.default_rng(seed).random((30, 40), dtype=np.float32) for seed in (2, 3, 4))
+
+    def draw(view):
+        m = cm.Merger()
+        m.set_channel("g", view(g), 0.02, 0.8, 1.5, None, None)
+        m.set_channel("s", view(s), 0.02, 0.7, 1.5, BLUE, view(c))
+        return m.compose(blend, "g", ["s"])
+
+    assert np.array_equal(draw(lambda a: orient(a, *turn)), draw(lambda a: orient(a, *turn).copy(order="C")))
+
+
 @pytest.mark.parametrize("lo, hi", [(10, 10), (10, 9)])
 def test_a_collapsed_range_is_a_step_as_in_the_tool(lo, hi):
     """Contract section 14 divides by ``max(1e-30, hi - lo)``: not a NaN, and not a stain gone."""
@@ -244,6 +319,13 @@ def test_nothing_ticked_is_black_at_the_channels_size():
     m = cm.Merger(); m.set_channel("g", np.ones((4, 6), np.uint16), 0, 1, 1, None, None)
     out = m.compose("screen", None, [])
     assert out.dtype == np.uint8 and out.shape == (4, 6, 3) and out.max() == 0
+
+
+@pytest.mark.parametrize("blend", cm.BLENDS)
+def test_a_stain_with_no_color_shows_in_every_plane(blend):
+    """A gray channel ticked as a stain is white, so it stays visible: this module is never why a stain vanishes."""
+    m = cm.Merger(); m.set_channel("s", np.full((4, 4), 0.5, np.float32), 0, 1, 1, None, None)
+    assert m.compose(blend, None, ["s"]).min() >= 127
 
 
 def _merger_with_gray():

@@ -70,7 +70,9 @@ def _contrast(raw, lo, hi, gamma, invert, coverage):
     """
     import cv2
     with np.errstate(over="ignore"):             # a collapsed range divides by 1e-30, and the next line puts it right
-        t = np.subtract(raw, lo, dtype=np.float32, casting="unsafe")
+        # In C order, whatever raw's: a quarter turn is a view transposed in memory, which numpy would otherwise keep.
+        # cv2.pow cannot write into that layout, and every other cv2 call would copy it.
+        t = np.subtract(raw, lo, dtype=np.float32, casting="unsafe", order="C")
         t /= max(1e-30, hi - lo)
     # fmax and fmin, because clip keeps a NaN: it would pass on through the product and take the gray with it.
     np.fmin(np.fmax(t, 0.0, out=t), 1.0, out=t)
@@ -112,6 +114,14 @@ def _on_top(out, v, under, c):
     return over if out is None else cv2.add(cv2.multiply(out, under), over)
 
 
+def _same_buffer(a, b):
+    """Whether two arrays, or ``None``, are the same view of the same memory. Not ``is``: ``orient`` makes a new view on
+    every call. The older array is alive while this runs, so a new array cannot have been given its address."""
+    if a is None or b is None:
+        return a is b
+    return a.__array_interface__ == b.__array_interface__
+
+
 class _Channel:
     """One channel's inputs, and what it has kept for a drag.
 
@@ -129,7 +139,7 @@ class _Channel:
         self._factors = {}
 
     def same_as(self, other):
-        return (other is not None and self.raw is other.raw and self.coverage is other.coverage
+        return (other is not None and _same_buffer(self.raw, other.raw) and _same_buffer(self.coverage, other.coverage)
                 and self.levels == other.levels and self.color == other.color)
 
     def values(self):
@@ -163,8 +173,8 @@ class Merger:
     product of the other channels would save about 5 ms a tick at 2 Mpx, but rounds in another order: on dense
     synthetic stains that left 7 samples in 6 million one level off a fresh compose.
 
-    ``raw`` and ``coverage`` are held by reference and compared by identity, so replace them rather than write into
-    them. A Finished Overlay is three channels with one pure color each. Use one Merger from one thread at a time.
+    ``raw`` and ``coverage`` are held by reference and compared by buffer, so replace them rather than write into them.
+    A Finished Overlay is three channels with one pure color each. Use one Merger from one thread at a time.
     """
 
     def __init__(self):
@@ -172,8 +182,10 @@ class Merger:
 
     def set_channel(self, key, raw, lo, hi, gamma, color, coverage, *, invert=False):
         """Give ``key`` its raw plane, levels in raw units, gamma, color from 0 to 1 (``None`` for a gray channel) and
-        coverage from 0 to 1 (``None`` for all covered). Setting what it already has keeps what it has kept."""
+        coverage from 0 to 1 (``None`` for all covered). Setting what it already has, as the same arrays or as new views
+        of the same memory in the same layout, keeps what it has kept."""
         raw = np.asarray(raw)
+        coverage = None if coverage is None else np.asarray(coverage)
         if raw.ndim != 2:
             raise ValueError(f"Channel {key!r} needs one plane, not an array of shape {raw.shape}")
         if gamma <= 0:
