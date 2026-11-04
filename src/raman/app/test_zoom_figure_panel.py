@@ -155,6 +155,9 @@ def make_panel(request):
         panel.close()
         panel.deleteLater()
     QApplication.processEvents()
+    # Here and now, on this thread. processEvents leaves a deferred delete alone, so a dead panel's widgets lived on, tree and all,
+    # until the collector found them, on whichever thread it then ran: zarr's, a level's. Deleted there, one stalled a read for good.
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture
