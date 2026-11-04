@@ -1,4 +1,5 @@
 """The report a step's evaluation leaves. Its one job that can go wrong silently: saying PASS when it should not."""
+import json
 import os
 
 import numpy as np
@@ -10,6 +11,28 @@ from raman.app.zoom_eval import report
 def _read(rep):
     with open(rep.write(), encoding="utf-8") as fh:
         return fh.read()
+
+
+def test_the_real_recovery_folder_is_listed_for_herb_and_nothing_there_says_nothing(tmp_path):
+    home = tmp_path / "home"
+    rep = report.Report("step", str(tmp_path))
+    assert rep.real_recovery_left(home=str(home)) == 0
+    folder = home / ".raman_cell_explorer" / "zoom_recovery"
+    folder.mkdir(parents=True)
+    assert rep.real_recovery_left(home=str(home)) == 0 and "For Herb" not in _read(rep)
+    copy = {"state": {"wells": [{"label": "B1", "channels": [{"file": {"path": r"C:\Temp\tmp1\P5_B1_DIC.tif"}}, {"file": {"path": r"C:\Temp\tmp1\P5_B1_H.tif"}}]}]}}
+    (folder / "zoom_recovery_20261104_043152365_7540.zoomfigure.json").write_text(json.dumps(copy), encoding="ascii")
+    (folder / "not_a_figure.json").write_text("[]", encoding="ascii")
+    assert rep.real_recovery_left(home=str(home)) == 2
+    page = _read(rep)
+    assert "## For Herb" in page and "zoom_recovery_20261104_043152365_7540" in page and r"B1: C:\Temp\tmp1\P5_B1_DIC.tif" in page and "not_a_figure" in page
+
+
+def test_the_real_recovery_check_looks_at_the_real_folder_whatever_the_environment_says(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAMAN_ZOOM_RECOVERY_DIR", str(tmp_path / "elsewhere"))
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "zoom_recovery_x.json").write_text("{}", encoding="ascii")
+    assert report.real_recovery_files(home=str(tmp_path)) == []
 
 
 def test_report_never_passes_a_failed_selftest(tmp_path):

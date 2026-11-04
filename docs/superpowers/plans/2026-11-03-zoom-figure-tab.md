@@ -1086,6 +1086,7 @@ def test_scale_matrix_has_no_bar_without_a_named_source(tmp_path):
 - [ ] **Step 1: Mutation table:** drop the offset, flip its sign, use `round()`, export from the overview, disconnect one control, swap flip order, hide a group, raise in a slot, write a typed scale to state, let Could Not Align export. Each must turn its named harness red, and each harness must pass on a clean case. Expected: all KILLED.
 
 - [ ] **Step 2: Run the runner.** Expected: no FAIL lines, and NOT RUN only where a file is absent. **Read the report and its pictures.**
+  - **Before a merge, from Task 22's review:** `run_delivery` calls `Report.real_recovery_left()`, which lists anything under the real `~/.raman_cell_explorer/zoom_recovery` under For Herb, since a per-run tripwire sees only what that run changed. On 2026-11-04 it holds one synthetic copy, `zoom_recovery_20261104_043152365_7540.zoomfigure.json`, written by a build script at 04:31:52 with no override, which Herb's first look at the merged tab would offer him. Tell Herb, and it goes on his word, by his hand or at his request. Never remove it from a harness.
 
 - [ ] **Step 3: Python parity.** Qt-free tests under `C:\Python314\python.exe -B`. One flow under it, with `NAPARI_CONFIG` set. Expected: pass, with differences listed in `parity.json`.
 

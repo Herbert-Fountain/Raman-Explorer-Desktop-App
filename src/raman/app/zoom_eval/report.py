@@ -4,15 +4,43 @@ Herb has caught green tests over an unusable feature before, so this page has ru
 past (design section 9.2, Evaluation runner). A harness's output is only trusted after its self-test passes, so a line
 with a failed self-test can never say PASS. Each line says whether it was measured or not run. A step where something
 could not run did not pass, and a report with nothing on it is not a clean one. No Qt.
+
+:meth:`Report.real_recovery_left` is the check before a merge. A copy in Herb's own recovery folder is what his first look at the merged
+tab would offer him, and a run's tripwire sees only what that run changed, so one written before it began goes unseen.
 """
 from __future__ import annotations
 
+import json
 import os
+import time
 
 PASS = "PASS"
 FAIL = "FAIL"
 NOT_RUN = "NOT RUN"
 _FAILED_SELFTEST = "FAIL (self-test)"
+
+
+def real_recovery_files(home=None) -> list:
+    """A sentence for each file under the real ``~/.raman_cell_explorer/zoom_recovery``: when it was written, and for a copy of a figure,
+    what it holds. Read only, and from the real folder whatever a run's environment points the app at. Nothing there is nothing."""
+    folder = os.path.join(home or os.path.expanduser("~"), ".raman_cell_explorer", "zoom_recovery")
+    said = []
+    for root, _folders, names in sorted(os.walk(folder)):
+        for name in sorted(names):
+            path = os.path.join(root, name)
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(path)))
+            said.append(f"{path}, written {when}{_what_a_copy_holds(path)}")
+    return said
+
+
+def _what_a_copy_holds(path) -> str:
+    """Its wells and files, or nothing for what is no figure: a line to act on need not read every file perfectly."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            wells = json.load(fh)["state"]["wells"]
+        return ": " + "; ".join(f"{well['label']}: " + ", ".join(c["file"]["path"] for c in well["channels"]) for well in wells)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
 
 
 class Report:
@@ -45,6 +73,13 @@ class Report:
     def herb(self, item: str) -> None:
         """Something for Herb to look at: what only he can judge (design section 9.4)."""
         self._herb.append(item)
+
+    def real_recovery_left(self, home=None) -> int:
+        """Before a merge: anything in Herb's own recovery folder goes under For Herb, to go on his word. Returns how many."""
+        found = real_recovery_files(home)
+        for line in found:
+            self.herb(f"In Your Real Recovery Folder, And Offered At Your First Look At The Tab If It Is A Copy: {line}")
+        return len(found)
 
     def _verdict(self) -> str:
         """The worst line, with the counts. Nothing on the page is nothing run."""
