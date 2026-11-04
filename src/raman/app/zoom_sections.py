@@ -203,6 +203,7 @@ def _combo(name, tip, parent, items=()) -> QComboBox:
     combo = QComboBox(parent)
     combo.setObjectName(name)
     combo.setToolTip(tip)
+    combo.wheelEvent = lambda e: e.ignore()    # the app's rule: scrolling a sidebar must not change what the pointer crosses
     for words, data in items:
         combo.addItem(words, data)
     return combo

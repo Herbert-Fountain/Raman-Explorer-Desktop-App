@@ -7,8 +7,8 @@ import zipfile
 import numpy as np
 import pytest
 import tifffile
-from qtpy.QtCore import QEvent, Qt
-from qtpy.QtGui import QColor, QKeyEvent
+from qtpy.QtCore import QEvent, QPoint, QPointF, Qt
+from qtpy.QtGui import QColor, QKeyEvent, QWheelEvent
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QWidget
 
@@ -354,6 +354,17 @@ def test_blend_is_the_figures_and_comes_back_from_the_state(panel_with_b1):
     assert state(panel)["blend"] == "on_top"
     press(panel, "Undo")
     assert named(panel, "cmb_blend", QComboBox).currentData() == "screen"
+
+
+def test_scrolling_over_a_choice_does_not_change_it(panel_with_b1):
+    """The sidebar scrolls, and a pointer crossing Blend must not be an edit."""
+    panel = panel_with_b1
+    combo = named(panel, "cmb_blend", QComboBox)
+    at = QPointF(combo.width() / 2, combo.height() / 2)
+    wheel = QWheelEvent(at, combo.mapToGlobal(at), QPoint(0, 0), QPoint(0, -120), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(combo, wheel)
+    assert state(panel)["blend"] == "screen" and combo.currentData() == "screen"
 
 
 def test_a_view_moved_up_is_a_row_up_in_the_figure(panel_with_b1):
