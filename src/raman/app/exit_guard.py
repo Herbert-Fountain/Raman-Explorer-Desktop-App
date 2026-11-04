@@ -35,7 +35,9 @@ guard closes the window itself, by code, which passes the filter.
 
 **The Zoom Figure has its own unsaved flag,** outside ``AppState`` and the well's bundle, so ``classify`` cannot see it. It is
 asked about first, in its own question, and a Cancel there or at the well's keeps the window. ``_make_zoom_figure_controller``
-puts ``zoom_figure_unsaved`` and ``zoom_figure_save`` on the controller, and a controller with neither has no figure.
+puts ``zoom_figure_unsaved`` and ``zoom_figure_save`` on the controller, and a controller with neither has no figure. A stain moved
+in Check By Eye and not yet Done counts as unsaved, since it is the only hand route for a refused well, and it has its own words
+(``zoom_figure_moves_not_done``), since Save there presses Done first.
 
 **Windows ending the session** never reaches ``closeEvent``: Qt 6 emits ``commitDataRequest`` and then
 ``aboutToQuit``, and the process ends. So the guard also answers ``commitDataRequest``: with unsaved work or a
@@ -58,6 +60,11 @@ _logger = _get_logger("raman.app.exit_guard")
 
 #: The close question's buttons, in Herb's words (2026-10-21). Cancel is the third, and the default.
 SAVE, CLOSE_WITHOUT_SAVING = "Save", "Close Without Saving"
+
+#: The Zoom Figure's question, and the one when a stain has been moved by hand and nothing has put that in the figure yet.
+_FIGURE_QUESTION = "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"
+_FIGURE_MOVES_QUESTION = ("The Zoom Figure Has A Stain Moved In Check By Eye And Not Yet Done. Save Presses Done And Saves The Figure, "
+                          "And Close Without Saving Drops The Move. Save Before Closing?")
 
 #: Background jobs that refuse a close, by the ``name`` they run under (``qt_worker.run_task``), with the
 #: operator's name for each. Each one leaves something behind if the process ends while it runs: a file written
@@ -195,7 +202,8 @@ def _figure_settled(controller, owner, ask) -> bool:
     land or whose picker was cancelled keeps the window, where the controller's save has said anything worth saying."""
     if not _figure_unsaved(controller):
         return True
-    answer = ask(owner, "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?", save_label=SAVE,
+    moves = getattr(controller, "zoom_figure_moves_not_done", None)
+    answer = ask(owner, _FIGURE_MOVES_QUESTION if callable(moves) and moves() else _FIGURE_QUESTION, save_label=SAVE,
                  discard_label=CLOSE_WITHOUT_SAVING)
     if answer == "discard":
         return True

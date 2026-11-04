@@ -614,13 +614,47 @@ def test_a_crash_is_offered(panel_with_b1, make_panel, the_next_launch):
     assert "Recover Figure" in visible_buttons(make_panel())
 
 
-def test_an_emptied_figure_is_offered(panel_with_b1, make_panel, the_next_launch):
+def _emptied_by_new(panel):
+    panel.new_figure()
+
+
+def _emptied_by_the_last_remove(panel):
+    panel.apply(zm.remove_well, panel.state()["wells"][0]["id"])
+
+
+@pytest.mark.parametrize("empty_it", [_emptied_by_new, _emptied_by_the_last_remove])
+def test_an_emptied_figure_is_offered(panel_with_b1, make_panel, the_next_launch, empty_it):
     drag_box(panel_with_b1)
-    panel_with_b1.new_figure()
-    assert not panel_with_b1.is_unsaved()
+    empty_it(panel_with_b1)
+    assert not panel_with_b1.state()["wells"] and not panel_with_b1.is_unsaved()
     panel_with_b1.files.end_of_run()
     the_next_launch()
     assert "Recover Figure" in visible_buttons(make_panel())
+
+
+@pytest.mark.parametrize("empty_it", [_emptied_by_new, _emptied_by_the_last_remove])
+def test_a_figure_emptied_is_offered_only_if_the_run_ends_empty(panel_with_b1, b1_pair, make_panel, the_next_launch, tmp_path, empty_it):
+    """What the spec's line and the page say: another figure saved by then settles the run, and what was dropped stays on disk only."""
+    panel = panel_with_b1
+    drag_box(panel)
+    empty_it(panel)
+    dropped = set(zp.recovery_candidates())
+    add(panel, *b1_pair)
+    panel.files._pick_save_path = lambda _suggested: str(tmp_path / "another.zoomfigure.json")
+    assert panel.save_project() and not panel.is_unsaved()
+    panel.files.end_of_run()
+    the_next_launch()
+    assert "Recover Figure" not in visible_buttons(make_panel()) and dropped and dropped <= set(zp.recovery_candidates())
+
+
+def test_a_settled_copy_past_its_age_goes_at_a_new_panels_first_look(make_panel, fake_align, b1_pair):
+    S = _a_figure_with(b1_pair)
+    past_its_age, young = _copy_of_a_crash(S, 101, age_days=30), _copy_of_a_crash(S, 102, age_days=1)
+    unanswered = _copy_of_a_crash(S, 103, age_days=30)
+    zp._write_file({"answered": [os.path.basename(past_its_age), os.path.basename(young)]},
+                   os.path.join(os.environ[zp.RECOVERY_ENV], zp._ANSWERS_NAME))
+    make_panel()
+    assert not os.path.exists(past_its_age) and os.path.exists(young) and os.path.exists(unanswered)
 
 
 def test_a_figure_opened_over_unsaved_work_is_offered(panel_with_b1, make_panel, the_next_launch, tmp_path, monkeypatch):
@@ -633,6 +667,31 @@ def test_a_figure_opened_over_unsaved_work_is_offered(panel_with_b1, make_panel,
     panel.files.end_of_run()
     the_next_launch()
     assert "Recover Figure" in visible_buttons(make_panel())
+
+
+@pytest.mark.parametrize("verb", ["save_project", "save_project_as"])
+def test_a_number_being_typed_goes_in_before_a_save(panel_with_b1, tmp_path, verb):
+    """The floppy takes no focus and a shortcut moves none, so a save used to write the figure without it and read saved."""
+    panel = panel_with_b1
+    panel.files._pick_save_path = lambda _suggested: str(tmp_path / "a.zoomfigure.json")
+    assert panel.save_project() and not panel.is_unsaved()
+    panel.folds["Scale Bar"].set_open(True)
+    field = panel.findChild(QLineEdit, "field_pixel_size")
+    field.setText("0.59")                  # typed, with no Return and no focus out
+    assert not field.signalsBlocked() and field.is_typing()
+    assert getattr(panel, verb)()
+    assert zp.load_project(panel.files.path)[0]["wells"][0]["scale"]["um_per_px"] == 0.59
+    assert not panel.is_unsaved() and field.text() == "0.59" and not field.is_typing()
+
+
+def test_text_that_is_no_number_says_so_and_a_save_still_lands(panel_with_b1, tmp_path):
+    panel = panel_with_b1
+    panel.files._pick_save_path = lambda _suggested: str(tmp_path / "a.zoomfigure.json")
+    panel.folds["Scale Bar"].set_open(True)
+    field = panel.findChild(QLineEdit, "field_pixel_size")
+    field.setText("not a size")
+    assert panel.save_project()
+    assert field.text() == "" and zp.load_project(panel.files.path)[0]["wells"][0]["scale"]["um_per_px"] is None
 
 
 def test_a_figure_that_could_not_be_saved_says_why_for_the_close(panel_with_b1, tmp_path):

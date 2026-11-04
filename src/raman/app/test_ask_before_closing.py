@@ -38,11 +38,15 @@ import types
 import numpy as np
 import pytest
 import tifffile
+from qtpy import QtCore
 from qtpy.QtGui import QCloseEvent
-from qtpy.QtWidgets import QApplication, QMainWindow
+from qtpy.QtWidgets import QApplication, QLineEdit, QMainWindow
 
 from raman.app import napari_explorer as ne
 from raman.app import new_experiment as _new_exp
+from raman.app import zoom_check_view, zoom_figure_panel
+from raman.app.test_zoom_figure_panel import _a_folder_of_its_own, _no_hidden_stain_unless_asked, add, b1_pair, channel, fake_align, folder, make_panel, settled  # noqa: F401
+from raman.session import zoom_project as zp
 
 _HW = (96, 128)
 
@@ -715,6 +719,85 @@ def test_a_figure_reading_does_not_hold_the_window(rig):
     with _a_worker_running("zoom-figure-read"):
         press_the_x(rig.main)
     assert not rig.main.isVisible() and not rig.said
+
+
+@pytest.fixture
+def real_figure(_app, make_panel, fake_align, b1_pair, tmp_path, monkeypatch):
+    """A real panel behind the real controller, read and saved, so that only what comes after can count as unsaved."""
+    monkeypatch.setattr(zoom_check_view, "_SHOWN_PX", 440)      # These files are small, and a window of the real size is 12 MB of nothing.
+    monkeypatch.setattr(zoom_check_view, "_STAIN_ROOM_PX", 128)
+    project = tmp_path / "b1.zoomfigure.json"
+    panel = add(make_panel(pick_save_path=lambda _suggested: str(project)), *b1_pair)
+    assert panel.save_project() and not panel.is_unsaved()
+    monkeypatch.setattr(zoom_figure_panel, "build_zoom_figure_panel", lambda **_kw: panel)
+    exits = types.SimpleNamespace(experiment_folder=lambda: "Plate.rexp")
+    controller = ne._make_zoom_figure_controller(show_central_override=lambda _widget: None, set_active_mode_style=lambda _name: None,
+                                                 get_experiment=pytest.fail, experiment_folder=lambda: None, owner=None, cfg={},
+                                                 exit_controller=exits)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(QtCore, "QCoreApplication", types.SimpleNamespace(instance=lambda: None))   # no connection to outlive this panel
+        controller.switch()
+    return types.SimpleNamespace(panel=panel, exits=exits, project=project)
+
+
+def _moved_in_check_by_eye(figure, by=(20, 20)):
+    stain = channel(figure.panel, "Hoechst")
+    figure.panel.check.open(stain["id"])
+    settled(figure.panel)
+    moved = [stain["offset"][0] + by[0], stain["offset"][1] + by[1]]
+    figure.panel.check.return_to((stain["id"], moved))
+    return stain["offset"], moved
+
+
+def _offset_in_the_project(figure):
+    S, _notes = zp.load_project(figure.project)
+    return next(c for c in S["wells"][0]["channels"] if c["name"] == "Hoechst")
+
+
+def test_a_stain_moved_and_not_done_is_asked_about_though_the_figure_reads_saved(real_figure):
+    from raman.app import exit_guard
+    _moved_in_check_by_eye(real_figure)
+    assert not real_figure.panel.is_unsaved() and real_figure.exits.zoom_figure_unsaved()
+    record = _Record("cancel")
+    assert not exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=record)
+    asked = record.asked[0][0]
+    assert "Check By Eye" in asked and "Save Presses Done" in asked and "Drops The Move" in asked and "Zoom Figure" in asked
+
+
+def test_save_at_the_close_presses_done_so_a_moved_stain_lands(real_figure):
+    from raman.app import exit_guard
+    _start, moved = _moved_in_check_by_eye(real_figure)
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=_Record("save"))
+    stain = _offset_in_the_project(real_figure)
+    assert stain["offset"] == moved and stain["how"] == "Set By Hand"
+    assert not real_figure.panel.check.is_open() and not real_figure.exits.zoom_figure_unsaved()
+
+
+@pytest.mark.parametrize("answer, closes", [("cancel", False), ("discard", True)])
+def test_the_other_answers_leave_the_project_and_the_view_as_they_were(real_figure, answer, closes):
+    from raman.app import exit_guard
+    start, moved = _moved_in_check_by_eye(real_figure)
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=_Record(answer)) is closes
+    assert _offset_in_the_project(real_figure)["offset"] == start
+    assert real_figure.panel.check.opened()[1] == moved and channel(real_figure.panel, "Hoechst")["offset"] == start
+
+
+def test_a_stain_moved_out_and_back_is_asked_nothing_about(real_figure):
+    from raman.app import exit_guard
+    start, _moved = _moved_in_check_by_eye(real_figure)
+    real_figure.panel.check.return_to((channel(real_figure.panel, "Hoechst")["id"], start))
+    record = _Record()
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=record) and not record.asked
+
+
+def test_a_number_being_typed_is_in_what_the_close_asks_about_and_saves(real_figure):
+    from raman.app import exit_guard
+    real_figure.panel.folds["Scale Bar"].set_open(True)
+    real_figure.panel.findChild(QLineEdit, "field_pixel_size").setText("0.59")     # no Return and no focus out
+    record = _Record("save")
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=record)
+    assert record.asked[0][0] == "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"
+    assert zp.load_project(real_figure.project)[0]["wells"][0]["scale"]["um_per_px"] == 0.59
 
 
 # --------------------------------------------------------------------------------------------------------------

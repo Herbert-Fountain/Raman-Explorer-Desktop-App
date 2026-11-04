@@ -2880,7 +2880,7 @@ def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style
     figure and never the well, and anywhere else the well and never the figure. Only what ``_install_save_button`` is handed goes
     through :func:`routed_saves`. The shared bus keeps the real floppy, because the well's close question and the well swap press
     it to save a well, and on this tab a routed one would save the figure and leave the well as it was. ``exit_controller`` gets
-    ``zoom_figure_unsaved`` and ``zoom_figure_save``, which ``exit_guard`` asks first."""
+    ``zoom_figure_unsaved``, ``zoom_figure_moves_not_done`` and ``zoom_figure_save``, which ``exit_guard`` asks first."""
     from types import SimpleNamespace
     held = {"widget": None}
 
@@ -2939,7 +2939,8 @@ def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style
     if router is not None:
         router.add_pre_switch(leaving)
     if exit_controller is not None:
-        exit_controller.zoom_figure_unsaved = lambda: held["widget"] is not None and held["widget"].is_unsaved()
+        exit_controller.zoom_figure_unsaved = lambda: held["widget"] is not None and held["widget"].unsaved_at_the_close()
+        exit_controller.zoom_figure_moves_not_done = lambda: held["widget"] is not None and held["widget"].moves_not_done()
         exit_controller.zoom_figure_save = save_before_closing
     return SimpleNamespace(switch=switch, held=held, routed_saves=routed_saves)
 

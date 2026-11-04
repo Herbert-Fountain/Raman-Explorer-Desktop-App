@@ -372,10 +372,37 @@ class ZoomFigurePanel(QWidget):
     def open_path(self, path) -> bool:
         return self.files.open_path(path)
 
+    def commit_typing(self):
+        """A number still being typed goes in, by the path Return or leaving its field takes. The floppy takes no focus and a shortcut
+        moves none, so nothing else ends the typing before a save writes the figure without it and reads saved. By the field's text
+        and not its focus, so this holds on a hidden window as well, which never has any. Only one field at a time can be in use, and
+        what it commits may rebuild the others."""
+        field = next((field for field in self.findChildren(NumberField) if field.is_typing()), None)
+        if field is not None:
+            field.finish_typing()
+
+    def moves_not_done(self) -> bool:
+        return self.check.has_moves()
+
+    def unsaved_at_the_close(self) -> bool:
+        """What the close asks about: the figure, with what is being typed in it, or a stain moved in Check By Eye, which only a
+        press of Done puts in the figure, so that ``is_unsaved`` cannot see it."""
+        self.commit_typing()
+        return self.is_unsaved() or self.moves_not_done()
+
+    def _take_what_is_on_the_screen(self):
+        """A save writes what a person is looking at: a number being typed, and a stain moved in Check By Eye, as Done would."""
+        self.commit_typing()
+        if self.moves_not_done():
+            self.check.done()
+            self.flash("Check By Eye Closed With Its Move Kept, Since A Save Takes What Is On The Screen")
+
     def save_project(self) -> bool:
+        self._take_what_is_on_the_screen()
         return self.files.save_project()
 
     def save_project_as(self) -> bool:
+        self._take_what_is_on_the_screen()
         return self.files.save_project_as()
 
     def recover_figure(self):

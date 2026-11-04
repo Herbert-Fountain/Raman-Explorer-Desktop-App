@@ -814,19 +814,47 @@ def test_hold_to_hide_leaves_the_stains_own_row_alone(holdable):
     assert not _shows_stain(holdable) and np.array_equal(holdable.pixels.images()[(p["row"], p["column"])], before)
 
 
-# --- never in anything that lasts ---------------------------------------------------------------------------------------------------------
+# --- never in anything that lasts, until Done or a save ------------------------------------------------------------------------------------
 
-def test_a_move_not_done_is_in_no_save_recovery_copy_or_undo_step(saved_pair, tmp_path):
+def test_a_move_not_done_is_in_no_figure_recovery_copy_or_undo_step(saved_pair, tmp_path):
     open_check(saved_pair)
-    key(check_view(saved_pair), "Right", shift=True)
     steps = saved_pair._history.steps()
-    assert saved_pair.save_project()
-    saved = json.loads((tmp_path / "pair.zoomfigure.json").read_text(encoding="utf-8"))
-    assert '"check' not in json.dumps(saved).lower()
-    assert next(c for c in saved["state"]["wells"][0]["channels"] if c["name"] == "Hoechst")["offset"] == [29, 23]
+    key(check_view(saved_pair), "Right", shift=True)
+    assert saved_pair.check.has_moves() and not saved_pair.is_unsaved() and channel(saved_pair, "Hoechst")["offset"] == [29, 23]
     assert saved_pair._history.steps() == steps
     for copy in (tmp_path / "recovery").glob("*"):
         assert '"offset": [39, 23]' not in copy.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("verb", ["save_project", "save_project_as"])
+def test_a_save_takes_a_move_not_done_as_one_step_and_says_so(saved_pair, tmp_path, verb):
+    """The floppy and Ctrl+S have no view to look at: a project that left out what is on the screen and read saved was the gap."""
+    open_check(saved_pair)
+    back, _forward = saved_pair._history.steps()
+    key(check_view(saved_pair), "Right", shift=True)
+    assert getattr(saved_pair, verb)()
+    saved = json.loads((tmp_path / "pair.zoomfigure.json").read_text(encoding="utf-8"))
+    assert '"check' not in json.dumps(saved).lower()
+    stain = next(c for c in saved["state"]["wells"][0]["channels"] if c["name"] == "Hoechst")
+    assert stain["offset"] == [39, 23] and stain["how"] == "Set By Hand"
+    assert not saved_pair.check.is_open() and not saved_pair.is_unsaved() and saved_pair._history.steps() == (back + 1, 0)
+    assert "Move Kept" in saved_pair.status_line.flashed()
+
+
+def test_a_save_with_nothing_moved_leaves_the_view_open(saved_pair):
+    open_check(saved_pair)
+    assert not saved_pair.check.has_moves() and saved_pair.save_project() and saved_pair.check.is_open()
+    key(check_view(saved_pair), "Right")
+    key(check_view(saved_pair), "Left")
+    assert not saved_pair.check.has_moves() and saved_pair.save_project() and saved_pair.check.is_open()
+
+
+def test_a_number_typed_in_the_view_goes_in_with_the_save(saved_pair, tmp_path):
+    open_check(saved_pair)
+    saved_pair.check.fields()[0].setText("35")               # no Return and no focus out
+    assert saved_pair.save_project() and not saved_pair.check.is_open()
+    saved = json.loads((tmp_path / "pair.zoomfigure.json").read_text(encoding="utf-8"))
+    assert next(c for c in saved["state"]["wells"][0]["channels"] if c["name"] == "Hoechst")["offset"] == [35, 23]
 
 
 def test_the_census_walks_into_the_view_presses_everything_and_comes_back(saved_pair, tmp_path):

@@ -633,6 +633,15 @@ def test_zoom_figure_is_not_well_bound():
     assert "Zoom Figure" not in ne._WELL_BOUND_MODES
 
 
+def test_help_says_what_the_zoom_figure_tab_does():
+    """It read "a first trial ... on two named P5 B1 files ... saves nothing yet" past the day all three stopped being true."""
+    import inspect
+    from raman.analysis import help_panel
+    line = next(line for line in inspect.getsource(help_panel).splitlines() if "<b>Zoom Figure</b>" in line)
+    assert not any(stale in line for stale in ("first trial", "two named", "saves nothing"))
+    assert all(word in line for word in ("Add Files", "Merged", "Legend", ".zoomfigure.json", "No number leaves it"))
+
+
 def _zoom_figure_controller(owner="owner", **wired):
     shown, styled = [], []
     controller = ne._make_zoom_figure_controller(
@@ -705,13 +714,16 @@ class _PanelStandIn:
     def __init__(self, figure_saves, figure_saves_as, unsaved=False):
         self.save_project, self.save_project_as = figure_saves, figure_saves_as
         self.files = types.SimpleNamespace(end_of_run=lambda: None, not_saved_because="")
-        self.unsaved = unsaved
+        self.unsaved, self.moved = unsaved, False
 
     def refresh_from_app(self):
         pass
 
-    def is_unsaved(self):
+    def unsaved_at_the_close(self):
         return self.unsaved
+
+    def moves_not_done(self):
+        return self.moved
 
 
 @pytest.fixture
@@ -807,9 +819,28 @@ def test_the_shared_bus_keeps_the_real_floppy():
 
 def test_the_close_guard_is_told_about_the_figure(wired_tab):
     assert not wired_tab.exits.zoom_figure_unsaved(), "no panel yet, so nothing unsaved"
+    assert not wired_tab.exits.zoom_figure_moves_not_done()
     wired_tab.router.switch("Zoom Figure")
-    wired_tab.panel.unsaved = True
+    wired_tab.panel.unsaved = wired_tab.panel.moved = True
     assert wired_tab.exits.zoom_figure_unsaved() and wired_tab.exits.zoom_figure_save()
+    assert wired_tab.exits.zoom_figure_moves_not_done()
+
+
+def test_the_end_of_a_run_reaches_the_figure_once_and_only_once_its_tab_is_built(wired_tab, monkeypatch):
+    """Without this connection every settled run is offered again at the next launch."""
+    from qtpy import QtCore
+    connected, ended = [], []
+    wired_tab.panel.files.end_of_run = lambda: ended.append(True)
+    application = types.SimpleNamespace(aboutToQuit=types.SimpleNamespace(connect=connected.append))
+    monkeypatch.setattr(QtCore, "QCoreApplication", types.SimpleNamespace(instance=lambda: application))
+    wired_tab.router.switch("Experiment")
+    assert not connected, "no tab yet, so nothing to tell"
+    wired_tab.router.switch("Zoom Figure")
+    wired_tab.router.switch("Experiment")
+    wired_tab.router.switch("Zoom Figure")
+    assert len(connected) == 1
+    connected[0]()
+    assert ended == [True]
 
 
 def test_a_figure_save_that_did_not_land_at_the_close_says_why_and_a_cancelled_one_says_nothing(router_on_zoom, monkeypatch):

@@ -350,6 +350,14 @@ class NumberField(QLineEdit):
     def forget_typing(self):
         self._shown = self.text()
 
+    def is_typing(self) -> bool:
+        """Text here that nothing has taken yet, which Return or leaving the field would commit."""
+        return self.text() != self._shown
+
+    def finish_typing(self):
+        """What Return or leaving the field does, for a press that moves no focus."""
+        self._finished()
+
     def _finished(self):
         typed = self.text()
         if typed == self._shown:

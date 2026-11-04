@@ -21,12 +21,16 @@ it says how it was built. The HTML tool it follows is `tools/zoomfigure_html`, a
 6. **Export TIFF**, **PNG** or **SVG**. Each file carries its Legend and its record inside it, so keep the original. **Copy Caption** copies
    the Legend. **Open** reads an export back as a figure.
 7. **Save** writes a `.zoomfigure.json` project, which holds no pixels. On this tab the floppy, Ctrl+S and Ctrl+Shift+S are the figure's
-   and never the well's, and the floppy's tooltip says so. On any other tab they are the well's and never the figure's.
+   and never the well's, and the floppy's tooltip says so. On any other tab they are the well's and never the figure's. A save takes what
+   is on the screen: a number still being typed goes in, and a stain moved in Check By Eye is Done first.
 8. Leaving the tab keeps everything, including an export or a reading under way.
-9. **The X** asks about an unsaved figure first, then about a well, and Cancel at either keeps the app. An export running refuses the
-   close by name. A reading running does not hold it, since it has placed nothing yet.
-10. **Recover Figure** appears when the last run left work behind: a crash, Close Without Saving, or a figure dropped by New or Open. A run
-    that ended with everything saved is not offered, though its copies stay on disk for 14 days.
+9. **The X** asks about an unsaved figure first, then about a well, and Cancel at either keeps the app. A number still being typed counts,
+   and so does a stain moved in Check By Eye and not Done, whose Save presses Done first. An export running refuses the close by name. A
+   reading running does not hold it, since it has placed nothing yet. The window goes at once, and while the aligner is running, which
+   cannot be cancelled, the process waits for it, up to 20 s.
+10. **Recover Figure** appears when the last run left work behind: a crash, Close Without Saving, or a figure an Open replaced. New and the
+    last Remove ask nothing, so a figure they dropped is offered only if the run ends with the figure still empty. A run that ended with
+    everything saved is not offered, though its copies stay on disk for 14 days. The line opens the newest copy.
 
 ## What each file holds
 
@@ -79,6 +83,7 @@ exits non-zero. `docs/GUI_HARNESS.md` says how the guards work. Every number fro
 | The morning's route, from what `run_checkpoint.cmd` sets | `docs\zoom_figure\probes\harness\s20_morning_route.py --out <dir>` |
 
 `zoom_eval/` also holds the rest of the design's section 9: `bench` (a drag's cost), `placement` (can each control be reached), `truth` (is this
-panel showing what the state claims), `register` (a second opinion on the aligner), `imgdiff`, `audit`, `mem` and `replay`. The tests beside
-each module are the fast ones. To try the tab with your own hand, double-click `tools\zoomfigure_html\run_checkpoint.cmd`, which starts a second
+panel showing what the state claims), `register` (a second opinion on the aligner), `imgdiff`, `audit`, `mem` and `replay`. `report` writes a step's
+page, and `Report.real_recovery_left` is the check before a merge: it lists anything in the real `~/.raman_cell_explorer/zoom_recovery`. The tests
+beside each module are the fast ones. To try the tab with your own hand, double-click `tools\zoomfigure_html\run_checkpoint.cmd`, which starts a second
 copy from a worktree and leaves your running app alone.

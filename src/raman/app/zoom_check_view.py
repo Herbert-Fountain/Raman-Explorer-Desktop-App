@@ -5,9 +5,10 @@ stain over it as an outline. **1:2 is one file pixel to two of the screen,** so 
 50 file pixels. A drag, an arrow or a typed number moves the stain, and the gray stays still, so what a person judges is one thing
 moving against another.
 
-**Nothing here is in the figure until Done.** The offset being tried is this view's alone, so it cannot reach an export, a save, a
-recovery copy or the undo stack, and Cancel and Escape have nothing to put back but the view. Done is the one undo step, whatever
-was tried, and only if the offset really changed: a stain moved out and back has not been set by hand.
+**Nothing here is in the figure until Done.** The offset being tried is this view's alone, so it cannot reach an export, a recovery
+copy or the undo stack, and Cancel and Escape have nothing to put back but the view. Done is the one undo step, whatever was tried,
+and only if the offset really changed: a stain moved out and back has not been set by hand. A save takes what is on the screen, so
+with a move here it presses Done first, and the close asks about one (:meth:`CheckView.has_moves`, ``exit_guard``).
 
 **A hand moves on the screen and an offset is in the file's frame:** ``zoom_windows.frame_step`` goes between them. What a hand has
 done is kept in pixels of the screen's frame and as floats, so that a move of half a file pixel at 1:2 is not lost, and however many
@@ -370,6 +371,10 @@ class CheckView(QWidget):
     def is_open(self) -> bool:
         return self._channel_id is not None
 
+    def has_moves(self) -> bool:
+        """A stain moved here and not yet Done, which is in no figure, project or recovery copy. Out and back is no move."""
+        return self.is_open() and self.offset() != self._start
+
     def opened(self):
         """``(channel, offset being tried)``, or ``None``."""
         return None if self._channel_id is None else (self._channel_id, self.offset())
@@ -452,7 +457,7 @@ class CheckView(QWidget):
         self._panel.flash(words)
 
     def _dropped(self) -> str:
-        return ", And Its Moves Were Dropped" if self.offset() != self._start else ""
+        return ", And Its Moves Were Dropped" if self.has_moves() else ""
 
     def done(self):
         """The one undo step, and only if the offset really changed. A measure still running would land on it (spec 7.4)."""
@@ -469,7 +474,7 @@ class CheckView(QWidget):
     def cancel(self):
         if not self.is_open():
             return
-        words = f"{self._name()} Was Put Back" if self.offset() != self._start else ""
+        words = f"{self._name()} Was Put Back" if self.has_moves() else ""
         self._leave()
         if words:
             self._panel.flash(words)

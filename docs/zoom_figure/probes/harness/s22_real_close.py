@@ -31,6 +31,8 @@ _CASE_TIMEOUT_S = 420
 _READ_TIMEOUT_S = 240
 _THE_TAIL = ("napari.run()", "_quiesce_background_work()", "_write_session_end()")
 _HANG_S = 45                  # An exit that takes longer than the 20 s await_live_tasks allows, and then some, is a hang.
+_MOVED_TO = [49, 43]          # Where a hand takes the stain in Check By Eye: 20 px each way from the 29, 23 the aligner measured.
+_TYPED = "0.59"               # A number typed for a run to exercise a field, and no measurement.
 
 
 # --- the child: one case, in one process -------------------------------------------------------------------------------------
@@ -293,11 +295,104 @@ def _case_reading_with_an_unsaved_figure(run):
     _press_the_x(run)
 
 
+def _case_aligning_running(run):
+    """Later in the read than ``reading_running``: the aligner cannot be cancelled, so the window goes and the process waits for it."""
+    _open_the_tab(run)
+    _add(run, [DIC_PATH, STAIN_PATH])
+    yield from _until(lambda: getattr(run.panel.jobs.engine.status().reading, "doing", None) == "Aligning", 120)
+    run.note("reading_at_the_x", reading=str(run.panel.jobs.engine.status().reading))
+    _press_the_x(run)
+
+
+def _moved_in_check_by_eye(run):
+    """A figure saved by the floppy, then Check By Eye open and the stain moved by hand, with no Done."""
+    yield from _read_the_figure(run)
+    _save_by_the_floppy(run)
+    stain = next(c for c in run.state()["wells"][0]["channels"] if c["name"] == "Hoechst")
+    run.panel.check.open(stain["id"])
+    yield 500
+    run.panel.check.return_to((stain["id"], _MOVED_TO))
+    yield 300
+    run.note("check_moved", opened=run.panel.check.opened(), unsaved=run.panel.is_unsaved())
+
+
+def _case_check_moved_cancel_then_save(run):
+    yield from _moved_in_check_by_eye(run)
+    run.answers = ["cancel"]
+    _press_the_x(run)
+    yield from _until(lambda: run.boxes, 30)
+    yield 1500
+    run.note("after_cancel", still_open=_still_open(run), opened=run.panel.check.opened(), in_project=_stain_in(run.project()))
+    run.answers = ["save"]
+    _press_the_x(run)
+
+
+def _case_check_moved_dont_save(run):
+    yield from _moved_in_check_by_eye(run)
+    run.answers = ["discard"]
+    _press_the_x(run)
+
+
+def _case_check_moved_then_floppy(run):
+    yield from _moved_in_check_by_eye(run)
+    _the_floppy(run).click()
+    run.note("after_floppy", opened=run.panel.check.opened(), unsaved=run.panel.is_unsaved(), in_project=_stain_in(run.project()))
+    yield 300
+    _press_the_x(run)
+
+
+def _typed_with_no_return(run):
+    """As typing leaves a field: the floppy and Ctrl+S move no focus, and neither does the X."""
+    from qtpy.QtWidgets import QLineEdit
+    run.panel.folds["Scale Bar"].set_open(True)
+    run.panel.findChild(QLineEdit, "field_pixel_size").setText(_TYPED)
+
+
+def _case_typed_then_floppy(run):
+    yield from _read_the_figure(run)
+    _save_by_the_floppy(run)
+    _typed_with_no_return(run)
+    _the_floppy(run).click()
+    run.note("after_floppy", unsaved=run.panel.is_unsaved(), um_per_px=_um_per_px_in(run.project()))
+    yield 300
+    _press_the_x(run)
+
+
+def _case_typed_then_x(run):
+    yield from _read_the_figure(run)
+    _save_by_the_floppy(run)
+    _typed_with_no_return(run)
+    run.answers = ["save"]
+    _press_the_x(run)
+
+
+def _case_new_then_another_saved(run):
+    """Unsaved work, New with no question, another figure read and saved, then the X. A run that ends so has nothing to offer: what
+    New dropped is on disk only, which is what the design's line, ``ZOOM_FIGURE.md`` and the notebook say."""
+    from raman.app import gui_flows
+    yield from _read_the_figure(run)
+    run.panel.select_box(1)
+    gui_flows._zoom_edit(run.panel)
+    run.note("first_figure", unsaved=run.panel.is_unsaved())
+    gui_flows.press(run.panel, "New")
+    yield 200
+    _add(run, [B2_DIC_PATH, B2_STAIN_PATH])
+    yield from _until(run.panel.when_idle)
+    _save_by_the_floppy(run)
+    run.note("second_figure", unsaved=run.panel.is_unsaved(), wells=[w["label"] for w in run.state()["wells"]])
+    yield 300
+    _press_the_x(run)
+
+
 _CASES = {"nothing_to_save": _case_nothing_to_save, "answered_save": _case_answered_save,
           "answered_dont_save": _case_answered_dont_save, "answered_cancel": _case_answered_cancel,
           "well_too_cancel_first": _case_well_too_cancel_first, "well_too_cancel_second": _case_well_too_cancel_second,
           "export_running": _case_export_running, "export_cut_off": _case_export_cut_off,
-          "reading_running": _case_reading_running, "reading_with_an_unsaved_figure": _case_reading_with_an_unsaved_figure}
+          "reading_running": _case_reading_running, "reading_with_an_unsaved_figure": _case_reading_with_an_unsaved_figure,
+          "aligning_running": _case_aligning_running, "check_moved_cancel_then_save": _case_check_moved_cancel_then_save,
+          "check_moved_dont_save": _case_check_moved_dont_save, "check_moved_then_floppy": _case_check_moved_then_floppy,
+          "typed_then_floppy": _case_typed_then_floppy, "typed_then_x": _case_typed_then_x,
+          "new_then_another_saved": _case_new_then_another_saved}
 
 
 def _step_through(run, script):
@@ -399,6 +494,23 @@ def _loads(path):
     return bool(S["wells"])
 
 
+def _stain_in(project):
+    """What a project on disk holds of the stain, read as the app reads it."""
+    from raman.session import zoom_project as zp
+    S, _notes = zp.load_project(project)
+    return next(c for c in S["wells"][0]["channels"] if c["name"] == "Hoechst")
+
+
+def _um_per_px_in(project):
+    from raman.session import zoom_project as zp
+    return zp.load_project(project)[0]["wells"][0]["scale"]["um_per_px"]
+
+
+def _copies_in(out):
+    folder = os.path.join(out, "run", "recovery")
+    return sorted(name for name in os.listdir(folder) if name.startswith("zoom_recovery_2")) if os.path.isdir(folder) else []
+
+
 def _judge(case, out, facts, code, exit_s):
     """``{what was checked: did it hold}`` from what the process left, and never from what it believes."""
     project = os.path.join(out, "figure.zoomfigure.json")
@@ -459,6 +571,39 @@ def _judge(case, out, facts, code, exit_s):
     elif case == "reading_with_an_unsaved_figure":
         checks["one question"] = len(figure_q) == 1
         checks["reading was running at the X"] = bool(_first(facts, "reading_at_the_x")) and _first(facts, "reading_at_the_x")["reading"] != "None"
+    elif case == "aligning_running":
+        checks["nothing asked"] = not boxes
+        checks["the aligner was running at the X"] = bool(_first(facts, "reading_at_the_x")) and "Aligning" in _first(facts, "reading_at_the_x")["reading"]
+    elif case == "check_moved_cancel_then_save":
+        moved, after = _first(facts, "check_moved"), _first(facts, "after_cancel")
+        checks["the figure read saved, with the move not done"] = bool(moved) and not moved["unsaved"] and moved["opened"][1] == _MOVED_TO
+        checks["asked twice, in words that say Save presses Done"] = len(figure_q) == 2 and all("Save Presses Done" in b["text"] for b in figure_q)
+        checks["cancel kept the app, the view and the move, with the project as it was"] = (
+            bool(after) and after["still_open"] and after["opened"][1] == _MOVED_TO and after["in_project"]["offset"] == [29, 23])
+        checks["save landed the move, set by hand"] = _stain_in(project)["offset"] == _MOVED_TO and _stain_in(project)["how"] == "Set By Hand"
+        checks["not offered next launch"] = _offer_in(out) is None
+    elif case == "check_moved_dont_save":
+        checks["one question, in words that say the move drops"] = len(figure_q) == 1 and "Drops The Move" in figure_q[0]["text"]
+        checks["the project is as it was"] = _stain_in(project)["offset"] == [29, 23]
+    elif case == "check_moved_then_floppy":
+        after = _first(facts, "after_floppy")
+        checks["the floppy landed the move and shut the view"] = (bool(after) and after["opened"] is None and not after["unsaved"]
+                                                                  and after["in_project"]["offset"] == _MOVED_TO)
+        checks["nothing asked"] = not boxes
+        checks["not offered next launch"] = _offer_in(out) is None
+    elif case == "typed_then_floppy":
+        after = _first(facts, "after_floppy")
+        checks["the floppy landed the number"] = bool(after) and not after["unsaved"] and after["um_per_px"] == float(_TYPED)
+        checks["nothing asked"] = not boxes
+    elif case == "typed_then_x":
+        checks["one question"] = len(figure_q) == 1
+        checks["save landed the number"] = _um_per_px_in(project) == float(_TYPED)
+    elif case == "new_then_another_saved":
+        second = _first(facts, "second_figure")
+        checks["the second figure was saved"] = bool(second) and not second["unsaved"] and _loads(project)
+        checks["nothing asked"] = not boxes
+        checks["not offered next launch, as the line says"] = _offer_in(out) is None
+        checks["what New dropped is still on disk"] = len(_copies_in(out)) >= 2
     return {"checks": checks, "x_at": x["t"] if x else None}
 
 
