@@ -3,7 +3,7 @@
 The expected numbers are not this port's own output. The Hoechst ones were measured on the real files
 before this port existed (``docs/zoom_figure/zoomfigure_contract.md`` section 13, the design's section 6),
 and the hand-made histogram rules follow what the real ``zoomCore()`` answered in
-``docs/zoom_figure/probes/probe_out.json``.
+``docs/zoom_figure/probes/probe_out.json``, or under Node on 2026-11-03 for the rows that probe did not ask about.
 """
 import json
 
@@ -69,11 +69,20 @@ def test_zero_and_saturated_match_the_measured_files(h, zero, saturated):
 @pytest.mark.parametrize("counts, ignored", [
     ({0: 21000, 2: 1000, 500: 90000000}, True),   # 21 times its neighbour, above 0.02% of the file
     ({0: 19000, 2: 1000, 500: 90000000}, False),  # 19 times: data that reaches zero, not padding
+    ({0: 19000, 1: 1000, 500: 90000000}, False),  # the neighbourhood starts at bin 1
+    ({0: 19000, 3: 1000, 500: 90000000}, False),  # and ends at bin 3
+    ({0: 19000, 4: 1000, 500: 90000000}, True),   # bin 4 is not a neighbour
+    ({0: 19000, 500: 90000000}, True),            # just above 0.02% of the file
+    ({0: 17000, 500: 90000000}, False),           # just below it
     ({0: 1000, 500: 90000000}, False),            # too few to be padding
     ({0: 4096}, False),                           # nothing else in the file
 ])
 def test_zero_spike_is_dropped_only_when_it_looks_like_padding(counts, ignored):
     assert zc.hist_ignore_zero(hist(counts)) is ignored
+
+
+def test_auto_keeps_a_zero_that_is_data():
+    assert zc.auto_from_hist(hist({0: 5000, 1: 5000, 500: 90000}), RANGE) == (0, 500)
 
 
 @pytest.mark.parametrize("fn", [zc.auto_from_hist, zc.full_range_from_hist])
@@ -117,11 +126,19 @@ def test_only_a_gray_channel_starts_on_the_bright_rule():
     assert json.loads(json.dumps(stain)) == stain
 
 
+def test_a_gray_image_that_is_not_bright_opens_on_auto():
+    # As the real B1 Actin Positive Control, a transmitted image, does (contract section 13). Full Range here
+    # would be 1000 to 30000, so the values are pinned as well as the flag.
+    h = hist({0: 5, 1000: 1, 3000: 5000, 4000: 3000, 20000: 1994, 30000: 1})
+    c = zc.start_contrast(h, RANGE, GRAY)
+    assert (c["min"], c["max"], c["auto"], c["full"]) == ([3000], [20000], True, False)
+
+
 def test_a_new_finished_overlay_is_linked_so_neutral_gray_stays_neutral():
     # Contract section 16: stretched per plane, (40000, 40000, 40000) comes out yellow.
     gray = hist({30000: 1000, 50000: 1000})
-    c = zc.start_contrast([gray, gray, hist({30000: 1000, 64000: 1000})], RANGE, OVERLAY)
-    assert (c["min"], c["max"], c["linked"], c["full"]) == ([30000] * 3, [64000] * 3, True, False)
+    c = zc.start_contrast([gray, gray, hist({20000: 1000, 64000: 1000})], RANGE, OVERLAY)
+    assert (c["min"], c["max"], c["linked"], c["full"]) == ([20000] * 3, [64000] * 3, True, False)
     pixel = zc.map_raw(np.full((1, 1, 3), 40000.0), c["min"], c["max"], c["gamma"], c["invert"])
     assert len(set(pixel.ravel().tolist())) == 1
 
@@ -136,6 +153,26 @@ def test_start_contrast_takes_polarity_and_the_figures_percentiles():
     assert zc.start_contrast(h, RANGE, GRAY, min_is_white=True)["invert"] is True
     c = zc.start_contrast(h, RANGE, STAIN, lo_pct=40, hi_pct=80)
     assert (c["min"], c["max"]) == ([600], [700])
+
+
+# 2000 pixels, so one is 0.05%: a default moved that far either way lands on another bin. The real Hoechst
+# files cannot show this at the top end, since they saturate there.
+PCT = hist({1000: 1, 1050: 1, 1100: 1995, 1200: 1, 1300: 1, 1350: 1})
+
+
+def test_auto_defaults_to_the_designs_percentiles():
+    assert zc.auto_from_hist(PCT, RANGE) == (1050, 1200)
+
+
+@pytest.mark.parametrize("role, h", [(STAIN, PCT), (OVERLAY, [PCT] * 3)])
+def test_start_contrast_defaults_to_the_designs_percentiles(role, h):
+    c = zc.start_contrast(h, RANGE, role)
+    assert (set(c["min"]), set(c["max"])) == ({1050}, {1200})
+
+
+def test_an_overlay_takes_the_figures_percentiles():
+    c = zc.start_contrast([PCT] * 3, RANGE, OVERLAY, lo_pct=1, hi_pct=99.95)
+    assert (set(c["min"]), set(c["max"])) == ({1100}, {1300})
 
 
 def test_map_raw_clips_then_gamma_then_invert():
