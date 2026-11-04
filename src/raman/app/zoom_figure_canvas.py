@@ -669,13 +669,14 @@ class ZoomCanvas(QWidget):
             painter.drawRect(handle)
 
     def _chip_rects(self, dpr):
-        """``(rect, chip)`` for each chip, in figure device pixels, at the top left of its panel, sized to its words."""
+        """``(rect, chip)`` for each chip, in figure device pixels, sized to its words, at the top right of its panel,
+        since a label's default corner is the top left."""
         placed = []
         for chip in self._status.chips:
             img = self._panel(chip["row"], chip["panel"])["img"]
-            advance = QFontMetricsF(self._chip_font(dpr)).horizontalAdvance(chip["text"])
-            placed.append((QRectF(img["x"] + _CHIP_INSET * dpr, img["y"] + _CHIP_INSET * dpr,
-                                  advance + 2 * _CHIP_PAD * dpr, (_CHIP_TEXT + 2 * _CHIP_PAD) * dpr), chip))
+            w = QFontMetricsF(self._chip_font(dpr)).horizontalAdvance(chip["text"]) + 2 * _CHIP_PAD * dpr
+            placed.append((QRectF(img["x"] + img["w"] - _CHIP_INSET * dpr - w, img["y"] + _CHIP_INSET * dpr, w,
+                                  (_CHIP_TEXT + 2 * _CHIP_PAD) * dpr), chip))
         return placed
 
     @staticmethod
