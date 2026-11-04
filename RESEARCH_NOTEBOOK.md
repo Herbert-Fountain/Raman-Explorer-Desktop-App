@@ -688,7 +688,8 @@ Found while here and left alone, because each is a decision of its own and none 
   only read as zips and copied, never opened in a window, and the A2 and B2 dates are unchanged. The operator's app was
   running throughout and was not touched. Reading a zip can make a save of that same file fail on Windows, so a failed
   save during those few minutes would have this as its cause.
-- **The full suite,** `pytest src`, on this work's final code: 7450 passed, 54 skipped, none failed.
+- **The full suite,** `pytest src`, on this work's final code: 7450 passed, 54 skipped, none failed. On the tree merged
+  with the Figure Board's saved-well reader fixes: 7483 passed, 54 skipped, none failed.
 ## 2026-11-03 — The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window
 
 ### Motivation
