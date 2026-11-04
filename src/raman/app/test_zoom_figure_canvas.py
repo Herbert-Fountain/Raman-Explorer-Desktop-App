@@ -4,10 +4,16 @@ actions take first, a frame composed for every move. Most pointer rules are the 
 (``docs/zoom_figure/probes/harness/s18_canvas_bench.py``).
 
 There is no panel and no export yet. ``_PanelWithNumberField`` stands in for Task 20's panel, and ``export_png`` for
-Task 19's export, by what both will use: a real ``QLineEdit`` with the canvas's key routing, and ``paint_ops`` on a
+Task 19's export, by what both will use: real fields and buttons with the canvas's key routing, and ``paint_ops`` on a
 ``QImage``.
+
+Two things a ``grab`` cannot say. Whether Qt was asked to repaint, since it paints anyway: so the repaint tests read
+what the event loop paints by itself, through ``_note_frame``. And what a screen at 1.5 shows, since there is none here:
+so a figure told 1.5 is painted on an image at 1.5 (:func:`_whole_canvas`), which hands the painter what that screen
+would.
 """
 import json
+import math
 import os
 import time
 import warnings
@@ -15,10 +21,10 @@ import warnings
 import numpy as np
 import pytest
 from PIL import Image
-from qtpy.QtCore import QEvent, Qt
+from qtpy.QtCore import QEvent, QPointF, Qt
 from qtpy.QtGui import QAction, QColor, QFontDatabase, QImage, QKeySequence
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QApplication, QCheckBox, QComboBox, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from raman.app import gui_flows
 from raman.app.zoom_eval import replay as rp
@@ -43,6 +49,8 @@ _PLAIN = {**_STYLE, "bg": "#101060", "frameColors": ["#008000", "#ff0000", "#fff
 _FIGURE = {"name": "three rows of one well", "dpr": 1, "available": [1300, 800],
            "state": {**STATE, "style": _PLAIN, "rows": [{**row, "label": ""} for row in STATE["rows"]]}}
 _GRAY = 0xFF808080
+_NEVER_PAINTED = "#ff00ff"
+_CHIP_AMBER = (240, 173, 45)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -56,8 +64,9 @@ def _flat_panels(layout):
 
 
 @pytest.fixture
-def figure():
-    figure = ReplayFigure(_FIGURE)
+def figure(request):
+    """At scale 1, or at the scale an indirect parametrize asks for. The figure's own numbers do not change with it."""
+    figure = ReplayFigure({**_FIGURE, "dpr": getattr(request, "param", 1)})
     figure.images = _flat_panels(figure.layout)
     figure.sync()
     yield figure
@@ -69,12 +78,19 @@ def canvas(figure):
     return figure
 
 
+def _box_rect(figure, row, box):
+    """Where a box is drawn, on the panel before it, as ``(x, y, w, h)`` in device pixels from the figure's corner."""
+    p = next(p for p in figure.layout.panels if (p["row"], p["column"]) == (row, box - 1))
+    crop, b, img = p["box"], p["next_box"], p["img"]
+    sx, sy = img["w"] / crop["w"], img["h"] / crop["h"]
+    return img["x"] + (b["x"] - crop["x"]) * sx, img["y"] + (b["y"] - crop["y"]) * sy, b["w"] * sx, b["h"] * sy
+
+
 def _red_box_centre(figure, row=0):
     """The middle of the box on the row's first panel, in CSS pixels from the figure's corner."""
-    p = next(p for p in figure.layout.panels if p["row"] == row and p["column"] == 0)
-    crop, box, img = p["box"], p["next_box"], p["img"]
-    return (img["x"] + (box["x"] + box["w"] / 2 - crop["x"]) * img["w"] / crop["w"],
-            img["y"] + (box["y"] + box["h"] / 2 - crop["y"]) * img["h"] / crop["h"])
+    x, y, w, h = _box_rect(figure, row, 1)
+    dpr = figure.canvas.devicePixelRatioF()
+    return (x + w / 2) / dpr, (y + h / 2) / dpr
 
 
 def _send(figure, kind, point, button, buttons):
@@ -96,6 +112,12 @@ def _release(figure, point):
 def hover(figure):
     """A plain move through ``sendEvent``: no real cursor moves, and no button is held."""
     _send(figure, QEvent.Type.MouseMove, _red_box_centre(figure), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton)
+
+
+def _hover_at(figure, x, y):
+    """The same at a point in device pixels from the figure's corner."""
+    dpr = figure.canvas.devicePixelRatioF()
+    _send(figure, QEvent.Type.MouseMove, (x / dpr, y / dpr), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton)
 
 
 def key(widget, combination):
@@ -195,11 +217,12 @@ def test_panel_1_is_nudged_only_in_custom_mode(mode, box, moves):
     figure.close()
 
 
-def test_arrows_and_the_overlay_do_nothing_in_channels(figure):
+@pytest.mark.parametrize("box", [1, 3])
+def test_arrows_and_the_overlay_do_nothing_in_channels(figure, box):
     """There a press selects the row and channel only, and moving boxes is for Zoom Levels (spec section 7.6). A column
-    there is a view and not a zoom level, so the box in hand may have no panel to be drawn on."""
+    there is a view and not a zoom level, so the box in hand may have a panel to be drawn on, or may have none."""
     figure.state["layout"] = "channels"
-    figure.canvas.selected = (0, 3)
+    figure.canvas.selected = (0, box)
     figure.layout = zg.Layout(**{**figure.layout.__dict__, "panels": figure.layout.panels[:2]})
     figure.canvas.set_view(CanvasStatus(state=figure.state), figure.layout, [], {})
     before = chain_of(figure)
@@ -254,11 +277,24 @@ def _rgb(image):
     return pixels[:, :converted.width() * 3].reshape(converted.height(), converted.width(), 3).copy()
 
 
+def _whole_canvas(canvas):
+    """All the canvas paints, in device pixels and RGB, on an image at the scale it was told, which is what a real
+    screen at that scale hands its painter: ``grab`` paints at this machine's own scale, and would squeeze a figure told
+    1.5. It starts a color nothing draws, since the widget is opaque and must cover every pixel itself. Like ``grab``,
+    this paints whether or not Qt was asked to: only the event loop can say that."""
+    dpr = canvas.devicePixelRatioF()
+    image = QImage(math.ceil(canvas.width() * dpr), math.ceil(canvas.height() * dpr), QImage.Format.Format_RGB32)
+    image.fill(QColor(_NEVER_PAINTED))
+    image.setDevicePixelRatio(dpr)
+    canvas.render(image)
+    return _rgb(image)
+
+
 def _shown(figure):
     """The figure as the canvas shows it, surround cut away, in device pixels and RGB."""
     ox, oy = figure.canvas.figure_origin()
     w, h = figure.layout.figure
-    return _rgb(figure.canvas.grab().toImage())[oy:oy + h, ox:ox + w]
+    return _whole_canvas(figure.canvas)[oy:oy + h, ox:ox + w]
 
 
 def _overlay_pixels(pixels):
@@ -277,30 +313,84 @@ def test_overlay_never_reaches_an_export(canvas, tmp_path):
 
 
 def test_the_overlay_comes_and_goes_with_what_the_tool_shows_it_for(figure, monkeypatch):
-    """Contract section 7: dragging, hovering the figure, within 1500 ms of a key, or while a box field has focus."""
+    """Contract section 7: dragging, hovering the figure, within 1500 ms of a key or a tab click, or while a box field
+    has focus. What is on screen is what the event loop paints by itself, so each step must also have asked for it, with
+    no help from an owner, which has no reason to send a view when a click makes no undo step."""
     canvas = figure.canvas
-    assert no_overlay_pixels(_shown(figure))
+    canvas.box_changed.disconnect(figure._take_chain)
+    painted = []
+    monkeypatch.setattr(canvas, "_note_frame", lambda *_: painted.append(True))
+
+    def overlay_after_the_loop():
+        painted.clear()
+        QApplication.processEvents()
+        assert painted
+        return not no_overlay_pixels(_shown(figure))
+
+    assert not overlay_after_the_loop()
     x, y = _red_box_centre(figure)
     _press(figure, (x, y))
-    assert not no_overlay_pixels(_shown(figure))
+    assert overlay_after_the_loop()
     _release(figure, (x, y))
-    assert no_overlay_pixels(_shown(figure))
+    assert not overlay_after_the_loop()
     hover(figure)
-    assert not no_overlay_pixels(_shown(figure))
+    assert overlay_after_the_loop()
     QApplication.sendEvent(canvas, QEvent(QEvent.Type.Leave))
-    assert no_overlay_pixels(_shown(figure))
+    assert not overlay_after_the_loop()
     canvas.set_box_field_focused(True)
-    assert not no_overlay_pixels(_shown(figure))
+    assert overlay_after_the_loop()
     canvas.set_box_field_focused(False)
-    assert no_overlay_pixels(_shown(figure))
-    rp.press_arrow(figure, "Right", False)
-    assert not no_overlay_pixels(_shown(figure))
+    assert not overlay_after_the_loop()
     clock = time.perf_counter
-    monkeypatch.setattr(time, "perf_counter", lambda: clock() + 1.6)
-    assert no_overlay_pixels(_shown(figure))
+    for flash in (lambda: rp.press_arrow(figure, "Right", False), lambda: canvas.set_selection(1, 2)):
+        flash()
+        assert canvas._flash_timer.isActive() and canvas._flash_timer.interval() == 1600
+        assert overlay_after_the_loop()
+        canvas._flash_timer.stop()
+        monkeypatch.setattr(time, "perf_counter", lambda: clock() + 1.6)
+        canvas._flash_timer.timeout.emit()      # the overlay leaves by itself, with no hand to ask for the paint
+        assert not overlay_after_the_loop()
+        monkeypatch.setattr(time, "perf_counter", clock)
     monkeypatch.undo()
 
 
+@pytest.mark.parametrize("figure", [1, 1.5], indirect=True)
+def test_the_frame_lands_one_to_one_with_the_surround_painted_around_it(figure, tmp_path):
+    """One device pixel per figure pixel at Herb's scale too, or every panel is resampled on its way to the screen. The
+    widget is opaque, so what the surround does not paint would be whatever was there before."""
+    whole = _whole_canvas(figure.canvas)
+    ox, oy = figure.canvas.figure_origin()
+    w, h = figure.layout.figure
+    assert (ox, oy) == (round(12 * figure.canvas.devicePixelRatioF()),) * 2     # the tool's stage, 12 CSS pixels
+    assert np.array_equal(whole[oy:oy + h, ox:ox + w], export_png(figure, tmp_path))
+    whole[oy:oy + h, ox:ox + w] = 255
+    assert (whole == 255).all()
+
+
+@pytest.mark.parametrize("figure", [1, 1.5], indirect=True)
+def test_the_overlay_sits_on_the_box_in_hand_on_the_row_in_hand(figure):
+    """Contract section 7: dashes just outside the box, white and black both, since a dash the same in both would cover
+    the white, and a white handle on each corner."""
+    figure.canvas.set_selection(2, 1)
+    pixels, dpr = _shown(figure), figure.canvas.devicePixelRatioF()
+    x, y, w, h = _box_rect(figure, 2, 1)
+    assert y == int(y)                          # or the line just above the box would not be one row of pixels
+    for cx, cy in ((x, y), (x + w, y), (x, y + h), (x + w, y + h)):
+        assert (pixels[int(cy), int(cx)] == 255).all()
+    between_handles = slice(int(x + 6 * dpr), int(x + w - 6 * dpr))
+    line = pixels[int(y) - 1, between_handles]
+    assert (line == 255).all(axis=1).any() and (line == 0).all(axis=1).any()
+    black = (line == 0).all(axis=1).astype(int)
+    assert 2 * len(line) / np.count_nonzero(np.diff(black)) == pytest.approx(7 * dpr, abs=1.5)      # 4 on, 3 off
+    assert no_overlay_pixels(pixels[int(y) - 2:int(y) - 1, between_handles])
+    assert no_overlay_pixels(pixels[int(y):int(y) + 1, between_handles])
+    row_2_starts = next(p["img"]["y"] for p in figure.layout.panels if p["row"] == 2)
+    assert no_overlay_pixels(pixels[:row_2_starts])
+    _ys, xs = np.nonzero((pixels == 255).all(axis=2) | (pixels == 0).all(axis=2))
+    assert xs.min() == pytest.approx(x - 4 * dpr, abs=1) and xs.max() + 1 == pytest.approx(x + w + 4 * dpr, abs=1)
+
+
+@pytest.mark.parametrize("figure", [1, 1.5], indirect=True)
 def test_handles_sit_outside_a_tiny_box(figure):
     """Under 12 px a box would be all handle (contract section 7): 8 px squares clear of it, and white reads white
     there."""
@@ -315,7 +405,8 @@ def test_handles_sit_outside_a_tiny_box(figure):
     x0 = p["img"]["x"] + (chain[1]["x"] - p["box"]["x"]) * sx
     y0 = p["img"]["y"] + (chain[1]["y"] - p["box"]["y"]) * sx
     # The north west handle's middle, 4 px half side plus 1 px out, from the box's corner.
-    assert (_shown(figure)[int(y0 - 5), int(x0 - 5)] == 255).all()
+    out = 5 * figure.canvas.devicePixelRatioF()
+    assert (_shown(figure)[int(y0 - out), int(x0 - out)] == 255).all()
 
 
 def test_image_needed_is_said_on_screen_only(tmp_path):
@@ -334,24 +425,54 @@ def test_image_needed_is_said_on_screen_only(tmp_path):
     figure.close()
 
 
+@pytest.mark.parametrize("figure", [1, 1.5], indirect=True)
 def test_a_chip_is_on_screen_only_and_a_press_on_it_jumps_to_the_well(canvas, tmp_path):
     chip = {"row": 0, "panel": 0, "text": "Hoechst Not Aligned", "well": "w1"}
     canvas.canvas.set_view(CanvasStatus(state=canvas.state, chips=(chip,)), canvas.layout,
                            zg.figure_ops(canvas.state, canvas.layout), canvas.images)
     wells, before = [], chain_of(canvas)
     canvas.canvas.chip_pressed.connect(wells.append)
-    shown = _shown(canvas)
+    shown, dpr = _shown(canvas), canvas.canvas.devicePixelRatioF()
     assert no_overlay_pixels(export_png(canvas, tmp_path))
+    ys, xs = np.nonzero((shown == _CHIP_AMBER).all(axis=2))
+    img = next(p for p in canvas.layout.panels if (p["row"], p["column"]) == (0, 0))["img"]
+    assert xs.max() + 1 == pytest.approx(img["x"] + img["w"] - 4 * dpr, abs=1)  # its top right, at this scale
+    assert ys.min() == pytest.approx(img["y"] + 4 * dpr, abs=1)
+    assert ys.max() + 1 - ys.min() == pytest.approx((11 + 2 * 3) * dpr, abs=1)
     x, y = canvas.canvas.chip_spots()[0]
-    assert (shown[int(y), int(x)] != np.array(_gray_rgb())).any()
     _press(canvas, (x, y))
     _move(canvas, (x + 30, y + 30))
     _release(canvas, (x + 30, y + 30))
     assert wells == ["w1"] and chain_of(canvas) == before
 
 
-def _gray_rgb():
-    return [(_GRAY >> 16) & 255, (_GRAY >> 8) & 255, _GRAY & 255]
+def test_a_chip_on_a_panel_the_layout_no_longer_has_is_left_off(figure):
+    """An old status over a new layout: the next status puts it right, and it must not cost the figure every paint until
+    then."""
+    stale = {"row": 9, "panel": 0, "text": "Hoechst Not Aligned", "well": "w1"}
+    figure.canvas.set_view(CanvasStatus(state=figure.state, chips=(stale,)), figure.layout,
+                           zg.figure_ops(figure.state, figure.layout), figure.images)
+    assert not (_shown(figure) == _CHIP_AMBER).all(axis=2).any() and figure.canvas.chip_spots() == []
+
+
+@pytest.mark.parametrize("asked, held, overlay", [((5, 1), (2, 1), True), ((0, 9), (0, 3), True),
+                                                   ((-1, -1), (0, 0), False)])
+def test_a_stale_selection_from_the_sidebar_is_clamped_and_paints(figure, asked, held, overlay):
+    """The sidebar can hold a row the figure has just lost, and the paint looks that row up."""
+    figure.canvas.set_selection(*asked)
+    assert figure.canvas.selected == held and no_overlay_pixels(_shown(figure)) != overlay
+
+
+def test_a_paint_that_raises_closes_its_painter(figure, monkeypatch):
+    """Left open under ``grab``, which is how the rig reads the canvas, it ends the process with no word, exit 127."""
+    def fail(*_):
+        raise RuntimeError("this paint fails")
+
+    monkeypatch.setattr(figure.canvas, "_paint_figure", fail)
+    with pytest.raises(RuntimeError, match="this paint fails"):
+        figure.canvas.grab()
+    monkeypatch.undo()
+    assert not figure.canvas.grab().isNull()
 
 
 def test_a_selection_is_clamped_when_the_figure_shrinks(figure):
@@ -368,15 +489,30 @@ def test_a_selection_is_clamped_when_the_figure_shrinks(figure):
     assert not no_overlay_pixels(_shown(figure))
 
 
+_FILE = dict(size=1, mtime_ns=1, plane=None, shape=(400, 600), dtype="uint16", hists=[np.ones(65536)],
+             value_range=(0, 65535))
+
+
+def _b1_document():
+    """A real document of one DIC and one Hoechst, with all its views ticked: what the model makes, not rows by hand."""
+    S = zm.place_group(zm.new_figure(), zm.PlacedGroup(files=(
+        zm.PlacedFile(path=r"E:\a\B1_DIC.tif", sha256="d", kind="gray", **_FILE),
+        zm.PlacedFile(path=r"E:\a\B1_Hoechst.tif", sha256="h", kind="stain", **{**_FILE, "plane": 0}),)))
+    return zm.set_table(S, show={kind: True for kind in zm.table_kinds(S)})
+
+
+def _figure_of(S):
+    """A hidden canvas on a real document, as the panel will show it."""
+    return ReplayFigure({**_FIGURE, "state": canvas_status(S, zm.figure_status(S), zm.figure_layout(S, 200)).state})
+
+
+def _row_of(S, figure, name):
+    return next(i for i, row in enumerate(figure.state["rows"]) if zm.view_name(S, row["view"]) == name)
+
+
 def test_a_chip_names_the_refused_stain_on_the_panels_that_draw_it():
     """On the first filled panel of each row drawing it, and not on the DIC's row, which is not what failed."""
-    S = zm.new_figure()
-    file = dict(size=1, mtime_ns=1, plane=None, shape=(400, 600), dtype="uint16", hists=[np.ones(65536)],
-                value_range=(0, 65535))
-    S = zm.place_group(S, zm.PlacedGroup(files=(
-        zm.PlacedFile(path=r"E:\a\B1_DIC.tif", sha256="d", kind="gray", **file),
-        zm.PlacedFile(path=r"E:\a\B1_Hoechst.tif", sha256="h", kind="stain", **{**file, "plane": 0}),)))
-    S = zm.set_table(S, show={kind: True for kind in zm.table_kinds(S)})
+    S = _b1_document()
     layout = zm.figure_layout(S, 200)
     status = canvas_status(S, zm.figure_status(S), layout)
     chips = {(c["row"], c["panel"]): c["text"] for c in status.chips}
@@ -384,6 +520,17 @@ def test_a_chip_names_the_refused_stain_on_the_panels_that_draw_it():
     assert chips == {(views.index(view), 0): "Hoechst Not Aligned" for view in ("Hoechst", "Merged")}
     assert {c["well"] for c in status.chips} == {S["wells"][0]["id"]}
     assert status.state["rows"][0]["width"] == 600
+
+
+def test_a_nudge_reads_the_reference_s_size_and_the_panel_1_mode():
+    """What a nudge of panel 1 is bounded by: the reference file, which need not be the well's first channel."""
+    S = _b1_document()
+    well = S["wells"][0]
+    well["channels"][1]["shape"] = [800, 1200]
+    well["reference"] = well["channels"][1]["id"]
+    S["panel1Mode"] = "custom"
+    state = canvas_status(S, zm.figure_status(S), zm.figure_layout(S, 200)).state
+    assert (state["rows"][0]["height"], state["rows"][0]["width"]) == (800, 1200) and state["panel1Mode"] == "custom"
 
 
 # --- keys ------------------------------------------------------------------------------------------------------------
@@ -398,27 +545,36 @@ def _make_active(window):
 
 
 class _PanelWithNumberField(QWidget):
-    """Stands in for Task 20's panel: a canvas, a real number field and a real text field, with a window-wide Ctrl+Z of
-    the kind napari's actions hold, in a window that is really the active one, so that Qt's shortcut map is really
-    asked."""
+    """Stands in for Task 20's panel: a canvas showing a figure, real fields, a real button and checkbox, with
+    window-wide shortcuts of the kind napari's actions hold, in a window that is really the active one, so that Qt's
+    shortcut map is really asked."""
 
     def __init__(self):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         self.canvas = ZoomCanvas(self)
         self.number, self.text = QLineEdit("12", self), QLineEdit("A2", self)
-        self.button = QPushButton("Add Files", self)
+        self.button, self.check = QPushButton("Add Files", self), QCheckBox("Show Next Box", self)
+        self.combo = QComboBox(self)
+        self.combo.addItems(["Whole", "Custom"])
         column = QVBoxLayout(self)
-        for widget in (self.canvas, self.number, self.text, self.button):
+        for widget in (self.canvas, self.number, self.text, self.button, self.check, self.combo):
             column.addWidget(widget)
-        self.undone = self.redone = self.napari_took = 0
+        self.undone = self.redone = 0
+        self.window_took = {"Ctrl+Z": 0, "Ctrl+S": 0, "Right": 0}
+        self.moved = []
         self.canvas.undo_step.connect(self._step)
-        self.canvas.route_keys_of(self.number)
-        self.canvas.route_keys_of(self)
-        action = QAction("Undo In Napari", self)
-        action.setShortcut(QKeySequence("Ctrl+Z"))
-        action.triggered.connect(self._napari)
-        self.addAction(action)
+        self.canvas.box_changed.connect(lambda _well, chain, _finished: self.moved.append(chain))
+        for widget in (self.number, self.button, self.check, self):
+            self.canvas.route_keys_of(widget)
+        for combination in self.window_took:
+            action = QAction(f"{combination} In Napari", self)
+            action.setShortcut(QKeySequence(combination))
+            action.triggered.connect(lambda _checked=False, c=combination: self._took(c))
+            self.addAction(action)
+        state = _FIGURE["state"]
+        layout = zg.compute_layout(state, 40)
+        self.canvas.set_view(CanvasStatus(state=state), layout, zg.figure_ops(state, layout), {})
         self.resize(600, 400)
         self.show()
         _make_active(self)
@@ -430,8 +586,18 @@ class _PanelWithNumberField(QWidget):
         else:
             self.redone += 1
 
-    def _napari(self):
-        self.napari_took += 1
+    def _took(self, combination):
+        self.window_took[combination] += 1
+
+    @property
+    def napari_took(self):
+        return self.window_took["Ctrl+Z"]
+
+    def focus_on(self, name):
+        widget = getattr(self, name)
+        widget.setFocus()
+        assert QApplication.focusWidget() is widget        # or what follows could not tell
+        return widget
 
 
 @pytest.fixture
@@ -460,7 +626,7 @@ def test_ctrl_z_in_a_text_field_stays_its_own(panel_with_number_field):
     assert panel.text.text() != "B3" and (panel.undone, panel.napari_took) == (0, 0)
 
 
-@pytest.mark.parametrize("name", ["canvas", "button"])
+@pytest.mark.parametrize("name", ["canvas", "button", "check"])
 def test_ctrl_z_outside_a_field_beats_a_window_action(panel_with_number_field, name):
     """A button or the canvas takes no Ctrl+Z of its own, so without the filter napari's action would have it."""
     panel = panel_with_number_field
@@ -468,19 +634,70 @@ def test_ctrl_z_outside_a_field_beats_a_window_action(panel_with_number_field, n
     assert (panel.undone, panel.napari_took) == (1, 0)
 
 
-def test_the_window_action_is_really_there_to_beat(panel_with_number_field):
-    """Asked past the canvas's routing, napari's action takes the key, so the tests above can say no."""
+@pytest.mark.parametrize("combination", ["Ctrl+Z", "Ctrl+S", "Right"])
+def test_the_window_action_is_really_there_to_beat(panel_with_number_field, combination):
+    """Asked past the canvas's routing, napari's action takes the key, so the tests around this can say no."""
     panel = panel_with_number_field
     panel.canvas.removeEventFilter(panel.canvas._keys)
     panel.removeEventFilter(panel.canvas._keys)
-    key(panel.canvas, "Ctrl+Z")
-    assert (panel.undone, panel.napari_took) == (0, 1)
+    key(panel.canvas, combination)
+    assert panel.undone == 0 and panel.window_took[combination] == 1
+
+
+@pytest.mark.parametrize("name", ["canvas", "number", "button"])
+def test_the_window_keeps_every_key_that_is_not_the_figure_s(panel_with_number_field, name):
+    """The route says yes to the figure's own keys and no others, or Ctrl+S would stop working with focus in the
+    panel."""
+    panel = panel_with_number_field
+    key(panel.focus_on(name), "Ctrl+S")
+    assert panel.window_took["Ctrl+S"] == 1
+
+
+@pytest.mark.parametrize("name", ["canvas", "button", "check"])
+def test_arrows_nudge_while_focus_is_not_in_a_field(panel_with_number_field, name):
+    """Contract section 23: a button or a checkbox counts as no field. By itself a button takes an arrow to hand focus
+    to its neighbour, where the next Space would press that one. A window's arrow action must not get there first."""
+    panel = panel_with_number_field
+    widget = panel.focus_on(name)
+    key(widget, "Right")
+    key(widget, "Shift+Down")
+    assert [(chain[1]["x"], chain[1]["y"]) for chain in panel.moved] == [(_CHAIN[1]["x"] + 1, _CHAIN[1]["y"]),
+                                                                         (_CHAIN[1]["x"], _CHAIN[1]["y"] + 10)]
+    assert QApplication.focusWidget() is widget and panel.window_took["Right"] == 0
+
+
+@pytest.mark.parametrize("arrow", ["Left", "Right", "Up", "Down"])
+@pytest.mark.parametrize("name", ["number", "text", "combo"])
+def test_an_arrow_in_a_field_stays_the_field_s(panel_with_number_field, name, arrow):
+    """A line edit has no use for Up and Down, nor a list for Left and Right, so those come on to the panel's root: what
+    counts is where focus is, not who was asked."""
+    panel = panel_with_number_field
+    key(panel.focus_on(name), arrow)
+    assert panel.moved == []
+
+
+def test_a_press_gives_the_canvas_focus_and_tab_can_reach_it(panel_with_number_field):
+    """So that arrows work straight after a click, and from the keyboard with no click at all (contract section 23)."""
+    panel = panel_with_number_field
+    panel.focus_on("number")
+    for kind, buttons in ((QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
+                          (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)):
+        gui_flows._send_mouse(panel.canvas, kind, QPointF(1, 1), Qt.MouseButton.LeftButton, buttons)
+    assert panel.canvas.hasFocus()
+    QTest.keyClick(panel.focus_on("number"), Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+    assert panel.canvas.hasFocus()
 
 
 @pytest.mark.parametrize("combination", ["Ctrl+Y", "Ctrl+Shift+Z"])
 def test_the_redo_keys(panel_with_number_field, combination):
     key(panel_with_number_field.number, combination)
     assert (panel_with_number_field.redone, panel_with_number_field.undone) == (1, 0)
+
+
+def test_alt_with_the_history_keys_is_neither(panel_with_number_field):
+    """As in the tool, ``!e.altKey``: Ctrl+Alt+Z stays free for whoever wants it."""
+    key(panel_with_number_field.canvas, "Ctrl+Alt+Z")
+    assert (panel_with_number_field.undone, panel_with_number_field.redone) == (0, 0)
 
 
 def test_keys_and_drags_are_ignored_during_an_export(figure):
@@ -526,6 +743,21 @@ def test_a_press_selects_the_channel_tab(canvas_with_hoechst_row, tab_changes):
     assert tab_changes == ["Hoechst"]
 
 
+def test_a_press_on_a_real_figure_says_the_channel_s_kind():
+    """The signal carries the table's kind key, which is what a real row's view is, and a tab is found through that. The
+    hand-written row of the test above says "Hoechst" only because it was written so."""
+    S = _b1_document()
+    figure = _figure_of(S)
+    changes = []
+    figure.canvas.channel_selected.connect(changes.append)
+    row = _row_of(S, figure, "Hoechst")
+    press(figure, (row, 3))
+    assert changes == [figure.state["rows"][row]["view"]] and changes != ["Hoechst"]
+    assert zm.view_name(S, changes[0]) == "Hoechst"
+    assert [c["name"] for c in zm.view_channels(S, S["wells"][0], changes[0])] == ["Hoechst"]
+    figure.close()
+
+
 def test_pressing_merged_leaves_the_tab_and_selects_the_row(canvas_with_hoechst_row, tab_changes):
     rows = []
     canvas_with_hoechst_row.canvas.row_selected.connect(rows.append)
@@ -544,11 +776,43 @@ def test_a_release_the_canvas_never_saw_ends_the_drag(figure):
     assert chain_of(figure) == dragged and len(figure.finished) == 1 and not figure.canvas.dragging
 
 
+def test_a_drag_starts_only_when_a_box_really_is_about_to_move(figure):
+    """Where a refine for the old box must stop. A click that only selects, or an arrow against a clamp, changes nothing
+    and makes no undo step, so the refine it would stop would never be started again (contract section 7)."""
+    started = []
+    figure.canvas.drag_started.connect(lambda: started.append(True))
+    x, y = _red_box_centre(figure)
+    before = chain_of(figure)[0]
+    _press(figure, (x, y))
+    _move(figure, (x + 1, y))
+    _release(figure, (x + 1, y))
+    assert not started and figure.finished == [before]
+    _press(figure, (x, y))
+    assert not started
+    for reach in (2, 10, 20):
+        _move(figure, (x + reach, y))
+        assert len(started) == (0 if reach == 2 else 1)
+    _release(figure, (x + 20, y))
+    assert len(started) == 1
+    rp.press_arrow(figure, "Right", False)
+    assert len(started) == 2
+    against_the_edge = zg.move_chain(chain_of(figure)[0], 1, -100000, 0, None, None)
+    for row in figure.state["rows"]:
+        row["chain"] = against_the_edge
+    figure.sync()
+    rp.press_arrow(figure, "Left", False)
+    assert len(started) == 2 and chain_of(figure)[0] == against_the_edge
+
+
+@pytest.mark.parametrize("figure", [1, 1.5], indirect=True)
 def test_the_canvas_says_what_it_has_to_fit_into_when_it_changes_size(figure):
+    """In device pixels, which is what a figure is fitted in, so at Herb's scale it fills the canvas and not two
+    thirds."""
     said = []
     figure.canvas.size_changed.connect(lambda w, h: said.append((w, h)))
     figure.canvas.resize(1000, 700)
-    assert said == [(1000 - 2 * 12, 700 - 2 * 12)] == [figure.canvas.available_size()]
+    dpr = figure.canvas.devicePixelRatioF()
+    assert said == [((1000 - 2 * 12) * dpr, (700 - 2 * 12) * dpr)] == [figure.canvas.available_size()]
 
 
 def test_a_drag_commits_once_for_a_whole_well_and_only_the_left_button_counts(figure):
@@ -652,23 +916,69 @@ def test_the_words_on_the_canvas_repaint_while_there_is_no_picture(monkeypatch):
     QApplication.processEvents()
 
 
-def test_the_hover_says_where_the_pointer_is_in_native_pixels():
-    """Contract section 7, in the app's words: the row, the panel, the file's pixel, and how far the panel is
-    reduced."""
+@pytest.mark.parametrize("dpr, column, available, digits", [(1, 2, (1300, 800), 2), (1.5, 2, (1300, 800), 2),
+                                                             (1.5, 0, (600, 400), 0)])
+def test_the_hover_says_where_the_pointer_is_in_native_pixels(dpr, column, available, digits):
+    """Contract section 7, in the app's words: the row, the panel, the file's pixel, and how far the panel is reduced,
+    with no decimals from 10. Off every panel, and on leaving, it says nothing."""
     state = json.loads(json.dumps(STATE))
     for row in state["rows"]:
         row["pixelSize"] = 0.5
-    figure = ReplayFigure({**_FIGURE, "state": state})
+    figure = ReplayFigure({**_FIGURE, "state": state, "dpr": dpr, "available": available})
     said = []
     figure.canvas.hover_status.connect(said.append)
-    p = next(p for p in figure.layout.panels if (p["row"], p["column"]) == (1, 2))
+    p = next(p for p in figure.layout.panels if (p["row"], p["column"]) == (1, column))
     x, y = zg.to_native(p, p["img"]["x"] + 10, p["img"]["y"] + 20)
-    _send(figure, QEvent.Type.MouseMove, (p["img"]["x"] + 10, p["img"]["y"] + 20), Qt.MouseButton.NoButton,
-          Qt.MouseButton.NoButton)
-    ratio = p["box"]["w"] / p["img"]["w"]
-    assert said[-1] == (f"Hoechst  |  Panel 3  |  X {int(x)}, Y {int(y)} Px  ({x * 0.5:.1f}, {y * 0.5:.1f} \u00b5m)"
-                        f"  |  {ratio:.2f} Native Px Per Screen Px")
+    _hover_at(figure, p["img"]["x"] + 10, p["img"]["y"] + 20)
+    ratio = p["box"]["w"] / p["img"]["w"] * dpr
+    assert (ratio >= 10) == (digits == 0)
+    assert said[-1] == (f"Hoechst  |  Panel {column + 1}  |  X {int(x)}, Y {int(y)} Px  ({x * 0.5:.1f}, {y * 0.5:.1f} "
+                        f"\u00b5m)  |  {ratio:.{digits}f} Native Px Per Screen Px")
+    _hover_at(figure, p["img"]["x"] - 0.5, p["img"]["y"] + 20)
+    assert said[-1] == ""
+    _hover_at(figure, p["img"]["x"] + 10, p["img"]["y"] + 20)
+    QApplication.sendEvent(figure.canvas, QEvent(QEvent.Type.Leave))
+    assert said[-1] == ""
     figure.close()
+
+
+@pytest.mark.parametrize("edit_label, name", [(False, "some_image.tif"), (True, "Hoechst")])
+def test_the_hover_names_a_row_with_a_blank_label(edit_label, name):
+    """As the tool does, ``row.label||row.fileName``: a file with no well token has a blank label, and the status bar
+    must still say which image the pointer is on. A blank row of a well with several says which of them."""
+    if edit_label:
+        S = _b1_document()
+        hoechst = next(kind for kind in zm.table_kinds(S) if zm.view_name(S, kind) == "Hoechst")
+        S = zm.set_row_label(S, S["wells"][0]["id"], hoechst, "")
+        row = _row_of(S, _figure_of(S), name)
+    else:
+        S, row = zm.place_group(zm.new_figure(), zm.PlacedGroup(files=(
+            zm.PlacedFile(path=r"E:\a\some_image.tif", sha256="s", kind="gray", **_FILE),))), 0
+    figure = _figure_of(S)
+    said = []
+    figure.canvas.hover_status.connect(said.append)
+    p = next(p for p in figure.layout.panels if (p["row"], p["column"]) == (row, 1))
+    assert p["label"] == ""
+    _hover_at(figure, p["img"]["x"] + 10, p["img"]["y"] + 20)
+    assert said[-1].startswith(f"{name}  |  Panel 2  |  X ")
+    figure.close()
+
+
+@pytest.mark.parametrize("figure", [1, 1.5], indirect=True)
+def test_the_cursor_says_what_a_press_would_do_with_tolerances_at_its_scale(figure):
+    """Contract section 7. 8 CSS pixels from a corner is a corner at any scale, so 12 device pixels is one only at
+    Herb's: a hover read at the wrong scale shows a move cursor where a press would resize."""
+    x, y, w, h = _box_rect(figure, 0, 1)
+    last = next(p for p in figure.layout.panels if (p["row"], p["column"]) == (0, 3))["img"]
+    diagonal, other, move = (Qt.CursorShape.SizeFDiagCursor, Qt.CursorShape.SizeBDiagCursor,
+                             Qt.CursorShape.SizeAllCursor)
+    at_12 = diagonal if figure.canvas.devicePixelRatioF() == 1.5 else move
+    for point, shape in (((x, y), diagonal), ((x + w, y), other), ((x, y + h), other), ((x + w, y + h), diagonal),
+                         ((x + w / 2, y + h / 2), move), ((x + 12, y), at_12),
+                         ((x - 40, y - 40), Qt.CursorShape.CrossCursor),
+                         ((last["x"] + 5, last["y"] + 5), Qt.CursorShape.ArrowCursor)):
+        _hover_at(figure, *point)
+        assert figure.canvas.cursor().shape() == shape, point
 
 
 # --- paint_ops, against what its rules say the pixels are ------------------------------------------------------------
@@ -685,16 +995,24 @@ def _ink(pixels):
     return int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
 
 
-def test_a_panel_lands_at_its_place_one_to_one_in_either_form():
-    as_rgb32 = np.full((4, 5), 0xFF102030, np.uint32)
-    as_rgb = np.empty((4, 5, 3), np.uint8)
-    as_rgb[:] = (0x10, 0x20, 0x30)
-    ops = [{"k": "image", "row": 0, "panel": 0, "x": 3, "y": 2, "w": 5, "h": 4},
-           {"k": "image", "row": 1, "panel": 0, "x": 20, "y": 2, "w": 5, "h": 4}]
-    pixels = _painted(ops, {(0, 0): as_rgb32, (1, 0): as_rgb})
+_PANEL_RGB = np.arange(8 * 9 * 3, dtype=np.uint8).reshape(8, 9, 3)    # no two pixels alike, so a flip shows
+_PANEL_UINT32 = (0xFF000000 | _PANEL_RGB[..., 0].astype(np.uint32) << 16 | _PANEL_RGB[..., 1].astype(np.uint32) << 8
+                 | _PANEL_RGB[..., 2])
+
+
+@pytest.mark.parametrize("view", [lambda a: a[2:6, 3:8].copy(), lambda a: a[2:6, 3:8], lambda a: a[2:6, 3:8][::-1],
+                                  lambda a: a[2:6, 3:8][:, ::-1], lambda a: np.rot90(a[2:7, 3:7])],
+                         ids=["tight", "crop", "flip up down", "flip left right", "turned"])
+def test_a_panel_lands_at_its_place_one_to_one_in_either_form(view):
+    """Orientation is flips then ``np.rot90``, which are views, and 11 of 61 saved wells have one (design section 6)."""
+    want = view(_PANEL_RGB)
+    h, w = want.shape[:2]
+    ops = [{"k": "image", "row": 0, "panel": 0, "x": 3, "y": 2, "w": w, "h": h},
+           {"k": "image", "row": 1, "panel": 0, "x": 20, "y": 2, "w": w, "h": h}]
+    pixels = _painted(ops, {(0, 0): view(_PANEL_UINT32), (1, 0): view(_PANEL_RGB)})
     for left in (3, 20):
-        assert (pixels[2:6, left:left + 5] == (0x10, 0x20, 0x30)).all()
-    assert (pixels[1, 3] == 255).all() and (pixels[2, 2] == 255).all() and (pixels[6, 3] == 255).all()
+        assert np.array_equal(pixels[2:2 + h, left:left + w], want)
+    assert (pixels[1, 3] == 255).all() and (pixels[2, 2] == 255).all() and (pixels[2 + h, 3] == 255).all()
 
 
 def test_a_panel_with_no_picture_is_the_tool_s_gray_and_one_of_the_wrong_size_is_refused():

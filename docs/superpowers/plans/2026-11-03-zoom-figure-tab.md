@@ -885,6 +885,10 @@ def test_export_never_uses_the_pyramid(figure, tmp_path, monkeypatch):
   - **A job asked for one channel** (Align Again, Move To, Treat As Same Field) passes `channel_id=`, so it cannot touch another well holding the same pair. A hand-set choice made while that job runs is still replaced when it lands, so the choice cancels the job or drops its result.
   - **`placement_notes(group)`** is said after a group lands: it holds the all-zero files and the stains past the canvas limit, which `plan_wells` leaves out, so no aligner runs on them.
   - **Show F1** opens the first `Status.not_ready` entry's `well_id`, not its name, since a label can repeat. **Use Stain On Top** shows beside the hidden-stain line while `Status.hidden_wells` is not empty.
+- **Handed on from Task 18, which has no panel to wire:**
+  - **`route_keys_of`** goes on every number field, every button and checkbox, and the panel's root, and on each button a section builds later. A button takes an arrow's KeyPress for itself, to hand focus to its neighbour, before its parent is asked, so an unrouted one drops the nudge and moves focus to where the next Space would press it (contract section 23). Anything that is not a `QAbstractButton` counts as a field, so a color swatch must be a button. The panel's test walks `findChildren(QAbstractButton)`, presses an arrow on each with focus on it, and asserts that the chain moved and focus stayed.
+  - **`channel_selected` carries the table's kind key,** such as `hoechst:stain:uint16`, never a display name, and no well. Find the tab through `zoom_model.view_name` or `view_channels`. `row_selected`, which comes first, gives the row and so the well.
+  - **`drag_started` stops a refine, and the finished `box_changed` after it restarts one, changed or not.** It fires on the first move past the threshold and on an arrow that changes the chain, never on a click that only selects or an arrow against a clamp. A drag out and back does fire it and then finishes on the chain it started from, where `History.commit` makes no step, so a handler that syncs only when a step was made leaves the panels on overview pixels.
 
 - [ ] **Step 1: Write failing tests:**
 
@@ -1022,6 +1026,7 @@ def test_scale_matrix_has_no_bar_without_a_named_source(tmp_path):
 - [ ] **Step 4: Real-file sheets.** The section 6 table: expected against got in `align.csv`, panels against an independent numpy and tifffile reference, `register.check` verdicts, one sheet per well. **Read every sheet.**
 
 - [ ] **Step 5: Commit** with the notebook entry for Delivery 1: motivation, what, methodological decisions (blend, area averaging order, alignment, scale sources, no quantification), verification.
+  - **For that entry, from Task 18's review:** Task 18's report said its 60 named mutants were all caught. That was wrong. A reviewer's own 60 in-memory patches left 34 surviving `test_zoom_figure_canvas.py`, because `grab` paints whether or not Qt was asked to, keys went straight to the canvas so focus never mattered, everything but the press ran at scale 1, and the overlay was checked for presence and not place. The tests were then rebuilt on what the event loop paints, a real focus chain and both scales. Measured after that, with the survivors the review named rebuilt from their names, since its own patches are not in the repo: 79 in-memory patches, 77 caught, and the 2 left change nothing a person can see (`WA_OpaquePaintEvent` off, the frame in ARGB32 rather than RGB32). Quote this, not the first claim.
 
 ### Task 23: Delivery 1 evaluation and checkpoint 2
 

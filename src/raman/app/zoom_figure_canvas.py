@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import ntpath
 import os
 import time
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 import numpy as np
 from qtpy.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QFont, QFontMetricsF, QImage, QKeySequence, QPainter, QPen, QTransform
-from qtpy.QtWidgets import QApplication, QWidget
+from qtpy.QtWidgets import QAbstractButton, QApplication, QWidget
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session import zoom_geometry as zg
@@ -130,8 +131,8 @@ def paint_ops(qimage, ops, panel_images) -> None:
     """Paint a drawing list on ``qimage``, the one call for preview and export. The caller fills the background first.
 
     ``panel_images`` is ``{(row, panel): array}``, each ``uint32`` 0xffRRGGBB, which blits with no conversion, or
-    ``uint8`` RGB, and exactly the size its op says. A panel with no array draws the tool's gray. An export must not get
-    that far: it knows what it has read."""
+    ``uint8`` RGB, and exactly the size its op says. A crop, a flip or a turn of one will do. A panel with no array
+    draws the tool's gray. An export must not get that far: it knows what it has read."""
     painter = QPainter(qimage)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
@@ -143,7 +144,10 @@ def paint_ops(qimage, ops, panel_images) -> None:
                 if pixels is None:
                     painter.fillRect(op["x"], op["y"], op["w"], op["h"], QColor(_MISSING_PANEL))
                 else:
-                    painter.drawImage(op["x"], op["y"], _panel_qimage(pixels, op))
+                    # A view has no one run of memory to wrap, and a tight array costs nothing here. The name keeps it
+                    # alive across the paint.
+                    tight = np.ascontiguousarray(pixels)
+                    painter.drawImage(op["x"], op["y"], _panel_qimage(tight, op))
             elif kind == "stroke":
                 _stroke(painter, op)
             elif kind == "fill":
@@ -163,7 +167,8 @@ class CanvasStatus:
     """What the canvas asks of the figure beyond what it draws.
 
     - ``state``: ``zoom_model.figure_state``, for ``hit_test``, each row's chain and the aspect. A row's ``width`` and
-      ``height`` and the state's ``panel1Mode`` are read only to nudge panel 1. ``None`` with no figure.
+      ``height`` and the state's ``panel1Mode`` are read only to nudge panel 1, and a row's ``name`` only for the hover
+      to say which image a blank label is. ``None`` with no figure.
     - ``chips``: ``{row, panel, text, well}``, on screen only.
     - ``words``: what the canvas says while there is no figure.
     """
@@ -189,8 +194,13 @@ def canvas_status(S, status, layout, words="") -> CanvasStatus:
                           "well": p["well"]})
     state = zm.figure_state(S)
     for row in state["rows"]:
-        reference = next(c for c in wells[row["id"]]["channels"] if c["id"] == wells[row["id"]]["reference"])
+        well = wells[row["id"]]
+        reference = next(c for c in well["channels"] if c["id"] == well["reference"])
         row["height"], row["width"] = reference["shape"]
+        # The tool's hover falls back on the file's name. A well with several rows has several files: its view says
+        # which.
+        row["name"] = (zm.view_name(S, row["view"]) if len(zm.views_for(S, well)) > 1
+                       else ntpath.basename(reference["file"]["path"]))
     return CanvasStatus(state={**state, "panel1Mode": S["panel1Mode"]}, chips=tuple(chips), words=words)
 
 
@@ -243,13 +253,16 @@ def _history_step(event):
 
 
 class _KeyRoute(QObject):
-    """Ctrl+Z and its kin, before anything else can have them.
+    """The figure's keys, before anything else can have them: Ctrl+Z and its kin, and the arrows.
 
     Qt first asks the focus widget, by a ShortcutOverride, whether it wants the key, and only then asks the window's
     shortcuts, which is where napari's actions sit. A ``QLineEdit`` says yes and undoes its own text. So this filter
     answers yes first, wherever it is installed, and takes the KeyPress that follows. Being on a number field beats that
     field's own undo. Being on the panel's root gives it what no child said yes to, a button's for one, and never a text
-    field's, which has said yes by then, so the label keeps its text undo (contract sections 22 and 23)."""
+    field's, which has said yes by then, so the label keeps its text undo (contract sections 22 and 23).
+
+    A button takes an arrow's KeyPress for itself, to hand focus to its neighbour, before its parent is asked. So an
+    arrow reaches the figure from a button only with this filter on that button."""
 
     def __init__(self, canvas):
         super().__init__(canvas)
@@ -258,28 +271,39 @@ class _KeyRoute(QObject):
     def eventFilter(self, watched, event):
         kind = event.type()
         if kind == QEvent.Type.ShortcutOverride:
-            return self._override(watched, event)
+            return self._override(event)
         if kind == QEvent.Type.KeyPress:
             return self._key_press(event)
         return False
 
-    def _override(self, watched, event):
-        canvas = self._canvas
+    def _arrow_is_the_figure_s(self, event):
+        """An arrow, with focus not in a control that uses the keyboard itself: the tool's ``isField``, for which a
+        button, a checkbox and a color are not one (contract section 23). This asks where focus is and not who is
+        watching, since a line edit has no use for Up and lets it on to the root."""
+        if event.key() not in _ARROWS:
+            return False
+        focus = QApplication.focusWidget()
+        return focus is None or focus is self._canvas or isinstance(focus, QAbstractButton)
+
+    def _override(self, event):
         # This line beside no ``key`` line says who took a key the window claims (design section 8.5, Keys).
-        _note_key(canvas.frames, "shortcut_override", event)
-        if _history_step(event) is None and not (watched is canvas and event.key() in _ARROWS):
+        _note_key(self._canvas.frames, "shortcut_override", event)
+        if _history_step(event) is None and not self._arrow_is_the_figure_s(event):
             return False
         event.accept()
         return True
 
     def _key_press(self, event):
-        step = _history_step(event)
-        if step is None:
-            return False
         canvas = self._canvas
-        _note_key(canvas.frames, "key", event)
-        if not canvas.paused:
-            canvas.undo_step.emit(step)
+        step = _history_step(event)
+        if step is not None:
+            _note_key(canvas.frames, "key", event)
+            if not canvas.paused:
+                canvas.undo_step.emit(step)
+        elif self._arrow_is_the_figure_s(event):
+            canvas.keyPressEvent(event)
+        else:
+            return False
         event.accept()
         return True
 
@@ -291,11 +315,14 @@ class ZoomCanvas(QWidget):
     would each cost more than the blit.
 
     Signals: :attr:`box_changed` ``(well, chain, finished)``, with ``finished`` true for the one undo step of a finished
-    drag or an arrow press, :attr:`row_selected` ``(row)``, :attr:`channel_selected` ``(view)`` for a single-channel
-    panel, :attr:`undo_step` ``(step)``, -1 to undo and 1 to redo. Beyond the plan's four: :attr:`chip_pressed`
-    ``(well)``, :attr:`drag_started` ``()``, at which a refine for where the box was must stop, :attr:`hover_status`
-    ``(text)`` for the status bar, and :attr:`size_changed` ``(available_w, available_h)``, for the owner to fit the
-    figure anew.
+    drag or an arrow press, which may hand back the chain it started from, :attr:`row_selected` ``(row)``,
+    :attr:`channel_selected` ``(kind)`` for a single-channel panel, :attr:`undo_step` ``(step)``, -1 to undo and 1 to
+    redo. ``kind`` is the table's key, what a row of ``figure_state`` has as its view and not a word for a person:
+    ``zoom_model.view_name`` and ``view_channels`` read it, and ``row_selected``, which comes first, says the well.
+    Beyond the plan's four: :attr:`chip_pressed` ``(well)``, :attr:`drag_started` ``()``, at the first move past the
+    threshold or an arrow that changes the chain, where a refine for where the box was must stop, and never for a click
+    that only selects or an arrow against a clamp, :attr:`hover_status` ``(text)`` for the status bar, and
+    :attr:`size_changed` ``(available_w, available_h)``, for the owner to fit the figure anew.
     """
 
     box_changed = Signal(object, object, bool)
@@ -352,11 +379,15 @@ class ZoomCanvas(QWidget):
         ``None`` with no figure, and then the canvas says ``status.words``."""
         self._status, self._layout, self._ops, self._images = status, layout, ops, buffers
         self._stale = True
-        if status.state is not None:
-            row, box = self.selected
-            last_row, last_box = max(0, len(status.state["rows"]) - 1), status.state["nPanels"] - 1
-            self.selected = (min(row, last_row), zg.clamp(box, 0, last_box))
+        self.selected = self._clamped_selection(*self.selected)
         self.update()
+
+    def _clamped_selection(self, row, box):
+        """A selection the figure has, since undo or a sidebar not yet told can name a row or a panel it has lost."""
+        state = self._status.state
+        if state is None:
+            return row, box
+        return zg.clamp(row, 0, max(0, len(state["rows"]) - 1)), zg.clamp(box, 0, state["nPanels"] - 1)
 
     def set_paused(self, paused):
         """During an export every key and pointer press is ignored (contract section 23)."""
@@ -364,7 +395,7 @@ class ZoomCanvas(QWidget):
 
     def set_selection(self, row, box):
         """A box picked from the sidebar, shown for a moment as after a key. Box 0 is panel 1's crop."""
-        self.selected = (row, box)
+        self.selected = self._clamped_selection(row, box)
         self.flash_overlay()
 
     def set_box_field_focused(self, focused):
@@ -380,8 +411,8 @@ class ZoomCanvas(QWidget):
         self._flash_timer.start()
 
     def route_keys_of(self, widget):
-        """Give this canvas the undo and redo keys of ``widget``: every number field, and the panel's root. Not a text
-        field, whose Ctrl+Z is its own."""
+        """Give this canvas the keys of ``widget``: every number field, for its undo, every button and checkbox, for the
+        arrows, and the panel's root, for what they all let through. Not a text field, whose Ctrl+Z is its own."""
         widget.installEventFilter(self._keys)
 
     def input_arrived(self, kind):
@@ -418,7 +449,8 @@ class ZoomCanvas(QWidget):
         return at.x() * dpr - ox, at.y() * dpr - oy
 
     def _panel(self, row, column):
-        return next(p for p in self._layout.panels if p["row"] == row and p["column"] == column)
+        """That panel, or ``None`` if this layout has no such place."""
+        return next((p for p in self._layout.panels if p["row"] == row and p["column"] == column), None)
 
     def _chain(self, row):
         return self._status.state["rows"][row]["chain"]
@@ -459,7 +491,6 @@ class ZoomCanvas(QWidget):
         elif hit.kind == "empty":
             press["anchor"] = (zg.js_round(native[0]), zg.js_round(native[1]))
         self._press = press
-        self.drag_started.emit()
 
     def mouseMoveEvent(self, event):
         x, y = self._device(event)
@@ -479,6 +510,8 @@ class ZoomCanvas(QWidget):
             return
         if self._input_at is None:              # below the threshold, since a tremble paints nothing to wait for
             self._input_at = start
+        if not press["moved"]:
+            self.drag_started.emit()
         press["moved"] = self.dragging = True
         self.drag_kind = "box"
         chain = self._dragged_chain(press, x, y)
@@ -533,7 +566,8 @@ class ZoomCanvas(QWidget):
         """Contract section 7, in the app's words. The µm appear only with a pixel size."""
         p = self._panel(hit.row, hit.panel)
         nx, ny = zg.to_native(p, x, y)
-        words = f"{p['label']}  |  Panel {hit.panel + 1}  |  X {math.floor(nx)}, Y {math.floor(ny)} Px"
+        name = p["label"] or self._status.state["rows"][hit.row].get("name", "")
+        words = f"{name}  |  Panel {hit.panel + 1}  |  X {math.floor(nx)}, Y {math.floor(ny)} Px"
         if p["um_per_px"] is not None:
             words += f"  ({nx * p['um_per_px']:.1f}, {ny * p['um_per_px']:.1f} µm)"
         ratio = p["box"]["w"] / p["img"]["w"] * self.devicePixelRatioF()
@@ -559,7 +593,8 @@ class ZoomCanvas(QWidget):
         chain = zg.move_chain(self._chain(row), box, direction[0] * step, direction[1] * step, image.get("width"),
                               image.get("height"))
         self._input_at = self._input_at or time.perf_counter()
-        self.drag_started.emit()
+        if chain != self._chain(row):
+            self.drag_started.emit()
         self.flash_overlay()
         self.box_changed.emit(image.get("id"), chain, True)
 
@@ -587,15 +622,17 @@ class ZoomCanvas(QWidget):
         composed_now = self._bring_up_to_date()
         composed = time.perf_counter()
         painter = QPainter(self)
-        dpr = self.devicePixelRatioF()
-        painter.setWorldTransform(QTransform.fromScale(1 / dpr, 1 / dpr))
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        whole = QRect(0, 0, math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
-        if self._frame is None:
-            self._paint_words(painter, whole, dpr)
-        else:
-            self._paint_figure(painter, whole, dpr)
-        painter.end()
+        try:
+            dpr = self.devicePixelRatioF()
+            painter.setWorldTransform(QTransform.fromScale(1 / dpr, 1 / dpr))
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            whole = QRect(0, 0, math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
+            if self._frame is None:
+                self._paint_words(painter, whole, dpr)
+            else:
+                self._paint_figure(painter, whole, dpr)
+        finally:
+            painter.end()                       # left open, a grab that raises ends the process with no word
         self._note_frame(start, composed, composed_now)
 
     def _paint_words(self, painter, whole, dpr):
@@ -647,10 +684,9 @@ class ZoomCanvas(QWidget):
         if box < 1:
             return
         p = self._panel(row, box - 1)
-        b = p["next_box"]
-        if b is None or p["blank"]:
+        if p is None or p["next_box"] is None or p["blank"]:
             return
-        c, img = p["box"], p["img"]
+        b, c, img = p["next_box"], p["box"], p["img"]
         sx, sy = img["w"] / c["w"], img["h"] / c["h"]
         x, y, w, h = img["x"] + (b["x"] - c["x"]) * sx, img["y"] + (b["y"] - c["y"]) * sy, b["w"] * sx, b["h"] * sy
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -670,10 +706,14 @@ class ZoomCanvas(QWidget):
 
     def _chip_rects(self, dpr):
         """``(rect, chip)`` for each chip, in figure device pixels, sized to its words, at the top right of its panel,
-        since a label's default corner is the top left."""
+        since a label's default corner is the top left. One on a panel this layout has lost is left off: it came with an
+        old status, which the next one puts right, and a hint must not cost the figure every paint until then."""
         placed = []
         for chip in self._status.chips:
-            img = self._panel(chip["row"], chip["panel"])["img"]
+            p = self._panel(chip["row"], chip["panel"])
+            if p is None:
+                continue
+            img = p["img"]
             w = QFontMetricsF(self._chip_font(dpr)).horizontalAdvance(chip["text"]) + 2 * _CHIP_PAD * dpr
             placed.append((QRectF(img["x"] + img["w"] - _CHIP_INSET * dpr - w, img["y"] + _CHIP_INSET * dpr, w,
                                   (_CHIP_TEXT + 2 * _CHIP_PAD) * dpr), chip))
