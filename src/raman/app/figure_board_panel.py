@@ -1118,6 +1118,10 @@ class FigureBoardPanel(QWidget):
         plane = self._planes.get(well_id)
         display = self._ranges.get(well_id)
         levels = None
+        if plane is not None:
+            # Moved here, at the drawing, rather than in _resolve_planes: the shared brightness is
+            # pooled over the thumbnails as the record holds them, which is what the export reuses.
+            plane = fb.thumbnail_in_bf_frame(plane, record, self._colours.get(well_id))
         if plane is None:
             plane = record.get("bf")
             if plane is not None:
@@ -1498,7 +1502,8 @@ class FigureBoardPanel(QWidget):
         enlarged = list(getattr(report, "enlarged", []) or [])
         if enlarged:
             lines.append("Smaller than the panel size asked for: " + ", ".join(enlarged)
-                         + ". They are drawn at their own resolution rather than enlarged.")
+                         + ". They are enlarged to fill the panel, so the figure holds fewer measured "
+                           "pixels there than its resolution says.")
         if payload.get("asked_for_bar"):
             missing = list(payload.get("no_bar") or [])
             drawn = [w for w in (getattr(report, "rendered", []) or []) if w not in set(missing)]

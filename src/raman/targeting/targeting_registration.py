@@ -612,23 +612,48 @@ class RegistrationMixin(_Base):
         except Exception:
             _logger.debug("scale bar label placement failed", exc_info=True)
 
+    def _sync_scale_bar_controls(self):
+        """Make the Scale Bar tick box and its three settings read ``state["scale_bar"]``, then re-decide the bar.
+
+        For whatever replaces those settings: a session restore, and ``reset_well_state``, which is why this
+        is one of ``well_swap.OVERLAY_REFRESHERS``. Without it Remove and an empty well left "50 µm" on a blank
+        canvas, or a ticked box over settings that say the bar is off, with a named scale in force and no bar
+        and no reason on the next image (review finding, 2026-11-03). Signals blocked, because the settings
+        are being read back and not chosen."""
+        from raman.core import scale_bar as _sb
+        sb = self._state.get("scale_bar") or _sb.default_settings()
+        for _widget, _put, _value in (
+                (self._chk_scalebar, self._chk_scalebar.setChecked, bool(sb.get("visible"))),
+                (self._sb_um, self._sb_um.setValue, float(sb.get("length_um", 50.0))),
+                (self._sb_font, self._sb_font.setValue, int(sb.get("font_size", 12))),
+                (self._sb_thick, self._sb_thick.setValue, int(sb.get("thickness", 6)))):
+            _widget.blockSignals(True)
+            _put(_value)
+            _widget.blockSignals(False)
+        self._refresh_scale_bar()
+
     def _refresh_scale_bar(self):
         import pyqtgraph as _pg_setup
         from raman.core import scale_bar as _sb
         sb = self._state.get("scale_bar") or _sb.default_settings()
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        # THE SCALE IN FORCE, not the hidden pixel-size widget. The widget ships at
+        # THE SCALE IN FORCE or no bar at all, and never the hidden pixel-size widget. The widget ships at
         # image_scale.PIXEL_SIZE_DEFAULT_UM = 0.363, a placeholder, and the landmark fit never touches
         # it: on Herb's well A5 a 50 µm bar drew 137.7 px where the fit says 32.9 px, a bar 4.18x too
         # long on an image whose fit sits in the same file. A drawn bar is a claim a reader measures off
-        # the page — the 2026-07-29 withdrawal was exactly this — so it comes from measurement_scale,
-        # with the widget kept only as the fallback for an image that has no scale at all.
-        # `_restate_scale_in_force` calls this whenever the fit changes, since the widget's valueChanged
-        # no longer covers that.
-        from raman.imaging.image_scale import measurement_scale as _ms_bar
-        _px = _ms_bar(self._state)[0] or (self._pxsz_spin.value()
-                                          if self._pxsz_spin.value() > 0 else 0.0)
-        _Lfull = _sb.bar_length_px(sb.get("length_um", 50.0), _px)
+        # the page — the 2026-07-29 withdrawal was exactly this. Until 2026-11-03 the widget stayed as the
+        # fallback for an image with no scale at all, and the "50 µm" bar on Herb's A2 figure measures as
+        # exactly that, so now such an image refuses and says why, as the Figure Board does. The tick stays
+        # the operator's request: `_restate_scale_in_force` calls this whenever the scale changes, so the
+        # bar arrives by itself once there is one.
+        from raman.imaging.image_scale import measurement_scale as _ms_bar, scale_bar_refusal as _bar_refusal
+        _refused = _bar_refusal(self._state)
+        _say = _refused if sb.get("visible") else None     # asked for nothing, so nothing to refuse
+        _lbl_refused = getattr(self, "_lbl_scale_bar_refused", None)   # this runs during the window's build
+        if _lbl_refused is not None:
+            _lbl_refused.setText(_say or "")
+            _lbl_refused.setVisible(bool(_say))
+        _Lfull = 0.0 if _refused else _sb.bar_length_px(sb.get("length_um", 50.0), _ms_bar(self._state)[0])
         if not (bool(sb.get("visible")) and _Lfull > 0):
             self._scalebar_roi.setVisible(False)
             self._scalebar_text.setVisible(False)

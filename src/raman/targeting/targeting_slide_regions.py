@@ -1271,7 +1271,7 @@ class SlideRegionsMixin(_Base):
 
     def _show_image_scale(self, upp, said, push_widget=True):
         """Put a scale that just went into force where the operator reads it — the green scale label —
-        and into the hidden pixel-size widget, through which the scale bar is drawn. The objective and
+        and into the hidden pixel-size widget, and re-decide the drawn scale bar. The objective and
         metadata writers already did both; the wells did neither, so the label kept naming the objective
         while the wells' scale was in force.
 

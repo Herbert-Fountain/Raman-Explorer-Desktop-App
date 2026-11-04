@@ -1001,10 +1001,11 @@ class _ExperimentPanel:
         # (threshold, quantity) the comparison NOW ON SCREEN was counted at, or None when nothing is
         # drawn. Set BEFORE _build for the same reason as the generation above.
         self._drawn_gate = None
-        # {well_id: view-record path}, snapshotted on the MAIN thread by _board_wells and read by the
-        # Figure Board's worker. Set BEFORE _build, which builds that tab and asks it for its wells
-        # during construction.
+        # {well_id: view-record path} and {well_id: bundle path}, snapshotted on the MAIN thread by
+        # _board_wells and read by the Figure Board's worker. Set BEFORE _build, which builds that tab
+        # and asks it for its wells during construction.
         self._board_paths = {}
+        self._board_bundles = {}
         self._build()
 
     # --- container reads / cascade resolution -------------------------------
@@ -1590,13 +1591,15 @@ class _ExperimentPanel:
         thread. A worker either sees the previous snapshot or the new one, never a half written one.
         """
         exp = self._get_experiment()
-        found = {}
+        found, bundles = {}, {}
         for wid in plate_well_ids(exp):
             handle = exp.wells.get(wid)
             path = getattr(handle, "view_path", None) if handle is not None else None
             if path and os.path.exists(str(path)):
                 found[wid] = str(path)
+                bundles[wid] = getattr(handle, "bundle_path", None)
         self._board_paths = found
+        self._board_bundles = bundles
         return list(found)
 
     def _board_records(self, well_ids):
@@ -1605,16 +1608,22 @@ class _ExperimentPanel:
         Runs on a WORKER thread: it touches no Qt, no panel state beyond the path snapshot above,
         and no widget. A record that cannot be read is left out rather than raised, and the board
         names the wells it did not get.
+
+        Each record is handed over with its colours' alignment offsets (``fl_offsets``), which it does
+        not hold, so the board can draw its thumbnail under the rings as the export will.
         """
+        from raman.session.figure_board import bundle_fl_offsets
         from raman.session.well_view import read_view_record
-        paths = self._board_paths
+        paths, bundles = self._board_paths, self._board_bundles
         out = []
         for wid in well_ids:
             path = paths.get(str(wid))
             if not path:
                 continue
             try:
-                out.append((str(wid), read_view_record(path)))
+                record = read_view_record(path)
+                record["fl_offsets"] = bundle_fl_offsets(bundles.get(str(wid)))
+                out.append((str(wid), record))
             except Exception:
                 _logger.debug("could not read the view record for %s", wid, exc_info=True)
         return out

@@ -695,7 +695,7 @@ def test_apply_bf_loaded_still_loads_the_image_it_was_given(_app):
 # re-derived per image (`well_scoped_keys`: "carrying well A's microns-per-pixel into well B would
 # corrupt every coordinate in it"), and it decides whether `analysis_ingest` reports cell area in
 # µm² or px², what the Explore Cell-Area axis means, and — through the pixel-size widget — the
-# diameter in pixels that Cellpose is given and the length the scale bar draws.
+# diameter in pixels that Cellpose is given.
 #
 # The conditional was written for the SESSION path, where `bundle["bf"]` legitimately carries no
 # "scale" (it is decoded bytes, not a file with metadata). That path does not need the guard: the
@@ -741,16 +741,16 @@ def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_u
 
 
 def test_a_new_bright_field_with_no_scale_does_not_inherit_the_previous_images_pixel_size_widget(_app):
-    # The widget is the second half of the same value: it is what the scale bar draws from and what
-    # the µm→px cell-diameter sync hands Cellpose. Clearing state alone would leave both on image A.
+    # The widget is the second half of the same value: it is what the µm→px cell-diameter sync falls
+    # back on and hands Cellpose. Clearing state alone would leave that on image A.
     from raman.targeting.targeting_display import DisplayMixin
     ns = _bf_scale_ns()
     DisplayMixin._apply_bf_loaded(ns, dict(_bf_res(), scale=_SCALE_A))
     assert ns._pxsz_spin.value() == pytest.approx(0.511), "control: image A's scale reached the widget"
     DisplayMixin._apply_bf_loaded(ns, _bf_res())
     assert ns._pxsz_spin.value() == pytest.approx(_PXSZ_SHIPPED_DEFAULT), (
-        "the previous image's µm/px stayed in the pixel-size widget — the scale bar would keep "
-        "drawing at image A's scale and Cellpose would keep receiving image A's cell diameter")
+        "the previous image's µm/px stayed in the pixel-size widget — Cellpose would keep receiving "
+        "image A's cell diameter")
 
 
 def test_a_new_bright_field_with_no_scale_takes_down_the_from_metadata_readout(_app):

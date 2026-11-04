@@ -312,6 +312,31 @@ def source_words(source):
     return SCALE_SOURCE_WORDS.get(source, "a source that was not recorded")
 
 
+def scale_bar_refusal(state):
+    """Why a bar must not be drawn over this image, as one sentence for the operator, or None when it may.
+
+    A drawn bar is a claim a reader measures off the page, so it needs the scale in force, and that scale
+    has to be able to name its origin. The pixel-size widget is deliberately not consulted: it holds
+    :data:`PIXEL_SIZE_DEFAULT_UM` on any image with no scale, and a bar drawn from it is the 2026-07-29
+    withdrawal again (and again on 2026-11-03: see the notebook). A value with no recorded origin is
+    refused as well, by the rule :func:`raman.imaging.debris_filter.scale_provenance` already applies,
+    because it cannot be told from that placeholder."""
+    upp, source = measurement_scale(state)
+    if upp is None:
+        # The last sentence is there because the objective box ships at 40× and shows that with no scale in
+        # force, and choosing the value it already shows emits nothing, so "pick the objective" alone sends
+        # an operator to a box that appears to have been answered.
+        return ("No scale bar: this image has no pixel size in force, and a bar drawn without one would be "
+                "a fabricated measurement. It appears once you place landmarks, enter the well diameter or "
+                "choose an imaging objective. The objective the box shows now sets nothing until you "
+                "change it.")
+    if source not in SCALE_SOURCE_WORDS:
+        return (f"No scale bar: the {upp:.4f} µm/px on this image cannot say where it came from, so a bar "
+                f"drawn from it could be a fabricated measurement. Place landmarks, enter the well diameter "
+                f"or choose an imaging objective to give it a scale that can.")
+    return None
+
+
 def scale_disagreement(state, tol=SCALE_DISAGREEMENT_TOL):
     """The numbers of a landmark fit that disagrees with the image's OWN scale by more than ``tol``.
 
