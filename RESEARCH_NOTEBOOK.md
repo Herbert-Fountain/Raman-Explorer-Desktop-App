@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-523 entries across 6 months, newest first — the same order as the notebook itself.
+524 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 11 entries
+### 2026-11 — 12 entries
 
+- 2026-11-03 — [A well save waits up to 5 s for a reader at its final replace](#2026-11-03--a-well-save-waits-up-to-5-s-for-a-reader-at-its-final-replace)
 - 2026-11-03 — [A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels](#2026-11-03--a-zoom-figure-tab-in-the-menu-bar-for-now-a-trial-panel-to-judge-by-hand-how-a-native-drag-feels)
 - 2026-11-03 — [The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout](#2026-11-03--the-tripwire-watches-the-whole-explorer-folder-and-any-rexp-and-the-tree-guard-refuses-a-worktree-run-from-the-main-checkout)
 - 2026-11-03 — [The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row](#2026-11-03--the-benchs-self-test-can-say-no-to-a-coarse-timer-a-moved-cursor-or-a-raising-handler-and-the-audit-gives-an-unnamed-control-a-row)
@@ -563,6 +564,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — A well save waits up to 5 s for a reader at its final replace
+
+### Motivation
+
+On Windows `os.replace` is refused while anything holds the file it would replace, and a well save ended in a bare one. The
+Zoom Figure reader holds a file for one batch at a time, yet a reader like that still let only 11 of 72 bare replaces through
+(design section 8.4). This is the one change to save code in Delivery 1.
+
+### What was implemented
+
+`write_zip_incremental` now ends in `raman.core.safe_replace.replace_retrying`, which tries again every 50 ms for up to 5 s
+and then raises the last refusal. `witec_folder.replace_retrying` moved onto the same function and keeps its own budget of
+0.2 s, what its five tries took, so a list open in another program is still reported at once.
+
+### Methodological decisions
+
+No data changes: it is still one atomic replace of the same bytes, and the old session stays whole until it lands. A save that
+is really refused now takes up to 5 s longer to say so. The revision guard is still read once, before the replace, so if
+something holds the file, another process's save landing inside those 5 s could be overwritten, where the window was a moment
+before. It takes two writers on one session at that moment, so it is left as it is and noted here.
+
+### Verification
+
+A reader on a thread against 20 real saves passes 25 of 25 runs, and fails 3 of 3 with the retry taken out at runtime. New tests
+pin the wait at the save and the short budget at the hand-off, and each goes red when its site is put back by a runtime patch.
+The tests of both modules' users pass: `test_session_incremental.py`, `test_session_io.py`, `test_shared_capture.py`,
+`test_witec_folder.py`, `test_for_witec_exports.py`, `test_session_fl_restore.py`.
 
 ## 2026-11-03 — A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels
 

@@ -26,9 +26,12 @@ import re
 import shutil
 from typing import NamedTuple
 
+from raman.core.safe_replace import replace_retrying as _replace_within_budget
+
 FOLDER_NAME = "For WITec"
 OLDER_NAME = "Older"
 REMAINING_SUFFIX = "_remaining"
+_HANDOFF_REPLACE_BUDGET_S = 0.2
 
 _BAND = re.compile(r"_band_(\d{2,})_z([+-]\d+\.\d)")
 _SENSOR = re.compile(r"_sensor_grid_z[+-]\d+\.\d{2}")
@@ -246,18 +249,11 @@ def put_back(moved):
             pass
 
 
-def replace_retrying(src, dst, *, tries=5, wait=0.05):
+def replace_retrying(src, dst):
     """``os.replace`` that waits out a brief refusal: on Windows an antivirus scan or the indexer can hold a file
-    that was closed a moment ago. Raises the last refusal."""
-    import time
-    for i in range(tries):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if i == tries - 1:
-                raise
-            time.sleep(wait)
+    that was closed a moment ago. Raises the last refusal, within a moment, since a list open in another program
+    will not let go and the operator is told to close it."""
+    _replace_within_budget(src, dst, budget_s=_HANDOFF_REPLACE_BUDGET_S)
 
 
 def copy_for_witec(paths, folder, *, kind, base, band_idx=None, slide=False, live_band_z=None, now):
