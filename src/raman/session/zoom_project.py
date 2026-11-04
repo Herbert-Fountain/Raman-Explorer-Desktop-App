@@ -53,6 +53,7 @@ _TEMP_PREFIX, _TEMP_SUFFIX = ".zoomfigure_", ".tmp"
 _TEMP_NAME = re.compile(r"\.zoomfigure_.*\.tmp")
 _RECOVERY_NAME = re.compile(r"zoom_recovery_\d{8}_\d{9}_(\d+)\.zoomfigure\.json")
 _RECOVERY_KEEP = 10       # Spec 7.11's last 10, of each run: see the module's docstring.
+_ANSWERS_NAME = "zoom_recovery_answers.json"    # _RECOVERY_NAME and _TEMP_NAME both leave this alone.
 _RUN_STARTED_NS = time.time_ns()     # A process id comes back on Windows, so a copy from before this is another run's.
 
 _TOOL_APP = "ZoomFigure"
@@ -298,6 +299,102 @@ def check_files(S) -> dict:
     return S
 
 
+# --- relink ----------------------------------------------------------------------------------------------
+
+def _linked_by_it(S, picked, placed) -> list:
+    """``(well, channel)`` for what ``placed`` links. A version 1 channel stores no hash and no folder, so it goes by
+    name, every channel of that name at once, as the tool does (contract section 21). Otherwise, everything that read
+    the file of the channel it was asked for, since a file added twice for a second region is one file."""
+    old_project = picked["file"]["sha256"] is None
+    return [(well, c) for well in S["wells"] for c in well["channels"]
+            if (c["file"]["sha256"] is None and _name(c["file"]["path"]) == _name(placed.path) if old_project
+                else c["file"]["path"] == picked["file"]["path"])]
+
+
+def _refit_frame(S, well, H, W):
+    """As the tool's ``linkRows``: whole and square follow the new size, custom is only clamped, and children refit."""
+    chain = zg._copy_chain(well["chain"])
+    chain[0] = zg.panel1_crop(W, H, S["panel1Mode"], chain[0])
+    well["chain"] = zg.refit_descendants(chain, 0, S["zoomAspect"])
+
+
+def _take_the_file(S, c, placed):
+    """Everything about a channel that comes from its file, from this file, every time: the tool leaves ``dtype`` stale
+    after a same-size relink (contract, latent bugs). A picture of another number of planes opens on its own contrast,
+    since three values mean nothing to one plane, and no gray file holds a Finished Overlay."""
+    role = zm._ROLE_OF_KIND[placed.kind]
+    if (role == zc.ROLE_OVERLAY) != (c["role"] == zc.ROLE_OVERLAY):
+        c.update(role=role, color=zm._COLOR_OF_PLANE[placed.plane] if role == zc.ROLE_STAIN else None,
+                 contrast=zm._opening_contrast(S, placed, role))
+    c["file"].update(path=placed.path, size=placed.size, mtime_ns=placed.mtime_ns, sha256=placed.sha256, plane=placed.plane)
+    zero, saturated = None, None
+    if c["role"] != zc.ROLE_OVERLAY:
+        zero, saturated = zc.zero_and_saturated(placed.hists[(placed.plane or 0) if len(placed.hists) > 1 else 0],
+                                                placed.value_range)
+    c.update(dtype=placed.dtype, shape=[int(v) for v in placed.shape], min_is_white=bool(placed.min_is_white),
+             zero_share=zero, saturated_share=saturated,
+             contrast_key=zc.share_key(c["role"], c["name"], c["color"], placed.dtype, placed.min_is_white))
+    c.pop("file_problem", None)
+
+
+def _check_again(well, c) -> bool:
+    """A channel whose number no longer belongs to its files, as Not Checked or No Offset as ``zoom_model`` would place
+    it. Says whether the aligner can run on it. A hand-set offset is a choice, and it stays."""
+    if c["how"] in (zm.HOW_REFERENCE, zm.HOW_BY_HAND):
+        return False
+    reference = zm._reference(well)
+    measurable = reference["role"] == zc.ROLE_GRAY
+    same_size = not measurable and reference["shape"] == c["shape"]
+    c.update(offset=[0, 0], aligner=None, how=zm.HOW_SAME_SIZE if same_size else zm.HOW_NOT_CHECKED)
+    return measurable
+
+
+def relink(S, placed, channel_id) -> tuple:
+    """``(S, notes, channels to measure)``, with ``placed``, a ``zoom_model.PlacedFile`` whose hash was taken on a job,
+    linked to ``channel_id`` and what shares its file (design decision 20, spec 7.11).
+
+    **The hash rule:** a stored ``sha256`` that matches keeps the stored alignment. A different one gives one line and
+    its number goes back to be measured, unless hand-set, and a new reference does that to all its well's stains. A
+    version 1 channel has nothing to match, so it links by name and size. A shape that differs refits a frame, and says
+    so. The caller makes this one history step, and if the figure was not unsaved takes the result as its clean copy, as
+    the tool's ``relink`` does with its ``wasDirty``."""
+    S = zm._copy(S)
+    _, picked = zm._find_channel(S, channel_id)
+    if placed.kind == "empty":
+        return S, [f"{_name(placed.path)} Is All Zero, So It Was Not Linked."], []
+    linked = _linked_by_it(S, picked, placed)
+    if not linked:
+        return S, [f"{_name(placed.path)} Is Not Part Of This Project, So It Was Ignored."], []
+    notes, to_measure = [], []
+    for well, c in linked:
+        old = c["file"]
+        size_differs = old["sha256"] is None and old["size"] != placed.size
+        if size_differs:
+            notes.append(f"{_name(placed.path)} Is {placed.size} Bytes, And The Project Was Saved With {old['size']} "
+                         "Bytes. Check That It Is The Same Image.")
+        different = old["sha256"] is not None and old["sha256"] != placed.sha256
+        shape_differs = c["shape"] != [int(v) for v in placed.shape]
+        _take_the_file(S, c, placed)
+        if shape_differs and c["id"] == well["reference"]:
+            _refit_frame(S, well, *c["shape"])
+            notes.append(f"{_name(placed.path)} Has Different Dimensions Than When The Project Was Saved, So Its Boxes "
+                         "Were Fitted Again.")
+        if different:
+            notes.append(f"{zm._well_name(S, well)} {c['name']} Is A Different File Now, So Its Alignment Was Checked "
+                         "Again, Unless It Was Set By Hand.")
+            again = well["channels"] if c["id"] == well["reference"] else [c]
+            to_measure += [other["id"] for other in again if _check_again(well, other)]
+    return zm._settled(S), list(dict.fromkeys(notes)), to_measure
+
+
+def channels_it_fills(S, placed) -> list:
+    """Spec 7.3: the ids of the channels whose file has gone and which a file just added matches exactly, by name, size
+    and hash. It fills them instead of adding a well."""
+    return [c["id"] for well in S["wells"] for c in well["channels"]
+            if c.get("file_problem") and c["file"]["sha256"] == placed.sha256 and c["file"]["size"] == placed.size
+            and _name(c["file"]["path"]) == _name(placed.path)]
+
+
 # --- version 1 -------------------------------------------------------------------------------------------
 
 def _tool_style(old) -> dict:
@@ -448,6 +545,41 @@ def _trim_this_run():
 def recovery_candidates() -> list:
     """The recovery copies, newest first."""
     return [path for _, path in _files_named(_RECOVERY_NAME)]
+
+
+def _answered_names() -> set:
+    """What the Recover Figure line has been answered for. A record that cannot be read has answered nothing, so a copy
+    is offered once too often and never lost."""
+    try:
+        with open(os.path.join(_recovery_folder(), _ANSWERS_NAME), encoding="ascii") as f:
+            return set(json.load(f)["answered"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def recovery_offer() -> str | None:
+    """The copy the Recover Figure line offers: the newest not yet answered of a run that is not this one, or ``None``. A
+    process id comes back on Windows, so a copy from before this run began is another run's whatever its number."""
+    answered = _answered_names()
+    for mtime_ns, path in _files_named(_RECOVERY_NAME):
+        theirs = mtime_ns < _RUN_STARTED_NS or _run_of(path) != str(os.getpid())
+        if theirs and os.path.basename(path) not in answered:
+            return path
+    return None
+
+
+def answer_recovery() -> None:
+    """The line was answered, by Recover Figure or Dismiss. The answer covers every copy there now, so one answer ends
+    the line however many runs came before, and a later crash gets a line of its own. Kept by file name in a small record
+    of its own, since a process id comes back, and never in a figure. Only now is the folder pruned, since a copy past its
+    age would otherwise go unoffered. Raises OSError, which the caller words."""
+    folder = _recovery_folder()
+    os.makedirs(folder, exist_ok=True)
+    try:
+        _write_file({"answered": sorted(os.path.basename(path) for path in recovery_candidates())},
+                    os.path.join(folder, _ANSWERS_NAME))
+    finally:
+        prune_recovery()
 
 
 def prune_recovery(keep=_RECOVERY_KEEP, days=14):

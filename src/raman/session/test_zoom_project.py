@@ -19,6 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import tifffile
 from PIL import Image
@@ -887,3 +888,188 @@ def test_the_project_pulls_in_neither_qt_nor_napari(b1):
     out = subprocess.run([sys.executable, "-B", "-c", code, str(b1.path)], capture_output=True, text=True, env=env,
                          check=True)
     assert out.stdout.strip() == "[]"
+
+
+# --- relink ----------------------------------------------------------------------------------------------
+
+def _file_like(path, *, sha="sha-new", shape=(1000, 1200), kind="gray", plane=0, dtype="uint16", min_is_white=False):
+    """A pass's answer on a file at ``path``, which need not be there: relink is told what was read."""
+    return zm.PlacedFile(path=str(path), size=7, mtime_ns=8, sha256=sha, kind=kind, plane=plane, shape=shape, dtype=dtype,
+                         hists=[np.ones(65536)], value_range=(0, 65535), min_is_white=min_is_white)
+
+
+def _v1_row(name, label):
+    return {"fileName": name, "fileSize": 7, "width": 1200, "height": 1000, "channels": 1, "dtype": "uint16",
+            "label": label, "contrast": {"min": [5], "max": [900], "gamma": 1}}
+
+
+def _v1_rows():
+    """Two rows of one file and a row of another, opened, so each reads as missing."""
+    doc = {"app": "ZoomFigure", "version": 1, "state": {
+        "nPanels": 2, "rows": [_v1_row("a2.tif", "A2"), _v1_row("a2.tif", "A2 Again"), _v1_row("b2.tif", "B2")]}}
+    return zp.check_files(upgrade_v1(doc)[0])
+
+
+def _first_channel(S, i):
+    return S["wells"][i]["channels"][0]
+
+
+def test_every_channel_of_a_v1_name_links_at_once_and_nothing_else():
+    S = _v1_rows()
+    linked, notes, measure = zp.relink(S, _file_like(r"D:\new\a2.tif"), _first_channel(S, 0)["id"])
+    files = [_first_channel(linked, i)["file"] for i in range(3)]
+    assert [f["path"] for f in files] == [r"D:\new\a2.tif", r"D:\new\a2.tif", "b2.tif"]
+    assert files[0]["sha256"] == "sha-new" and files[0]["mtime_ns"] == 8 and not notes and not measure
+    assert [_first_channel(linked, i).get("file_problem") for i in range(3)] == [None, None, zm.FILE_MISSING]
+
+
+def test_a_name_not_in_a_v1_project_is_ignored_with_a_warning():
+    S = _v1_rows()
+    linked, notes, _ = zp.relink(S, _file_like(r"D:\new\c9.tif"), _first_channel(S, 0)["id"])
+    assert linked["wells"] == S["wells"] and notes == ["c9.tif Is Not Part Of This Project, So It Was Ignored."]
+
+
+def test_a_v1_size_that_differs_says_so_and_links():
+    S = _v1_rows()
+    linked, notes, _ = zp.relink(S, replace(_file_like(r"D:\new\b2.tif"), size=99), _first_channel(S, 2)["id"])
+    assert _first_channel(linked, 2)["file"]["size"] == 99
+    assert notes == ["b2.tif Is 99 Bytes, And The Project Was Saved With 7 Bytes. Check That It Is The Same Image."]
+
+
+def test_a_shape_that_differs_refits_and_says_so():
+    S = _v1_rows()
+    linked, notes, _ = zp.relink(S, _file_like(r"D:\new\b2.tif", shape=(500, 800)), _first_channel(S, 2)["id"])
+    well = linked["wells"][2]
+    assert well["channels"][0]["shape"] == [500, 800]
+    assert well["chain"][0] == {"x": 0, "y": 0, "w": 800, "h": 500}
+    assert all(box["x"] + box["w"] <= 800 and box["y"] + box["h"] <= 500 for box in well["chain"])
+    assert notes == ["b2.tif Has Different Dimensions Than When The Project Was Saved, So Its Boxes Were Fitted Again."]
+
+
+def test_a_same_size_relink_takes_the_new_files_type_and_polarity():
+    """The tool leaves ``dtype`` stale after a same-size relink (contract, latent bugs)."""
+    S = _v1_rows()
+    placed = _file_like(r"D:\new\b2.tif", dtype="uint8", min_is_white=True)
+    linked, _, _ = zp.relink(S, placed, _first_channel(S, 2)["id"])
+    c = _first_channel(linked, 2)
+    assert (c["dtype"], c["min_is_white"]) == ("uint8", True) and c["contrast_key"].endswith("uint8:white")
+    assert c["contrast_key"] in linked["shared"]
+
+
+def test_a_gray_row_given_a_finished_overlay_gets_a_contrast_with_three_planes():
+    S = _v1_rows()
+    placed = replace(_file_like(r"D:\new\b2.tif", kind="overlay", plane=None), hists=[np.ones(65536)] * 3)
+    linked, _, _ = zp.relink(S, placed, _first_channel(S, 2)["id"])
+    c = _first_channel(linked, 2)
+    assert c["role"] == zc.ROLE_OVERLAY and len(c["contrast"]["min"]) == 3 and c["contrast"]["linked"]
+
+
+def _b1_gone(folder):
+    """B1 aligned at 29, 23, with its Hoechst gone from the disk."""
+    S = pair_on_disk(new_figure(), folder)
+    os.remove(channel(S, HOECHST_ID)["file"]["path"])
+    return zp.check_files(S)
+
+
+def test_a_stored_hash_that_matches_keeps_the_alignment(folder):
+    S = _b1_gone(folder)
+    same = _file_like(folder / "moved.tif", sha=channel(S, HOECHST_ID)["file"]["sha256"], kind="stain", plane=2)
+    linked, notes, measure = zp.relink(S, same, HOECHST_ID)
+    c = channel(linked, HOECHST_ID)
+    assert c["offset"] == [29, 23] and c["how"] == zm.HOW_ALIGNED and c["file"]["path"] == same.path
+    assert "file_problem" not in c and not notes and not measure
+
+
+def test_a_different_hash_says_so_and_checks_again(folder):
+    S = _b1_gone(folder)
+    linked, notes, measure = zp.relink(S, _file_like(folder / "other.tif", kind="stain", plane=2), HOECHST_ID)
+    c = channel(linked, HOECHST_ID)
+    assert c["how"] == zm.HOW_NOT_CHECKED and c["offset"] == [0, 0] and c["aligner"] is None and measure == [HOECHST_ID]
+    assert len(notes) == 1 and "Different File" in notes[0]
+
+
+def test_a_different_hash_leaves_a_hand_set_offset_alone(folder):
+    S = zp.check_files(zm.set_by_hand(_b1_gone(folder), HOECHST_ID, (12, -4)))
+    linked, notes, measure = zp.relink(S, _file_like(folder / "other.tif", kind="stain", plane=2), HOECHST_ID)
+    c = channel(linked, HOECHST_ID)
+    assert (c["how"], c["offset"]) == (zm.HOW_BY_HAND, [12, -4]) and not measure
+    assert len(notes) == 1 and "Different File" in notes[0]
+
+
+def test_a_new_reference_checks_again_what_was_measured_against_it(folder):
+    S = zp.check_files(pair_on_disk(new_figure(), folder))
+    linked, notes, measure = zp.relink(S, _file_like(folder / "other_dic.tif"), DIC_ID)
+    assert channel(linked, HOECHST_ID)["how"] == zm.HOW_NOT_CHECKED and measure == [HOECHST_ID]
+    assert len(notes) == 1 and "Different File" in notes[0]
+
+
+def test_a_file_that_holds_nothing_is_not_linked(folder):
+    S = _b1_gone(folder)
+    linked, notes, _ = zp.relink(S, _file_like(folder / "zero.tif", kind="empty", plane=None), HOECHST_ID)
+    assert channel(linked, HOECHST_ID)["file"] == channel(S, HOECHST_ID)["file"] and "All Zero" in notes[0]
+
+
+def test_a_gone_channel_finds_an_exact_match_by_name_size_and_hash(folder):
+    S = _b1_gone(folder)
+    gone = channel(S, HOECHST_ID)["file"]
+    same = replace(_file_like(folder / "again" / ntpath.basename(gone["path"]), sha=gone["sha256"], kind="stain", plane=2),
+                   size=gone["size"])
+    assert zp.channels_it_fills(S, same) == [HOECHST_ID]
+    assert not zp.channels_it_fills(S, replace(same, sha256="another"))
+    assert not zp.channels_it_fills(zp.check_files(pair_on_disk(new_figure(), folder, label="B2")), same)
+
+
+# --- answering the Recover Figure line --------------------------------------------------------------------
+
+def _copy_of_another_run(pid, *, age_days=0):
+    folder = Path(os.environ[RECOVERY_ENV])
+    folder.mkdir(parents=True, exist_ok=True)
+    when = time.time() - age_days * 86400 - 5
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(when)) + f"{pid % 1000:03d}"
+    path = folder / f"zoom_recovery_{stamp}_{pid}.zoomfigure.json"
+    save_project(new_figure(), path)
+    os.utime(path, (when, when))
+    return path
+
+
+@pytest.fixture
+def empty_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv(RECOVERY_ENV, str(tmp_path / "recovery"))
+
+
+def test_the_line_offers_the_newest_copy_of_another_run_and_not_this_ones(empty_recovery):
+    assert zp.recovery_offer() is None
+    write_recovery(changed())
+    assert zp.recovery_offer() is None
+    older, newer = _copy_of_another_run(101, age_days=2), _copy_of_another_run(102, age_days=1)
+    assert zp.recovery_offer() == str(newer) and older.exists()
+
+
+def test_a_process_id_that_came_back_is_another_run(empty_recovery):
+    old = _copy_of_another_run(os.getpid(), age_days=1)
+    assert zp.recovery_offer() == str(old)
+
+
+def test_an_answer_is_kept_by_name_and_prunes_only_then(empty_recovery):
+    answered, past_its_age = _copy_of_another_run(101), _copy_of_another_run(102, age_days=30)
+    assert past_its_age.exists() and zp.recovery_offer() == str(answered)
+    zp.answer_recovery()
+    assert zp.recovery_offer() is None and not past_its_age.exists() and answered.exists()
+    later = _copy_of_another_run(103)
+    assert zp.recovery_offer() == str(later)
+
+
+def test_the_answers_are_no_copy_and_pruning_leaves_them(empty_recovery):
+    _copy_of_another_run(101)
+    zp.answer_recovery()
+    assert len(recovery_candidates()) == 1
+    prune_recovery(keep=0, days=0)
+    assert not recovery_candidates() and zp.recovery_offer() is None
+    assert [p.name for p in Path(os.environ[RECOVERY_ENV]).iterdir()] == [zp._ANSWERS_NAME]
+
+
+def test_an_answer_lists_names_and_no_process_id_as_a_run(empty_recovery):
+    copy = _copy_of_another_run(101)
+    zp.answer_recovery()
+    doc = json.loads((Path(os.environ[RECOVERY_ENV]) / zp._ANSWERS_NAME).read_text(encoding="ascii"))
+    assert doc == {"answered": [copy.name]}

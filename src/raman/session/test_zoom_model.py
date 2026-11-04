@@ -249,6 +249,16 @@ def test_history_steps_back_and_forward_and_a_new_commit_drops_redo():
     assert h.redo() is None and h.undo() == a
 
 
+def test_a_retake_moves_what_undo_comes_back_from_with_no_step_and_no_loss_of_redo():
+    a, b, c = new_figure(), placed_b1(), refused_f1()
+    h = History(a); h.commit(b); h.commit(c)
+    undone = h.undo()
+    h.retake({**undone, "nextId": 99})
+    assert h.steps() == (1, 1)
+    assert not h.commit({**undone, "nextId": 99})
+    assert h.redo() == c and h.undo()["nextId"] == 99
+
+
 def test_a_commit_that_changes_nothing_is_no_step():
     S = placed_b1(); h = History(S)
     assert not h.commit(json.loads(json.dumps(S))) and h.undo() is None

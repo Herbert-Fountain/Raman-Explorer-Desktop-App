@@ -176,6 +176,15 @@ class History:
         self._now = self._forward.pop()
         return json.loads(self._now)
 
+    def retake(self, S):
+        """Takes ``S`` as the current state, with no step and no loss of redo: what the disk says now, on what ``undo``
+        gave back or on a Look Again, is not an edit (spec 7.11)."""
+        self._now = _text(S)
+
+    def steps(self) -> tuple:
+        """``(how many undos, how many redos)``."""
+        return len(self._back), len(self._forward)
+
 
 def is_unsaved(S, clean) -> bool:
     """Wells exist and differ from the last clean copy, which is ``None`` before any save. As in the tool, an empty
