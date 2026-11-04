@@ -3,7 +3,9 @@
 Herb has caught green tests over an unusable feature before, so this page has rules a harness cannot talk its way
 past (design section 9.2, Evaluation runner). A harness's output is only trusted after its self-test passes, so a line
 with a failed self-test can never say PASS. Each line says whether it was measured or not run. A step where something
-could not run did not pass, and a report with nothing on it is not a clean one. No Qt.
+could not run did not pass, and a report with nothing on it is not a clean one. What a later delivery brings is another
+matter from a file that is missing: :data:`NOT_BUILT` says so in words, and is counted neither as a pass nor against the step.
+No Qt.
 
 :meth:`Report.real_recovery_left` is the check before a merge. A copy in Herb's own recovery folder is what his first look at the merged
 tab would offer him, and a run's tripwire sees only what that run changed, so one written before it began goes unseen.
@@ -17,6 +19,7 @@ import time
 PASS = "PASS"
 FAIL = "FAIL"
 NOT_RUN = "NOT RUN"
+NOT_BUILT = "NOT RUN, NOT BUILT YET"
 _FAILED_SELFTEST = "FAIL (self-test)"
 
 
@@ -51,6 +54,8 @@ class Report:
         self.out_dir = out_dir
         self._lines: list[dict] = []
         self._herb: list[str] = []
+        self._top: list[str] = []
+        self._sections: list[tuple] = []
 
     def add(self, name: str, status: str, numbers: dict | None = None, pictures=(), selftest=None) -> str:
         """Record one harness's result. ``selftest`` is True, False, or None if it has none. Returns what the line says.
@@ -58,17 +63,25 @@ class Report:
         Anything else is refused. A harness gives its self-test back as a dict with ``ok`` in it, and a dict with
         anything in it is true whatever it says, so the caller has to pass ``result["ok"]``. Tested for truth, not
         ``is False``: a harness's own check is often a numpy bool, and ``np.False_ is False`` is not true."""
-        if status not in (PASS, FAIL, NOT_RUN):
-            raise ValueError(f"a line's status is {PASS!r}, {FAIL!r} or {NOT_RUN!r}, not {status!r}")
+        if status not in (PASS, FAIL, NOT_RUN, NOT_BUILT):
+            raise ValueError(f"a line's status is {PASS!r}, {FAIL!r}, {NOT_RUN!r} or {NOT_BUILT!r}, not {status!r}")
         if selftest not in (None, True, False):
             raise TypeError(f"a line's selftest is True, False or None, not {selftest!r}")
         failed_selftest = selftest is not None and not selftest
         shown = _FAILED_SELFTEST if failed_selftest else status
-        self._lines.append({"name": name, "shown": shown, "measured": status != NOT_RUN, "numbers": numbers or {},
+        self._lines.append({"name": name, "shown": shown, "measured": status not in (NOT_RUN, NOT_BUILT), "numbers": numbers or {},
                             "pictures": list(map(str, pictures)),
                             "selftest": "no self-test" if selftest is None
                                         else "self-test failed" if failed_selftest else "self-test passed"})
         return shown
+
+    def top(self, line: str) -> None:
+        """Words that go above the lines, for what the whole page has to be read with."""
+        self._top.append(line)
+
+    def section(self, title: str, lines) -> None:
+        """A section of its own after the lines, as it stands."""
+        self._sections.append((title, list(lines)))
 
     def herb(self, item: str) -> None:
         """Something for Herb to look at: what only he can judge (design section 9.4)."""
@@ -81,13 +94,22 @@ class Report:
             self.herb(f"In Your Real Recovery Folder, And Offered At Your First Look At The Tab If It Is A Copy: {line}")
         return len(found)
 
-    def _verdict(self) -> str:
-        """The worst line, with the counts. Nothing on the page is nothing run."""
+    def _counts(self) -> tuple:
+        """``(failed, not run, passed, not built)``."""
         shown = [line["shown"] for line in self._lines]
-        failed = sum(s != PASS and s != NOT_RUN for s in shown)
-        not_run = shown.count(NOT_RUN)
-        word = (FAIL if failed else NOT_RUN if not_run else PASS) if shown else "NOTHING RUN"
-        return f"Overall: {word} ({failed} failed, {not_run} not run, {shown.count(PASS)} passed)"
+        return (sum(s not in (PASS, NOT_RUN, NOT_BUILT) for s in shown), shown.count(NOT_RUN), shown.count(PASS), shown.count(NOT_BUILT))
+
+    def _verdict(self) -> str:
+        """The worst line, with the counts. Nothing on the page that ran is nothing run."""
+        failed, not_run, passed, not_built = self._counts()
+        word = FAIL if failed else NOT_RUN if not_run else PASS if passed else "NOTHING RUN"
+        waiting = f", {not_built} not built yet and not counted as passed" if not_built else ""
+        return f"Overall: {word} ({failed} failed, {not_run} not run, {passed} passed{waiting})"
+
+    def exit_code(self) -> int:
+        """The verdict as a process says it, as ``gui_flows.report`` does: 1 for a failure or nothing run, 2 for something that could not run, and 0 for the rest."""
+        failed, not_run, passed, _not_built = self._counts()
+        return 1 if failed or not (passed or not_run) else 2 if not_run else 0
 
     def _picture(self, path: str) -> str:
         """A Markdown image. Angle brackets, because the repo's own path holds spaces and an ampersand."""
@@ -100,13 +122,18 @@ class Report:
 
     def write(self) -> str:
         """Write ``report.md`` in UTF-8, since a stain's name can hold anything. Returns its path."""
-        page = [f"# {self.step}", "", self._verdict(), "", "## Lines", ""]
+        page = [f"# {self.step}", "", self._verdict(), ""]
+        for line in self._top:
+            page += [line, ""]
+        page += ["## Lines", ""]
         for line in self._lines:
             how = "measured" if line["measured"] else "not run"
             page.append(f"- **{line['shown']}** {line['name']}: {how}, {line['selftest']}.")
             if line["numbers"]:
                 page.append("  - " + ", ".join(f"{key}={value}" for key, value in line["numbers"].items()))
             page.extend(f"  - {self._picture(path)}" for path in line["pictures"])
+        for title, lines in self._sections:
+            page += ["", f"## {title}", "", *lines]
         if self._herb:
             page += ["", "## For Herb", ""] + [f"- {item}" for item in self._herb]
         os.makedirs(self.out_dir, exist_ok=True)

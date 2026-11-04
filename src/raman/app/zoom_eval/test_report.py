@@ -182,3 +182,44 @@ def test_a_stain_name_outside_ascii_and_a_new_folder(tmp_path):
 
 def test_write_returns_report_md_beside_the_pictures(tmp_path):
     assert report.Report("step", str(tmp_path)).write() == os.path.join(str(tmp_path), "report.md")
+
+
+def test_what_is_not_built_yet_is_not_a_pass_and_not_a_failure(tmp_path):
+    rep = report.Report("step", str(tmp_path))
+    rep.add("sheets", report.PASS)
+    rep.add("Measured", report.NOT_BUILT, numbers={"why": "Saved Wells Arrive With Delivery 3"})
+    page = _read(rep)
+    assert "Overall: PASS (0 failed, 0 not run, 1 passed, 1 not built yet and not counted as passed)" in page
+    assert "**NOT RUN, NOT BUILT YET** Measured: not run" in page and "Saved Wells Arrive With Delivery 3" in page
+    assert rep.exit_code() == 0
+
+
+def test_nothing_but_what_is_not_built_is_no_pass(tmp_path):
+    rep = report.Report("step", str(tmp_path))
+    rep.add("Measured", report.NOT_BUILT)
+    assert "Overall: NOTHING RUN" in _read(rep) and rep.exit_code() == 1
+
+
+@pytest.mark.parametrize("statuses, code", [(["PASS"], 0), (["PASS", "NOT RUN"], 2), (["NOT RUN", "FAIL"], 1), ([], 1)])
+def test_the_exit_code_is_the_verdict(tmp_path, statuses, code):
+    rep = report.Report("step", str(tmp_path))
+    for i, status in enumerate(statuses):
+        rep.add(f"line {i}", status)
+    assert rep.exit_code() == code
+
+
+def test_a_failed_selftest_fails_the_exit_code(tmp_path):
+    rep = report.Report("step", str(tmp_path))
+    rep.add("bad", report.PASS, selftest=False)
+    assert rep.exit_code() == 1
+
+
+def test_what_goes_at_the_top_comes_before_the_lines_and_a_section_after_them(tmp_path):
+    rep = report.Report("step", str(tmp_path))
+    rep.add("bench", report.PASS)
+    rep.top("Every Number Here Stops At The Raster.")
+    rep.section("Seeded Defects", ["| a | b |"])
+    rep.herb("Look at it.")
+    page = _read(rep)
+    assert page.index("Stops At The Raster") < page.index("## Lines") < page.index("## Seeded Defects") < page.index("## For Herb")
+    assert "| a | b |" in page
