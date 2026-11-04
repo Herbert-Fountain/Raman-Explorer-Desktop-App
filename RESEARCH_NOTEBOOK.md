@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-528 entries across 6 months, newest first — the same order as the notebook itself.
+529 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 16 entries
+### 2026-11 — 17 entries
 
+- 2026-11-04 — [Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye](#2026-11-04--delivery-1-of-the-zoom-figure-tab-the-tab-in-the-app-its-close-and-real-wells-read-by-eye)
 - 2026-11-04 — [Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide](#2026-11-04--check-by-eye-a-stain-lined-up-on-the-nuclei-by-hand-and-hold-to-hide)
 - 2026-11-04 — [The Zoom Figure sidebar is whole, and the footer exports](#2026-11-04--the-zoom-figure-sidebar-is-whole-and-the-footer-exports)
 - 2026-11-04 — [The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels](#2026-11-04--the-zoom-figure-tab-is-the-real-panel-the-wells-the-figures-own-document-and-real-pixels)
@@ -568,6 +569,93 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-04 — Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye
+
+### Motivation
+
+Herb's `ZoomFigure.html` makes the zoomed multi-panel figures he loves, but it takes one image per row and cannot merge channels, align a stain
+to its bright field or read a compressed overlay. Current Keyence exports are one file per channel, on canvases that do not match (18 of 18 stitched
+pairs, design section 6), so a merged figure needs the alignment the app already has. Delivery 1 is the tab in Raman Explorer that keeps what Herb
+loves in the tool, and adds Merged and single-channel views of separate channel files and of finished overlays. This entry closes that delivery on
+the branch. It reaches the app Herb runs only on his word.
+
+**No quantification comes out of this tab.** It reads files read-only and draws pictures. Nothing in it reads a number back into a well, a
+bundle, a manifest or an experiment, and no value it holds feeds any analysis. Its Legend states how each panel was made, and a blend is for looking and is no
+measure of colocalization. **The Keyence pixel size is unconfirmed.** No Keyence file on E: records one, so every well starts with no scale and no
+bar, and the tab holds no default. The 0.5895 in `s19_export.py` is a value typed for that run to exercise a bar, and is no measurement.
+
+### What was implemented
+
+A Qt-free core under `session/`: `zoom_geometry` (the tool's layout and drawing list, ported), `zoom_model` and `zoom_ops` (one document and what
+each control does to it), `zoom_contrast`, `zoom_render` (`panel_rgb`, the one route from a file window to pixels), `zoom_caption` (a Legend and a
+record inside each export), and `zoom_project` (a project, an old project's one-way upgrade, recovery). `core/channel_merge` holds the formulas and
+`imaging/zoom_sources` and `zoom_align` read files. In the app, a hand-painted canvas, a sidebar of small sections, the job engine, and the panel that
+joins them under one data flow, with the evaluation package `app/zoom_eval`. Check By Eye, built beside this step, has its own entry.
+
+The last step, this entry's commit and those just before it, wires it in. On the tab the floppy, Ctrl+S and Ctrl+Shift+S save the figure and never the
+well, and elsewhere the well and never the figure, wrapped in `_make_zoom_figure_controller` so `main()` gained no line. Only the button and its
+shortcuts are routed: the shared bus keeps the real floppy, since the well's close question and the well swap press it to save a well. The close asks about an
+unsaved figure first (`exit_guard.settle_before_closing` and `_unsaved`). Added: `gui_flows.flow_zoom_figure`, a `gui_capture` scenario with an optional
+`--session` and a non-zero exit on any error, `zoom_eval/sheets.py`, `zoom_eval/scale_audit.py`, and the harnesses
+`docs/zoom_figure/probes/harness/s22_real_close.py` and `s22_held_on_another_tab.py`. `docs/ZOOM_FIGURE.md` says how to use and maintain the tab. The aligner's reason, a
+lower-case clause, now reads in the page's words on its note and tooltip.
+
+### Methodological decisions
+
+Quoted from each builder's report in the build's journals, or from the design, as named. Thresholds marked as starting values have not been judged by Herb.
+
+**Blend.** Screen, `1 - (1 - a)(1 - b)`, is the default because it is what the Keyence overlay does: RMS 0.6 counts on 5 raw tiles against 739 to 2098 for
+an add (design section 6). Brightest and Stain On Top are there to choose. A single-channel panel or a Finished Overlay's three planes go through
+`brightest` with nothing to mix, so Blend does not change them and the value goes straight to 8 bits (Task 16). A stain's color name nobody defined raises rather than
+drawing a guess (Task 16). **Hidden stain:** Screen hides stain on real wells, so a legend states it. The hidden share is the largest Merged panel's at export size, on
+the composited panel. Pooling was rejected because it moved from 10.66% to 39.88% on P9 A2 with only the boxes moved, and it mixes magnifications that a legend cannot
+state. A share falls with panel size, 0.95% at a 900 px whole well against 2.04% at native on P5 B1, so it is never taken on a small preview, and a panel with under 100 frame pixels of stain states nothing
+(Task 16's fix). Nearly gray means planes under 32 of 255 apart at v >= 0.25, a reviewer's starting values. A White stain is left out, since it reads white because it is white (Task 16).
+
+**Averaging order.** Pixels come from `read_window` at final size and then `panel_rgb`: area average on raw values, then contrast, then blend, never from the preview's pyramid (spec 7.10, Task 19). Contrast is done on raw floats, so a value is not
+rounded before it is stretched. Sparse stains dim when reduced (design section 6: median nucleus peak on P5 B1 1.00, 0.45, 0.30 at 1200, 400, 300 px tall), so a preview is dimmer than its export, by design.
+
+**Alignment.** The app's own `estimate_fl_offset` measures each stain against its well's reference. A **refused offset stays 0, 0 until Try**, with its best guess held only inside the aligner, and such a channel refuses to export
+beside anything else of its well until Herb chooses. **An ok result stands,** even over a hand-set offset, because someone asked for it (Task 11, as narrowed by its review: a measure asked for on one channel lands on that one). Align Again with the same answer says what it found and not a refusal (Task 20's census).
+A lower-resolution stain's window is in its own file's pixels, with the offset scaled, because the offset is in frame pixels (Task 16). A file's hash is taken after its pass, and a save landing during either restarts both, 3 tries, then Not Available. A stain whose
+measure raised is placed Not Checked, which refuses export (Task 17). When any file of an Add Files group cannot be read, its kind is unknown and it may be the gray file a stain belongs with, so every stain of that group is held back with a sentence (Task 17's fix).
+A stain past 10% on a DIC is refused, by the app's own `fl_size_fit` and `canvas_needs_confirmation` (Task 11's fixes). The stain word list, earlier beating later: Hoechst, DAPI, LaminB1, Phalloidin, Actin, P21, Ki67, Tubulin, Vimentin, Calcein, and a file-name color word beats a marker word.
+
+**How far the alignment's second opinion can and cannot see.** `register.check` shares `fl_autoalign`'s idea of what correlates, so it is a second opinion and not independent proof, and **there is no ground truth** for any offset here. It cannot detect a dropped offset
+on P4 A1, P4 A2 or P4 D1, whose true shift is past its 64 px search: those say CANNOT TELL (Task 16's fix). On the surface path, a residual under about 6 px cannot be seen, on the 14 wells judged that way at their offsets (`wf_0685f3c4-a39`), so a surface ALIGNED is weaker than a votes ALIGNED,
+and each sheet says which it was. Its thresholds came from those same 17 wells, with no held-out set: a right well's surface peaks at 0.18 to 0.39, a wrong one's at 0.02 at most. A hand-aligned stain and a refused well that looks right remain Herb's eye.
+
+**Scale.** A well's scale starts at None and only something with a named source fills it: no figure-wide pixel size exists. A typed value stays on its well and a later well does not inherit it, and **Use For All Wells** is recorded as such (Task 11). A version 1 pixel size stays Typed and is never made
+Measured (Task 12). Measured and From File arrive with saved wells in Delivery 3, so until then an E: well has None or what was typed. A typed value is held only in the figure.
+
+**Contrast.** Use Same Contrast stays on by default and the tool's Auto rule is unchanged. Shared contrast is first in wells order: an auto entry follows the new first channel's opening values only when that channel changes (`S.shared_from`), so a pressed Auto is not overwritten. Use Same Contrast is per key through `S.unshared`, not the tool's global `sameContrast` (Task 11). A pool sums a file once, by hash and plane (Task 20).
+
+**The figure's shape.** A well lacking a view keeps a blank row, with one note naming the wells, so the figure stays a grid. The Merged row exists when any well has 2 or more channels or a Finished Overlay, and a one-channel well's Merged panel is that channel. When Merged first arrives the Show ticks reset to Merged only, and a change leaving nothing ticked ticks everything (Task 11). An aspect already in force moves no box (Task 20's census). The notes start at 90% exact zero, 50 points of zero difference, 10% reduction difference and 5% hidden, which are starting values (the spec, by Task 11).
+
+**Export.** One refusal predicate, `export_refusal`: the alignment rule, nothing to draw, and a limit of 2**28 px on the whole figure (Task 11). The frame is `Format_RGB32`, as on the canvas, then converted to RGB. TIFF is LZW with horizontal predictor (8.6 against 10.3 MB on B1, 14.1 against 19.9 MB on three gray wells), with lcms's built-in sRGB profile; PNG has an sRGB chunk. A file's dpi goes in its record, and the record's rectangle is the one the file's pixels were read from, so what it says and what is drawn cannot part (Tasks 16, 19). Figure text is painted with no hinting and no subpixel color, so an export carries no color fringes, which touches text pixels only (Task 18). A new stain figure's label, bar and bar text have an outline, on, 0.4% of panel height, black around a light mark and white around a dark one by Rec. 601 luma, and the bar's own rectangle stays exactly its length (Task 19's fix). A one-sample version 1 row is gray, and an old project keeps its 300 dpi and outline off (Task 12). The legibility hint is advice only, at 20 gray levels on the region mean or 40% of the region within 20 levels, a starting value Herb has not judged (Task 20).
+
+**Recovery.** After each change a copy goes down, and the last 10 are counted per run, or 10 drags of a new figure would push out all there is of a crash (Task 12). **Changed from spec 7.11 for Herb to see:** a run that ended with nothing unsaved is not offered back, since read literally the line would come up on most launches for work already saved, and a line that always appears is a line nobody reads on the day it matters. A crash or Close Without Saving is still offered, and so is a figure dropped by New, the last Remove or an Open in its place. Every copy stays on disk, and a settled or answered one goes at 14 days at a later run's first look at the tab.
+
+**A statement on the harness, from Task 18's review.** Task 18's report said its 60 named mutants were all caught. That was wrong. A reviewer's own 60 in-memory patches left 34 surviving `test_zoom_figure_canvas.py`, because `grab` paints whether or not Qt was asked to, keys went straight to the canvas so focus never mattered, everything but the press ran at scale 1, and the overlay was checked for presence and not place. The tests were then rebuilt on what the event loop paints, a real focus chain and both scales. Measured after that, with the survivors the review named rebuilt from their names, since its own patches are not in the repo: 79 in-memory patches, 77 caught, and the 2 left change nothing a person can see (`WA_OpaquePaintEvent` off, the frame in ARGB32 rather than RGB32).
+
+### Verification
+
+Every number below comes from a hidden window, which stops at the raster, under the venv on Windows. How a drag feels, the real menu bar, a real file picker and Qt's key routing to Ctrl+S (a hidden window is never active, so the flow fires its `QShortcut` by its own signal) were not tried, and are Herb's checkpoint.
+
+**The real close** (`s22_real_close.py`). Each case is one process through what `main()` runs after its seam, with `main()`'s source checked for those lines: the real `napari.run`, `_quiesce_background_work`, `write_session_end`, then Python's own exit, and a WM_CLOSE posted to the real window. Ten states on the real P5 B1 pair: nothing to save, which asks nothing and is not offered at the next launch; unsaved and answered Save, whose project lands and opens; Close Without Saving, with no project, offered at the next launch; Cancel, which keeps the app with the same figure, and the next X asks again; a well also unsaved, with Cancel at the first question and at the second, each keeping the app open, the figure's project landing at the first answer and the well's bundle moving only at a later Save; an export running, refused by name with nothing at the file's name until it landed whole as LZW, alone in its folder; a close from code during an export, past what a hand can do, which left the folder empty and took 0.67 s to stop; and a reading running, alone and over an unsaved figure, closing in 0.18 s and 0.21 s from the X to `main()` returning, on warm files, since a cold read was not tried. **Every one exited 0, and ten further clean closes each exited 0, 0.08 to 0.10 s from the X to `main()` returning: 20 of 20 in all.** An earlier harness that used `os._exit` with a live panel crashed 2 of 12 times with exit 139, a search finds no `os._exit` on the app's route, and a normal exit here did not crash, so nothing was changed for it and `run_checkpoint.cmd`'s pause has nothing to stop on from this. The tripwire was empty. Run again on the final code, after Check By Eye landed beside it.
+
+**The first real flow through `main()` with the guards on** (`gui_flows --flow zoom_figure`). 24 of 24 steps passed, exit 0, the tripwire empty, no dialog past the guards and no slot raised. It really changes the router, with no swap, no dialog, no veto and no experiment; Add Files reads `Aligned: 29, 23 px (27 Of 28 Regions)`; Export TIFF lands 8-bit RGB, LZW, 600 dpi, sRGB, with its record; a project lands and reopens as the same figure; an export and a reading left running both land while away, with the work kept on return; and a real well's bundle read to the byte holds both directions of the floppy and Ctrl+S, with the session's and the figure's Save As told apart by their pickers' captions. A sentinel typed as a pixel size was found in the figure's document and not in `AppState`, the bundle's manifest or the experiment's index, and the bundle and dirty flag did not move. What it found: its first run read 21 of 23, both its own assumptions (the default is one Merged row, and `overview` is by the tool's rule enough). Reading its pictures found one real defect, on every well: under napari's theme a label has a 1 px margin each side that the well line's cap on its label did not count, so `B1` read `B'`. That is fixed and held by a test. A plain unit test, on the panel alone with no theme, could not have seen it.
+
+**Real-file sheets** (`zoom_eval/sheets.py`), through real Add Files, with the panel held against a reference from `tifffile` and numpy that imports nothing of the app's reader, contrast or blend. `align.csv` records expected and got. No offset was written into anything, and no golden was blessed. All 13 rows PASS, none NOT RUN. Every state matched section 6: P5 B1 29, 23 (27 of 28), P5 B2 51, 49 (28 of 28), P4 A1 68, 31 (17 of 21), Well A1 40x -41, -40 (28 of 36), P4 F1 refused with its best at 41, -3 (5 of 12), P4 D1 past Treat As Same Field refused with its best at 63, 150 (6 of 13), and LaminB1 at 2, -2 on Blue, Green and the uint8 Red with its one 4096 px tile (32 of 32, 28 of 38, 33 of 37). New to the sheets: HDF7_2C_26 at 0, 1 (39 of 48), with no number to be held to, on its blue plane despite the hot pixels in its others; an LZW overlay, a Deflate overlay and the 19-page stack, each a Finished Overlay and its own well, the last on its first page, with no crash. What the panel reads at file pixels equals a slice of the file on every row. At export size, on 37 panels that reduce, the export's route against the reference differs by at worst RMS 0.019 of 255 levels and by 1 level at most, and a 1 px wrong offset costs more than 3 levels on the test's own files. A panel that enlarges is held by its file pixels alone. `register.check` says ALIGNED on votes for P5 B1, P5 B2 and LaminB1's three, and ALIGNED on the surface, the weaker reading, for P4 A1 (0, -1), Well A1 40x (1, 2), P4 F1 at its best match (-1, 2) and HDF7_2C_26 (-1, -1). P4 D1 at its best match reads MISALIGNED (-12, -4), as Task 16's fix reported.
+
+Each sheet was read, by a reader who is not Herb, in a hidden window's pixels. **P5 B1 and P5 B2:** the stain sits on the nuclei in all four windows, and with no offset it lands beside them; a flare of debris takes stain with it, as the design says. **P4 A1:** a cell with two nuclei in one window sits right, and the other windows are out-of-focus haze at the well's rim where no nucleus can be judged. **Well A1 40x:** one cell lines up, and its other windows are the bleed outside the well. **P4 F1, pressed Try:** every window has nuclei inside their cells and the no-offset row is plainly off, so the refused offset looks right by eye, and register agrees. **P4 D1, pressed Try:** three windows look right, but a debris blob wears a blue rim along its lower edge, which fits register's (-12, -4), so it stays Herb's to judge. **LaminB1:** at 2 px no window can tell by eye. Red's raised floor tints Merged brown, Red shows the blocks its survey named, and the hint says the box on Merged is hard to see. **HDF7_2C_26:** its stain draws whole cell bodies, and Screen on this pale bright field leaves a washed-out Merged, which is Blend's to change and no fault of the pixels. **LZW overlay:** one file of three coverslips is labelled A2, its first token, which is a thing to rename by hand. **The 19-page stack** shows its first page and says nothing of the other 18.
+
+**A figure on another tab** (`s22_held_on_another_tab.py`, through `mem.peak_in_child`, on P5 B1): the tab open and empty 659 MiB, the figure read 777 MiB, and 778 MiB on another tab, so about 118 MiB held; with Merged, DIC and Hoechst ticked 804 MiB on either tab, about 145 MiB. The peak while reading was 1441 MiB, and the OS's own number never falls, so that is the reading's and not what is held.
+
+**The scale audit** (`zoom_eval/scale_audit.py`). Eleven rows. No source, an objective in a file's name and tags, a `pixel_size_um` tag, a blank and an impossible typed value all give state None and no bar, read from the exported pixels against the same figure with no scale. Typed, typed on one of two wells, and Use For All Wells draw a bar of 40 px by the pixels and 40 px by the record, on the right rows, named in the legend and the record. An old project stays Typed at its 0.5895, read from the drawing list since its files are not here. Measured and From File are NOT RUN, as they arrive with Delivery 3, so that command exits 2.
+
+**Tests.** 1066 targeted tests pass in 128 s, and the repo's lint-like tests, the notebook's table of contents among them. The full suite and Python parity are Task 23's, and were not run.
 
 ## 2026-11-04 — Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide
 
