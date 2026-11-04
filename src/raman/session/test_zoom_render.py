@@ -190,6 +190,8 @@ def test_the_record_states_the_rectangle_the_picture_shows(coord_fixture, gray, 
         along = 0 if gray == truth.GRAY_X else 1
         assert got[gray]["start"] == pytest.approx(dic_row["rect_in_file"][along], abs=tol)
         assert got[gray]["length"] == pytest.approx(dic_row["rect_in_file"][along + 2], abs=tol)
+        # What the panel enlarges by runs as the panel does, so a turn must not take the file's other axis.
+        assert [row["factor"] for row in (dic_row, x_row, y_row)] == pytest.approx([p["box"]["w"] / p["img"]["w"]] * 3)
 
 
 @pytest.mark.parametrize("name, show", [(truth.STAIN_X, "stainx:stain:uint16"), (truth.STAIN_Y, "stainy:stain:uint16"),
@@ -224,6 +226,8 @@ def test_a_lower_resolution_stain_lands_where_the_aligner_measured_it(tmp_path, 
         wanted = (x * sx, y * sy, w * sx, h * sy)
         assert close(got["rect"], wanted, tol_px=source_px_per_panel_px(p) * sx)
         assert rows[3 * k + 1]["rect_in_file"] == pytest.approx(wanted)
+        # Turned, the panel's width runs along the file's rows, so it is the rows' scale that counts.
+        assert rows[3 * k + 1]["factor"] == pytest.approx(p["box"]["w"] / p["img"]["w"] * sy)
 
 
 def test_a_lower_resolution_stains_record_says_what_the_reader_does_to_it(tmp_path):
@@ -235,6 +239,18 @@ def test_a_lower_resolution_stains_record_says_what_the_reader_does_to_it(tmp_pa
     dic_row, stain_row, _ = zoom_caption._panel_rows(S, [p])
     assert dic_row["resampling"] == "area average" and dic_row["factor"] == pytest.approx(1)
     assert stain_row["resampling"] == "bilinear" and stain_row["factor"] == pytest.approx(0.5, abs=0.01)
+
+
+@pytest.mark.parametrize("rot", [0, 90])
+def test_the_records_words_run_as_the_panel_does_when_it_is_turned(coord_fixture, rot):
+    """60 across on screen into 40 is reduced and 30 down into 40 enlarged, whichever way the file lies under them."""
+    S = figure_on(coord_fixture, orientation=(False, False, rot))
+    p = panels(S)[1]
+    p = {**p, "box": {**p["box"], "w": 60, "h": 30}, "img": {**p["img"], "w": 40, "h": 40}}
+    row = zoom_caption._panel_rows(S, [p])[1]
+    assert row["rect_in_file"][2:] == ([60, 30] if rot == 0 else [30, 60])
+    assert row["resampling"] == "area average across, bilinear down"
+    assert row["factor"] == pytest.approx(1.5)
 
 
 # --- no data is no data ---------------------------------------------------------------------------------------
@@ -340,11 +356,13 @@ def test_a_box_wholly_outside_a_stains_file_draws_the_gray_with_no_stain_and_no_
     assert drawn[..., 0].tolist() == drawn[..., 1].tolist() == drawn[..., 2].tolist()
 
 
-def test_a_blank_cell_stays_blank_and_reads_nothing(coord_fixture):
+@pytest.mark.parametrize("bg, rgb", [("#ffffff", (255, 255, 255)), ("#102030", (16, 32, 48))])
+def test_a_blank_cell_stays_blank_and_reads_nothing(coord_fixture, bg, rgb):
     S = figure_on(coord_fixture, n_panels=2)
     dic = coord_fixture.channels[truth.GRAY_X]
     S = place_group(S, PlacedGroup((_placed(dic.path, "dic2", "gray", 0, dic.shape, name="DIC"),)))
     S = set_table(S, show={"stainx:stain:uint16": True, MERGED: False})
+    S["style"]["bg"] = bg
     blanks = [p for p in panels(S) if p["blank"]]
     assert blanks
 
@@ -353,7 +371,7 @@ def test_a_blank_cell_stays_blank_and_reads_nothing(coord_fixture):
 
     for p in blanks:
         drawn = panel_rgb(S, p, must_not_read)
-        assert drawn.shape == (p["img"]["h"], p["img"]["w"], 3) and drawn.dtype == np.uint8 and (drawn == 255).all()
+        assert drawn.shape == (p["img"]["h"], p["img"]["w"], 3) and drawn.dtype == np.uint8 and (drawn == rgb).all()
 
 
 # --- contrast, colors and blends, against the design's formulas --------------------------------------------------
@@ -434,6 +452,45 @@ def test_each_blend_named_in_the_state_is_its_formula(noisy_planes, blend, step)
     assert _within_one_level(panel_rgb(S, panels(S)[0], reader), np.dstack([step(g, v, c) for c in BLUE]))
 
 
+@pytest.mark.parametrize("swapped", [False, True], ids=["as placed", "swapped"])
+def test_stain_on_top_lays_two_stains_in_channel_order(noisy_planes, tmp_path, swapped):
+    """Which stain is on top is all the order changes, and spec 7.7 says channel order, so the channels' own order decides."""
+    folder, dic, hoechst = noisy_planes
+    actin = np.random.default_rng(17).integers(0, 65535, dic.shape).astype(np.uint16)
+    tifffile.imwrite(tmp_path / "actin.tif", np.dstack([actin, 0 * actin, 0 * actin]), photometric="rgb")
+    files = (_placed(str(folder / "dic.tif"), "dic", "gray", 0, dic.shape, name="DIC"),
+             _placed(str(folder / "stain.tif"), "s", "stain", 2, dic.shape, name="Hoechst"),
+             _placed(str(tmp_path / "actin.tif"), "a", "stain", 0, dic.shape, name="Actin"))
+    S = place_group(new_figure(), PlacedGroup(files, {("s", "dic"): _ok((0, 0)), ("a", "dic"): _ok((0, 0))}))
+    _boxes(S, (False, False, 0), n_panels=1)
+    S["export"]["panelH"], S["blend"] = dic.shape[0], "on_top"
+    channels = S["wells"][0]["channels"]
+    channels[1]["color"], channels[2]["color"] = "Blue", "Red"
+    if swapped:
+        channels[1:] = channels[:0:-1]
+    _levels(S, GRAY_KEY, 1000, 50000)
+    _levels(S, "hoechst:stain:uint16", 2000, 60000)
+    _levels(S, "actin:stain:uint16", 3000, 55000)
+    g = _value(dic, 1000, 50000)
+    blue, red = (_value(hoechst, 2000, 60000), BLUE), (_value(actin, 3000, 55000), np.array([255, 40, 40]) / 255)
+    wanted = np.dstack([g, g, g])
+    for v, c in (red, blue) if swapped else (blue, red):
+        wanted = np.dstack([wanted[..., k] * (1 - v) + c[k] * v for k in range(3)])
+    assert _within_one_level(panel_rgb(S, panels(S)[0], reader), wanted)
+
+
+def test_a_panel_is_drawn_with_the_figures_interpolation(noisy_planes):
+    """Enlarged 1:2, nearest is each file pixel twice over. The record says which was used, so the picture must be it."""
+    S = set_table(_noisy_figure(noisy_planes), show={MERGED: False, zc.ROLE_GRAY: True})
+    S["wells"][0]["chain"] = [{"x": 10, "y": 8, "w": 20, "h": 20}]
+    p = panels(S, 40)[0]
+    assert (p["img"]["w"], p["img"]["h"]) == (40, 40)
+    _, dic, _ = noisy_planes
+    wanted = _value(np.repeat(np.repeat(dic[8:28, 10:30], 2, axis=0), 2, axis=1), 1000, 50000)
+    assert _within_one_level(panel_rgb({**S, "interp": "nearest"}, p, reader)[..., 0], wanted)
+    assert not _within_one_level(panel_rgb({**S, "interp": "bilinear"}, p, reader)[..., 0], wanted)
+
+
 @pytest.mark.parametrize("name, rgb", [("Blue", (40, 90, 255)), ("Green", (0, 220, 0)), ("Red", (255, 40, 40)),
                                        ("Magenta", (230, 0, 230)), ("Cyan", (0, 210, 210)), ("Yellow", (230, 230, 0)),
                                        ("White", (255, 255, 255))])
@@ -501,21 +558,28 @@ def test_hidden_stain_share_counts_only_stain_at_a_quarter_or_more():
     assert zoom_render.hidden_stain_share(np.array([[[227, 234, 255], [200, 234, 255]]], np.uint8), np.ones((1, 2))) == 0.5
 
 
+def _dic_under_hoechst(folder, dic, hoechst, offset=(0, 0)):
+    """A well of these two planes, both on the range 0 to 60000 until a test says otherwise."""
+    stain = np.zeros((*dic.shape, 3), np.uint16)
+    stain[..., 2] = hoechst
+    tifffile.imwrite(folder / "dic.tif", dic)
+    tifffile.imwrite(folder / "stain.tif", stain, photometric="rgb")
+    files = (_placed(str(folder / "dic.tif"), "dic", "gray", 0, dic.shape, name="DIC"),
+             _placed(str(folder / "stain.tif"), "s", "stain", 2, dic.shape, name="Hoechst"))
+    S = place_group(new_figure(), PlacedGroup(files, {("s", "dic"): _ok(offset)}))
+    _levels(S, GRAY_KEY, 0, 60000)
+    _levels(S, "hoechst:stain:uint16", 0, 60000)
+    return S
+
+
 @pytest.fixture(scope="module")
 def bright_dic_figure(tmp_path_factory):
     """A DIC at the top of its range under a Hoechst at the top of its own: Screen shows white, and hides the stain."""
-    folder = tmp_path_factory.mktemp("bright")
-    tifffile.imwrite(folder / "dic.tif", np.full((40, 60), 60000, np.uint16))
-    stain = np.zeros((40, 60, 3), np.uint16)
-    stain[10:30, 10:50, 2] = 60000
-    tifffile.imwrite(folder / "stain.tif", stain, photometric="rgb")
-    files = (_placed(str(folder / "dic.tif"), "dic", "gray", 0, (40, 60), name="DIC"),
-             _placed(str(folder / "stain.tif"), "s", "stain", 2, (40, 60), name="Hoechst"))
-    S = place_group(new_figure(), PlacedGroup(files, {("s", "dic"): _ok((0, 0))}))
+    hoechst = np.zeros((40, 60), np.uint16)
+    hoechst[10:30, 10:50] = 60000
+    S = _dic_under_hoechst(tmp_path_factory.mktemp("bright"), np.full((40, 60), 60000, np.uint16), hoechst)
     _boxes(S, (False, False, 0), n_panels=1)
     S["export"]["panelH"] = 40
-    _levels(S, GRAY_KEY, 0, 60000)
-    _levels(S, "hoechst:stain:uint16", 0, 60000)
     return S
 
 
@@ -547,26 +611,65 @@ def test_only_a_merged_panel_can_hide_a_stain(bright_dic_figure):
     assert zoom_render.hidden_shares(S, panels(S), reader) == {}
 
 
-def test_hidden_shares_pool_the_pixels_of_a_wells_merged_panels(tmp_path):
+@pytest.mark.parametrize("box_x, largest", [(30, 1), (0, 0.5)], ids=["box on the bright half", "box on the dark half"])
+def test_hidden_shares_say_the_largest_of_a_wells_merged_panels(tmp_path, box_x, largest):
     """A DIC dark on its left half and bright on its right, under a stain across both. The whole image hides 400 of 800 stain
-    pixels and a box on the right half all 400 of its own, so what the figure shows is 800 of 1200."""
+    pixels. A box on the bright half hides all 400 of its own and raises the number, and one on the dark half hides none and
+    cannot take the number below the whole image's. In either order, so that no panel wins by coming last."""
     dic = np.zeros((40, 60), np.uint16)
     dic[:, 30:] = 60000
-    stain = np.zeros((40, 60, 3), np.uint16)
-    stain[10:30, 10:50, 2] = 60000
-    tifffile.imwrite(tmp_path / "dic.tif", dic)
-    tifffile.imwrite(tmp_path / "stain.tif", stain, photometric="rgb")
-    files = (_placed(str(tmp_path / "dic.tif"), "dic", "gray", 0, (40, 60), name="DIC"),
-             _placed(str(tmp_path / "stain.tif"), "s", "stain", 2, (40, 60), name="Hoechst"))
-    S = place_group(new_figure(), PlacedGroup(files, {("s", "dic"): _ok((0, 0))}))
+    hoechst = np.zeros((40, 60), np.uint16)
+    hoechst[10:30, 10:50] = 60000
+    S = _dic_under_hoechst(tmp_path, dic, hoechst)
     S["nPanels"] = 2
-    S["wells"][0]["chain"] = [{"x": 0, "y": 0, "w": 60, "h": 40}, {"x": 30, "y": 0, "w": 30, "h": 40}]
-    _levels(S, GRAY_KEY, 0, 60000)
-    _levels(S, "hoechst:stain:uint16", 0, 60000)
+    S["wells"][0]["chain"] = [{"x": 0, "y": 0, "w": 60, "h": 40}, {"x": box_x, "y": 0, "w": 30, "h": 40}]
     both = panels(S, 40)
     assert [(p["img"]["w"], p["img"]["h"]) for p in both] == [(60, 40), (30, 40)]
-    assert zoom_render.hidden_shares(S, both, reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(800 / 1200)}
+    assert zoom_render.hidden_shares(S, both, reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(largest)}
+    assert zoom_render.hidden_shares(S, both[::-1], reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(largest)}
     assert zoom_render.hidden_shares(S, both[:1], reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(0.5)}
+
+
+def test_a_box_clipping_a_sliver_of_stain_states_no_share(tmp_path):
+    """400 stain pixels on a dark DIC and 25 on a bright one. A box on those 25 hides all it shows, and enlarged they are 900
+    panel pixels, but they are still 25 of the frame's, so it is the whole image's 25 of 425 that is said."""
+    dic = np.zeros((60, 80), np.uint16)
+    dic[:, 40:] = 60000
+    hoechst = np.zeros((60, 80), np.uint16)
+    hoechst[10:30, 5:25] = 60000
+    hoechst[20:25, 50:55] = 60000
+    S = _dic_under_hoechst(tmp_path, dic, hoechst)
+    S["nPanels"] = 2
+    S["wells"][0]["chain"] = [{"x": 0, "y": 0, "w": 80, "h": 60}, {"x": 48, "y": 18, "w": 10, "h": 10}]
+    both = panels(S, 60)
+    assert [(p["img"]["w"], p["img"]["h"]) for p in both] == [(80, 60), (60, 60)]
+    assert zoom_render.hidden_shares(S, both, reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(25 / 425)}
+
+
+@pytest.mark.parametrize("hi, gamma, invert, offset, counted", [
+    pytest.param(2000, 1, False, 0, True, id="v 0.5 on a tight range"),
+    pytest.param(6000, 1, False, 0, False, id="v 0.17 on a wide range"),
+    pytest.param(10000, 2.2, False, 0, True, id="v 0.1 at gamma 2.2 is 0.35"),
+    pytest.param(10000, 1, True, 0, True, id="v 0.1 inverted is 0.9"),
+    pytest.param(2500, 1, False, 0, True, id="v 0.4 all covered"),
+    pytest.param(2500, 1, False, 1, False, id="v 0.4 half covered is 0.2"),
+])
+def test_the_value_it_judges_is_after_contrast_gamma_invert_and_coverage(tmp_path, hi, gamma, invert, offset, counted):
+    """A stain of raw 1000 everywhere on a frame of 40 x 60 drawn at half size, so that a panel column is two of the frame's.
+    The DIC is at the top of its range under the first alone, which reads white whatever the stain, and black elsewhere, where
+    a stain that counts does not read gray. So whether that column counts is all down to the value: 20 hidden of 600, or none.
+    An offset of 1 leaves it half over the file, as ``test_a_pixel_partly_over_a_file_is_its_value_times_the_share_it_covers``
+    works out by hand."""
+    dic = np.zeros((40, 60), np.uint16)
+    dic[:, :2] = 60000
+    S = _dic_under_hoechst(tmp_path, dic, 1000, (offset, 0))
+    _boxes(S, (False, False, 0), n_panels=1)
+    _levels(S, "hoechst:stain:uint16", 0, hi, gamma)
+    S["shared"]["hoechst:stain:uint16"]["invert"] = invert
+    half = panels(S, 20)
+    assert (half[0]["img"]["w"], half[0]["img"]["h"]) == (30, 20)
+    wanted = 20 / 600 if counted else 0
+    assert zoom_render.hidden_shares(S, half, reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(wanted)}
 
 
 # --- what it lets through, and what it leaves alone -----------------------------------------------------------------

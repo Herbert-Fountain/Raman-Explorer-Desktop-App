@@ -32,6 +32,9 @@ _UNMIXED = "brightest"
 #: Both are a reviewer's starting values, with which the design's shares were measured: (227, 234, 255) is 28 apart.
 _STAINED_V = 0.25
 _NEARLY_GRAY = 32
+#: A panel showing less stain than this, in pixels of the frame, has no share to state: a box's edge can clip 33 of them and
+#: read 100% (P5 B2), where a nucleus is about 450 (P5 B1, B2). A starting value, and not from the spec.
+_MIN_STAIN_PX = 100
 
 
 @dataclass(frozen=True)
@@ -147,29 +150,35 @@ def panel_rgb(S, panel, reader, *, merger=None) -> np.ndarray:
 
 # --- the hidden stain ------------------------------------------------------------------------------------------
 
-def _hidden_counts(rgb, stain_v) -> tuple:
-    """``(hidden, stained)``: pixels of the stain at spec 7.7's value, and those of them reading nearly gray."""
-    stained = np.asarray(stain_v) >= _STAINED_V
-    gray = (rgb.max(axis=2) - rgb.min(axis=2)) < _NEARLY_GRAY
-    return int((stained & gray).sum()), int(stained.sum())
-
-
 def hidden_stain_share(rgb, stain_v) -> float:
     """The share of stain pixels at ``v >= 0.25`` that read nearly gray in the composited panel ``rgb`` (spec 7.7).
     ``stain_v`` is the stain's value after contrast, gamma and coverage. No such pixel, no share."""
-    hidden, stained = _hidden_counts(rgb, stain_v)
-    return hidden / stained if stained else 0.0
+    stained = np.asarray(stain_v) >= _STAINED_V
+    gray = (rgb.max(axis=2) - rgb.min(axis=2)) < _NEARLY_GRAY
+    return int((stained & gray).sum()) / int(stained.sum()) if stained.any() else 0.0
 
 
 def _reads_gray_anyway(color) -> bool:
     return color is None or (max(color) - min(color)) * 255 < _NEARLY_GRAY
 
 
+def _panel_share(rgb, v, panel) -> float:
+    """:func:`hidden_stain_share` for what ``panel`` shows, 0 for too little stain to say."""
+    img, box = panel["img"], panel["box"]
+    frame_px = np.count_nonzero(v >= _STAINED_V) * (box["w"] * box["h"]) / (img["w"] * img["h"])
+    return hidden_stain_share(rgb, v) if frame_px >= _MIN_STAIN_PX else 0.0
+
+
 def hidden_shares(S, panels, reader) -> dict:
     """``{(well id, stain kind): share}``, the ``hidden`` that :func:`zoom_model.figure_status` takes, from the Merged panels
-    among ``panels``. Each stain's pixels are pooled over its well's panels, so what is said is the share of what the
-    figure shows. A White stain is left out: it reads as white because it is white, and no other blend would change that."""
-    counts = {}
+    among ``panels``. Each panel is judged on its own and a well says its largest, so that a box can raise the number, where
+    it shows a nucleus hidden, and cannot silence it, and the number is one panel's, which a legend can state. Pooled, it ran
+    from 11% to 40% on P9 A2 with only the boxes moved, since each enlarged nucleus is many pixels.
+
+    Give it the panels at their export size: reducing averages a stain into its surroundings, so the share falls with a
+    panel's size, on P9 A2's whole frame 23.5% at native and 19.8% at the default 1200 px. A White stain is left out: it reads
+    as white because it is white, and no other blend would change that."""
+    shares = {}
     for panel in panels:
         well = zm._find_well(S, panel["well"])
         channels = zm.view_channels(S, well, panel["view"]) if panel["view"] == zm.MERGED else []
@@ -180,8 +189,6 @@ def hidden_shares(S, panels, reader) -> dict:
         for layer in layers:
             if layer.channel["role"] == zc.ROLE_STAIN and not _reads_gray_anyway(layer.color):
                 v = zc.map_raw(layer.raw, layer.lo, layer.hi, layer.gamma, layer.invert) * layer.coverage
-                hidden, stained = _hidden_counts(rgb, v)
-                seen = counts.setdefault((panel["well"], zm._kind_of(layer.channel)), [0, 0])
-                seen[0] += hidden
-                seen[1] += stained
-    return {key: hidden / stained if stained else 0.0 for key, (hidden, stained) in counts.items()}
+                key = (panel["well"], zm._kind_of(layer.channel))
+                shares[key] = max(shares.get(key, 0.0), _panel_share(rgb, v, panel))
+    return shares
