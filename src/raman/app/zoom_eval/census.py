@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import collections
 import contextlib
-import copy
 import hashlib
 import json
 import os
@@ -536,7 +535,7 @@ def walk(panel, out_dir, *, only=None) -> list[dict]:
         with _reveals_kept(walker.reveals):
             walker.run()
     _write_report(walker)
-    return copy.deepcopy(walker.rows)
+    return walker.rows
 
 
 def _active(window):
