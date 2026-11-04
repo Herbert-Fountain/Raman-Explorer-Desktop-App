@@ -43,6 +43,23 @@ def choose(panel, name, words):
     QApplication.processEvents()
 
 
+def test_the_apps_theme_puts_no_tint_behind_the_sidebar(panel_with_b1):
+    """napari's light theme gives every plain QWidget and QFrame a background, which read as bands across the sidebar in the real
+    window, and the approved mock has one color there. The same rule, at the same level, with nothing of napari's."""
+    panel, app = panel_with_b1, QApplication.instance()
+    for fold in panel.folds.values():
+        fold.set_open(True)
+    panel.wells._actions.toggle_well("w1")
+    tint, was = QColor("#EFEBE9"), app.styleSheet()
+    app.setStyleSheet(f"QWidget {{ background-color: {tint.name()}; }}")
+    try:
+        QApplication.processEvents()
+        picture = panel.side_area.widget().grab().toImage()
+    finally:
+        app.setStyleSheet(was)
+    assert not [(x, y) for y in range(0, picture.height(), 3) for x in range(0, picture.width(), 3) if picture.pixelColor(x, y) == tint]
+
+
 def test_align_again_with_the_same_answer_says_what_it_found(panel_with_b1):
     """The census read Hoechst Was Not Moved, and then nothing, on a re-run that had no refusal to report."""
     panel = panel_with_b1

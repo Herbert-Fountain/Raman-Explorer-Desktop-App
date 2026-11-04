@@ -52,8 +52,11 @@ _MUTED = "#6E6E74"
 _HAIRLINE = "#E5E5E9"
 _AMBER_TEXT, _AMBER_FILL, _AMBER_EDGE = "#9A7420", "#FBF1DC", "#EBD9A6"
 
+# Before anything else, since napari's light theme gives every plain QWidget and QFrame a background of its own, seen as bands
+# across the sidebar in the real window (a class selector, so none of what is built on them): the mock has one color there.
 ROOT_QSS = f"""
 #zoom_figure_root {{ font-family: 'Segoe UI', 'Segoe UI Symbol', sans-serif; background: #F4F4F2; }}
+.QWidget, QFrame#zoom_well_block {{ background: transparent; }}
 QLabel {{ color: #333333; font-size: 12px; background: transparent; }}
 QLabel[muted="true"] {{ color: {_MUTED}; }}
 QLabel[amber="true"] {{ color: {_AMBER_TEXT}; font-weight: 600; }}
@@ -62,8 +65,8 @@ QLabel#zoom_wells_title, QLabel#zoom_well_label {{ color: {_INK}; font-weight: 6
 QFrame#zoom_header {{ background: #F4F4F2; border-bottom: 1px solid {_HAIRLINE}; }}
 QFrame#zoom_footer {{ background: #F4F4F2; border-top: 1px solid #C9C9CF; }}
 QFrame#zoom_reading_strip {{ background: #FFFFFF; border-bottom: 1px solid {_HAIRLINE}; }}
-QFrame[trouble="true"] {{ background: {_AMBER_FILL}; border-top: 1px solid {_AMBER_EDGE};
-                          border-bottom: 1px solid {_AMBER_EDGE}; }}
+QFrame[trouble="true"], QFrame#zoom_well_block[trouble="true"] {{ background: {_AMBER_FILL}; border-top: 1px solid {_AMBER_EDGE};
+                                                                  border-bottom: 1px solid {_AMBER_EDGE}; }}
 QLineEdit, QComboBox {{ font-size: 12px; padding: 2px 5px; background: #FFFFFF; border: 1px solid #C9C9CF;
                         border-radius: 4px; color: #333333; }}
 QLineEdit:focus, QComboBox:focus {{ border-color: {_ACCENT}; }}
