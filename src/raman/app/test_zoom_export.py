@@ -75,10 +75,10 @@ def _no_stamps_per_record(monkeypatch):
     monkeypatch.setattr(provenance, "versions", dict)
 
 
-def _placed(path, sha, kind, plane, name):
+def _placed(path, sha, kind, plane, name, shape=FRAME):
     st = os.stat(path)
     return PlacedFile(path=str(path), size=st.st_size, mtime_ns=st.st_mtime_ns, sha256=sha, kind=kind, plane=plane,
-                      shape=FRAME, dtype="uint16", hists=[EVEN] * (1 if kind == "gray" else 3), value_range=(0, 65535),
+                      shape=shape, dtype="uint16", hists=[EVEN] * (1 if kind == "gray" else 3), value_range=(0, 65535),
                       name=name)
 
 
@@ -86,18 +86,19 @@ def _ok():
     return {"ok": True, "offset": [3, 2], "inliers": 9, "tiles": 9, "precision_px": 0.5, "at_limit": False, "reason": ""}
 
 
-def figure_in(folder, *, stain_name="Hoechst", dic_top=20000, stem="P5_B1"):
+def figure_in(folder, *, stain_name="Hoechst", dic=None, stem="P5_B1", frame=FRAME):
     """A DIC and a stain in ``folder`` as one well, with all three rows showing and a bar to draw, so every op there is
-    goes into a file. Dark enough that a white label and bar show on it."""
+    goes into a file. Dark enough by default that a white label and bar show on it."""
     folder.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(7)
-    dic = (rng.random(FRAME) * dic_top).astype(np.uint16)
-    stain = np.zeros((*FRAME, 3), np.uint16)
-    stain[40:120, 60:200, 2] = (20000 + rng.random((80, 140)) * 40000).astype(np.uint16)
+    h, w = frame
+    dic = (rng.random(frame) * 20000).astype(np.uint16) if dic is None else dic
+    stain = np.zeros((h, w, 3), np.uint16)
+    stain[h * 2 // 9:h * 2 // 3, w // 4:w * 5 // 6, 2] = 20000 + rng.random((h * 2 // 3 - h * 2 // 9, w * 5 // 6 - w // 4)) * 40000
     dic_path, stain_path = folder / f"{stem}_DIC.tif", folder / f"{stem}_Hoechst.tif"
     tifffile.imwrite(dic_path, dic)
     tifffile.imwrite(stain_path, stain, photometric="rgb")
-    files = (_placed(dic_path, "dic", "gray", 0, "DIC"), _placed(stain_path, "stain", "stain", 2, stain_name))
+    files = (_placed(dic_path, "dic", "gray", 0, "DIC", frame), _placed(stain_path, "stain", "stain", 2, stain_name, frame))
     S = zm.place_group(new_figure(), PlacedGroup(files, {("stain", "dic"): _ok()}))
     kinds = {kind: True for kind in zm.table_kinds(S)}
     S = zm.set_typed_scale(set_table(S, show=kinds), S["wells"][0]["id"], FIXTURE_UM_PER_PX)
@@ -155,10 +156,18 @@ def test_reopen_an_export_and_export_again_is_identical(figure, tmp_path):
     assert np.array_equal(tifffile.imread(first), tifffile.imread(second))
 
 
+@pytest.fixture(scope="module")
+def _figure_past_the_overview(tmp_path_factory):
+    """A file too long for the overview to hold every pixel, in which case nothing else can tell the two apart."""
+    return figure_in(tmp_path_factory.mktemp("past the overview"), frame=(1100, 2100))
+
+
 @pytest.fixture
-def figure_refined(figure):
+def figure_refined(_figure_past_the_overview):
     """A real canvas showing the figure at its export size, once a refine has read each panel from its file. The overlay
     is painted on the widget and never into this frame."""
+    figure = _figure_past_the_overview
+    assert zoom_sources.overview_factor(2100, 1100) > 1
     layout = zm.figure_layout(figure)
     canvas = ZoomCanvas()
     canvas.set_view(canvas_status(figure, zm.figure_status(figure), layout), layout, zg.figure_ops(figure, layout),
@@ -261,16 +270,18 @@ def test_a_figure_keeps_its_own_dpi_when_none_is_asked_for(figure, tmp_path):
 
 
 def test_the_legend_states_the_hidden_share_at_export_size(tmp_path_factory, tmp_path):
-    """A DIC at the top of its range under a stain at the top of its own: Screen shows white and hides the stain, and with
-    no row of its own nothing else shows it. The number comes from the panels at their export size, and it is in the file
-    as well as in the result."""
-    S = set_table(figure_in(tmp_path_factory.mktemp("bright"), dic_top=65535), show={HOECHST_KEY: False})
-    S["shared"][GRAY_KEY].update(min=[0], max=[1000])
+    """A DIC at the top of its range on its left half, under a stain at the top of its own: Screen shows white and hides
+    the stain there, and with no row of its own nothing else shows it. The boxes go on the bright half and then the dark,
+    so that the last panel hides nothing and the figure's number is still the largest. It is in the file too."""
+    dic = np.zeros(FRAME, np.uint16)
+    dic[:, :120] = 60000
+    S = set_table(figure_in(tmp_path_factory.mktemp("bright"), dic=dic), show={HOECHST_KEY: False})
+    S["wells"][0]["chain"][1:] = [{"x": 70, "y": 50, "w": 40, "h": 40}, {"x": 75, "y": 55, "w": 20, "h": 20},
+                                  {"x": 150, "y": 60, "w": 20, "h": 20}]
     result = exported(S, tmp_path)
     assert result.hidden == zoom_render.hidden_shares(S, zm.panels(S), zoom_sources.read_window)
-    share = result.hidden[(S["wells"][0]["id"], HOECHST_KEY)]
-    assert share > zm._HIDDEN_SHARE
-    assert f"Up To {share * 100:.0f}% Of Hoechst Reads As White In A Merged Panel" in result.legend
+    assert result.hidden == {(S["wells"][0]["id"], HOECHST_KEY): pytest.approx(1)}
+    assert "Up To 100% Of Hoechst Reads As White In A Merged Panel" in result.legend
     assert result.legend in Path(result.path).read_bytes().decode("latin-1")
 
 
