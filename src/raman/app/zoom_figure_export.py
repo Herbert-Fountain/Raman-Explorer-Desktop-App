@@ -10,6 +10,8 @@ No widgets of its own. ``zoom_export`` makes the file and is told nothing of the
 * **A cancel and a refusal are sentences, and neither leaves a file.** A failure while the tab is hidden raises a dialog, since
   nobody is looking at the line it would otherwise go on (spec 7.12). The Export Check repeats in the done message (spec 7.2).
 * **An export does not mark a figure saved** (contract section 22), and any later edit turns its line to Changed Since (spec 7.10).
+* **A stain moved in Check By Eye and not Done is not in an export,** whose pixels are the same with the view open or shut. A save
+  takes such a move, so an export and a refusal say this one does not.
 * **Its hidden shares are the real ones,** at export size from the file, so they take the place of what the low-priority job last
   said, if the figure has not moved on since the press.
 """
@@ -36,6 +38,7 @@ _TITLES = {"tiff": "Export The Figure As A TIFF", "png": "Export The Figure As A
            "zip": "Export Every Panel As A Zip"}
 _CANCELLED = "Export Cancelled. No File Was Saved."
 _STARTING = "Starting The Export"
+_MOVE_NOT_IN_IT = "Check By Eye's Move Is Not In It. Done Keeps It."
 
 
 @dataclass(frozen=True)
@@ -76,7 +79,7 @@ class FigureExports:
     def _refused(self, S, targets=None) -> bool:
         refusal = zm.export_refusal(S, targets)
         if refusal:
-            self._say(refusal)
+            self._say(f"{refusal.rstrip('.')}. {_MOVE_NOT_IN_IT}" if self._panel.check.has_moves() else refusal)
         return bool(refusal)
 
     def _pick(self, S, fmt, panel=None) -> str:
@@ -182,7 +185,8 @@ class FigureExports:
         self._last = _Landed(time.strftime("%H:%M"), os.fspath(result.path), zm._text(snapshot), words)
         if zm._text(panel.state()) == self._last.made_from:
             panel.jobs.take_hidden(result.hidden, snapshot["blend"])
-        panel.flash(f"Exported {os.path.basename(self._last.path)}. {self._last.words}")
+        left_out = f"{_MOVE_NOT_IN_IT} " if panel.check.has_moves() else ""
+        panel.flash(f"Exported {os.path.basename(self._last.path)}. {left_out}{self._last.words}")
         self._end()
 
     def _failed(self, error):

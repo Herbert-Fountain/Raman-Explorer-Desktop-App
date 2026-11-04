@@ -7,8 +7,10 @@ the tab maps a rectangle by. ``test_zoom_windows`` holds them to real pixels mov
 
 **Windows come from the stain's own signal,** in the cell means of the file's pass, so no file is read to pick them. What a person
 judges is an outline, so a window scores by how much outline it would hold: a window of nuclei beats one lump of debris the same
-size or bigger. October's Hoechst exports are about 99% exact zero and P4 F1's 99.9%, so a level taken over all the cells would
-go to zero, and it is taken over those with anything in them. A stain with a real floor has signal in every cell, and is split there.
+size or bigger. A part of signal too long for a window scores nothing, unless there is nothing else: stain along a well's rim has more
+outline than any nuclei and nothing to judge it by (Well A1 40x, P4 A1). October's Hoechst exports are about 99% exact zero and P4 F1's
+99.9%, so a level taken over all the cells would go to zero, and it is taken over those with anything in them. A stain with a real
+floor has signal in every cell, and is split there.
 
 **Half of the peak is not the edge of a nucleus on these exports.** On the real P4 F1 pair it drew a small blob inside each one,
 and all the signal drew the nucleus, as the approved mock did from ``v > 0.02`` with specks under 12 px dropped.
@@ -103,18 +105,36 @@ def _signal_cells(means) -> np.ndarray:
     return (means >= level).astype(np.uint8)
 
 
-def _outline_cells(cells, within, level, file_w, file_h) -> np.ndarray:
-    """Where the outline of what the stain holds would run, on the part of the file that falls on the gray."""
+def _without_long_parts(signal, across) -> np.ndarray:
+    """``signal`` less each connected part wider or taller than a window of ``across`` cells, which is no nucleus or cell."""
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(signal, connectivity=8)
+    too_long = (stats[:, cv2.CC_STAT_WIDTH] > across) | (stats[:, cv2.CC_STAT_HEIGHT] > across)
+    too_long[0] = False
+    short = signal.copy()
+    short[too_long[labels]] = 0
+    return short
+
+
+def _on_the_gray(signal, within, level, file_w, file_h) -> np.ndarray:
+    """That part of ``signal`` inside ``within``, in file pixels."""
+    x0, y0, x1, y1 = within
+    kept = np.zeros(signal.shape, np.uint8)
+    left, top = max(0, math.ceil(x0 / level)), max(0, math.ceil(y0 / level))
+    right = signal.shape[1] if x1 >= file_w else math.floor(x1 / level)     # a file's last cell may be part of one
+    bottom = signal.shape[0] if y1 >= file_h else math.floor(y1 / level)
+    if right > left and bottom > top:
+        kept[top:bottom, left:right] = signal[top:bottom, left:right]
+    return kept
+
+
+def _outline_cells(cells, within, level, across, file_w, file_h) -> np.ndarray:
+    """Where the outline of what the stain holds would run, on the part of the file that falls on the gray. A part is measured over
+    the whole file, so that the gray's edge cannot cut a rim short enough to count, and is left out only while something else is there."""
     signal = _signal_cells(np.asarray(cells, np.float32))
+    short = _without_long_parts(signal, across)
     if within is not None:
-        x0, y0, x1, y1 = within
-        kept = np.zeros(signal.shape, np.uint8)
-        left, top = max(0, math.ceil(x0 / level)), max(0, math.ceil(y0 / level))
-        right = signal.shape[1] if x1 >= file_w else math.floor(x1 / level)     # a file's last cell may be part of one
-        bottom = signal.shape[0] if y1 >= file_h else math.floor(y1 / level)
-        if right > left and bottom > top:
-            kept[top:bottom, left:right] = signal[top:bottom, left:right]
-        signal = kept
+        signal, short = _on_the_gray(signal, within, level, file_w, file_h), _on_the_gray(short, within, level, file_w, file_h)
+    signal = short if short.any() else signal
     edge = signal & (1 - cv2.erode(signal, _ERODE_KERNEL))
     return edge if edge.any() else signal       # a stain that fills all there is has no edge, and is still what there is
 
@@ -140,8 +160,8 @@ def pick_signal_windows(scan, n=4, size=SIGNAL_PX, *, within=None) -> list:
     if not cells:
         return []
     level = max((lv for lv in cells if lv * _CELLS_ACROSS <= size), default=min(cells))
-    outline = _outline_cells(cells[level], within, level, file_w, file_h)
     across = math.ceil(size / level)
+    outline = _outline_cells(cells[level], within, level, across, file_w, file_h)
     score = cv2.boxFilter(outline.astype(np.float32), -1, (across, across), normalize=False, borderType=cv2.BORDER_CONSTANT)
     best = float(score.max())
     if best <= 0:

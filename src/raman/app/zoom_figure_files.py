@@ -10,6 +10,7 @@ it is unsaved. What ``zoom_project`` leaves to its caller is here, each with its
   it writes, so otherwise ``needs_save_as`` stays true and Save keeps asking.
 * **A save takes what is on the screen:** a number being typed goes in, and a stain moved in Check By Eye is Done first. The close
   asks about both (:meth:`FigureFiles.unsaved_at_the_close`), which ``is_unsaved`` cannot see, since neither is in the figure yet.
+  Open and Recover Figure ask about the moved stain, which they would drop for good.
 * **``write_recovery`` raises OSError.** It is caught here and said once: a copy that cannot be written must not stop the edit
   it protects.
 * **The Recover Figure line** is answered in its own small record, and pruning waits for that answer. A run that ended with
@@ -206,12 +207,14 @@ class FigureFiles:
             self.open_path(path)
 
     def _may_replace(self) -> bool:
-        """The tool asks only when the figure is dirty (contract section 22). Opening starts a new history, so no undo
-        brings this figure back."""
-        if not self._panel.is_unsaved():
+        """The tool asks only when the figure is dirty (contract section 22), and a stain moved in Check By Eye and not Done counts, as
+        at the close. Opening starts a new history, so no undo brings either back. No recovery copy holds such a move, so a figure that
+        read saved has nothing for the Recover Figure line to offer."""
+        unsaved = self._panel.is_unsaved()
+        if not unsaved and not self._panel.check.has_moves():
             return True
         replaced = dialogs.question(self._owner, "This Figure Is Not Saved. Open Another In Its Place?", default_no=True)
-        self._replaced_unsaved = self._replaced_unsaved or replaced
+        self._replaced_unsaved = self._replaced_unsaved or (replaced and unsaved)
         return replaced
 
     def open_path(self, path) -> bool:

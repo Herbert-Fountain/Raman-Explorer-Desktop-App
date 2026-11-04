@@ -18,8 +18,9 @@ it says how it was built. The HTML tool it follows is `tools/zoomfigure_html`, a
    says.
 5. A scale bar needs a pixel size. No Keyence file has one, so a well starts at None with no bar. Type it. It stays on that well, and
    **Use For All Wells** applies it once and is recorded as such.
-6. **Export TIFF**, **PNG** or **SVG**. Each file carries its Legend and its record inside it, so keep the original. **Copy Caption** copies
-   the Legend. **Open** reads an export back as a figure.
+6. **Export TIFF**, **PNG** or **SVG**. Each file carries its Legend and its record inside it, so keep the original. A stain moved in Check
+   By Eye and not Done is not in it, and its words say so: Done keeps the move. **Copy Caption** copies the Legend. **Open** reads an export
+   back as a figure, and asks first over an unsaved figure or a stain moved and not Done.
 7. **Save** writes a `.zoomfigure.json` project, which holds no pixels. On this tab the floppy, Ctrl+S and Ctrl+Shift+S are the figure's
    and never the well's, and the floppy's tooltip says so. On any other tab they are the well's and never the figure's. A save takes what
    is on the screen: a number still being typed goes in, and a stain moved in Check By Eye is Done first.
@@ -28,9 +29,10 @@ it says how it was built. The HTML tool it follows is `tools/zoomfigure_html`, a
    and so does a stain moved in Check By Eye and not Done, whose Save presses Done first. An export running refuses the close by name. A
    reading running does not hold it, since it has placed nothing yet. The window goes at once, and while the aligner is running, which
    cannot be cancelled, the process waits for it, up to 20 s.
-10. **Recover Figure** appears when the last run left work behind: a crash, Close Without Saving, or a figure an Open replaced. New and the
-    last Remove ask nothing, so a figure they dropped is offered only if the run ends with the figure still empty. A run that ended with
-    everything saved is not offered, though its copies stay on disk for 14 days. The line opens the newest copy.
+10. **Recover Figure** appears when the last run left work behind: a crash, Close Without Saving, or an unsaved figure an Open replaced. New and
+    the last Remove ask nothing, so a figure they dropped is offered only if the run ends with the figure still empty. A run that ended with
+    everything saved is not offered, though its copies stay on disk for 14 days. The line opens the newest copy, asking first as Open does.
+    A stain moved in Check By Eye and not Done is in no copy, so a crash loses it and the line cannot bring it back.
 
 ## What each file holds
 

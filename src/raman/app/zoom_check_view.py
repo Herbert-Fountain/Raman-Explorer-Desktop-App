@@ -1,17 +1,19 @@
 """zoom_check_view.py — Check By Eye: a person lines a stain up on the nuclei by hand (spec 7.4).
 
-It takes the canvas's place with 4 windows of the well at 1:1 or 1:2, picked where the stain has signal, the gray as it is and the
-stain over it as an outline. **1:2 is one file pixel to two of the screen,** so a closer look: a 100 px drag there moves the stain
-50 file pixels. A drag, an arrow or a typed number moves the stain, and the gray stays still, so what a person judges is one thing
-moving against another.
+It takes the canvas's place with 4 windows of the well at 1:1 or 2:1, picked where the stain has signal, the gray as it is and the
+stain over it as an outline. **2:1 is one file pixel to two of the screen,** so a closer look: a 100 px drag there moves the stain
+50 file pixels. The approved mock's 1:2 was the other way, a reduction, where no nucleolus can be read and an arrow's step cannot be
+seen. A drag, an arrow or a typed number moves the stain, and the gray stays still, so what a person judges is one thing moving
+against another.
 
 **Nothing here is in the figure until Done.** The offset being tried is this view's alone, so it cannot reach an export, a recovery
 copy or the undo stack, and Cancel and Escape have nothing to put back but the view. Done is the one undo step, whatever was tried,
 and only if the offset really changed: a stain moved out and back has not been set by hand. A save takes what is on the screen, so
-with a move here it presses Done first, and the close asks about one (:meth:`CheckView.has_moves`, ``exit_guard``).
+with a move here it presses Done first. The close, Open and Recover Figure ask about one (:meth:`CheckView.has_moves`, ``exit_guard``),
+and an export leaves it out and says so.
 
 **A hand moves on the screen and an offset is in the file's frame:** ``zoom_windows.frame_step`` goes between them. What a hand has
-done is kept in pixels of the screen's frame and as floats, so that a move of half a file pixel at 1:2 is not lost, and however many
+done is kept in pixels of the screen's frame and as floats, so that a move of half a file pixel at 2:1 is not lost, and however many
 small drags it takes, each pixel of the hand counts. An arrow is 1 or 10 file pixels at either zoom, by the rule the canvas keeps
 (contract section 23).
 
@@ -47,7 +49,7 @@ from raman.session import zoom_render as zr
 
 _SHOWN_PX = 1200              # A window's gray, in file pixels: more than a cell holds at 1:1 on any screen here at 150%.
 _STAIN_ROOM_PX = 256          # How far past that its stain is read, as far as the aligner searches (spec 7.4).
-_ONE_TO_ONE, _ONE_TO_TWO = 1, 2
+_ONE_TO_ONE, _TWO_TO_ONE = 1, 2
 _GAP = 6                      # CSS pixels between windows, as in the mock.
 _FRAME_COLOR = "#8A8A90"
 _OUTLINE_PAD = 3              # File pixels past what is shown, so that an outline drawn there runs true to the edge.
@@ -351,8 +353,8 @@ class CheckView(QWidget):
         top.addWidget(QLabel("px", self))
         self._one = _tab("1:1", "btn_check_one_to_one", "One File Pixel To One Pixel Of The Screen",
                          lambda: self._set_zoom(_ONE_TO_ONE), self)
-        self._two = _tab("1:2", "btn_check_one_to_two", "One File Pixel To Two Of The Screen, For A Closer Look",
-                         lambda: self._set_zoom(_ONE_TO_TWO), self)
+        self._two = _tab("2:1", "btn_check_two_to_one", "One File Pixel To Two Of The Screen, For A Closer Look",
+                         lambda: self._set_zoom(_TWO_TO_ONE), self)
         top.addWidget(self._one)
         top.addWidget(self._two)
         top.addWidget(_button("Cancel", "btn_check_cancel", "Put The Stain Back Where It Was, And Go Back To The Figure. Esc Does The "
@@ -526,7 +528,7 @@ class CheckView(QWidget):
         self._sync_fields()
         self._sync_words()
         _flag(self._one, "on", self._zoom == _ONE_TO_ONE)
-        _flag(self._two, "on", self._zoom == _ONE_TO_TWO)
+        _flag(self._two, "on", self._zoom == _TWO_TO_ONE)
 
     def _sync_fields(self):
         dx, dy = self.offset()
@@ -534,9 +536,11 @@ class CheckView(QWidget):
         self._dy.show_value(str(dy))
 
     def _sync_words(self):
-        """What is going on, always in one place: trouble first, then what the hand has done, and otherwise what this is."""
-        count, zoom = len(self._windows), "1:2" if self._zoom == _ONE_TO_TWO else "1:1"
-        kept = f"{count} Window{'' if count == 1 else 's'} At {zoom}, On Screen Only, Never Exported"
+        """What is going on, always in one place: trouble first, then what the hand has done, and otherwise what this is. What the hand
+        has done is said as the change of offset, in the file's frame, as the fields and the legend have it, since on a turned view a
+        step right is not a change across. With no windows landed yet there are none to count."""
+        count, zoom = len(self._windows), "2:1" if self._zoom == _TWO_TO_ONE else "1:1"
+        kept = f"{count} Window{'' if count == 1 else 's'} At {zoom}, On Screen Only, Never Exported. " if count else ""
         offset = self.offset()
         if self._problem:
             words, amber = self._problem, True
@@ -545,12 +549,12 @@ class CheckView(QWidget):
         elif self._no_signal:
             words, amber = "This Stain Has No Signal To Line Up, So There Are No Windows. Cancel Goes Back", True
         elif offset != self._start:
-            words, amber = (f"{kept}. Moved {offset[0] - self._start[0]}, {offset[1] - self._start[1]} Px. Done Keeps It, Cancel "
-                            "Puts It Back"), False
+            words, amber = (f"{kept}Offset Changed By {offset[0] - self._start[0]}, {offset[1] - self._start[1]} Px. Done Keeps It, "
+                            "Cancel Puts It Back"), False
         elif self._key is not None:
             words, amber = "Reading The Windows", False
         else:
-            words, amber = f"{kept}. Drag The Stain, Or Use The Arrow Keys, With Shift For 10 Px", False
+            words, amber = f"{kept}Drag The Stain, Or Use The Arrow Keys, With Shift For 10 Px", False
         _say_on(self._words, words, amber=amber)
         self._words.setToolTip(words)
 
@@ -603,10 +607,13 @@ class CheckView(QWidget):
         self.move_finished()
 
     def _typed(self, axis, value):
+        """Return gives the keys back to the stain. A number that went in as its field lost focus leaves them where the hand has already
+        sent them, which may be the other field, with its number still to type."""
         offset = self.offset()
         offset[axis] = zg.js_round(value)
         self._set_offset(offset)
-        self.canvas.setFocus()
+        if self.fields()[axis].hasFocus():
+            self.canvas.setFocus()
 
     def _set_zoom(self, zoom):
         self._zoom = zoom

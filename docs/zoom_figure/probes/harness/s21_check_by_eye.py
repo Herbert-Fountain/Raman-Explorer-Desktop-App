@@ -1,7 +1,7 @@
 """Task 21 on the real P4 F1 pair and P4 D1 pair, hidden, on the windows platform at scale 1.5: pictures of Check By Eye to read, a drag in it through
 the interaction bench, ``placement.audit`` at 1366x768, 1707x1067 and 1920x1080 with the view open, and the census into the view and back.
 
-Pictures to read: ``f1_0_0.png``, ``f1_41_-3.png``, ``f1_41_-3_1to2.png``, ``d1_63_150.png`` and each ``overlay_<size>.png``. The aligner refused both wells, so
+Pictures to read: ``f1_0_0.png``, ``f1_41_-3.png``, ``f1_41_-3_2to1.png``, ``d1_63_150.png`` and each ``overlay_<size>.png``. The aligner refused both wells, so
 there is no ground truth: what they show is an impression. Hidden numbers stop at the raster: a hidden window presents nothing, so these say what the GUI
 thread spends and nothing about how a drag looks on a real display, which is Herb's.
 
@@ -23,7 +23,7 @@ SIZES = ((1366, 768), (1707, 1067), (1920, 1080))
 _RUNS = 3
 _DRAG_MOVES = 200
 _BIG_S = 900
-_VIEW_NAMES = ("btn_adjust", "btn_check_action", "btn_check_done", "btn_check_cancel", "btn_check_one_to_two", "btn_check_one_to_one",
+_VIEW_NAMES = ("btn_adjust", "btn_check_action", "btn_check_done", "btn_check_cancel", "btn_check_two_to_one", "btn_check_one_to_one",
                "field_check_dx", "field_check_dy", "zoom_check_canvas")
 
 
@@ -164,18 +164,18 @@ def main(argv=None):
         result["pictures"]["f1_41_-3"] = _picture(panel, out, "f1_41_-3")
         result["pictures"]["f1_41_-3_windows"] = _windows_alone(panel, out, "f1_41_-3")
 
-        gui_flows.press(panel, "1:2")
-        result["pictures"]["f1_41_-3_1to2"] = _picture(panel, out, "f1_41_-3_1to2")
-        result["pictures"]["f1_41_-3_1to2_windows"] = _windows_alone(panel, out, "f1_41_-3_1to2", zoom=2)
+        gui_flows.press(panel, "2:1")
+        result["pictures"]["f1_41_-3_2to1"] = _picture(panel, out, "f1_41_-3_2to1")
+        result["pictures"]["f1_41_-3_2to1_windows"] = _windows_alone(panel, out, "f1_41_-3_2to1", zoom=2)
 
         result["bench"]["calibration"] = bench.calibrate(panel.check.canvas)
         print(f"calibration: {result['bench']['calibration']}", flush=True)
-        result["bench"]["f1_1to2"] = _bench_runs(panel, out, "f1_1to2")
+        result["bench"]["f1_2to1"] = _bench_runs(panel, out, "f1_2to1")
         at = list(panel.check.offset())
         centre = (panel.check.canvas.width() // 2, panel.check.canvas.height() // 2)
         gui_flows.drag_on(panel.check.canvas, [centre, (centre[0] + 100, centre[1])])
-        result["drag_100_css_px_at_1to2"] = [panel.check.offset()[0] - at[0], panel.check.offset()[1] - at[1]]
-        print(f"a 100 CSS px drag at 1:2 at scale {panel.devicePixelRatioF()}: {result['drag_100_css_px_at_1to2']} in the offset", flush=True)
+        result["drag_100_css_px_at_2to1"] = [panel.check.offset()[0] - at[0], panel.check.offset()[1] - at[1]]
+        print(f"a 100 CSS px drag at 2:1 at scale {panel.devicePixelRatioF()}: {result['drag_100_css_px_at_2to1']} in the offset", flush=True)
         panel.check._set_offset(at)
         gui_flows.press(panel, "1:1")
         result["bench"]["f1_1to1"] = _bench_runs(panel, out, "f1_1to1", film=True)
@@ -226,8 +226,8 @@ def main(argv=None):
             _settled(denser)
             result["pictures"]["b1_aligned"] = _picture(denser, out, "b1_aligned")
             result["bench"]["b1_1to1"] = _bench_runs(denser, out, "b1_1to1")
-            gui_flows.press(denser, "1:2")
-            result["bench"]["b1_1to2"] = _bench_runs(denser, out, "b1_1to2")
+            gui_flows.press(denser, "2:1")
+            result["bench"]["b1_2to1"] = _bench_runs(denser, out, "b1_2to1")
             result["b1_slot_errors"] = list(slots.errors)
         denser.dispose()
         denser.close()

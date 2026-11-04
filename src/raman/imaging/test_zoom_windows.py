@@ -110,14 +110,47 @@ def test_a_lone_clump_gets_windows_that_do_not_cover_each_other(tmp_path):
             assert abs(a.x - b.x) >= 128 or abs(a.y - b.y) >= 128
 
 
-def test_many_nuclei_win_over_one_big_lump_of_debris(tmp_path):
+@pytest.mark.parametrize("r", [110, 200], ids=["the size of a window", "too big for one"])
+def test_many_nuclei_win_over_one_big_lump_of_debris(tmp_path, r):
+    """Too big for a window it scores nothing at all, so the size of one is where outline against area is really tried."""
     plane = np.zeros((1024, 1024), np.uint16)
-    _disk(plane, 250, 250, r=200, value=65535)
+    _disk(plane, 250, 250, r=r, value=65535)
     for x in range(700, 900, 60):
         for y in range(700, 900, 60):
-            _disk(plane, x, y)
+            _disk(plane, x, y, r=20)
     first = zw.pick_signal_windows(_scan(tmp_path, plane), n=1, size=256)[0]
     assert _holds(first, 790, 790)
+
+
+@pytest.mark.parametrize("within", [None, (0, 0, 1024, 200)], ids=["on the whole gray", "cut short by the gray's edge"])
+def test_a_long_part_at_a_rim_wins_no_window_beside_nuclei(tmp_path, within):
+    """On Well A1 40x and P4 A1 a part runs along the well's rim, with more outline than any nuclei and nothing a person can judge
+    by. Cut short by the gray's edge it is still that part."""
+    plane = np.zeros((1024, 1024), np.uint16)
+    plane[:, 20:60] = 60000
+    for x, y in ((500, 100), (560, 100), (800, 700), (860, 700)):
+        _disk(plane, x, y)
+    windows = zw.pick_signal_windows(_scan(tmp_path, plane), size=256, within=within)
+    assert windows and all(rect.x >= 60 for rect in windows)
+
+
+def test_a_lump_no_wider_than_a_window_still_gets_one(tmp_path):
+    plane = np.zeros((1024, 1024), np.uint16)
+    _disk(plane, 250, 250, r=110)
+    _disk(plane, 800, 800)
+    assert any(_holds(rect, 250, 250) for rect in zw.pick_signal_windows(_scan(tmp_path, plane), size=256))
+
+
+@pytest.mark.parametrize("within", [None, (0, 0, 300, 1024)], ids=["all there is", "all there is on the gray"])
+def test_a_long_part_with_nothing_else_to_show_still_gets_a_window(tmp_path, within):
+    """A stain that fills its file is one long part, and a window of that is still what there is. So is one on the gray with its
+    nuclei past the gray's edge, where a window would hold nothing to judge against."""
+    plane = np.zeros((1024, 1024), np.uint16)
+    plane[:, 20:60] = 60000
+    if within is not None:
+        _disk(plane, 800, 500)
+    windows = zw.pick_signal_windows(_scan(tmp_path, plane), size=256, within=within)
+    assert windows and all(rect.x < 60 for rect in windows)
 
 
 def test_an_empty_stain_has_no_window(tmp_path):

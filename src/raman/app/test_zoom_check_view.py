@@ -12,13 +12,13 @@ import pytest
 import tifffile
 from PIL import Image
 from qtpy.QtCore import QEvent, QPoint, Qt
-from qtpy.QtGui import QImage, QKeyEvent
+from qtpy.QtGui import QImage, QKeyEvent, QKeySequence, QShortcut
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAbstractButton, QApplication, QLabel
 
-from raman.app import gui_flows, zoom_check_view, zoom_figure_canvas, zoom_figure_jobs
-from raman.app.test_zoom_figure_panel import (_a_folder_of_its_own, _app, _no_hidden_stain_unless_asked, _refused, add,  # noqa: F401
-                                              b1_pair, channel, fake_align, folder, hidden_job, make_panel, panel, press, settled,
+from raman.app import dialogs, gui_flows, zoom_check_view, zoom_engine, zoom_figure_canvas, zoom_figure_jobs
+from raman.app.test_zoom_figure_panel import (_a_folder_of_its_own, _app, _make_active, _no_hidden_stain_unless_asked, _refused,  # noqa: F401
+                                              add, b1_pair, channel, fake_align, folder, hidden_job, make_panel, panel, press, settled,
                                               state)
 from raman.app.zoom_eval import census
 from raman.core import qt_worker
@@ -27,16 +27,22 @@ from raman.session import zoom_caption as zcap
 from raman.session import zoom_geometry as zg
 from raman.session import zoom_model as zm
 from raman.session import zoom_ops as zo
+from raman.session import zoom_project as zp
 from raman.session import zoom_render as zr
 from raman.session.zoom_model import export_refusal, figure_status
 
 _H, _W = 300, 420
 _MARK = (250, 130)
+_GRAY_MARK = (235, 105)            # far enough from where (29, 23) takes the stain's that no outline falls on it
 _LEFT = Qt.MouseButton.LeftButton
 
 
-def _gray_file(path, shape=(_H, _W)):
-    tifffile.imwrite(path, np.random.default_rng(1).integers(20000, 24000, shape, dtype=np.uint16))
+def _gray_file(path, shape=(_H, _W), mark=None):
+    data = np.random.default_rng(1).integers(20000, 24000, shape, dtype=np.uint16)
+    if mark is not None:
+        yy, xx = np.ogrid[:shape[0], :shape[1]]
+        data[(xx - mark[0]) ** 2 + (yy - mark[1]) ** 2 <= 8 ** 2] = 65535
+    tifffile.imwrite(path, data)
     return str(path)
 
 
@@ -105,6 +111,16 @@ def saved_pair(make_panel, fake_align, folder, tmp_path):
     add(panel, *_pair(folder))
     assert panel.save_project() and not panel.is_unsaved()
     return panel
+
+
+@pytest.fixture
+def active_pair(saved_pair):
+    """Its window made the active one, which a hidden one never is: only then is there a real focus chain, and is Qt's shortcut map
+    asked. Every other test here commits a number with Return, in a window with no focus, and could not see what focus does."""
+    _make_active(saved_pair.window())
+    QApplication.processEvents()
+    yield saved_pair
+    _make_active(None)
 
 
 def state_json(panel):
@@ -198,15 +214,24 @@ def _outline_spot(panel):
     return (float(xs.mean()), float(ys.mean())) if xs.size else None
 
 
-def _spot_on_screen(panel):
-    """Where the stain's mark is on a well's whole on-screen frame at the file's own pixels, by the route an export takes, in a
-    panel of the stain alone, so that the gray's noise cannot move what is found."""
+def _white_spot(panel):
+    """Where the view shows the gray's own mark, on the frame of the screen. In the window's picture only, since round it is white too."""
+    canvas = check_view(panel)
+    x, y, (shown_x, shown_y, w, h) = canvas._placed(panel.check.windows()[0], canvas._cells(1)[0], 1)
+    b, g, r = (_grab(canvas)[y:y + h, x:x + w, i] for i in range(3))
+    ys, xs = np.nonzero((r >= 200) & (g >= 200) & (b >= 200))
+    return float(xs.mean()) + shown_x, float(ys.mean()) + shown_y
+
+
+def _spot_on_screen(panel, name="Hoechst"):
+    """Where a channel's mark is on a well's whole on-screen frame at the file's own pixels, by the route an export takes, in a
+    panel of that channel alone, so that nothing else can move what is found."""
     S = panel.state()
     well = S["wells"][0]
     h, w = zm._reference(well)["shape"]
     sw, sh = (h, w) if well["orientation"]["rot"] % 180 else (w, h)
     p = next(p for p in zm.panels(S) if p["level"] == 0)
-    kind = next(zm._kind_of(c) for c in well["channels"] if c["name"] == "Hoechst")
+    kind = next(zm._kind_of(c) for c in well["channels"] if c["name"] == name)
     whole = {**p, "view": kind, "box": {"x": 0, "y": 0, "w": sw, "h": sh}, "img": {**p["img"], "w": sw, "h": sh}}
     ys, xs = np.nonzero(zr.panel_rgb(S, whole, zoom_sources.read_window)[..., 2] > 128)
     return float(xs.mean()), float(ys.mean())
@@ -279,6 +304,28 @@ def test_an_export_with_the_view_open_and_a_move_not_done_is_the_export_with_it_
     assert panel_on_f1.check.is_open() and panel_on_f1.check.isEnabled()      # paused for the export, and given back
 
 
+_MOVE_NOT_IN_IT = "Check By Eye's Move Is Not In It. Done Keeps It"
+
+
+def test_an_export_says_when_a_move_not_done_is_not_in_it(panel_on_f1, tmp_path):
+    """A save takes the move, so a person who has just learned that would otherwise take this file for the one on the screen."""
+    open_check(panel_on_f1)
+    export_png(panel_on_f1, tmp_path)
+    assert panel_on_f1.status_line.flashed().startswith("Exported out.png.") and _MOVE_NOT_IN_IT not in panel_on_f1.status_line.flashed()
+    key(check_view(panel_on_f1), "Right", shift=True)
+    export_png(panel_on_f1, tmp_path)
+    assert f"Exported out.png. {_MOVE_NOT_IN_IT}." in panel_on_f1.status_line.flashed()
+
+
+def test_a_refusal_says_done_is_the_way_to_the_move_on_the_screen(refused_f1):
+    open_check(refused_f1)
+    refused_f1.exports.press("png")
+    assert "Not Ready: F1 Alignment" in refused_f1.messages() and not any(_MOVE_NOT_IN_IT in line for line in refused_f1.messages())
+    key(check_view(refused_f1), "Right", shift=True)
+    refused_f1.exports.press("png")
+    assert f"Not Ready: F1 Alignment. {_MOVE_NOT_IN_IT}." in refused_f1.messages()
+
+
 # --- which way ------------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("view", _VIEWS)
@@ -325,22 +372,58 @@ def test_the_outline_starts_where_the_export_route_draws_the_stain(make_panel, f
     assert np.allclose(at, (x - shown_x, y - shown_y), atol=1.0), (at, x, y, shown_x, shown_y, window.box)
 
 
+@pytest.mark.parametrize("view", _VIEWS)
+def test_the_gray_is_where_the_export_route_draws_it(make_panel, fake_align, folder, view):
+    """The gray is half of what a person judges, and one in the wrong place gives a wrong Set By Hand with nothing to show for it. So
+    it has a mark of its own, found in the view and by the export's route, on the screen's frame."""
+    panel = make_panel()
+    add(panel, _gray_file(folder / "P4_A1_DIC.tif", mark=_GRAY_MARK), _stain_file(folder / "P4_A1_Hoechst.tif"))
+    panel.apply(zo.set_contrast_limit, channel(panel, "DIC")["id"], "max", 30000)
+    _turned(panel, *view)
+    open_check(panel)
+    assert np.subtract(_white_spot(panel), _spot_on_screen(panel, "DIC")).round(6).tolist() == [0, 0]
+
+
+@pytest.mark.parametrize("view", _VIEWS)
+def test_a_window_lands_on_the_marks_it_was_picked_for_on_a_turned_view(make_panel, fake_align, folder, view, monkeypatch):
+    """At 440 px on these files a window holds all there is, so where its box goes could not show. At 200 it does. Two marks 200 px
+    apart, since what was picked holds a lone mark anywhere in its 256 px, and what is shown goes round its middle."""
+    monkeypatch.setattr(zoom_check_view, "_SHOWN_PX", 200)
+    panel = make_panel()
+    add(panel, *_pair(folder, "P4_A1", spots=((150, 130), (350, 130))))
+    _turned(panel, *view)
+    x, y = _spot_on_screen(panel)
+    open_check(panel)
+    bx, by, bw, bh = panel.check.windows()[0].box
+    assert bx <= x < bx + bw and by <= y < by + bh and _outline_spot(panel) is not None
+
+
 # --- how far ----------------------------------------------------------------------------------------------------------------------
 
-def test_a_100_px_drag_at_1_to_2_moves_the_stain_50_file_pixels(saved_pair):
+def test_a_100_px_drag_at_2_to_1_moves_the_stain_50_file_pixels(saved_pair):
     open_check(saved_pair)
     seen = _outline_spot(saved_pair)
-    press(saved_pair, "1:2")
+    press(saved_pair, "2:1")
     at_two = _outline_spot(saved_pair)
     drag_on(check_view(saved_pair), line(200, 300, 300, 300))
     assert offset_delta(saved_pair) == (50, 0)
     assert np.subtract(_outline_spot(saved_pair), at_two).round(6).tolist() == [100, 0] and seen is not None
+    assert "At 2:1" in saved_pair.check.words()
+
+
+def test_a_drag_goes_by_device_pixels_at_a_display_scale(saved_pair, monkeypatch):
+    """Herb's display is at 150%, and these tests run at scale 1, where a drag that left the scale out would look right."""
+    open_check(saved_pair)
+    canvas = check_view(saved_pair)
+    monkeypatch.setattr(canvas, "devicePixelRatioF", lambda: 1.5, raising=False)
+    drag_on(canvas, line(200, 300, 230, 300))
+    assert offset_delta(saved_pair) == (45, 0)
 
 
 def test_repeated_small_drags_lose_nothing_to_rounding(saved_pair):
-    """Rounded a drag at a time, ten drags of 5 px at 1:2 would come to 30 file pixels or 20, and not the 25 the hand moved."""
+    """Rounded a drag at a time, ten drags of 5 px at 2:1 would come to 30 file pixels or 20, and not the 25 the hand moved."""
     open_check(saved_pair)
-    press(saved_pair, "1:2")
+    press(saved_pair, "2:1")
     for _ in range(10):
         drag_on(check_view(saved_pair), line(200, 300, 205, 300))
     assert offset_delta(saved_pair) == (25, 0)
@@ -351,11 +434,11 @@ def test_repeated_small_drags_lose_nothing_to_rounding(saved_pair):
 
 def test_the_arrows_go_by_file_pixels_at_either_zoom_as_on_the_canvas(saved_pair):
     """Contract section 23: 1 native pixel, 10 with Shift. A file pixel is what they are bound to, and not a pixel of the screen, so
-    they mean the same at 1:2."""
+    they mean the same at 2:1."""
     assert (zoom_check_view._NUDGE, zoom_check_view._NUDGE_FAR) == (zoom_figure_canvas._NUDGE, zoom_figure_canvas._NUDGE_FAR) == (1, 10)
     open_check(saved_pair)
-    for zoom in ("1:1", "1:2"):
-        if zoom == "1:2":
+    for zoom in ("1:1", "2:1"):
+        if zoom == "2:1":
             press(saved_pair, zoom)
         start = offset_delta(saved_pair)
         key(check_view(saved_pair), "Right")
@@ -385,6 +468,36 @@ def test_a_number_that_is_no_number_says_so_and_moves_nothing(saved_pair):
         QTest.keyClick(field, Qt.Key.Key_Return)
         assert saved_pair.check.offset() == stain(saved_pair)["offset"] and field.text() == "29"
     assert any("Must Be A Number" in line for line in saved_pair.messages())
+
+
+@pytest.mark.parametrize("leave", [lambda field, _next: QTest.keyClick(field, Qt.Key.Key_Tab),
+                                   lambda _field, next_: next_.setFocus(Qt.FocusReason.MouseFocusReason)], ids=["Tab", "a click"])
+def test_going_from_one_number_field_to_the_other_lets_the_second_number_go_in(active_pair, leave):
+    """The first number goes in as its field loses focus, and focus has already been sent on by then: taking it to the canvas from
+    there sent the digits of the second number nowhere, with nothing said."""
+    open_check(active_pair)
+    across, down = active_pair.check.fields()
+    across.setFocus()
+    gui_flows.type_text(across, "41")
+    leave(across, down)
+    QApplication.processEvents()
+    assert QApplication.focusWidget() is down and active_pair.check.offset() == [41, 23]
+    gui_flows.type_text(down, "-3")
+    QTest.keyClick(down, Qt.Key.Key_Return)
+    QApplication.processEvents()
+    assert active_pair.check.offset() == [41, -3] and QApplication.focusWidget() is check_view(active_pair)
+
+
+def test_up_with_focus_in_a_number_field_is_the_views_and_not_a_shortcut_of_the_window(active_pair):
+    """A line edit has no use for Up or Down and lets them on to the view, so long as no shortcut of the window's, as napari's take
+    the arrows, has them first. Nothing in the app claims these today, so a probe does."""
+    open_check(active_pair)
+    took = []
+    QShortcut(QKeySequence(Qt.Key.Key_Up), active_pair.window()).activated.connect(lambda: took.append("Up"))
+    field = active_pair.check.fields()[0]
+    field.setFocus()
+    QTest.keyClick(field, Qt.Key.Key_Up)
+    assert not took and offset_delta(active_pair) == (0, -1)
 
 
 def test_a_stain_moved_past_what_was_read_is_read_again(saved_pair, monkeypatch):
@@ -451,6 +564,29 @@ def test_undo_in_the_view_takes_back_a_move_and_leaves_the_figure_alone(saved_pa
     assert state_json(saved_pair) == before and saved_pair._history.steps() == steps
 
 
+def test_done_ends_a_measure_still_running_so_it_cannot_land_on_the_hands_offset(saved_pair, fake_align, monkeypatch):
+    """A measure asked for on one channel always lands, and an ok result stands over a hand-set offset (spec 7.4)."""
+    go_on = threading.Event()
+
+    def held(*args, **kwargs):
+        go_on.wait(30)
+        return fake_align(*args, **kwargs)
+
+    monkeypatch.setattr(zoom_engine.zoom_align, "measure", held)
+    open_check(saved_pair)
+    with_threads = qt_worker.set_synchronous(False)
+    try:
+        saved_pair.wells._actions.align_again(stain(saved_pair)["id"])
+        key(check_view(saved_pair), "Right")
+        press(saved_pair, "Done")
+        go_on.set()
+        settled(saved_pair)
+    finally:
+        go_on.set()
+        qt_worker.set_synchronous(with_threads)
+    assert stain(saved_pair)["offset"] == [30, 23] and stain(saved_pair)["how"] == zm.HOW_BY_HAND
+
+
 def test_done_on_a_refused_well_makes_the_figure_ready_and_says_set_by_hand(refused_f1):
     panel = refused_f1
     assert export_refusal(state(panel)) is not None
@@ -510,7 +646,52 @@ def test_new_closes_the_view_and_says_so(saved_pair):
     assert not saved_pair.jobs.engine.status().keys
 
 
-def test_open_closes_the_view_even_on_the_same_figure(saved_pair, tmp_path):
+def _recover(panel, path):
+    panel.files.offered_recovery = path
+    panel.files.recover_figure()
+
+
+def _answer(monkeypatch, answer):
+    """``dialogs.question``, answered, and what it was asked."""
+    asked = []
+    monkeypatch.setattr(dialogs, "question", lambda _owner, words, **_k: (asked.append(words), answer)[1])
+    return asked
+
+
+@pytest.mark.parametrize("replace", [lambda panel, path: panel.open_path(path), _recover], ids=["Open", "Recover Figure"])
+def test_opening_over_a_move_not_done_asks_first(saved_pair, tmp_path, monkeypatch, replace):
+    """The figure reads saved, and opening starts a new history, so no undo brings the move back. The close counts it, and so does this."""
+    path = str(tmp_path / "pair.zoomfigure.json")
+    open_check(saved_pair)
+    key(check_view(saved_pair), "Right")
+    asked = _answer(monkeypatch, False)
+    replace(saved_pair, path)
+    assert len(asked) == 1 and saved_pair.check.is_open() and offset_delta(saved_pair) == (1, 0)
+    asked = _answer(monkeypatch, True)
+    replace(saved_pair, path)
+    settled(saved_pair)
+    assert len(asked) == 1 and not saved_pair.check.is_open() and stain(saved_pair)["offset"] == [29, 23]
+
+
+def test_opening_with_the_view_open_and_nothing_moved_asks_nothing(saved_pair, tmp_path, monkeypatch):
+    asked = _answer(monkeypatch, False)
+    open_check(saved_pair)
+    key(check_view(saved_pair), "Right")
+    key(check_view(saved_pair), "Left")
+    assert saved_pair.open_path(str(tmp_path / "pair.zoomfigure.json")) and not asked
+
+
+def test_a_move_dropped_by_an_open_is_not_offered_back_since_no_copy_holds_it(saved_pair, tmp_path, monkeypatch):
+    """The Recover Figure line is for what a run really left behind, and here it would only bring back a figure already saved."""
+    _answer(monkeypatch, True)
+    open_check(saved_pair)
+    key(check_view(saved_pair), "Right")
+    assert saved_pair.open_path(str(tmp_path / "pair.zoomfigure.json"))
+    assert zp.ended_settled(saved_pair.state(), saved_pair.files.clean, replaced_unsaved=saved_pair.files._replaced_unsaved)
+
+
+def test_open_closes_the_view_even_on_the_same_figure(saved_pair, tmp_path, monkeypatch):
+    _answer(monkeypatch, True)
     open_check(saved_pair)
     key(check_view(saved_pair), "Right")
     assert saved_pair.open_path(str(tmp_path / "pair.zoomfigure.json"))
@@ -528,7 +709,33 @@ def test_leaving_the_tab_carries_on_and_says_what_is_held(saved_pair):
     saved_pair.show()
     QApplication.processEvents()
     assert saved_pair.check.is_open() and saved_pair.check.offset() == [39, 23]
-    assert "Moved" in saved_pair.check.words()
+    assert "Offset Changed By 10, 0 Px" in saved_pair.check.words()
+
+
+def test_the_line_gives_the_offsets_change_which_on_a_turned_view_is_not_the_screens(panel_on_p4):
+    """Right on flip_h + 270 is (0, 1) of offset, as the fields and the legend have it, and is no move down."""
+    open_check(panel_on_p4)
+    key(check_view(panel_on_p4), "Right")
+    assert "Offset Changed By 0, 1 Px" in panel_on_p4.check.words()
+    key(check_view(panel_on_p4), "Left")
+    key(check_view(panel_on_p4), "Left")
+    assert "Offset Changed By 0, -1 Px" in panel_on_p4.check.words()
+
+
+def test_a_key_before_the_windows_land_counts_no_windows(make_panel, fake_align, folder):
+    panel = make_panel()
+    add(panel, *_pair(folder))
+    with_threads = qt_worker.set_synchronous(False)
+    try:
+        panel.check.open(stain(panel)["id"])
+        QTest.keyClick(check_view(panel), Qt.Key.Key_Right)       # with no events run between, so nothing can have landed
+        assert panel.check.windows() == []
+        words = panel.check.words()
+        settled(panel)
+    finally:
+        qt_worker.set_synchronous(with_threads)
+    assert words == "Offset Changed By 1, 0 Px. Done Keeps It, Cancel Puts It Back"
+    assert panel.check.words().startswith("1 Window At 1:1, On Screen Only, Never Exported. Offset Changed By 1, 0 Px")
 
 
 def test_a_tab_left_during_a_drag_ends_the_drag_where_it_had_got_to(saved_pair):
@@ -695,12 +902,16 @@ def test_a_stain_empty_by_its_pass_says_it_has_nothing_to_show(saved_pair):
     assert not saved_pair.check.is_open()
 
 
-def test_an_offset_taking_the_stain_partly_off_the_gray_still_shows_what_is_on_it(make_panel, fake_align, folder):
+@pytest.mark.parametrize("spots, offset", [(((400, 150), (100, 150)), (100, 0)), (((150, 280), (150, 50)), (0, 100))], ids=["across", "down"])
+def test_an_offset_taking_the_stain_partly_off_the_gray_still_shows_what_is_on_it(make_panel, fake_align, folder, spots, offset):
+    """The first mark lands past the gray's 420 or its 300, so the window goes round the second, with its middle on the gray."""
     panel = make_panel()
-    add(panel, *_pair(folder, spots=((400, 150), (100, 150))))
-    panel.commit(zm.set_by_hand(panel.state(), stain(panel)["id"], (100, 0)))     # the mark at 400 lands past the gray's 420
+    add(panel, *_pair(folder, spots=spots))
+    panel.commit(zm.set_by_hand(panel.state(), stain(panel)["id"], offset))
     open_check(panel)
     assert len(panel.check.windows()) == 1 and _outline_spot(panel) is not None
+    x, y, w, h = panel.check.windows()[0].box
+    assert x + w / 2 < _W and y + h / 2 < _H
 
 
 def test_a_stain_wholly_off_the_gray_still_shows_its_windows(make_panel, fake_align, folder):
@@ -859,7 +1070,7 @@ def test_a_number_typed_in_the_view_goes_in_with_the_save(saved_pair, tmp_path):
 
 def test_the_census_walks_into_the_view_presses_everything_and_comes_back(saved_pair, tmp_path):
     before = state_json(saved_pair)
-    names = ("btn_adjust", "btn_check_done", "btn_check_cancel", "btn_check_one_to_two", "field_check_dx", "field_check_dy",
+    names = ("btn_adjust", "btn_check_done", "btn_check_cancel", "btn_check_two_to_one", "field_check_dx", "field_check_dy",
              "zoom_check_canvas")
     rows = census.walk(saved_pair, tmp_path / "census", only=names)
     assert {row["name"] for row in rows} == set(names)
