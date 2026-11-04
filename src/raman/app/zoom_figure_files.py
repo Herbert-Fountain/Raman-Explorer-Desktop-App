@@ -46,6 +46,7 @@ class FigureFiles:
         self.path = None                   # the project this figure saves to, or None and Save goes to Save As
         self.clean = None                  # the last copy that counts as saved, or None
         self.offered_recovery = zp.recovery_offer()
+        self.folds = zp.remembered_folds()
         self._last_folder = ""
         self._recovery_said = False
 
@@ -198,6 +199,14 @@ class FigureFiles:
         panel.retake(self.as_the_disk_says(panel.state()))
         panel.sync()
         self.read_what_is_missing()
+
+    def remember_fold(self, title, is_open):
+        """A fold as a hand left it (spec 7.2). One that cannot be remembered is not worth stopping for."""
+        self.folds[title] = is_open
+        try:
+            zp.remember_folds(self.folds)
+        except OSError as error:
+            _logger.warning("the Zoom Figure's folds could not be remembered: %s", error)
 
     # --- recovery -----------------------------------------------------------------------------------------------------
 

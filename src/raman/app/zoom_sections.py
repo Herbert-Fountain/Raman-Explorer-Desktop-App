@@ -37,7 +37,8 @@ _logger = _get_logger("raman.app.zoom_sections")
 SIDEBAR_W = 360
 _MARGIN = 12
 _INNER_W = SIDEBAR_W - 2 * _MARGIN - 18      # 18 for the scroll bar a long sidebar gets, or a line would run under it
-_FOLD_TITLE_W = 104
+_LAST_LINE_W = _INNER_W - 100    # The Last Export line, beside its Show In Folder.
+_FOLD_TITLE_W = 116       # Export Options, in bold Segoe UI, with its arrow (placement.audit, on the windows platform).
 _INDENT = 16
 _CHANNEL_NAME_W = 58
 _SWATCH = 14
@@ -353,15 +354,17 @@ def color_css(name) -> str:
 
 class Fold(QWidget):
     """A section's header and its body. The header says the section's state, so a folded section still gives the answer
-    (spec 7.2). ``body_layout`` is where the section goes. A fold stays as a hand left it, for as long as the tab lives, and
-    until a hand has touched it one that ``opens_with_figure`` is open while there is a figure, as in the approved mock."""
+    (spec 7.2). ``body_layout`` is where the section goes. A fold stays as a hand left it, across runs: ``remembered`` is what
+    a hand last left, or ``None``, and ``on_pressed(title, is_open)`` hears each press. Until a hand has touched it, one that
+    ``opens_with_figure`` is open while there is a figure, as in the approved mock."""
 
-    def __init__(self, title, parent=None, *, opens_with_figure=False):
+    def __init__(self, title, parent=None, *, opens_with_figure=False, remembered=None, on_pressed=None):
         super().__init__(parent)
         self.setObjectName(f"zoom_fold_{title.replace(' ', '_').lower()}")
         self._title = title
         self._opens_with_figure = opens_with_figure
-        self._touched = False
+        self._touched = remembered is not None
+        self._on_pressed = on_pressed
         column = _column(self, spacing=0)
         header = _row(spacing=4)
         self.button = QToolButton(self)
@@ -382,11 +385,13 @@ class Fold(QWidget):
         self.body.setObjectName(f"zoom_fold_body_{title.replace(' ', '_').lower()}")
         self.body_layout = _column(self.body, margins=(_INDENT, 2, 0, 4))
         column.addWidget(self.body)
-        self.set_open(False)
+        self.set_open(bool(remembered))
 
     def _pressed(self):
         self._touched = True
         self.set_open(not self.body.isVisibleTo(self))
+        if self._on_pressed is not None:
+            self._on_pressed(self._title, self.body.isVisibleTo(self))
 
     def set_open(self, is_open):
         self.body.setVisible(is_open)
@@ -485,8 +490,11 @@ class NotesSection(QWidget):
         self._column.addWidget(self.recover)
 
     def sync(self, view):
-        """A line the Export Check already says is not said twice: the hidden stain's will be common, and has to stay calm."""
-        notes = [note for note in view.status.notes if note not in view.status.check_lines]
+        """A line the Export Check already says is not said twice, and the hidden stain's goes as one line however many wells
+        it is on: it will be common, and has to stay calm."""
+        status = view.status
+        notes = [note for note in status.notes if note not in status.check_lines and note not in status.hidden_lines]
+        notes += status.hidden_summary
         lines = list(dict.fromkeys([*view.said, *notes]))
         while len(self._lines) < len(lines):
             label = _WrappedLabel(_INNER_W, self)
@@ -918,6 +926,15 @@ class ExportFooter(QFrame):
                 label.setText(words)
             label.setVisible(bool(words))
 
+    def _last_line(self, export) -> str:
+        """Spec 7.10: when, and the name, or that the figure has moved on. A name too long for the line stays in its tooltip,
+        since no word here is ever cut with an ellipsis."""
+        words = f"Last Export {export.last_time}"
+        if export.changed:
+            return f"{words}, Changed Since"
+        named = f"{words}, {export.last_name}"
+        return named if self.last_words.fontMetrics().horizontalAdvance(named) <= _LAST_LINE_W else words
+
     def _sync_export(self, view):
         export = view.export
         self.progress.setVisible(export.running)
@@ -928,8 +945,7 @@ class ExportFooter(QFrame):
             button.setEnabled(not export.running)
         self.last.setVisible(bool(export.last_time) and not export.running)
         if export.last_time:
-            changed = ", Changed Since" if export.changed else ""
-            self.last_words.setText(f"Last Export {export.last_time}{changed}")
+            self.last_words.setText(self._last_line(export))
             self.last_words.setToolTip(f"{export.last_name}. {export.done_words}")
         words = zoom_export.printed_size(view.S)["words"] if view.S["wells"] and view.S["layout"] == zm.LAYOUT_ZOOM else ""
         if self.printed.text() != words:

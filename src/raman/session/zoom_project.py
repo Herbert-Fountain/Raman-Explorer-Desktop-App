@@ -54,6 +54,7 @@ _TEMP_NAME = re.compile(r"\.zoomfigure_.*\.tmp")
 _RECOVERY_NAME = re.compile(r"zoom_recovery_\d{8}_\d{9}_(\d+)\.zoomfigure\.json")
 _RECOVERY_KEEP = 10       # Spec 7.11's last 10, of each run: see the module's docstring.
 _ANSWERS_NAME = "zoom_recovery_answers.json"    # _RECOVERY_NAME and _TEMP_NAME both leave this alone.
+_FOLDS_NAME = "zoom_figure_folds.json"           # So do they this. It holds how a hand left the folds, and nothing of a figure.
 _RUN_STARTED_NS = time.time_ns()     # A process id comes back on Windows, so a copy from before this is another run's.
 
 _TOOL_APP = "ZoomFigure"
@@ -580,6 +581,25 @@ def answer_recovery() -> None:
                     os.path.join(folder, _ANSWERS_NAME))
     finally:
         prune_recovery()
+
+
+def remembered_folds() -> dict:
+    """``{fold's title: is it open}``, as a hand last left them (spec 7.2), or nothing if that is not there or not readable:
+    a fold is not worth a sentence."""
+    try:
+        with open(os.path.join(_recovery_folder(), _FOLDS_NAME), encoding="ascii") as f:
+            folds = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {str(title): bool(is_open) for title, is_open in folds.items()} if isinstance(folds, dict) else {}
+
+
+def remember_folds(folds) -> None:
+    """Beside the recovery copies, where an environment override keeps tests and worktree runs out of Herb's folder. Raises
+    OSError, which the caller logs."""
+    folder = _recovery_folder()
+    os.makedirs(folder, exist_ok=True)
+    _write_file(folds, os.path.join(folder, _FOLDS_NAME))
 
 
 def prune_recovery(keep=_RECOVERY_KEEP, days=14):

@@ -1073,3 +1073,15 @@ def test_an_answer_lists_names_and_no_process_id_as_a_run(empty_recovery):
     zp.answer_recovery()
     doc = json.loads((Path(os.environ[RECOVERY_ENV]) / zp._ANSWERS_NAME).read_text(encoding="ascii"))
     assert doc == {"answered": [copy.name]}
+
+
+def test_folds_come_back_as_left_and_a_damaged_record_is_no_folds(tmp_path, monkeypatch):
+    monkeypatch.setenv(zp.RECOVERY_ENV, str(tmp_path / "recovery"))
+    assert zp.remembered_folds() == {}
+    zp.remember_folds({"Style": True, "Boxes": False})
+    assert zp.remembered_folds() == {"Style": True, "Boxes": False}
+    (tmp_path / "recovery" / zp._FOLDS_NAME).write_text("not json", encoding="ascii")
+    assert zp.remembered_folds() == {}
+    assert zp.recovery_candidates() == []
+    zp.prune_recovery()
+    assert (tmp_path / "recovery" / zp._FOLDS_NAME).exists()

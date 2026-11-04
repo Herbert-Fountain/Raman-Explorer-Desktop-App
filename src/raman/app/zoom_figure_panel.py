@@ -8,8 +8,9 @@ bundle, so a figure edit cannot mark a well unsaved, and a typed scale reaches n
 **What the disk says is not an edit.** ``file_problem`` is in ``S``, so History would read it as one. Look Again and what undo
 gives back stamp the figure and the clean copy alike and retake the current text, with no step (spec 7.11).
 
-Sections are in ``zoom_sections``, pixels in ``zoom_preview``, jobs in ``zoom_figure_jobs``, and saving and opening in
-``zoom_figure_files``. ``RAMAN_ZOOM_FRAMES`` logs through the canvas.
+Sections are in ``zoom_sections``, ``zoom_figure_sections`` and ``zoom_contrast_section``, pixels in ``zoom_preview``, jobs in
+``zoom_figure_jobs``, saving and opening in ``zoom_figure_files``, and exports in ``zoom_figure_export``. ``RAMAN_ZOOM_FRAMES``
+logs through the canvas.
 """
 from __future__ import annotations
 
@@ -99,7 +100,9 @@ class ZoomFigurePanel(QWidget):
         self.notes = NotesSection(self, content)
         self.wells = WellsSection(WellActions(self, self.jobs), content)
         self.layout_section, self.table = LayoutSection(content), TableSection(self, content)
-        self.folds = {title: Fold(title, content, opens_with_figure=title in _OPEN_WITH_A_FIGURE) for title in FOLD_TITLES}
+        self.folds = {title: Fold(title, content, opens_with_figure=title in _OPEN_WITH_A_FIGURE,
+                                  remembered=self.files.folds.get(title), on_pressed=self.files.remember_fold)
+                      for title in FOLD_TITLES}
         for section in (self.notes, self.wells, self.layout_section, self.table, *self.folds.values()):
             self.content_layout.addWidget(section)
         self.content_layout.addStretch(1)
@@ -182,8 +185,6 @@ class ZoomFigurePanel(QWidget):
         """Everything from the document. The only route back from an edit."""
         self.jobs.judge(panels_to_judge(self._S))
         self.tell_sections()
-        for control in (*self.findChildren(QAbstractButton), *self.findChildren(NumberField)):
-            self.canvas.route_keys_of(control)
         self.show_figure()
         if not self.canvas.dragging:
             self.jobs.settle()
@@ -193,6 +194,8 @@ class ZoomFigurePanel(QWidget):
         self._view = self._make_view()
         for section in self.sections:
             section.sync(self._view)
+        for control in (*self.findChildren(QAbstractButton), *self.findChildren(NumberField)):
+            self.canvas.route_keys_of(control)     # a section may just have made one
 
     def _make_view(self) -> PanelView:
         wells = [well["id"] for well in self._S["wells"]]

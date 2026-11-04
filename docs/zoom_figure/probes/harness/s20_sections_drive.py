@@ -11,7 +11,9 @@ Files on E: are opened read-only. Run from the worktree root with src on PYTHONP
 """
 import argparse
 import json
+import math
 import os
+import statistics
 import sys
 import time
 
@@ -28,6 +30,24 @@ def _wait(panel, qt_wait, app):
 
 def _named(panel, cls, name):
     return panel.findChild(cls, name)
+
+
+def _contrast_bench(panel, hist, gui_flows, QEvent, QPointF, Qt, moves=200):
+    """A contrast drag through the real panel, the time from each move to the figure painted, GUI work only. Hidden numbers stop
+    at the raster: nothing here says how it looks on a real display."""
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    width = hist.width()
+    gui_flows._send_mouse(hist, QEvent.Type.MouseButtonPress, QPointF(width - 2, 30), left, left)
+    times = []
+    for i in range(moves):
+        x = width * (0.6 + 0.3 * math.sin(i / 9))
+        t0 = time.perf_counter()
+        gui_flows._send_mouse(hist, QEvent.Type.MouseMove, QPointF(x, 30), none, left)
+        panel.canvas.repaint()
+        times.append((time.perf_counter() - t0) * 1000)
+    gui_flows._send_mouse(hist, QEvent.Type.MouseButtonRelease, QPointF(width * 0.9, 30), left, none)
+    times.sort()
+    return {"moves": moves, "median_ms": round(statistics.median(times), 2), "p95_ms": round(times[int(moves * 0.95)], 2)}
 
 
 def _type(gui_flows, field, text, Qt, QTest):
@@ -48,7 +68,7 @@ def main(argv=None):
 
     from raman.app.zoom_eval import rig
     facts = rig.start_app(platform="windows", scale=1.5, run_dir=os.path.join(out, "run"))
-    from qtpy.QtCore import Qt
+    from qtpy.QtCore import QEvent, QPointF, Qt
     from qtpy.QtTest import QTest
     from qtpy.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
 
@@ -106,6 +126,8 @@ def main(argv=None):
         c = S["wells"][0]["channels"][1]
         result["contrast_after_drag"] = S["shared"][c["contrast_key"]]
         rig.capture(panel, out, "dragged")
+        result["contrast_bench"] = _contrast_bench(panel, hist, gui_flows, QEvent, QPointF, Qt)
+        result["steps"]["after_bench_settled"] = _wait(panel, qt_wait, QApplication)
         gui_flows.press(panel, "Auto")
         _wait(panel, qt_wait, QApplication)
         S = json.loads(panel.state_json())

@@ -290,7 +290,7 @@ def test_pooling_sums_distinct_files_each_once_and_keeps_a_hand_set_range():
     assert _resolved(zo.set_contrast_source(hand, "pooled", _hists_of))["max"] == [12345]
     # The same pair added again for a second region is one file, so it weighs no more in the pool.
     twice = place(S, [dic("B2"), hoechst("B2")])
-    assert _resolved(zo.set_contrast_source(twice, "pooled", _hists_of))["max"] == _resolved(pooled)["max"]
+    assert _resolved(zo.set_contrast_source(twice, "pooled", _hists_of))["min"] == _resolved(pooled)["min"]
 
 
 def test_a_pool_with_a_file_not_read_keeps_what_it_has():

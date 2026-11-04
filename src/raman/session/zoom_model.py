@@ -1188,18 +1188,40 @@ def _zero_share_notes(S) -> list:
     return notes
 
 
-def _hidden_lines(S, hidden) -> list:
-    """Spec 7.7, as ``(well_id, text)``. ``hidden`` is ``{(well_id, stain kind): share}``, the largest of the well's Merged
-    panels, so the words say Up To and A Panel: the same stain over the whole frame can read far less. It only matters where
-    that stain's own panel is not in the figure for that well, since then nothing else shows the stain."""
-    lines = []
+def _hidden_rows(S, hidden) -> list:
+    """``(well, channel, share)`` past the line. ``hidden`` is ``{(well_id, stain kind): share}``, the largest of the well's
+    Merged panels. It only matters where that stain's own panel is not in the figure for that well, since then nothing else
+    shows the stain."""
+    rows = []
     for well, c in _drawn(S):
         kind = _kind_of(c)
         share = (hidden or {}).get((well["id"], kind), 0)
         if share > _HIDDEN_SHARE and kind not in views_for(S, well):
-            text = f"{_well_name(S, well)}: Up To {share * 100:.0f}% Of {c['name']} Reads As White In A Merged Panel"
-            lines.append((well["id"], text))
-    return lines
+            rows.append((well, c, share))
+    return rows
+
+
+def _hidden_words(names, stain, share) -> str:
+    """Up To and A Panel, since the number is the largest panel's: the same stain over the whole frame can read far less."""
+    return f"{names}: Up To {share * 100:.0f}% Of {stain} Reads As White In A Merged Panel"
+
+
+def _hidden_lines(S, hidden) -> list:
+    """Spec 7.7, as ``(well_id, text)``."""
+    return [(well["id"], _hidden_words(_well_name(S, well), c["name"], share)) for well, c, share in _hidden_rows(S, hidden)]
+
+
+def _hidden_summary(S, hidden) -> list:
+    """What the page says, one line per stain and only for more than one well: the line is common on lightly hidden wells, so
+    nine of them must not push the table out of view, and the footer already says it of one (spec 7.2, one note per cause)."""
+    rows = _hidden_rows(S, hidden)
+    if len(rows) < 2:
+        return []
+    by_stain = {}
+    for well, c, share in rows:
+        by_stain.setdefault(c["contrast_key"], []).append((_well_name(S, well), c["name"], share))
+    return [_hidden_words(", ".join(name for name, _, _ in members), members[0][1], max(share for _, _, share in members))
+            for members in by_stain.values()]
 
 
 def _min_is_white_note(S) -> list:
@@ -1299,6 +1321,8 @@ class Status:
     - ``amber``: those of all these lines to draw in amber.
     - ``notes``: one amber note per cause, on the page rather than in the footer.
     - ``hidden_wells``: ``[well_id]`` of the wells whose stain Merged hides, for Use Stain On Top beside that line.
+    - ``hidden_lines``: those lines in ``notes``, one per well as the legend wants them, and ``hidden_summary``, what the page
+      shows in their place.
     - ``channel_states``: ``{channel_id: {text, refuses, amber, actions, reason, signal, file}}``. ``refuses`` is about
       alignment, and ``file`` says why the file cannot be read, or is blank.
     - ``well_states``: ``{well_id: {text, trouble}}``, for each well's one line.
@@ -1314,6 +1338,8 @@ class Status:
     amber: list
     notes: list
     hidden_wells: list
+    hidden_lines: list
+    hidden_summary: list
     channel_states: dict
     well_states: dict
     section_headers: dict
@@ -1341,6 +1367,7 @@ def figure_status(S, *, hidden=None) -> Status:
                   amber=(amber + ([refusal] if refusal and refusal != NOTHING_TO_EXPORT else [])
                          + ([hidden_first] if hidden_first else [])),
                   notes=notes, hidden_wells=list(dict.fromkeys(well_id for well_id, _ in hidden_lines)),
+                  hidden_lines=[text for _, text in hidden_lines], hidden_summary=_hidden_summary(S, hidden),
                   channel_states={c["id"]: _channel_state(w, c) for w in S["wells"] for c in w["channels"]},
                   well_states={w["id"]: _well_state(w) for w in S["wells"]},
                   section_headers=_section_headers(S, scale))

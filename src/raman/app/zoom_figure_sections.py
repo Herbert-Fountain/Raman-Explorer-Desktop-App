@@ -32,7 +32,8 @@ _BODY_W = _INNER_W - _INDENT            # A fold's body is indented by this.
 _MAX_PANELS = 6                         # The tool's. ``zoom_ops.set_panels`` keeps to it, and a tab or tick stands for each.
 _ROW_NAME_W = 70
 _LARGE_MPX = 100                        # The tool's "Large figure" hint (contract section 4).
-_FRAME_PALETTE = ("#000000", "#ffffff", "#ff0000", "#ffff00", "#00ff00", "#00ffff", "#ff00ff", "#0000ff")
+_FRAME_PALETTE = (("Black", "#000000"), ("White", "#ffffff"), ("Red", "#ff0000"), ("Yellow", "#ffff00"), ("Green", "#00ff00"),
+                  ("Cyan", "#00ffff"), ("Magenta", "#ff00ff"), ("Blue", "#0000ff"))
 _ASPECTS = (("Square 1:1", 1.0), ("4:3", 4 / 3), ("3:2", 1.5), ("16:9", 16 / 9), ("3:4", 0.75), ("2:3", 2 / 3))
 _CUSTOM = "custom"
 _PANEL1_MODES = (("Whole Image", "whole"), ("Centered Square", "square"), ("Custom Crop", _CUSTOM))
@@ -259,6 +260,7 @@ class BoxesSection(QWidget):
         grid.addWidget(_word("Panel 1 Shows", choices), 0, 0)
         grid.addWidget(self._mode, 0, 1, 1, 2)
         self._aspect = _combo("cmb_zoom_aspect", "The Shape Of The Zoom Panels", choices, [*_ASPECTS, ("Custom", _CUSTOM)])
+        self._aspect.setMinimumWidth(84)        # or the QSS's padding clips Square 1:1 by a pixel (placement.audit)
         self._aspect.currentIndexChanged.connect(self._aspect_chosen)
         grid.addWidget(_word("Zoom Panels", choices), 1, 0)
         grid.addWidget(self._aspect, 1, 1)
@@ -514,10 +516,10 @@ class _ColorRow(QWidget):
         name.setFixedWidth(18)
         row.addWidget(name)
         self._swatches = {}
-        for color in _FRAME_PALETTE:
+        for word, color in _FRAME_PALETTE:
             swatch = QToolButton(self)
             swatch.setObjectName(f"swatch_frame_{i}_{color[1:]}")
-            swatch.setToolTip(f"Panel {i + 1}'s Frame, And The Box That Opens Into It, In {color}")
+            swatch.setToolTip(f"Panel {i + 1}'s Frame, And The Box That Opens Into It, In {word}")
             swatch.setFixedSize(_SWATCH, _SWATCH)
             swatch.clicked.connect(lambda _checked=False, chosen=color: actions.apply(zo.set_frame_color, i, chosen))
             row.addWidget(swatch)

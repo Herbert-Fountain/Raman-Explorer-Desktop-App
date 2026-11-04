@@ -1,6 +1,6 @@
 @echo off
-rem Checkpoint 1 of the Zoom Figure tab: double-click this, press Zoom Figure, press Add Files, choose the P5 B1 pair and
-rem drag a box, beside the HTML tool on the same files.
+rem Checkpoint 1 of the Zoom Figure tab: double-click this, press Zoom Figure, press Add Files, choose the P5 B1 pair, and
+rem drag a box and the Contrast fold's histogram, beside the HTML tool on the same files.
 rem
 rem It starts a second copy of the app from this worktree, with its own window. Herb's running app is not touched: the
 rem napari settings, the Open Recent list and the recovery folder all point at a temp folder before Python starts. The

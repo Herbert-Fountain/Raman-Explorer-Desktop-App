@@ -1085,7 +1085,7 @@ def test_a_bar_that_does_not_fit_is_named_by_row_and_panel():
     S["style"]["scale"].update(mode="manual", lengthUm=1e6, panels=[0, 3])
     assert figure_status(S).notes == ["A Bar This Long Does Not Fit B1 Panel 1, B1 Panel 4, So It Is Not Drawn There. "
                                       "Enter A Shorter Length."]
-    S["style"]["scale"]["lengthUm"] = 1
+    S["style"]["scale"]["lengthUm"] = 5      # 12 px on panel 1 to the pixel. A length of 1 would be 2.4, which owes a note of its own.
     assert figure_status(S).notes == []
 
 
@@ -1356,3 +1356,14 @@ def test_an_empty_figure_has_a_status_and_no_lines():
 def test_status_works_in_channels_without_a_channels_layout():
     status = figure_status(set_table(pair(placed_b1(), "B2"), layout=zm.LAYOUT_CHANNELS))
     assert status.ready and status.alignment_lines == ["Aligned: 2 Wells"]
+
+
+def test_the_page_says_a_hidden_stain_once_however_many_wells_and_the_legends_lines_stay():
+    """Spec 7.2, one note per cause: the line is common on lightly hidden wells, and nine of them would push the table away."""
+    S = pair(pair(new_figure(), "B1"), "B2")
+    well_ids = [well["id"] for well in S["wells"]]
+    hidden = {(well_ids[0], HOECHST_KEY): 0.2, (well_ids[1], HOECHST_KEY): 0.3}
+    status = figure_status(S, hidden=hidden)
+    assert status.hidden_summary == ["B1, B2: Up To 30% Of Hoechst Reads As White In A Merged Panel"]
+    assert [note for note in status.notes if "Reads As White" in note] == status.hidden_lines and len(status.hidden_lines) == 2
+    assert figure_status(S, hidden={(well_ids[0], HOECHST_KEY): 0.2}).hidden_summary == []

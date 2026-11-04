@@ -12,7 +12,7 @@ from qtpy.QtGui import QColor, QKeyEvent, QWheelEvent
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QWidget
 
-from raman.app import dialogs, gui_flows, zoom_export, zoom_figure_export
+from raman.app import dialogs, gui_flows, zoom_export, zoom_figure_export, zoom_figure_files, zoom_sections
 from raman.app.test_zoom_figure_panel import (_DIC, _HOECHST, _a_folder_of_its_own, _app, _bright_nuclei, _figure_pixels,  # noqa: F401
                                               _gray, _make_active, _no_hidden_stain_unless_asked, _overlay, _refused, _stain,
                                               add, amber_lines, b1_pair, channel, drag_box, fake_align, folder, hidden_job,
@@ -111,7 +111,7 @@ def test_export_tiff_lands_says_when_and_a_later_edit_says_changed(exporting_pan
     settled(panel)
     assert (export_to.path / "figure.tif").is_file() and not panel.footer.progress.isVisibleTo(panel)
     words = named(panel, "zoom_last_export_words", QLabel)
-    assert words.text().startswith("Last Export ") and "Changed" not in words.text()
+    assert words.text().startswith("Last Export ") and "figure.tif" in words.toolTip()
     assert any(m.startswith("Exported figure.tif. ") and "Scale: None On 1 Well" in m for m in panel.messages())
     assert zcap.read_record(str(export_to.path / "figure.tif"))["id"] == zcap._record_id(state(panel), zm.panels(state(panel)))
     assert panel.is_unsaved()                                   # an export does not mark a figure saved
@@ -125,6 +125,18 @@ def test_png_and_svg_land_with_their_records(exporting_panel, export_to, label, 
     press(exporting_panel, label)
     settled(exporting_panel)
     assert zcap.read_record(str(export_to.path / name)) is not None
+
+
+@pytest.mark.parametrize("room, on_the_line", [(100000, True), (0, False)])
+def test_the_files_name_is_on_the_line_when_it_fits_and_always_in_its_tooltip(exporting_panel, export_to, monkeypatch, room, on_the_line):
+    """By the room, since a name is never cut with an ellipsis. Offscreen's letters are boxes, so the room is set here."""
+    monkeypatch.setattr(zoom_sections, "_LAST_LINE_W", room)
+    panel = exporting_panel
+    export_to.answer = str(export_to.path / "named.png")
+    press(panel, "PNG")
+    settled(panel)
+    words = named(panel, "zoom_last_export_words", QLabel)
+    assert words.text().endswith(", named.png") is on_the_line and "named.png" in words.toolTip()
 
 
 def test_a_name_with_no_suffix_gets_the_formats_and_the_picker_is_offered_a_free_one(exporting_panel, export_to):
@@ -253,7 +265,7 @@ def test_an_exports_hidden_number_is_the_one_shown_after_it(hidden_job, make_pan
     panel = small(add(make_panel(pick_save_path=export_to), *_bright_nuclei(folder)))
     shown = panel.jobs.hidden_now(state(panel)["blend"])
     assert shown
-    panel.jobs._hidden = {}                     # as if the job had not landed
+    panel.jobs._hidden, panel.jobs._hidden_blend = {}, None     # as if the job had not landed
     export_to.answer = str(export_to.path / "x.png")
     press(panel, "PNG")
     settled(panel)
@@ -274,9 +286,18 @@ def test_an_exports_hidden_number_is_dropped_if_the_figure_has_moved_on(hidden_j
         return result
 
     monkeypatch.setattr(zoom_export, "export_figure", edits_first)
-    before = panel.jobs._hidden
+    panel.jobs._hidden = {"what the job last said": 0.5}
     press(panel, "PNG")
-    assert panel.jobs._hidden == before
+    assert panel.jobs._hidden == {"what the job last said": 0.5}
+
+
+def test_a_hidden_stain_on_several_wells_is_one_line_on_the_page(panel_with_b1, folder):
+    panel = panel_with_b1
+    add(panel, _gray(folder / "P5_B2_DIC.tif", seed=4), _stain(folder / "P5_B2_Hoechst.tif", seed=6))
+    wells = state(panel)["wells"]
+    panel.jobs.take_hidden({(wells[0]["id"], _HOECHST_KIND): 0.2, (wells[1]["id"], _HOECHST_KIND): 0.3}, state(panel)["blend"])
+    notes = [w.text() for w in panel.notes.findChildren(QLabel, "zoom_note") if w.isVisibleTo(panel) and w.text()]
+    assert notes == ["B1, B2: Up To 30% Of Hoechst Reads As White In A Merged Panel"]
 
 
 def test_the_footer_says_nothing_to_copy_on_an_empty_tab(make_panel):
@@ -290,6 +311,50 @@ def test_the_printed_size_is_the_exports_own_words(panel_with_b1):
 
 
 # --- what a section owes the panel ----------------------------------------------------------------------------------------
+
+def test_a_fold_stays_as_a_hand_left_it_across_runs(make_panel, fake_align):
+    """Spec 7.2. A fold no hand has touched opens with a figure or not, as the mock does, and one a hand has stays."""
+    first = make_panel()
+    assert not first.folds["Boxes"].body.isVisibleTo(first)
+    first.folds["Style"].button.click()
+    first.folds["Contrast"].button.click()
+    assert first.folds["Style"].body.isVisibleTo(first)
+    second = make_panel()
+    assert second.folds["Style"].body.isVisibleTo(second)
+    assert not second.folds["Scale Bar"].body.isVisibleTo(second)
+    second.sync()
+    assert second.folds["Style"].body.isVisibleTo(second)
+
+
+def test_a_fold_that_cannot_be_remembered_still_opens(make_panel, fake_align, monkeypatch):
+    panel = make_panel()
+
+    def refuse(_folds):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(zoom_figure_files.zp, "remember_folds", refuse)
+    panel.folds["Style"].button.click()
+    assert panel.folds["Style"].body.isVisibleTo(panel)
+
+
+def test_a_tab_made_when_a_well_is_selected_is_on_the_key_route_at_once(panel_with_b1, folder):
+    """A press on a row makes the other well's tabs with no edit, and an arrow on one must reach the figure all the same."""
+    panel = panel_with_b1
+    add(panel, _gray(folder / "P5_C1_DIC.tif", seed=4), _stain(folder / "P5_C1_LaminB1.tif", seed=6))
+    panel.select_well("w1")
+    panel.select_well(well(panel, 1)["id"])
+    tab = next(b for b in panel.findChildren(QAbstractButton, "btn_contrast_tab") if b.text() == "LaminB1")
+    panel.canvas.set_selection(1, 1)
+    QApplication.processEvents()      # a widget a layout has just taken in shows on the next pass of the loop
+    _make_active(panel)
+    try:
+        tab.setFocus()
+        before = well(panel, 1)["chain"]
+        QApplication.sendEvent(tab, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier))
+        assert well(panel, 1)["chain"] != before and QApplication.focusWidget() is tab
+    finally:
+        _make_active(None)
+
 
 def test_every_control_has_a_name_and_a_tooltip(panel_with_b1):
     """A plan rule, held where it is cheap. Qt's own parts of a composite control have no name, and are not ours."""
@@ -385,6 +450,22 @@ def test_a_typed_box_number_is_one_step_and_says_what_it_was_limited_to(panel_wi
     got = well(panel)["chain"][1]["w"]
     assert got < 99999 and field.text() == str(got) and steps(panel) == before + 1
     assert any("Was Limited To" in line for line in amber_lines(panel))
+
+
+def test_a_field_with_focus_shows_what_its_own_number_became(panel_with_b1):
+    """Contract section 22: a commit forces the field to the value in effect, focus or not. Only typing is left alone."""
+    panel = panel_with_b1
+    field = named(panel, "field_box_w", QLineEdit)
+    _make_active(panel)
+    try:
+        field.setFocus()
+        gui_flows.type_text(field, "99999")
+        panel.tell_sections()
+        assert field.text() == "99999"
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        assert field.text() == str(well(panel)["chain"][1]["w"]) != "99999"
+    finally:
+        _make_active(None)
 
 
 def test_what_is_no_number_says_so_and_the_field_goes_back(panel_with_b1):
@@ -491,10 +572,12 @@ def _contrast_on(panel):
 
 
 def test_a_field_passed_through_changes_nothing(panel_with_b1):
+    """Figure Width shows whole mm, so taking its words back as a value would move the panel height of a figure nobody touched."""
     panel = panel_with_b1
-    before = steps(panel)
-    named(panel, "field_contrast_max", QLineEdit).editingFinished.emit()
-    assert steps(panel) == before and resolved(panel, "Hoechst")["auto"]
+    before, text = steps(panel), panel.state_json()
+    for name in ("field_contrast_max", "field_figure_width", "field_aspect", "field_box_w"):
+        named(panel, name, QLineEdit).editingFinished.emit()
+    assert steps(panel) == before and panel.state_json() == text
 
 
 def test_the_tab_opens_on_the_stain_and_a_panels_press_picks_its_own(panel_with_b1):
@@ -749,6 +832,16 @@ def test_show_on_ticks_follow_the_panels(panel_with_b1):
     tick.click()
     assert state(panel)["style"]["scale"]["panels"] == [0, 3]
     assert not named(panel, "tick_bar_panel_4").isVisibleTo(panel)
+
+
+def test_the_bars_outline_is_its_own_tick(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Scale Bar")
+    tick = named(panel, "tick_bar_outline")
+    assert tick.isChecked()
+    tick.click()
+    S = state(panel)
+    assert S["style"]["scale"]["outline"] is False and not zm.outline_on(S, "scale") and zm.outline_on(S, "label")
 
 
 def test_the_bars_look_is_the_styles(panel_with_b1):
