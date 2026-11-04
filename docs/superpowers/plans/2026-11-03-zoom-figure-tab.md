@@ -457,9 +457,9 @@ Store small real histograms as sparse test data: `HIST_*` needs only the non-zer
 - Consumes: `zoom_geometry`, `zoom_contrast`.
 - Produces: `S` stays a JSON-able dict, as in contract section 3, version 2, with `wells: [Well]`, `layout: "zoom"|"channels"`, `table: {order, show: {zoom: {...}, channels: {...}}, in_merged: {...}}`, `blend`, `zoom_level`, `show_next_box`. `Well = {id, label, source, reference, channels: [Channel], chain, orientation, scale}`. `Channel = {id, name, role, color, file: {path, size, mtime_ns, sha256, plane}, dtype, offset, how, aligner, contrast_key}`. **Offset, how and aligner live inside `S`.**
   - `new_figure() -> S`, `class History` (`commit(S)`, `undo()`, `redo()`, depth 300), `is_unsaved(S, clean) -> bool`.
-  - `place_group(S, group: PlacedGroup) -> S`, `move_channel(S, channel_id, well_id | None)`, `remove_channel`, `remove_well`, `combine(S, stain_well, dic_well)`, `combine_offer(S) -> list[Offer]`, `apply_alignment(S, stain_sha, dic_sha, result) -> S | None` (`None` if no longer matching).
+  - `place_group(S, group: PlacedGroup) -> S`, `move_channel(S, channel_id, well_id | None)`, `remove_channel`, `remove_well`, `combine(S, stain_well, dic_well)`, `combine_offer(S) -> list[Offer]`, `apply_alignment(S, stain_sha, dic_sha, result, *, channel_id=None) -> S | None` (`None` if no longer matching), `treat_as_same_field(S, channel_id) -> S`.
   - `set_table(S, ...)`, `views_for(S, well) -> list[str]`, `panels(S) -> list[dict]`, the per-panel records `figure_ops` takes.
-  - `export_refusal(S, targets=None) -> str | None` and `figure_status(S) -> Status`: `{ready, not_ready: [(well, reason)], scale_lines, contrast_lines, alignment_lines, notes, channel_states, section_headers}`. **The only place any note, refusal or state is computed.**
+  - `export_refusal(S, targets=None) -> str | None` and `figure_status(S) -> Status`: `{ready, not_ready: [(well_id, name, reason)], scale_lines, contrast_lines, alignment_lines, notes, hidden_wells, channel_states, section_headers}`. **The only place any note, refusal or state is computed.**
 
 - [ ] **Step 1: Write failing tests:**
 
@@ -880,10 +880,23 @@ def test_export_never_uses_the_pyramid(figure, tmp_path, monkeypatch):
   - Section classes, each with `sync(view)`: `HeaderBar`, `WellsSection`, `LayoutSection`, `TableSection`, `BoxesSection`, `ContrastSection`, `ScaleSection`, `StyleSection`, `ExportOptionsSection`, `ExportFooter`, `ReadingStrip`, `CheckByEye`.
   - `census.walk(panel, out_dir) -> list[dict]`: operates every visible enabled control, and compares model state, drawing list, figure pixel hash and messages. The whole walk runs inside `gui_flows.UndrivenModalGuard` and `gui_flows.RealDialogGuard`, with `FileDialogAnswer` nested inside for the controls that open a picker (Add Files, Export), so a control that reaches an unanswered dialog fails its row instead of opening one on the screen.
 - One data flow: a control calls a model op, the op commits, everything syncs from `state` and `figure_status`.
+- **Handed on from Task 11, which has no job to run:**
+  - **Treat As Same Field (P4 D1, spec 7.3).** When a channel's `channel_states[id]["actions"]` lists it, the button calls `zoom_model.treat_as_same_field`, then runs `zoom_align.measure(dic, stain, plane, confirmed=c["same_field"])` and delivers through `apply_alignment(..., channel_id=id)`. Every job on a channel passes `confirmed=c["same_field"]`, Align Again included, or a re-run answers with no offset again. The legend reads `c["same_field"]` to say the yes was given.
+  - **A job asked for one channel** (Align Again, Move To, Treat As Same Field) passes `channel_id=`, so it cannot touch another well holding the same pair. A hand-set choice made while that job runs is still replaced when it lands, so the choice cancels the job or drops its result.
+  - **`placement_notes(group)`** is said after a group lands: it holds the all-zero files and the stains past the canvas limit, which `plan_wells` leaves out, so no aligner runs on them.
+  - **Show F1** opens the first `Status.not_ready` entry's `well_id`, not its name, since a label can repeat. **Use Stain On Top** shows beside the hidden-stain line while `Status.hidden_wells` is not empty.
 
 - [ ] **Step 1: Write failing tests:**
 
 ```python
+def test_treat_as_same_field_measures_again_and_lands_its_refusal(panel_with_d1, fake_align):
+    press(panel_with_d1, "Treat As Same Field"); wait_for(panel_with_d1.when_idle)
+    assert fake_align.confirmed and {"Try 63, 150", "Check By Eye", "Use No Offset"} <= visible_buttons(panel_with_d1)
+
+def test_show_f1_opens_the_well_at_fault_when_two_share_its_label(panel_with_two_f1):
+    press(panel_with_two_f1, "Show F1")
+    assert selection(panel_with_two_f1)["well"] == figure_status(state(panel_with_two_f1)).not_ready[0][0]
+
 def test_every_control_does_something(panel_with_b1):
     rows = census.walk(panel_with_b1, TMP)
     assert not [r for r in rows if not r["changed"] and r["name"] not in NO_CHANGE_ALLOWED]

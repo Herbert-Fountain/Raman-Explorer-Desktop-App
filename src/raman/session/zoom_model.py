@@ -29,6 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from raman.core.channel_merge import BLENDS
+from raman.imaging.fl_channels import canvas_needs_confirmation, fl_size_fit, size_refusal_text
 from raman.session import zoom_contrast as zc
 from raman.session import zoom_geometry as zg
 
@@ -62,6 +63,8 @@ SCALE_FROM_FILE = "From File"
 SCALE_TYPED = "Typed"
 SCALE_NONE = "None"
 _SCALE_AMBER = frozenset({SCALE_TYPED, SCALE_NONE})
+# What a pixel can be, in um: a picometer to a meter. Past these a typed value is a slip, and a bar's arithmetic breaks.
+_PIXEL_SIZE_RANGE = (1e-6, 1e6)
 
 NOTHING_TO_EXPORT = "Nothing To Export Yet"
 
@@ -75,8 +78,11 @@ _HIDDEN_SHARE = 0.05       # Above this share of stain reading gray, Merged says
 _ROLE_OF_KIND = {"gray": zc.ROLE_GRAY, "stain": zc.ROLE_STAIN, "overlay": zc.ROLE_OVERLAY}
 _COLOR_OF_PLANE = ("Red", "Green", "Blue")
 #: Earlier beats later, so ``B1_Actin_PC_Hoechst`` is Hoechst and ``B2_P21_PC_Hoechst`` is too: the marker in those
-#: names is on the file, not in it. Spec section 11 leaves the list to the builder.
-_STAIN_WORDS = ("Hoechst", "DAPI", "LaminB1", "Phalloidin", "Actin", "P21", "Ki67", "Tubulin", "Vimentin", "Calcein")
+#: names is on the file, not in it. A color word beats a marker for the same reason: ``LaminB1_Blue`` and
+#: ``LaminB1_Green`` are two stains of one set, and what each color holds is not recorded in those files
+#: (docs/zoom_figure/overlays_on_disk.md). Spec section 11 leaves the list to the builder.
+_STAIN_WORDS = ("Hoechst", "DAPI", "Blue", "Green", "Red", "Magenta", "Cyan", "Yellow", "White",
+                "LaminB1", "Phalloidin", "Actin", "P21", "Ki67", "Tubulin", "Vimentin", "Calcein")
 
 _ALIGNER_FIELDS = ("ok", "inliers", "tiles", "precision_px", "at_limit", "reason")
 
@@ -288,25 +294,44 @@ def _name_overlap(a, b) -> tuple:
     return len(os.path.commonprefix([a, b])), len(os.path.commonprefix([a[::-1], b[::-1]]))
 
 
+def _past_the_limit(reference_shape, shape) -> bool:
+    """Spec 7.3, by the app's own rules: no rule takes this size on a Bright Field Or DIC's frame, and a yes would not
+    either. Stains with no DIC have no such limit, since nothing measures them: the state table's Not Checked says
+    so."""
+    return fl_size_fit(reference_shape, shape) is None and not canvas_needs_confirmation(reference_shape, shape)
+
+
+def _stains_on_grays(files) -> list:
+    """``(stain, gray file)`` for each stain of a group that has a gray file: the one with the longest common name
+    prefix, then suffix, so ``B2_P21_PC_Hoechst`` joins ``B2_P21_PC_DIC`` and not ``B2_lyophilized``."""
+    grays = [f for f in files if f.kind == "gray"]
+    if not grays:
+        return []
+    return [(f, max(grays, key=lambda g: _name_overlap(f.path, g.path))) for f in files if f.kind == "stain"]
+
+
 def plan_wells(files) -> list:
     """The wells one group's files make, each a list with its reference first (spec 7.3). Each gray file starts its own
-    well and a Finished Overlay stands alone. A stain joins the gray file with the longest common name prefix, then
-    suffix, so ``B2_P21_PC_Hoechst`` joins ``B2_P21_PC_DIC`` and not ``B2_lyophilized``. Stains with no gray file make
-    one stain-only well. An all-zero file is left out: see :func:`placement_notes`. Whoever runs the aligner reads the
-    pairs from here too."""
+    well and a Finished Overlay stands alone. A stain joins its gray file, and stains with no gray file make one
+    stain-only well. An all-zero file and a stain past the canvas limit are left out: see :func:`placement_notes`.
+    Whoever runs the aligner reads the pairs from here too."""
     wells = [[f] for f in files if f.kind in ("gray", "overlay")]
-    grays = [w for w in wells if w[0].kind == "gray"]
-    stains = [f for f in files if f.kind == "stain"]
-    if not grays:
+    pairs = _stains_on_grays(files)
+    if not pairs:
+        stains = [f for f in files if f.kind == "stain"]
         return wells + [stains] if stains else wells
-    for f in stains:
-        max(grays, key=lambda w: _name_overlap(f.path, w[0].path)).append(f)
+    for f, gray in pairs:
+        if not _past_the_limit(gray.shape, f.shape):
+            next(w for w in wells if w[0] is gray).append(f)
     return wells
 
 
 def placement_notes(group) -> list:
-    """What a group's placing has to say: for now, the files it left out because they hold nothing."""
-    return [f"{ntpath.basename(f.path)} Is All Zero, So It Was Not Added." for f in group.files if f.kind == "empty"]
+    """What a group's placing has to say: the files it left out, because they hold nothing or because no canvas rule
+    takes their size."""
+    notes = [f"{ntpath.basename(f.path)} Is All Zero, So It Was Not Added." for f in group.files if f.kind == "empty"]
+    return notes + [size_refusal_text(ntpath.basename(f.path), gray.shape, f.shape)
+                    for f, gray in _stains_on_grays(group.files) if _past_the_limit(gray.shape, f.shape)]
 
 
 def _default_name(f, role, color) -> str:
@@ -345,7 +370,7 @@ def _new_channel(S, f) -> dict:
     return {"id": _next_id(S, "c"), "name": name, "role": role, "color": color,
             "file": {"path": f.path, "size": f.size, "mtime_ns": f.mtime_ns, "sha256": f.sha256, "plane": f.plane},
             "dtype": f.dtype, "shape": [int(v) for v in f.shape], "min_is_white": bool(f.min_is_white),
-            "offset": [0, 0], "how": HOW_REFERENCE, "aligner": None,
+            "offset": [0, 0], "how": HOW_REFERENCE, "aligner": None, "same_field": False,
             "contrast_key": zc.share_key(role, name, color, f.dtype, f.min_is_white),
             "contrast": _opening_contrast(S, f, role), "zero_share": zero, "saturated_share": saturated}
 
@@ -361,17 +386,17 @@ def _make_reference(S, well, c):
     H, W = c["shape"]
     well["reference"] = c["id"]
     well["chain"] = zg.seed_chain(W, H, S["nPanels"], S["zoomAspect"], S["panel1Mode"])
-    c.update(offset=[0, 0], how=HOW_REFERENCE, aligner=None)
+    c.update(offset=[0, 0], how=HOW_REFERENCE, aligner=None, same_field=False)
     well["channels"].append(c)
 
 
 def _join_unmeasured(well, c):
-    """``c`` joins a well's frame with no number yet. A move clears a hand-set offset this way too. Stains with no DIC
-    usually are registered when the sizes match (LaminB1 within 1 px, measured), and otherwise nothing can check
-    them."""
+    """``c`` joins a well's frame with no number yet. A move clears a hand-set offset this way too, and a yes to the old
+    frame's size. Stains with no DIC usually are registered when the sizes match (LaminB1 within 1 px, measured), and
+    otherwise nothing can check them."""
     reference = _reference(well)
     same_size = reference["role"] != zc.ROLE_GRAY and reference["shape"] == c["shape"]
-    c.update(offset=[0, 0], aligner=None, how=HOW_SAME_SIZE if same_size else HOW_NOT_CHECKED)
+    c.update(offset=[0, 0], aligner=None, same_field=False, how=HOW_SAME_SIZE if same_size else HOW_NOT_CHECKED)
     well["channels"].append(c)
 
 
@@ -413,6 +438,18 @@ def _is_stain_only(well) -> bool:
     return all(c["role"] == zc.ROLE_STAIN for c in well["channels"])
 
 
+def _fits_the_frame(well, c) -> bool:
+    reference = _reference(well)
+    return reference["role"] != zc.ROLE_GRAY or not _past_the_limit(reference["shape"], c["shape"])
+
+
+def _refuse_a_size(well, c):
+    """Spec 7.3: a file no canvas rule takes is refused with the sizes stated, however it comes to the frame."""
+    if not _fits_the_frame(well, c):
+        reference = _reference(well)
+        raise Refused(size_refusal_text(c["name"], reference["shape"], c["shape"]))
+
+
 def move_channel(S, channel_id, well_id) -> dict:
     """``channel_id`` moved to another well, or to a new one with ``well_id=None`` (spec 7.3). A move clears a hand-set
     offset, and the caller runs the aligner and delivers both as one step through :func:`apply_alignment`. A DIC cannot
@@ -428,6 +465,8 @@ def move_channel(S, channel_id, well_id) -> dict:
     if c["role"] == zc.ROLE_GRAY and target is not None and _reference(target)["role"] != zc.ROLE_GRAY:
         raise Refused(f"{_well_name(S, target)} Is Framed On Its First Stain, So A {c['name']} Cannot Join It. "
                       f"Move The Stains Into {_well_name(S, source)} Instead.")
+    if target is not None:
+        _refuse_a_size(target, c)
     source["channels"].remove(c)
     if target is None:
         target = _new_well(S, detect_well_label(c["file"]["path"]))
@@ -466,6 +505,7 @@ def combine(S, stain_well, dic_well) -> dict:
         raise Refused(f"{_well_name(S, stains)} Cannot Combine With {_well_name(S, dic)}: "
                       "Only A Stain-Only Well Joins A Well With A Bright Field Or DIC.")
     for c in stains["channels"]:
+        _refuse_a_size(dic, c)
         _join_unmeasured(dic, c)
     S["wells"].remove(stains)
     return _settled(S)
@@ -489,7 +529,8 @@ def combine_offer(S) -> list:
         if not _is_stain_only(well):
             continue
         path = well["channels"][0]["file"]["path"]
-        near = [d for d in dics if _belong_together(path, d["channels"][0]["file"]["path"])]
+        near = [d for d in dics if _belong_together(path, d["channels"][0]["file"]["path"])
+                and all(_fits_the_frame(d, c) for c in well["channels"])]
         if near:
             dic = max(near, key=lambda d: _name_overlap(path, d["channels"][0]["file"]["path"]))
             names = ", ".join(c["name"] for c in well["channels"])
@@ -534,18 +575,32 @@ def _take_alignment(c, record):
         c.update(how=HOW_COULD_NOT_ALIGN, aligner=record)
 
 
-def apply_alignment(S, stain_sha, dic_sha, result):
+def _open_to_a_result(c) -> bool:
+    """Whether a result that nobody asked for on this channel may land on it: one still waiting, or a measured number
+    that a new measure of the same two files replaces. Set By Hand, Best Match, No Offset and a saved offset that is
+    trusted are choices, and a job started before the choice was made, or on another well holding this pair, leaves
+    them alone."""
+    return needs_aligner(c) or c["how"] in (HOW_COULD_NOT_ALIGN, HOW_ALIGNED)
+
+
+def apply_alignment(S, stain_sha, dic_sha, result, *, channel_id=None):
     """A result that delivers late, as one history step, or ``None`` if no channel of ``stain_sha`` still sits on a
-    reference of ``dic_sha``: Move To, Remove, New and undo can all happen while a job runs."""
+    reference of ``dic_sha``: Move To, Remove, New and undo can all happen while a job runs.
+
+    A file added again for a second region (spec section 5) makes one pair in two wells. ``channel_id`` is the channel
+    the job was asked for, such as the one Align Again was pressed on: it is the only one touched, and its ``ok`` stands
+    whatever was there. With none, the result lands on every channel of the pair open to it."""
     S = _copy(S)
     found = False
     for well in S["wells"]:
         if _reference(well)["file"]["sha256"] != dic_sha:
             continue
         for c in well["channels"]:
-            if c["id"] != well["reference"] and c["file"]["sha256"] == stain_sha:
+            if c["id"] == well["reference"] or c["file"]["sha256"] != stain_sha or channel_id not in (None, c["id"]):
+                continue
+            found = True
+            if channel_id is not None or _open_to_a_result(c):
                 _take_alignment(c, _aligner_record(result, stain_sha, dic_sha))
-                found = True
     return S if found else None
 
 
@@ -587,6 +642,24 @@ def set_by_hand(S, channel_id, offset) -> dict:
     return S
 
 
+def _may_treat_as_same_field(well, c) -> bool:
+    """Spec 7.3: a refused channel on a Bright Field Or DIC with nothing measured, whose size only a yes lets the
+    aligner measure: up to 10% per axis, as P4 D1's Hoechst is 3.3% off its DIC."""
+    reference = _reference(well)
+    return (c["how"] in _HOW_REFUSES and not c["same_field"] and (c["aligner"] or {}).get("offset") is None
+            and reference["role"] == zc.ROLE_GRAY and canvas_needs_confirmation(reference["shape"], c["shape"]))
+
+
+def treat_as_same_field(S, channel_id) -> dict:
+    """Herb's yes to a stain on a different canvas, recorded on the channel. It goes back to Not Checked, so the caller
+    measures it again with ``confirmed=True`` and :func:`apply_alignment` lands that result, refused or not."""
+    S, c = _measurable_channel(S, channel_id)
+    if not _may_treat_as_same_field(_find_channel(S, channel_id)[0], c):
+        raise Refused(f"{c['name']} Has No Size Difference To Confirm.")
+    c.update(same_field=True, offset=[0, 0], aligner=None, how=HOW_NOT_CHECKED)
+    return S
+
+
 # --- the table and the views -----------------------------------------------------------------------------
 
 def _kind_of(c):
@@ -613,7 +686,8 @@ def _kinds_present(S) -> list:
 def _sync_table(S):
     """The table's rows made to match the wells (spec 7.6), keeping every tick and the order of what is still there.
     Show defaults to Merged only for Zoom Levels and everything for Channels. A figure with no Merged row ticks what it
-    has, so a lone DIC is not left unshown, and when Merged arrives it takes over, so A2's gray is not drawn twice."""
+    has, so a lone DIC, or a Hoechst added beside it, is not left unshown, and when Merged arrives it takes over, so
+    A2's gray is not drawn twice."""
     table = S["table"]
     kinds = _kinds_present(S)
     order = [k for k in table["order"] if k in kinds]
@@ -624,7 +698,7 @@ def _sync_table(S):
             order.insert(at, kind)
     show = {layout: {k: ticks[k] for k in order if k in ticks} for layout, ticks in table["show"].items()}
     for kind in order:
-        show[LAYOUT_ZOOM].setdefault(kind, kind == MERGED)
+        show[LAYOUT_ZOOM].setdefault(kind, kind == MERGED or MERGED not in order)
         show[LAYOUT_CHANNELS].setdefault(kind, True)
     if merged_arrives:
         show[LAYOUT_ZOOM] = {k: k == MERGED for k in order}
@@ -691,11 +765,18 @@ def set_table(S, *, layout=None, show=None, in_merged=None, order=None, blend=No
 
 
 def views_for(S, well) -> list:
-    """What ``well`` shows, in table order: every ticked view, for one row per well per view. The list is the same for
-    every well today, and a view it has no channel for stays in it as a blank cell, so the figure stays a grid and the
-    note can name the well. :func:`view_channels` says which it is."""
+    """What ``well`` shows, in table order: every ticked view, for one row per well per view. A view it has no channel
+    for stays in it as a blank cell, so the figure stays a grid and the note can name the well. :func:`view_channels`
+    says which it is.
+
+    The one exception is Zoom Levels with no Merged row. Every well there is one channel, so a DIC and a Hoechst that
+    share no name would otherwise make four rows, two of them blank, and each well shows only its own kind while that is
+    ticked. Unticked, it is a blank cell like any other."""
     ticks = S["table"]["show"][S["layout"]]
-    return [k for k in S["table"]["order"] if ticks.get(k)]
+    views = [k for k in S["table"]["order"] if ticks.get(k)]
+    if S["layout"] == LAYOUT_ZOOM and MERGED not in S["table"]["order"]:
+        return [k for k in views if view_channels(S, well, k)] or views
+    return views
 
 
 def view_channels(S, well, view) -> list:
@@ -773,9 +854,10 @@ def outline_on(S, part="label") -> bool:
 # --- scale -----------------------------------------------------------------------------------------------
 
 def set_typed_scale(S, well_id, value, how=SCALE_TYPED) -> dict:
-    """A value typed for one well, or blank with anything not above 0. It stays on this well and in this document, and
-    it must never reach ``um_per_px``, ``fit_um_per_px``, ``image_um_per_px``, ``pixel_size_um`` or ``captures``.
-    ``how`` is the button that set it, which the record says (spec 7.9)."""
+    """A value typed for one well, or blank with anything not above 0 or past what a pixel can be, which the reason says
+    (spec 8.5). It stays on this well and in this document, and it must never reach ``um_per_px``, ``fit_um_per_px``,
+    ``image_um_per_px``, ``pixel_size_um`` or ``captures``. ``how`` is the button that set it, which the record says
+    (spec 7.9)."""
     S = _copy(S)
     _set_scale(_find_well(S, well_id), value, how)
     return S
@@ -784,6 +866,9 @@ def set_typed_scale(S, well_id, value, how=SCALE_TYPED) -> dict:
 def _set_scale(well, value, how):
     if value is None or not value > 0:
         well["scale"] = {"state": SCALE_NONE, "um_per_px": None, "reason": "Pixel Size Left Blank"}
+    elif not _PIXEL_SIZE_RANGE[0] <= value <= _PIXEL_SIZE_RANGE[1]:
+        well["scale"] = {"state": SCALE_NONE, "um_per_px": None,
+                         "reason": f"{value:g} um/px Cannot Be A Pixel Size, So It Was Left Blank"}
     else:
         well["scale"] = {"state": SCALE_TYPED, "um_per_px": float(value), "how": how}
 
@@ -922,14 +1007,17 @@ def _state_text(c) -> str:
     return how
 
 
-def _actions(c) -> list:
-    """What a refused channel offers, in the order of spec 7.4. Try only when there is something to try."""
+def _actions(well, c) -> list:
+    """What a refused channel offers, in the order of spec 7.4. Try only when there is something to try, and Treat As
+    Same Field in its place when a yes is what would give something to try (spec 7.3)."""
     if c["how"] not in _HOW_REFUSES:
         return []
     actions = ["Check By Eye", "Use No Offset"]
     if _can_try(c):
         dx, dy = c["aligner"]["offset"]
         actions.insert(0, f"Try {dx}, {dy}")
+    if _may_treat_as_same_field(well, c):
+        actions.insert(0, "Treat As Same Field")
     return actions
 
 
@@ -941,9 +1029,9 @@ def _signal_text(c) -> str:
     return f"{c['zero_share'] * 100:.1f}% Exact Zero, {c['saturated_share'] * 100:.0f}% Of Signal At Maximum"
 
 
-def _channel_state(c) -> dict:
+def _channel_state(well, c) -> dict:
     return {"text": _state_text(c), "refuses": c["how"] in _HOW_REFUSES, "amber": c["how"] in _HOW_AMBER,
-            "actions": _actions(c), "reason": (c["aligner"] or {}).get("reason") or "", "signal": _signal_text(c)}
+            "actions": _actions(well, c), "reason": (c["aligner"] or {}).get("reason") or "", "signal": _signal_text(c)}
 
 
 def _well_state(well) -> dict:
@@ -1056,16 +1144,18 @@ def _zero_share_notes(S) -> list:
     return notes
 
 
-def _hidden_notes(S, hidden) -> list:
-    """Spec 7.7. ``hidden`` is ``{(well_id, stain kind): share}``, from the composited panel. It only matters where that
-    stain's own panel is not in the figure for that well, since then nothing else shows the stain."""
-    notes = []
+def _hidden_lines(S, hidden) -> list:
+    """Spec 7.7, as ``(well_id, text)``. ``hidden`` is ``{(well_id, stain kind): share}``, from the composited panel. It
+    only matters where that stain's own panel is not in the figure for that well, since then nothing else shows the
+    stain."""
+    lines = []
     for well, c in _drawn(S):
         kind = _kind_of(c)
         share = (hidden or {}).get((well["id"], kind), 0)
         if share > _HIDDEN_SHARE and kind not in views_for(S, well):
-            notes.append(f"{_well_name(S, well)}: {share * 100:.0f}% Of {c['name']} Reads As White In Merged")
-    return notes
+            text = f"{_well_name(S, well)}: {share * 100:.0f}% Of {c['name']} Reads As White In Merged"
+            lines.append((well["id"], text))
+    return lines
 
 
 def _min_is_white_note(S) -> list:
@@ -1097,14 +1187,15 @@ def _bar_note(S, layout) -> list:
 
 def _reduction_note(S, layout) -> list:
     """Spec 7.8. A sparse stain dims as it is reduced, so rows of one view at one zoom level that differ in reduction by
-    more than 10% are not showing the same brightness at the same contrast. One note, for the first level it finds."""
+    more than 10% are not showing the same brightness at the same contrast. A factor below 1 is an enlargement, which
+    dims nothing, so it counts as 1. One note, for the first level it finds."""
     by_cell = {}
     for p in layout.panels:
         if not p["blank"]:
             by_cell.setdefault((p["view"], p["level"]), []).append((p["box"]["w"] / p["img"]["w"], p))
     for (_view, level), factors in by_cell.items():
         low, high = min(factors, key=lambda f: f[0]), max(factors, key=lambda f: f[0])
-        if high[0] > _REDUCTION_DIFFERS * low[0]:
+        if max(1.0, high[0]) > _REDUCTION_DIFFERS * max(1.0, low[0]):
             return [f"Panel {level + 1} Is Reduced Unevenly: {_panel_name(S, low[1])} {low[0]:.2f} x, "
                     f"{_panel_name(S, high[1])} {high[0]:.2f} x"]
     return []
@@ -1132,11 +1223,14 @@ class Status:
     """What the figure says about itself, all from :func:`figure_status`.
 
     - ``ready``, ``refusal``: whether an export of the whole figure goes ahead, and the sentence if not.
-    - ``not_ready``: ``[(well, reason)]`` for the footer's ``Not Ready: F1 Alignment`` and its Show F1.
+    - ``not_ready``: ``[(well_id, name, reason)]`` for the footer's ``Not Ready: F1 Alignment`` and its Show F1, which
+      opens that id, since a label can repeat.
     - ``scale_lines``, ``contrast_lines``, ``alignment_lines``: what the export will carry, worst first.
-    - ``check_lines``: the Export Check, at most three lines: the first of each, or the refusal in alignment's place.
+    - ``check_lines``: the Export Check, at most three lines: the first of each, with the refusal in alignment's place
+      and a stain hidden in Merged in contrast's place (spec 7.7).
     - ``amber``: those of all these lines to draw in amber.
     - ``notes``: one amber note per cause, on the page rather than in the footer.
+    - ``hidden_wells``: ``[well_id]`` of the wells whose stain Merged hides, for Use Stain On Top beside that line.
     - ``channel_states``: ``{channel_id: {text, refuses, amber, actions, reason, signal}}``.
     - ``well_states``: ``{well_id: {text, trouble}}``, for each well's one line.
     - ``section_headers``: ``{fold title: state}``.
@@ -1150,6 +1244,7 @@ class Status:
     check_lines: list
     amber: list
     notes: list
+    hidden_wells: list
     channel_states: dict
     well_states: dict
     section_headers: dict
@@ -1160,18 +1255,22 @@ def figure_status(S, *, hidden=None) -> Status:
     that in: ``{(well_id, stain kind): share}``, from ``zoom_render.hidden_stain_share``."""
     refusal = export_refusal(S)
     scale, contrast, alignment = _scale_lines(S), _contrast_lines(S), _alignment_lines(S)
+    hidden_lines = _hidden_lines(S, hidden)
+    hidden_first = hidden_lines[0][1] if hidden_lines else None
     amber = [text for text, is_amber in alignment + scale + contrast if is_amber]
     firsts = [refusal or (alignment[0][0] if alignment else None), scale[0][0] if scale else None,
-              contrast[0][0] if contrast else None]
-    notes = _blank_note(S) + _zero_share_notes(S) + _hidden_notes(S, hidden) + _min_is_white_note(S)
+              hidden_first or (contrast[0][0] if contrast else None)]
+    notes =_blank_note(S) + _zero_share_notes(S) + [text for _, text in hidden_lines] + _min_is_white_note(S)
     if S["layout"] == LAYOUT_ZOOM and S["wells"]:
         layout = figure_layout(S)
         notes += _bar_note(S, layout) + _reduction_note(S, layout)
     return Status(ready=refusal is None, refusal=refusal,
-                  not_ready=[(_well_name(S, w), "Alignment") for w in _wells_not_aligned(S)],
+                  not_ready=[(w["id"], _well_name(S, w), "Alignment") for w in _wells_not_aligned(S)],
                   scale_lines=[text for text, _ in scale], contrast_lines=[text for text, _ in contrast],
                   alignment_lines=[text for text, _ in alignment], check_lines=[line for line in firsts if line],
-                  amber=amber + ([refusal] if refusal and refusal != NOTHING_TO_EXPORT else []), notes=notes,
-                  channel_states={c["id"]: _channel_state(c) for w in S["wells"] for c in w["channels"]},
+                  amber=(amber + ([refusal] if refusal and refusal != NOTHING_TO_EXPORT else [])
+                         + ([hidden_first] if hidden_first else [])),
+                  notes=notes, hidden_wells=list(dict.fromkeys(well_id for well_id, _ in hidden_lines)),
+                  channel_states={c["id"]: _channel_state(w, c) for w in S["wells"] for c in w["channels"]},
                   well_states={w["id"]: _well_state(w) for w in S["wells"]},
                   section_headers=_section_headers(S, scale))

@@ -31,6 +31,11 @@ HOECHST_KEY = "hoechst:stain:uint16"
 DIC_ID, HOECHST_ID = "c2", "c3"
 OTHER_WELL = "w4"       # The second well of hand_set_b1.
 STAIN_WELL = "w3"       # The second well of stain_only_and_dic.
+SECOND_COPY = "c6"      # The Hoechst of the second well of a pair placed twice.
+
+# P4 D1's real sizes, rows by columns: the Hoechst is 3.3% shorter than its DIC, so it is measured only after a yes.
+D1_DIC, D1_HOECHST = (9216, 10199), (8908, 10088)
+PAST_THE_LIMIT = (5000, 6000)
 
 # Evenly filled, so Auto lands at 159 To 59940 by hand: 0.1% and 99.9% of the 59900 values from 100.
 EVEN = np.zeros(65536)
@@ -92,6 +97,14 @@ def hand_set_b1():
 
 def two_views_of_b1():
     return set_table(placed_b1(), show={HOECHST_KEY: True})
+
+
+def d1_waiting_for_a_yes():
+    """P4 D1 as the aligner first answers it: nothing measured, and a reason asking for a yes."""
+    unconfirmed = {**refused_result(), "offset": None, "inliers": 0, "tiles": 0, "precision_px": None,
+                   "reason": "The stain file is 3.3% fewer rows, so it is placed only once you confirm it."}
+    return place(new_figure(), [dic("D1", shape=D1_DIC), hoechst("D1", shape=D1_HOECHST)],
+                 {("stain-D1", "dic-D1"): unconfirmed})
 
 
 def saved_channel(offset):
@@ -287,6 +300,7 @@ def test_a_path_with_spaces_and_an_ampersand_groups_like_any_other():
 def test_files_group_by_folder_and_well_token_in_selection_order():
     paths = ["E:\\d\\P5_B2_DIC.tif", "E:\\d\\P5_B1_DIC.tif", "F:\\e\\P5_B1_Hoechst.tif", "E:\\d\\P5_B2_Hoechst.tif"]
     assert zm.group_files(paths) == [[paths[0], paths[3]], [paths[1]], [paths[2]]]
+    assert len(zm.group_files(["E:\\D\\P5_B1_DIC.tif", "e:\\d\\P5_B1_Hoechst.tif"])) == 1     # One folder, two cases.
 
 
 @pytest.mark.parametrize("names, groups", [
@@ -311,6 +325,12 @@ def test_a_tied_prefix_is_settled_by_the_suffix():
     S = place(new_figure(), [_file("B1_DIC_before", "a", "gray", 0), _file("B1_DIC_after", "b", "gray", 0),
                              _file("B1_Hoechst_after", "c", "stain", 2)])
     assert [[c["file"]["sha256"] for c in w["channels"]] for w in S["wells"]] == [["a"], ["b", "c"]]
+
+
+def test_the_prefix_beats_the_suffix_when_they_point_to_different_gray_files():
+    S = place(new_figure(), [_file("B1_P21_DIC_before", "a", "gray", 0), _file("B1_DIC_after", "b", "gray", 0),
+                             _file("B1_P21_Hoechst_after", "c", "stain", 2)])
+    assert [[c["file"]["sha256"] for c in w["channels"]] for w in S["wells"]] == [["a", "c"], ["b"]]
 
 
 def test_a_group_places_gray_first_as_the_reference_whatever_the_selection_order():
@@ -343,6 +363,21 @@ def test_an_all_zero_file_is_not_placed_and_is_said_in_a_sentence():
     assert zm.placement_notes(group) == ["P5_B1_Hoechst.tif Is All Zero, So It Was Not Added."]
 
 
+def test_a_stain_past_the_canvas_limit_is_left_out_and_said_with_its_sizes():
+    group = PlacedGroup((dic("D1", shape=D1_DIC), hoechst("D1", shape=PAST_THE_LIMIT)), {})
+    assert [len(w["channels"]) for w in place_group(new_figure(), group)["wells"]] == [1]
+    assert [len(well) for well in zm.plan_wells(group.files)] == [1]    # So no aligner runs on the pair either.
+    notes = zm.placement_notes(group)
+    assert len(notes) == 1 and "P5_D1_Hoechst.tif" in notes[0]
+    assert "5000 x 6000 px" in notes[0] and "9216 x 10199 px" in notes[0]
+
+
+def test_a_stain_within_the_canvas_limit_is_placed_and_says_nothing():
+    group = PlacedGroup((dic("D1", shape=D1_DIC), hoechst("D1", shape=D1_HOECHST)), {})
+    assert [len(w["channels"]) for w in place_group(new_figure(), group)["wells"]] == [2]
+    assert zm.placement_notes(group) == []
+
+
 def test_nothing_in_a_group_means_no_well():
     assert place(new_figure(), [_file("x", "e", "empty", None)])["wells"] == []
 
@@ -357,9 +392,31 @@ def test_nothing_in_a_group_means_no_well():
     ("B1_BF", "gray", 0, "", "BF"),
     ("B1_Actin", "gray", 0, "Phase", "Phase"),
     ("B1_something", "stain", 2, "\u03b2-Actin", "\u03b2-Actin"),
+    ("LaminB1_Blue", "stain", 2, "", "Blue"),                # A color word beats a marker, which is on every file.
+    ("Actin_Green", "stain", 1, "", "Green"),
+    ("B1_Red_Hoechst", "stain", 2, "", "Hoechst"),           # A dye still beats a color word.
+    ("B1_Actin_Positive", "stain", 1, "", "Actin"),          # With no color word the marker still beats the plane.
 ])
 def test_names_from_typing_then_the_file_then_the_color(stem, kind, plane, typed, name):
     assert place(new_figure(), [_file(stem, "a", kind, plane, name=typed)])["wells"][0]["channels"][0]["name"] == name
+
+
+def test_a_set_named_by_color_is_one_row_and_one_contrast_per_color():
+    """The design's multicolor set, by its real names. What each color holds is not recorded in these files, so a marker
+    word on all four names none of them (docs/zoom_figure/overlays_on_disk.md)."""
+    dim = np.zeros(65536)
+    dim[2000:3000] = 1.0      # Green's own Auto is 2000 To 2998, as in _dim, and Blue's is not.
+    S = place(new_figure(), [_file("LaminB1_BF", "b", "gray", 0, hists=[EVEN]), _file("LaminB1_Blue", "l", "stain", 2),
+                             _file("LaminB1_Green", "g", "stain", 1, hists=[EVEN, dim, EVEN]),
+                             _file("LaminB1_Red", "r", "stain", 0)], {(sha, "b"): ok_result() for sha in "lgr"})
+    assert [c["name"] for c in S["wells"][0]["channels"]] == ["BF", "Blue", "Green", "Red"]
+    assert table_kinds(S) == [GRAY, "blue:stain:uint16", "green:stain:uint16", "red:stain:uint16", MERGED]
+    assert zm.contrast_groups(S) == [["c2"], ["c3"], ["c4"], ["c5"]]
+    assert zm.resolved_contrast(S, channel(S, "c4"))["min"] == [2000]
+    assert len(set(figure_status(S).alignment_lines)) == 3
+    two_presses = place(place(new_figure(), [_file("Actin_Blue", "x", "stain", 2)]),
+                        [_file("Actin_Green", "y", "stain", 1)])
+    assert sorted(map(len, zm.contrast_groups(two_presses))) == [1, 1]
 
 
 def test_a_placed_file_reads_a_real_scan_and_needs_a_hash():
@@ -385,11 +442,28 @@ def test_a_channel_holds_what_the_plan_says_it_does():
 # --- moving, removing, combining -------------------------------------------------------------------------
 
 def test_a_channel_moved_to_a_new_well_is_its_own_reference_on_its_own_frame():
-    S = place(new_figure(), [dic(), hoechst(shape=(900, 800))], {("stain-B1", "dic-B1"): ok_result()})
+    S = place(new_figure(), [dic(), hoechst(shape=(950, 1100))], {("stain-B1", "dic-B1"): ok_result()})
     S = move_channel(S, HOECHST_ID, None)
     moved = S["wells"][-1]
     assert moved["reference"] == HOECHST_ID and channel(S, HOECHST_ID)["how"] == zm.HOW_REFERENCE
-    assert channel(S, HOECHST_ID)["offset"] == [0, 0] and moved["chain"][0] == {"x": 0, "y": 0, "w": 800, "h": 900}
+    assert channel(S, HOECHST_ID)["offset"] == [0, 0] and moved["chain"][0] == {"x": 0, "y": 0, "w": 1100, "h": 950}
+
+
+def test_a_move_leaves_no_stale_offset_on_either_path():
+    c = channel(move_channel(hand_set_b1(), HOECHST_ID, OTHER_WELL), HOECHST_ID)
+    assert (c["how"], c["offset"]) == (zm.HOW_NOT_CHECKED, [0, 0])
+    S = place(place(new_figure(), [hoechst("B1"), _file("P5_B1_Green", "g", "stain", 1)]), [hoechst("B2")])
+    c = channel(move_channel(zm.set_by_hand(S, "c3", (12, -4)), "c3", "w4"), "c3")
+    assert (c["how"], c["offset"]) == (zm.HOW_SAME_SIZE, [0, 0])
+
+
+def test_a_stain_past_the_canvas_limit_cannot_be_moved_or_combined_onto_a_dic():
+    S = place(place(new_figure(), [dic("D1", shape=D1_DIC)]), [hoechst("D1", shape=PAST_THE_LIMIT)])
+    assert combine_offer(S) == []
+    with pytest.raises(Refused, match="5000 x 6000 px"):
+        combine(S, STAIN_WELL, "w1")
+    with pytest.raises(Refused, match="5000 x 6000 px"):
+        move_channel(S, "c4", "w1")
 
 
 def test_an_emptied_well_goes():
@@ -454,6 +528,45 @@ def test_show_starts_on_merged_for_zoom_levels_and_on_everything_for_channels():
 def test_a_figure_with_no_multichannel_well_ticks_its_one_kind_and_has_no_merged_row():
     S = place(new_figure(), [dic()])
     assert table_kinds(S) == [GRAY] and views_for(S, S["wells"][0]) == [GRAY]
+
+
+def _drawn_names(S):
+    return [c["name"] for w in S["wells"] for v in views_for(S, w) for c in zm.view_channels(S, w, v)]
+
+
+def test_one_press_on_two_files_that_share_no_name_draws_both_with_no_blank_panel():
+    paths = ["C:\\Desktop\\Bright Field.tif", "C:\\Desktop\\Hoechst.tif"]
+    files = {paths[0]: replace(dic(), path=paths[0]), paths[1]: replace(hoechst(), path=paths[1])}
+    S = new_figure()
+    for group in zm.group_files(paths):
+        S = place(S, [files[p] for p in group])
+    assert len(S["wells"]) == 2 and combine_offer(S) == [] and _drawn_names(S) == ["Bright Field", "Hoechst"]
+    assert not [p for p in panels(S) if p["blank"]] and figure_status(S).notes == []
+
+
+@pytest.mark.parametrize("first, second, names", [
+    (dic("A2"), hoechst("C3"), ["DIC", "Hoechst"]),
+    (hoechst("A2"), dic("C3"), ["Hoechst", "DIC"]),
+    (_file("Set_Blue", "b", "stain", 2), _file("Set_Green", "g", "stain", 1), ["Blue", "Green"]),
+])
+def test_a_lone_file_added_beside_another_kind_draws_on_its_own_row(first, second, names):
+    S = place(place(new_figure(), [first]), [second])
+    assert _drawn_names(S) == names and [p["blank"] for p in panels(S) if p["level"] == 0] == [False, False]
+    assert figure_status(S).notes == []
+
+
+def test_with_no_merged_row_an_unticked_kind_is_a_named_blank_and_channels_keeps_its_grid():
+    S = place(place(new_figure(), [dic("A2")]), [hoechst("C3")])
+    unticked = set_table(S, show={HOECHST_KEY: False})
+    assert [p["blank"] for p in panels(unticked) if p["level"] == 0] == [False, True]
+    assert figure_status(unticked).notes == ["These Wells Have Blank Panels: C3"]
+    grid = set_table(S, layout=zm.LAYOUT_CHANNELS)
+    assert views_for(grid, grid["wells"][0]) == views_for(grid, grid["wells"][1]) == [GRAY, HOECHST_KEY]
+
+
+def test_a_new_kind_stays_unticked_while_the_figure_has_a_merged_row():
+    S = place(placed_b1(), [_file("P5_C1_Green", "g", "stain", 1)])
+    assert views_for(S, S["wells"][0]) == [MERGED] and _drawn_names(S) == ["DIC", "Hoechst", "Green"]
 
 
 def test_merged_comes_and_goes_with_the_first_multichannel_well():
@@ -525,6 +638,11 @@ def test_a_finished_overlays_view_is_merged_and_its_other_cells_are_blank():
     assert [p["blank"] for p in panels(S) if p["well"] == well["id"] and p["level"] == 0] == [True, False]
     untick(S, HOECHST_KEY); untick(S, GRAY)   # In Merged is for kinds, and an overlay has none.
     assert zm.view_channels(S, well, MERGED)
+
+
+def test_a_single_view_draws_the_first_channel_of_its_kind():
+    S = place(new_figure(), [dic(), hoechst(), _file("P5_B1_Hoechst_2", "h2", "stain", 2)])
+    assert [c["id"] for c in zm.view_channels(S, S["wells"][0], HOECHST_KEY)] == [HOECHST_ID]
 
 
 def test_merged_with_nothing_ticked_is_blank_and_named():
@@ -649,6 +767,7 @@ def test_the_reference_has_no_offset_to_set():
     for op in (lambda S: zm.set_by_hand(S, DIC_ID, (1, 1)), lambda S: zm.use_no_offset(S, DIC_ID)):
         with pytest.raises(Refused):
             op(placed_b1())
+    assert apply_alignment(placed_b1(), "dic-B1", "dic-B1", ok_result(), channel_id=DIC_ID) is None
 
 
 def test_align_again_on_ok_is_a_new_number_and_a_refused_rerun_changes_nothing():
@@ -684,6 +803,106 @@ def test_an_attribute_style_result_is_taken_too():
     assert c["aligner"]["inliers"] == 27 and c["aligner"]["stain_sha"] == "stain-B1"
 
 
+@pytest.mark.parametrize("build, how, offset", [
+    (lambda: zm.set_by_hand(pair(placed_b1()), SECOND_COPY, (12, -4)), zm.HOW_BY_HAND, [12, -4]),
+    (lambda: zm.use_no_offset(pair(placed_b1()), SECOND_COPY), zm.HOW_NO_OFFSET, [0, 0]),
+    (lambda: zm.try_best_match(pair(placed_b1(), "B1", refused_result()), SECOND_COPY), zm.HOW_BEST_MATCH, [41, -3]),
+])
+@pytest.mark.parametrize("asked", [{"channel_id": HOECHST_ID}, {}])
+def test_align_again_on_one_copy_of_a_pair_leaves_a_choice_on_the_other(build, how, offset, asked):
+    S = apply_alignment(build(), "stain-B1", "dic-B1", ok_result((30, 22)), **asked)
+    assert channel(S, HOECHST_ID)["offset"] == [30, 22] and channel(S, HOECHST_ID)["how"] == zm.HOW_ALIGNED
+    assert (channel(S, SECOND_COPY)["how"], channel(S, SECOND_COPY)["offset"]) == (how, offset)
+
+
+def test_align_again_on_a_channel_touches_only_it_and_its_answer_stands():
+    S = pair(placed_b1())
+    again = apply_alignment(S, "stain-B1", "dic-B1", ok_result((30, 22)), channel_id=SECOND_COPY)
+    assert channel(again, HOECHST_ID)["offset"] == [29, 23] and channel(again, SECOND_COPY)["offset"] == [30, 22]
+    hand = zm.set_by_hand(S, SECOND_COPY, (12, -4))
+    assert channel(apply_alignment(hand, "stain-B1", "dic-B1", ok_result((30, 22)), channel_id=SECOND_COPY),
+                   SECOND_COPY)["how"] == zm.HOW_ALIGNED
+
+
+def test_a_choice_made_while_a_job_ran_stands_when_it_lands():
+    S = zm.set_by_hand(refused_f1(), HOECHST_ID, (40, -2))
+    c = channel(apply_alignment(S, "stain-F1", "dic-F1", ok_result((1, 1))), HOECHST_ID)
+    assert (c["how"], c["offset"]) == (zm.HOW_BY_HAND, [40, -2])
+
+
+def test_a_saved_offset_is_measured_again_only_when_asked():
+    S = placed_b1()
+    channel(S, HOECHST_ID).update(how=zm.HOW_FROM_EXPERIMENT, offset=[68, 31])
+    assert channel(apply_alignment(S, "stain-B1", "dic-B1", ok_result((1, 1))), HOECHST_ID)["offset"] == [68, 31]
+    asked = channel(apply_alignment(S, "stain-B1", "dic-B1", ok_result((1, 1)), channel_id=HOECHST_ID), HOECHST_ID)
+    assert (asked["how"], asked["offset"]) == (zm.HOW_ALIGNED, [1, 1])
+
+
+def test_an_ok_lands_on_a_copy_still_refused_and_a_refused_rerun_on_a_channel_only_reports():
+    S = pair(placed_b1(), "B1", refused_result())
+    assert channel(apply_alignment(S, "stain-B1", "dic-B1", ok_result((30, 22))), SECOND_COPY)["how"] == zm.HOW_ALIGNED
+    assert apply_alignment(S, "stain-B1", "dic-B1", refused_result(), channel_id=SECOND_COPY) == S
+
+
+def test_align_again_for_a_channel_no_longer_on_the_pair_is_dropped():
+    S = move_channel(hand_set_b1(), HOECHST_ID, OTHER_WELL)
+    assert apply_alignment(S, "stain-B1", "dic-B1", ok_result(), channel_id=HOECHST_ID) is None
+    assert apply_alignment(S, "stain-B1", "dic-B2", ok_result(), channel_id="c99") is None
+
+
+def test_treat_as_same_field_is_offered_recorded_and_lets_the_confirmed_refusal_land():
+    S = d1_waiting_for_a_yes()
+    state = figure_status(S).channel_states[HOECHST_ID]
+    assert state["text"] == "Could Not Align" and state["actions"] == ["Treat As Same Field", "Check By Eye",
+                                                                       "Use No Offset"]
+    assert not channel(S, HOECHST_ID)["same_field"]
+    S = zm.treat_as_same_field(S, HOECHST_ID)
+    c = channel(S, HOECHST_ID)
+    assert c["same_field"] and c["how"] == zm.HOW_NOT_CHECKED and c["aligner"] is None and needs_aligner(c)
+    assert json.loads(json.dumps(S)) == S
+    assert figure_status(S).channel_states[HOECHST_ID]["actions"] == ["Check By Eye", "Use No Offset"]
+    S = apply_alignment(S, "stain-D1", "dic-D1", {**refused_result((63, 150)), "inliers": 6, "tiles": 13},
+                        channel_id=HOECHST_ID)
+    state = figure_status(S).channel_states[HOECHST_ID]
+    assert state["text"] == "Could Not Align" and state["actions"] == ["Try 63, 150", "Check By Eye", "Use No Offset"]
+    assert channel(S, HOECHST_ID)["same_field"]
+    assert text_of(zm.try_best_match(S, HOECHST_ID), HOECHST_ID) == "Best Match: 63, 150 px (6 Of 13 Regions)"
+
+
+def test_a_confirmed_ok_is_aligned_and_keeps_the_record_of_the_yes():
+    S = zm.treat_as_same_field(d1_waiting_for_a_yes(), HOECHST_ID)
+    c = channel(apply_alignment(S, "stain-D1", "dic-D1", ok_result((63, 150))), HOECHST_ID)
+    assert c["how"] == zm.HOW_ALIGNED and c["offset"] == [63, 150] and c["same_field"]
+
+
+def test_a_stain_placed_unmeasured_with_a_size_needing_a_yes_is_offered_it_too():
+    S = place(new_figure(), [dic("D1", shape=D1_DIC), hoechst("D1", shape=D1_HOECHST)])
+    assert figure_status(S).channel_states[HOECHST_ID]["actions"][0] == "Treat As Same Field"
+
+
+@pytest.mark.parametrize("build", [
+    refused_f1,
+    lambda: pair(new_figure(), "F1", {**refused_result(), "offset": None}),
+    lambda: place(new_figure(), [hoechst(shape=D1_DIC), _file("P5_B1_Green", "g", "stain", 1, shape=D1_HOECHST)]),
+    lambda: zm.treat_as_same_field(d1_waiting_for_a_yes(), HOECHST_ID),
+    lambda: zm.set_by_hand(d1_waiting_for_a_yes(), HOECHST_ID, (1, 1)),
+    lambda: place(new_figure(), [dic("D1", shape=D1_DIC), hoechst("D1", shape=D1_HOECHST)],
+                  {("stain-D1", "dic-D1"): refused_result()}),
+], ids=["fits", "fits, nothing measured", "no DIC to confirm against", "already confirmed", "Herb chose", "measured"])
+def test_treat_as_same_field_is_only_for_a_size_that_still_needs_a_yes(build):
+    S = build()
+    c = next(c for w in S["wells"] for c in w["channels"] if c["id"] != w["reference"])
+    assert "Treat As Same Field" not in figure_status(S).channel_states[c["id"]]["actions"]
+    with pytest.raises(Refused):
+        zm.treat_as_same_field(S, c["id"])
+
+
+def test_a_move_takes_the_yes_away_with_the_old_frame():
+    S = place(zm.treat_as_same_field(d1_waiting_for_a_yes(), HOECHST_ID), [dic("B2", shape=D1_DIC)])
+    assert not channel(move_channel(S, HOECHST_ID, OTHER_WELL), HOECHST_ID)["same_field"]
+    assert not channel(move_channel(S, HOECHST_ID, None), HOECHST_ID)["same_field"]
+
+
 # --- export refusal: one predicate -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("ticks", [{GRAY: True}, {HOECHST_KEY: True}])
@@ -710,8 +929,12 @@ def test_the_refusal_holds_in_channels_too():
 def test_a_refusal_names_every_well_and_a_well_at_fault_alone():
     S = pair(pair(pair(new_figure(), "F1", refused_result()), "B1"), "D1", refused_result())
     status = figure_status(S)
-    assert status.not_ready == [("F1", "Alignment"), ("D1", "Alignment")] and not status.ready
+    assert status.not_ready == [("w1", "F1", "Alignment"), ("w7", "D1", "Alignment")] and not status.ready
     assert status.refusal == export_refusal(S) == "Not Ready: F1 Alignment, D1 Alignment"
+
+
+def test_not_ready_says_which_of_two_wells_with_one_label_to_open():
+    assert figure_status(pair(refused_f1(), "F1")).not_ready == [("w1", "F1", "Alignment")]
 
 
 def test_targets_ask_about_what_is_being_exported():
@@ -733,6 +956,14 @@ def test_a_figure_past_the_268_megapixel_limit_is_refused():
     assert export_refusal(S, targets=[("w1", MERGED)]) is None     # One panel is not the whole figure.
 
 
+@pytest.mark.parametrize("panel_h, refused", [(7877, False), (7878, True)])
+def test_the_limit_falls_at_2_to_the_28_pixels(panel_h, refused):
+    S = placed_b1()
+    S["export"]["panelH"] = panel_h
+    w, h = zm.figure_layout(S).figure
+    assert (w * h > 2 ** 28) == refused and ("268 Megapixels" in (export_refusal(S) or "")) == refused
+
+
 # --- scale -----------------------------------------------------------------------------------------------
 
 def test_a_new_well_has_no_scale_and_does_not_inherit_a_typed_one():
@@ -741,10 +972,24 @@ def test_a_new_well_has_no_scale_and_does_not_inherit_a_typed_one():
     assert [p["um_per_px"] for p in panels(S) if p["level"] == 0] == [0.5, None]
 
 
-@pytest.mark.parametrize("value", [None, 0, -1, float("nan")])
+@pytest.mark.parametrize("value", [None, 0, -1, float("nan"), float("inf"), 1e308])
 def test_a_typed_value_that_is_not_positive_leaves_it_blank(value):
     S = zm.set_typed_scale(zm.set_typed_scale(placed_b1(), "w1", 0.5), "w1", value)
     assert S["wells"][0]["scale"]["state"] == "None" and S["wells"][0]["scale"]["um_per_px"] is None
+
+
+@pytest.mark.parametrize("value", [float("inf"), 1e308, 1.1e6, 9e-7, 5e-324])
+def test_a_typed_value_no_pixel_can_be_says_so_and_cannot_break_the_status(value):
+    S = zm.set_typed_scale(placed_b1(), "w1", value)
+    assert S["wells"][0]["scale"]["reason"] == f"{value:g} um/px Cannot Be A Pixel Size, So It Was Left Blank"
+    assert figure_status(S).scale_lines == ["Scale: None On 1 Well"]
+
+
+@pytest.mark.parametrize("value", [1e-6, 1e6])
+def test_the_ends_of_what_a_pixel_can_be_are_kept_and_the_status_copes(value):
+    S = zm.set_typed_scale(placed_b1(), "w1", value)
+    assert S["wells"][0]["scale"]["um_per_px"] == value
+    assert figure_status(S).scale_lines[0].startswith("Scale: B1 Typed")
 
 
 def test_use_for_all_wells_applies_once_and_is_recorded_as_such():
@@ -797,6 +1042,15 @@ def test_a_measured_scale_is_not_amber():
     assert status.scale_lines == ["Scale: B1 Measured 0.5 um/px, Whole Image 0.6 x 0.5 mm"] and status.amber == []
 
 
+def test_a_well_with_a_typed_scale_comes_before_a_measured_one_in_the_export_check():
+    S = zm.set_typed_scale(pair(placed_b1(), "B2"), OTHER_WELL, 0.25)
+    S["wells"][0]["scale"] = {"state": zm.SCALE_MEASURED, "um_per_px": 0.5, "how": "landmark_fit"}
+    status = figure_status(S)
+    assert status.scale_lines == ["Scale: B2 Typed 0.25 um/px, Whole Image 0.3 x 0.2 mm",
+                                  "Scale: B1 Measured 0.5 um/px, Whole Image 0.6 x 0.5 mm"]
+    assert status.check_lines[1] == status.scale_lines[0]
+
+
 def test_a_bar_that_does_not_fit_is_named_by_row_and_panel():
     S = zm.set_typed_scale(placed_b1(), "w1", 0.5)
     S["style"]["scale"].update(mode="manual", lengthUm=1e6, panels=[0, 3])
@@ -809,7 +1063,7 @@ def test_a_bar_that_does_not_fit_is_named_by_row_and_panel():
 # --- contrast --------------------------------------------------------------------------------------------
 
 def _dim(label="B2"):
-    """A Hoechst whose own Auto differs from EVEN's: over the 1000 values from 2000 it opens on 2001 To 2998, before any
+    """A Hoechst whose own Auto differs from EVEN's: over the 1000 values from 2000 it opens on 2000 To 2998, before any
     sharing, and a percentile lands on a value by hand here too."""
     h = np.zeros(65536)
     h[2000:3000] = 1.0
@@ -824,12 +1078,25 @@ def test_a_stain_opens_shared_with_the_first_well_of_its_key():
     assert S["shared"][HOECHST_KEY]["min"] == [159] and S["shared"][HOECHST_KEY]["auto"]
 
 
+def test_a_channel_opens_on_the_figures_auto_percentiles():
+    S = new_figure()
+    S["autoPct"] = [1, 99]
+    contrast = place(S, [dic()])["wells"][0]["channels"][0]["contrast"]
+    assert (contrast["min"], contrast["max"]) == ([698], [59400])      # 1% and 99% of the 59900 values from 100.
+
+
 def test_removing_the_first_well_lets_an_auto_contrast_follow_and_a_hand_one_stay():
     S = place(placed_b1(), [dic("B2"), _dim()])
     dim_min = channel(S, "c6")["contrast"]["min"]
     assert remove_well(S, "w1")["shared"][HOECHST_KEY]["min"] == dim_min
     S["shared"][HOECHST_KEY].update(min=[7], auto=False)
     assert remove_well(S, "w1")["shared"][HOECHST_KEY]["min"] == [7]
+
+
+def test_a_pooled_contrast_does_not_follow_the_first_well():
+    S = place(placed_b1(), [dic("B2"), _dim()])
+    S["contrastSource"] = "pooled"
+    assert remove_well(S, "w1")["shared"][HOECHST_KEY]["min"] == [159]
 
 
 def test_an_auto_contrast_stays_put_while_its_first_channel_does():
@@ -889,6 +1156,18 @@ def test_gamma_on_a_stain_is_amber_and_on_gray_is_not():
     assert status.contrast_lines[0] not in status.amber
 
 
+def test_a_stain_that_differs_comes_before_one_that_matches_in_the_export_check():
+    dim = np.zeros(65536)
+    dim[2000:3000] = 1.0
+    S = place(new_figure(), [dic("B1"), hoechst("B1"), _file("P5_B1_Green", "g1", "stain", 1)])
+    S = place(S, [dic("B2"), hoechst("B2"), _file("P5_B2_Green", "g2", "stain", 1, hists=[EVEN, dim, EVEN])])
+    S["unshared"].append("green:stain:uint16")
+    status = figure_status(S)
+    assert [line.split(" Differs")[0] for line in status.contrast_lines] == [
+        "Contrast: Green", "Contrast: Hoechst Same In All Wells, Gamma 1"]
+    assert status.check_lines[2] == status.contrast_lines[0]
+
+
 def test_a_stain_not_drawn_says_nothing():
     S = pair(placed_b1(), "B2"); untick(S, HOECHST_KEY)
     S["shared"][HOECHST_KEY]["gamma"] = 1.5
@@ -921,6 +1200,12 @@ def test_a_sparse_stain_shows_numbers_only():
     assert figure_status(placed_b1()).channel_states[HOECHST_ID]["signal"] == ""
 
 
+@pytest.mark.parametrize("zero, shown", [(89, False), (90, False), (91, True)])
+def test_a_stains_numbers_show_only_above_90_percent_exact_zero(zero, shown):
+    S = place(new_figure(), [dic(), _sparse("B1", zero, 100 - zero, 0)])
+    assert bool(figure_status(S).channel_states[HOECHST_ID]["signal"]) == shown
+
+
 def test_files_of_one_stain_fifty_points_apart_are_named_in_one_note():
     S = place(new_figure(), [dic("A1"), _sparse("A1", 10, 500, 490)], {("stain-A1", "dic-A1"): ok_result()})
     S = place(S, [dic("B1"), _sparse("B1", 99000, 410, 590)], {("stain-B1", "dic-B1"): ok_result()})
@@ -928,22 +1213,63 @@ def test_files_of_one_stain_fifty_points_apart_are_named_in_one_note():
     S = place(new_figure(), [dic("A1"), _sparse("A1", 490, 250, 260)], {("stain-A1", "dic-A1"): ok_result()})
     S = place(S, [dic("B1"), _sparse("B1", 980, 10, 10)], {("stain-B1", "dic-B1"): ok_result()})
     assert figure_status(S).notes == []     # 49 and 98 percent: 49 points apart.
+    S = place(new_figure(), [dic("A1"), _sparse("A1", 25, 75, 0)], {("stain-A1", "dic-A1"): ok_result()})
+    S = place(S, [dic("B1"), _sparse("B1", 75, 25, 0)], {("stain-B1", "dic-B1"): ok_result()})
+    assert figure_status(S).notes == ["These Wells' Hoechst Files Differ: A1 25% Zero, B1 75% Zero"]    # Exactly 50.
+
+
+def test_a_float_files_lowest_bin_is_not_exact_zero():
+    h = np.zeros(65536)
+    h[0], h[100] = 90, 10
+    floats = replace(hoechst(hists=[EVEN, EVEN, h]), dtype="float32", value_range=(0.5, 2.5))
+    assert place(new_figure(), [floats])["wells"][0]["channels"][0]["zero_share"] == 0
+
+
+def _panel_2_boxes(b1, b2):
+    """B1 and B2 sharing a contrast, in panels 100 px high, so a box wider than 100 px is really reduced."""
+    S = pair(placed_b1(), "B2")
+    S["export"]["panelH"] = 100
+    for well, width in zip(S["wells"], (b1, b2)):
+        well["chain"][1].update(w=width, h=width)
+    return S
 
 
 def test_rows_sharing_contrast_at_different_reduction_get_one_note():
-    S = pair(placed_b1(), "B2")
-    assert figure_status(S).notes == []
-    S["wells"][1]["chain"][1].update(w=200, h=200)
-    assert figure_status(S).notes == ["Panel 2 Is Reduced Unevenly: B2 0.17 x, B1 0.28 x"]
+    assert figure_status(pair(placed_b1(), "B2")).notes == []
+    assert figure_status(_panel_2_boxes(333, 200)).notes == ["Panel 2 Is Reduced Unevenly: B2 2.00 x, B1 3.33 x"]
+
+
+@pytest.mark.parametrize("b1, b2, notes", [
+    (200, 218, []),                                                     # 9% apart.
+    (200, 222, ["Panel 2 Is Reduced Unevenly: B1 2.00 x, B2 2.22 x"]),  # 11% apart.
+    (25, 34, []),                                                       # Both enlarged, so neither is reduced.
+    (50, 105, []),                                                      # Enlarged beside 5% of reduction.
+    (50, 150, ["Panel 2 Is Reduced Unevenly: B1 0.50 x, B2 1.50 x"]),   # Enlarged beside a real reduction.
+])
+def test_only_a_real_reduction_counts_and_it_must_differ_by_more_than_10_percent(b1, b2, notes):
+    assert figure_status(_panel_2_boxes(b1, b2)).notes == notes
 
 
 # --- the hidden stain, and the rest of the status --------------------------------------------------------
 
 def test_a_stain_hidden_in_merged_is_said_only_above_5_percent_and_with_no_panel_of_its_own():
     S = placed_b1()
-    assert figure_status(S, hidden={("w1", HOECHST_KEY): 0.24}).notes == ["B1: 24% Of Hoechst Reads As White In Merged"]
-    assert figure_status(S, hidden={("w1", HOECHST_KEY): 0.05}).notes == []
-    assert figure_status(two_views_of_b1(), hidden={("w1", HOECHST_KEY): 0.24}).notes == []
+    line = "B1: 24% Of Hoechst Reads As White In Merged"
+    status = figure_status(S, hidden={("w1", HOECHST_KEY): 0.24})
+    assert status.notes == [line] and status.hidden_wells == ["w1"]
+    assert status.check_lines == ["Aligned: B1 29, 23 px (27 Of 28 Regions)", "Scale: None On 1 Well", line]
+    assert line in status.amber
+    status = figure_status(S, hidden={("w1", HOECHST_KEY): 0.05})
+    assert status.notes == [] and status.hidden_wells == [] and status.check_lines[2].startswith("Contrast: Hoechst")
+    status = figure_status(two_views_of_b1(), hidden={("w1", HOECHST_KEY): 0.24})
+    assert status.notes == [] and status.hidden_wells == []
+
+
+def test_a_well_hiding_two_stains_is_one_well_for_use_stain_on_top_and_the_first_line_is_the_one_said():
+    S = place(new_figure(), [dic(), hoechst(), _file("P5_B1_Green", "g", "stain", 1)])
+    status = figure_status(S, hidden={("w1", HOECHST_KEY): 0.24, ("w1", "green:stain:uint16"): 0.3})
+    assert status.hidden_wells == ["w1"] and len(status.notes) == 2
+    assert status.check_lines[2] == status.notes[0] and status.notes[1] not in status.amber
 
 
 def test_the_export_check_is_at_most_three_lines_with_the_worst_first():
