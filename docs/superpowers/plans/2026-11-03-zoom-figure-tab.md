@@ -128,6 +128,8 @@ def test_changes_names_only_what_differs(tmp_path):
   - `drag_on(widget, points: list[tuple[int, int]], button=Qt.LeftButton) -> None`, through `sendEvent`.
   - `drop_files(widget, paths: list[str]) -> None`: DragEnter, then Drop.
   - `FileDialogAnswer.open_many(paths)` patching `QFileDialog.getOpenFileNames`.
+  - `ColorDialogAnswer(colors)` and `InputDialogAnswer(answers)`: queues for `QColorDialog.getColor` and the `QInputDialog` statics, `None` being a Cancel.
+  - `class RealDialogGuard` (context manager, added at review): patches the four `QFileDialog` statics, `QColorDialog.getColor` and the five `QInputDialog` statics. Each records a failed step and gives Qt's cancel, and the answers above nest inside it. `main()` enters it beside `UndrivenModalGuard`, which cannot see them. `.seen -> list[str]`.
   - `class SlotErrorGuard` (context manager): wraps `sys.excepthook` and `threading.excepthook`, `.errors -> list[str]`.
   - `class LogGuard`: attaches to the `raman` logger, `.records`.
   - `class ClipboardGuard`: records `setText` instead of writing on native.
@@ -178,7 +180,7 @@ def test_not_run_gives_exit_two(capsys):
 
 **Interfaces:**
 - Produces:
-  - `rig.start_app(*, platform: str = "windows", size=(1707, 1067), scale: float = 1.5) -> dict`: sets the platform and scale environment before `QApplication`, pins the color scheme, sets `IGNORE_TIMER_RESOLUTION`, loads fonts on offscreen, and returns facts `{platform, style, scale, families, timer_floor_ms, is_window_visible}`. Raises `RigRefused` if the floor exceeds 5 ms or a window is visible.
+  - `rig.start_app(*, platform: str = "windows", size=(1707, 1067), scale: float = 1.5) -> dict`: sets the platform and scale environment before `QApplication`, pins the color scheme, sets `IGNORE_TIMER_RESOLUTION`, loads fonts on offscreen, enters `gui_flows.UndrivenModalGuard` and `gui_flows.RealDialogGuard` for the life of the process so no real dialog can open from anything driven on the rig, and returns facts `{platform, style, scale, families, timer_floor_ms, is_window_visible}`. Raises `RigRefused` if the floor exceeds 5 ms or a window is visible.
   - `rig.capture(widget, out_dir: str, name: str) -> dict`: writes `<name>.png`, `<name>_crop_*.png` at 1:1, `<name>.tree.txt` (depth over 8, with enabled and y position), and returns their paths. Long side capped near 1500 px, with native crops beside it.
   - `imgdiff.compare(a, b, *, tol: int = 0, out_dir: str | None = None) -> dict`: `{max, mean, rms, pct_differing, bbox, best_shift, side_by_side, difference}`. The difference image shrinks by max, so a single pixel survives.
   - `report.Report(step: str, out_dir: str)`: `.add(name, status, numbers=None, pictures=(), selftest=None)`, `.herb(item)`, `.write() -> str`. A line with a failed self-test can never say PASS.
@@ -876,7 +878,7 @@ def test_export_never_uses_the_pyramid(figure, tmp_path, monkeypatch):
   - `build_zoom_figure_panel(*, get_experiment, experiment_folder, selected_well, owner, cfg, pick_save_path=None, pick_open_files=None, parent=None) -> ZoomFigurePanel`, `.refresh_from_app()`, `.is_unsaved() -> bool`, `.save_project() -> bool`, `.save_project_as() -> bool`.
   - **The read-only seam:** `state_json()`, `when_idle()`, `layout_rects()`, `selection()`, `panel_quality()`, `read_native(well, panel)`, `job_states()`, `messages()`.
   - Section classes, each with `sync(view)`: `HeaderBar`, `WellsSection`, `LayoutSection`, `TableSection`, `BoxesSection`, `ContrastSection`, `ScaleSection`, `StyleSection`, `ExportOptionsSection`, `ExportFooter`, `ReadingStrip`, `CheckByEye`.
-  - `census.walk(panel, out_dir) -> list[dict]`: operates every visible enabled control, and compares model state, drawing list, figure pixel hash and messages.
+  - `census.walk(panel, out_dir) -> list[dict]`: operates every visible enabled control, and compares model state, drawing list, figure pixel hash and messages. The whole walk runs inside `gui_flows.UndrivenModalGuard` and `gui_flows.RealDialogGuard`, with `FileDialogAnswer` nested inside for the controls that open a picker (Add Files, Export), so a control that reaches an unanswered dialog fails its row instead of opening one on the screen.
 - One data flow: a control calls a model op, the op commits, everything syncs from `state` and `figure_status`.
 
 - [ ] **Step 1: Write failing tests:**
@@ -1002,7 +1004,7 @@ def test_scale_matrix_has_no_bar_without_a_named_source(tmp_path):
 
 - [ ] **Step 2: Run, implement, run.** Expected: FAIL, then PASS.
 
-- [ ] **Step 3: Write and run the flow** with `SlotErrorGuard`, `UndrivenModalGuard` and the tripwire on, on real files: `menu_switch("Zoom Figure")`, with the router really changed; no swap, no dialog, no veto, no experiment; Add Files on the B1 pair; state `Aligned: 29, 23 px`; Merged, DIC and Hoechst ticked; export TIFF; Save; leave and return, work kept; Ctrl+S; reopen; close asks. Write a picture, tree and state per step. Expected: all PASS, and `changes(...)` empty. Missing E: gives NOT RUN and exit 2.
+- [ ] **Step 3: Write and run the flow** with `SlotErrorGuard`, `UndrivenModalGuard`, `RealDialogGuard` (both already on under `main()`) and the tripwire on, on real files: `menu_switch("Zoom Figure")`, with the router really changed; no swap, no dialog, no veto, no experiment; Add Files on the B1 pair; state `Aligned: 29, 23 px`; Merged, DIC and Hoechst ticked; export TIFF; Save; leave and return, work kept; Ctrl+S; reopen; close asks. Write a picture, tree and state per step. Expected: all PASS, and `changes(...)` empty. Missing E: gives NOT RUN and exit 2.
 
 - [ ] **Step 4: Real-file sheets.** The section 6 table: expected against got in `align.csv`, panels against an independent numpy and tifffile reference, `register.check` verdicts, one sheet per well. **Read every sheet.**
 

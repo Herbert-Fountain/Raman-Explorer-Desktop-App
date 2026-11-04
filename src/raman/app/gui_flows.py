@@ -16,8 +16,9 @@ Two things are captured that a normal test cannot see:
   "the click popped a warning and did nothing" is a visible, assertable outcome rather than silence.
 * **A modal ``exec()`` can be driven.** ``ModalDriver`` replaces a dialog class's blocking ``exec()``
   / ``exec_()`` with a scripted interaction, so a flow can assert what a modal actually did;
-  ``MessageBoxDriver`` answers confirmations and ``FileDialogAnswer`` answers file pickers, each while
-  the app's own dialog code (owner resolution, box construction) still runs.
+  ``MessageBoxDriver`` answers confirmations and ``FileDialogAnswer``, ``ColorDialogAnswer`` and
+  ``InputDialogAnswer`` answer Qt's static pickers, each while the app's own dialog code (owner
+  resolution, box construction) still runs. ``RealDialogGuard`` fails a picker nobody answers.
 
 Where a label is ambiguous — every fluorescence row and the bright-field group all say "Add Tiff File"
 and "Remove" — a flow presses the one widget with that ``objectName`` inside the right group
@@ -186,11 +187,41 @@ def _widget_name(w):
     return f"{type(w).__name__} {_visible_label(w) or w.objectName()!r}"
 
 
+def _with_holders(w):
+    """``w`` and every widget holding it, across windows too, which ``isAncestorOf`` does not go."""
+    chain = []
+    while w is not None:
+        chain.append(w)
+        w = w.parentWidget()
+    return chain
+
+
+def _modal_in_front_of(w):
+    """The modal window that stops a hand reaching ``w``, or None, by Qt's own rule: nothing blocks the modal or a
+    window opened from it, an application-modal window blocks all the rest, and a window-modal one blocks the windows
+    that share a holder with it. A driven dialog is never shown, so it is never in front. Qt offers only the top of
+    its modal stack, so that is the one read."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QApplication
+    modal = QApplication.activeModalWidget()
+    if modal is None:
+        return None
+    holders = _with_holders(w)
+    if modal in holders:
+        return None
+    if modal.windowModality() == Qt.WindowModality.ApplicationModal:
+        return modal
+    return modal if any(holder in holders for holder in _with_holders(modal)) else None
+
+
 def _refuse_out_of_reach(w, what):
     if _hidden_from_the_operator(w):
         raise NotPressable(f"{what} is hidden, so an operator cannot reach it ({_why_not_pressable(w)})")
     if not w.isEnabled():
         raise NotPressable(f"{what} is disabled, so an operator cannot use it (tooltip: {w.toolTip()!r})")
+    modal = _modal_in_front_of(w)
+    if modal is not None:
+        raise NotPressable(f"{what} is behind {_widget_name(modal)}, a modal window, so an operator cannot reach it")
 
 
 def _scroll_into_view(w):
@@ -255,10 +286,11 @@ def press(root, label, cls=None):
     route an operator's hand takes, and return it. Raises :class:`NotPressable` naming what stopped it.
 
     ``click()`` only asks the button, and a button says yes while it is scrolled away or covered, so ``press``
-    asks the window: nothing hidden above it, enabled, scrolled into view, and ``window.childAt`` at the aim point
-    is this widget. Then it sends a real press and release to what ``childAt`` found, so a child the mouse really
-    lands on gets them first and Qt passes them up as it does for a real click. A slot that raises does not stop
-    ``press``, or any Qt click: wrap the step in :class:`SlotErrorGuard`.
+    asks the window: nothing hidden above it, enabled, no modal window in front of it, scrolled into view, and
+    ``window.childAt`` at the aim point is this widget. It looks after running the event queue, since a queued change
+    can disable or hide the button. Then it sends a real press and release to what ``childAt`` found, so a child the
+    mouse really lands on gets them first and Qt passes them up as it does for a real click. A slot that raises does
+    not stop ``press``, or any Qt click: wrap the step in :class:`SlotErrorGuard`.
 
     ``visibleRegion`` is not the test, because an opaque cover empties it just as scrolling away does (measured),
     and the refusal has to say which. The window must be shown (under ``WA_DontShowOnScreen``), or its layout is
@@ -269,6 +301,7 @@ def press(root, label, cls=None):
     committed by this press, so type Return there."""
     from qtpy.QtCore import QEvent, Qt
     from qtpy.QtWidgets import QAbstractButton, QApplication
+    QApplication.processEvents()                  # a queued change, or a layout still to run, would change the answer
     cls = cls or QAbstractButton
     hits = [w for w in root.findChildren(cls) if _read_by_the_operator(_visible_label(w)) == label]
     if len(hits) != 1:
@@ -280,7 +313,6 @@ def press(root, label, cls=None):
     if not window.isVisible():
         raise NotPressable(f"{what} is in a window that is not shown, so nothing in it has a real position: flag "
                            f"{type(window).__name__} WA_DontShowOnScreen and show it")
-    QApplication.processEvents()                  # a layout still waiting to run would move the target
     _scroll_into_view(w)
     aim = _aim_point(w)
     clip = _clipped_by(w, aim)
@@ -613,6 +645,71 @@ class UndrivenModalGuard:
         return False
 
 
+def _qt_pickers():
+    """Qt's static pickers, each as ``(class, name, where its caption is among the arguments, the caption's keyword,
+    what makes the answer Qt gives for a cancel)``."""
+    from qtpy.QtGui import QColor
+    from qtpy.QtWidgets import QColorDialog, QFileDialog, QInputDialog
+    return [(QFileDialog, "getOpenFileName", 1, "caption", lambda: ("", "")),
+            (QFileDialog, "getSaveFileName", 1, "caption", lambda: ("", "")),
+            (QFileDialog, "getOpenFileNames", 1, "caption", lambda: ([], "")),
+            (QFileDialog, "getExistingDirectory", 1, "caption", str),
+            (QColorDialog, "getColor", 2, "title", QColor),
+            (QInputDialog, "getText", 1, "title", lambda: ("", False)),
+            (QInputDialog, "getMultiLineText", 1, "title", lambda: ("", False)),
+            (QInputDialog, "getItem", 1, "title", lambda: ("", False)),
+            (QInputDialog, "getInt", 1, "title", lambda: (0, False)),
+            (QInputDialog, "getDouble", 1, "title", lambda: (0.0, False))]
+
+
+class RealDialogGuard:
+    """Turn "a Qt static picker nobody is answering" into a failed step, before a real dialog can open.
+
+    :class:`UndrivenModalGuard` cannot see these: they build their dialog and call its ``exec`` in C++, where a patch
+    on the Python class never reaches, and that dialog is never flagged ``WA_DontShowOnScreen``. Measured offscreen
+    2026-11-03: under that guard ``getOpenFileNames``, ``getColor`` and ``getText`` each opened a real nested dialog,
+    visible, and the guard saw nothing. On the native platform that would be a picker on the operator's screen with
+    the flow stopped behind it (inferred, and deliberately not run).
+
+    Each static records a failed step naming the dialog and its caption, then gives Qt's own answer for a cancel, so
+    the flow goes on down the app's cancel path. :class:`FileDialogAnswer`, :class:`ColorDialogAnswer` and
+    :class:`InputDialogAnswer` nest inside this and shadow it while they are on, since ``_patch_class_attrs`` and
+    ``_restore_class_attrs`` save and put back whatever the class holds, so a picker a flow answers never gets here.
+    """
+
+    def __init__(self):
+        self.seen = []
+        self._saved = []
+
+    def __enter__(self):
+        def _refuser(cls, name, at, keyword, cancelled):
+            def _refuse(*a, **k):
+                what = f"{cls.__name__}.{name}({a[at] if len(a) > at else k.get(keyword, '')!r})"
+                self.seen.append(what)
+                step(f"a real dialog would have opened with nobody to answer it: {what}", False,
+                     "it was cancelled instead of opening. Wrap the action in a FileDialogAnswer, ColorDialogAnswer "
+                     "or InputDialogAnswer.")
+                return cancelled()
+            return staticmethod(_refuse)
+
+        self._saved = [(cls, _patch_class_attrs(cls, (name,), _refuser(cls, name, at, keyword, cancelled)))
+                       for cls, name, at, keyword, cancelled in _qt_pickers()]
+        return self
+
+    def __exit__(self, *exc):
+        for cls, saved in self._saved:
+            _restore_class_attrs(cls, saved)
+        return False
+
+
+def _bad_parents(calls):
+    """Of ``(kind, caption, parent)`` calls, those whose parent was not a widget (or None): each one would have raised
+    in the real app."""
+    from qtpy.QtWidgets import QWidget
+    return [(kind, caption, type(parent).__name__) for kind, caption, parent in calls
+            if parent is not None and not isinstance(parent, QWidget)]
+
+
 class FileDialogAnswer:
     """Answers ``QFileDialog.getOpenFileName`` / ``getSaveFileName`` / ``getOpenFileNames`` from queues of paths.
 
@@ -668,9 +765,97 @@ class FileDialogAnswer:
     @property
     def bad_parents(self):
         """Dialogs whose parent was not a widget (or None) — each one would have raised in the real app."""
-        from qtpy.QtWidgets import QWidget
-        return [(kind, caption, type(parent).__name__) for kind, caption, parent in self.calls
-                if parent is not None and not isinstance(parent, QWidget)]
+        return _bad_parents(self.calls)
+
+
+class ColorDialogAnswer:
+    """Answers ``QColorDialog.getColor`` from a queue of colors, as :class:`FileDialogAnswer` answers a file picker:
+    ``dialogs.pick_color`` and its owner resolution still run, and each dialog's parent is recorded. ``None`` in the
+    queue is the operator pressing Cancel. A dialog requested with nothing queued answers "cancelled" and is recorded
+    in ``unexpected``."""
+
+    def __init__(self, colors=()):
+        self.colors = list(colors)
+        self.calls = []             # ("color", title, parent)
+        self.unexpected = []
+        self._saved = {}
+
+    def __enter__(self):
+        from qtpy.QtGui import QColor
+        from qtpy.QtWidgets import QColorDialog
+
+        def _answer(initial=None, parent=None, title="", *a, **k):
+            self.calls.append(("color", title, parent))
+            if not self.colors:
+                self.unexpected.append(f"color: {title!r}")
+                return QColor()
+            chosen = self.colors.pop(0)
+            return QColor() if chosen is None else QColor(chosen)
+
+        self._saved = _patch_class_attrs(QColorDialog, ("getColor",), staticmethod(_answer))
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtWidgets import QColorDialog
+        _restore_class_attrs(QColorDialog, self._saved)
+        return False
+
+    @property
+    def bad_parents(self):
+        """Dialogs whose parent was not a widget (or None) — each one would have raised in the real app."""
+        return _bad_parents(self.calls)
+
+
+def _list_offers(answer, items=(), _current=0, editable=True, *_a, **_k):
+    """Could an operator get ``answer`` from ``QInputDialog.getItem``, called with these arguments after its label?"""
+    return editable or answer in items
+
+
+class InputDialogAnswer:
+    """Answers the ``QInputDialog`` statics from one queue, in the order the app asks, as :class:`FileDialogAnswer`
+    answers a file picker: ``dialogs.text_input``, ``dialogs.choose_item`` and their owner resolution still run, and
+    each dialog's parent is recorded. ``None`` in the queue is the operator pressing Cancel. A question with nothing
+    queued answers "cancelled" and is recorded in ``unexpected``, and so is a fixed list that does not hold the answer,
+    since an operator could not pick it."""
+
+    def __init__(self, answers=()):
+        self.answers = list(answers)
+        self.calls = []             # (the static's name, title, parent)
+        self.unexpected = []
+        self._saved = {}
+
+    def __enter__(self):
+        from qtpy.QtWidgets import QInputDialog
+
+        def _answerer(name, cancelled):
+            def _answer(parent=None, title="", label="", *a, **k):
+                self.calls.append((name, title, parent))
+                if not self.answers:
+                    self.unexpected.append(f"{name}: {title!r}")
+                    return cancelled()
+                answer = self.answers.pop(0)
+                if answer is None:
+                    return cancelled()
+                if name == "getItem" and not _list_offers(answer, *a, **k):
+                    self.unexpected.append(f"{name}: {title!r} has no {answer!r}")
+                    return cancelled()
+                return type(cancelled()[0])(answer), True
+            return staticmethod(_answer)
+
+        for cls, name, _at, _keyword, cancelled in _qt_pickers():
+            if cls is QInputDialog:
+                self._saved.update(_patch_class_attrs(cls, (name,), _answerer(name, cancelled)))
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtWidgets import QInputDialog
+        _restore_class_attrs(QInputDialog, self._saved)
+        return False
+
+    @property
+    def bad_parents(self):
+        """Dialogs whose parent was not a widget (or None) — each one would have raised in the real app."""
+        return _bad_parents(self.calls)
 
 
 class SlotErrorGuard:
@@ -5896,8 +6081,9 @@ def main(argv=None):
         # EVERY flow runs inside the undriven-modal guard, so a modal nobody answers fails the flow
         # instead of hanging it. See UndrivenModalGuard: a hang reads as progress, and two slide flows
         # sat silently for minutes when this build added a question to the bright-field load.
+        # RealDialogGuard does the same for the Qt static pickers, which that guard cannot see.
         try:
-            with UndrivenModalGuard():
+            with UndrivenModalGuard(), RealDialogGuard():
                 FLOWS[args.flow](objs, workdir, slide=args.slide, bf=args.bf,
                                  fl={"blue": args.fl_blue, "green": args.fl_green,
                                      "red": args.fl_red},

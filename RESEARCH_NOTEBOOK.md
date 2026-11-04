@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-514 entries across 6 months, newest first — the same order as the notebook itself.
+515 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 2 entries
+### 2026-11 — 3 entries
 
+- 2026-11-03 — [No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks](#2026-11-03--no-qt-picker-can-reach-the-operators-screen-from-a-flow-and-press-refuses-what-a-modal-window-blocks)
 - 2026-11-03 — [The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass](#2026-11-03--the-harness-presses-a-button-the-way-a-hand-reaches-it-and-a-missing-input-is-not-run-never-a-pass)
 - 2026-11-03 — [A harness run keeps off the operator's napari settings, and a tripwire checks that it did](#2026-11-03--a-harness-run-keeps-off-the-operators-napari-settings-and-a-tripwire-checks-that-it-did)
 
@@ -554,6 +555,62 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks
+
+### Motivation
+
+The review of the operator helpers found three ways a flow could still mislead. `UndrivenModalGuard` patches `exec` on the
+Python class, and Qt's static pickers build their dialog and call `exec` in C++, so it cannot see them. Measured offscreen,
+under that guard, `getOpenFileNames`, `getColor` and `getText` each opened a real nested dialog, visible, with nothing
+recorded. On the native platform that dialog would land on Herb's screen with the flow stopped behind it; that is inferred,
+and was deliberately not run. Second, `press` made its checks before its own `processEvents`, so a queued disable left it
+sending events to a disabled button and returning normally, the silent no-op it exists to prevent. Third, `press` fired a
+button behind an open modal window, which a hand cannot reach, and the app's busy dialog is app-modal.
+
+### What was implemented
+
+- **`gui_flows.RealDialogGuard`:** patches the four `QFileDialog` statics, `QColorDialog.getColor` and the five `QInputDialog`
+  statics. Each records a failed step naming the dialog and caption and returns Qt's answer for a cancel, so the flow goes
+  on down the app's cancel path. `main()` enters it beside `UndrivenModalGuard` for every flow.
+- **`ColorDialogAnswer` and `InputDialogAnswer`:** queues for those pickers, as `FileDialogAnswer` is for files, with `None`
+  as a Cancel. All three nest inside the guard and shadow it. This replaces the note in the entry below that a flow had no
+  answer for these outside pytest.
+- **`press`** now runs the event queue first and looks afterwards. **`press`, `drag_on` and `drop_files`** refuse a target
+  behind a modal window and name the window.
+- The plan now has the Task 4 rig and the Task 20 census enter the same guard. Neither exists yet.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no existing flow changes. A flow that reaches a
+picker with no answer used to sit on a real dialog and now fails, so no flow that ran to its end unattended can read
+differently.
+
+The modal test is Qt's own rule rather than "the modal is this window or holds this widget". `isAncestorOf` stops at a
+window, so that simpler test would refuse a window opened from the modal, and it would refuse a window with no tie to a
+window-modal dialog, and Qt delivers clicks to both. Eleven arrangements were checked against Qt's real delivery, offscreen:
+a click sent to the window handle goes through Qt's blocked-by-modal check, and `press` gave the same verdict in all eleven.
+Qt exposes only the top of its modal stack, so a window-modal dialog sitting over an older application-modal one is judged
+by the top one alone.
+
+The cancel answers are Qt's own for the file pickers, the color picker, `getText` and `getMultiLineText` (measured offscreen by
+cancelling the real dialogs). For `getItem`, `getInt` and `getDouble` Qt hands back the starting item or value with `False`,
+and these give `""`, `0` and `0.0` with `False`. Only a caller that ignored the `False` could tell the difference.
+
+### Verification
+
+- `test_gui_flows.py`: 123 tests pass offscreen, 28 of them new. Each of the ten statics is driven through `main()` with a
+  stand-in on the class for Qt's own: exit 1, the stand-in never called, the flow handed the cancel, one failed step naming it.
+- 30 mutants applied in memory, one per rule (no guard in `main`, each of four statics unguarded, each wrong cancel shape, the
+  queue run late or not at all, the plain ancestor test, a window-modal dialog blocking everything or only its parent, and so
+  on): each turns a test red.
+- The review's probe re-run offscreen, outside pytest, with Qt's own statics on the class: under the guard none of the ten
+  opened a dialog. That was not repeated with Qt's statics on the `windows` platform: the patch is a Python class attribute,
+  which does not depend on the platform, and an error there would have put a dialog on the operator's screen.
+- On `windows`, hidden: the 28 new tests pass with stand-ins and refusals on the statics. With a flagged modal up, Qt calls it
+  the active modal, `press` refuses behind it, no window of the process reads `IsWindowVisible`, and the real cursor stays put.
+- `press` now refuses behind a modal left up by an earlier test, so 633 tests in the 13 modules that build a progress or modal
+  dialog were watched for one: none left a modal up. The full suite was not run in this step.
 
 ## 2026-11-03 — The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass
 

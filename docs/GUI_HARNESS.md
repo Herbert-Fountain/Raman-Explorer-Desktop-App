@@ -65,16 +65,30 @@ Experiment is the app's own window** (`raman.app.open_picker`, 2026-10-19), not 
 `FileDialogAnswer` cannot answer it: drive it with `ModalDriver(open_picker.dialog_class(),
 answer_the_picker(path))`, which selects `path` as an operator would and fails if the window would not open
 it. A picker nobody drives is a failed step (`UndrivenModalGuard`), and in pytest an `UnexpectedFileDialog`.
-`FileDialogAnswer().open_many(paths)` answers the multi-file picker. In pytest `QColorDialog.getColor` and the
-`QInputDialog` statics raise `UnexpectedDialog`, so a test that means to answer one monkeypatches it.
+`FileDialogAnswer().open_many(paths)` answers the multi-file picker, `ColorDialogAnswer(colors)` the color picker and
+`InputDialogAnswer(answers)` the `QInputDialog` statics, in the order they are asked; `None` in either queue is the
+operator pressing Cancel. In pytest `QColorDialog.getColor` and the `QInputDialog` statics raise `UnexpectedDialog`, so a
+test that means to answer one monkeypatches it.
+
+**A Qt static picker nobody answers is a failed step, not a window on the screen.** `UndrivenModalGuard` cannot see
+`QFileDialog.getOpenFileName`, `getSaveFileName`, `getOpenFileNames`, `getExistingDirectory`, `QColorDialog.getColor` or
+the five `QInputDialog` statics: Qt builds those dialogs and runs their `exec` in C++, unflagged. `RealDialogGuard` patches
+those ten. Each one fails a step naming the dialog and caption and gives Qt's answer for a cancel, so the flow runs on down
+the app's cancel path. `main()` runs every flow inside it, and anything else that drives the app enters it too (the Zoom
+Figure rig and census). The answers above nest inside it and shadow it. Not patched, because nothing in `src` calls them:
+Qt's `Url` variants of the file pickers and `saveFileContent`.
 
 **`press(root, label)` asks the window, not the button.** `click`, `click_named` and `click_text` only ask the
-button, and a button says yes while it is covered or scrolled away. `press` insists on one exact match, nothing
-hidden above it and enabled, scrolls it into view, checks that `window.childAt` lands on it, and sends a real press
-and release through `sendEvent`. Otherwise it raises `NotPressable`, naming the covering widget or hidden ancestor.
-The window must be shown, under `WA_DontShowOnScreen`. A hidden window is never active, so a press moves no focus:
-type Return in a field that commits when it loses focus. `drag_on(widget, points)` and `drop_files(widget, paths)`
-go through `sendEvent` too. Never `QTest.mouseMove(widget)` with no button held: it moves the real cursor.
+button, and a button says yes while it is covered or scrolled away. `press` runs the event queue first, since a queued
+change can disable or hide the button, then insists on one exact match, nothing hidden above it, enabled, and no modal
+window in front of it. It scrolls it into view, checks that `window.childAt` lands on it, and sends a real press and
+release through `sendEvent`. Otherwise it raises `NotPressable`, naming the covering widget, hidden ancestor or modal.
+The modal test is Qt's own rule: nothing blocks the modal or a window opened from it, an application-modal window blocks
+the rest, and a window-modal one blocks the windows that share a holder with it. A dialog under `ModalDriver` or
+`MessageBoxDriver` is never shown, so it is not in the way. The window must be shown, under `WA_DontShowOnScreen`. A
+hidden window is never active, so a press moves no focus: type Return in a field that commits when it loses focus.
+`drag_on(widget, points)` and `drop_files(widget, paths)` go through `sendEvent` too, and refuse a hidden or disabled
+target or one behind a modal. Never `QTest.mouseMove(widget)` with no button held: it moves the real cursor.
 
 **A raising slot and a missing input must not read as a pass.** `SlotErrorGuard` keeps what escapes a slot or a
 thread, since `click` and `press` return normally when a slot raises, and a step fails on its `.errors`. `LogGuard`

@@ -18,12 +18,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import tifffile
-from qtpy.QtCore import QMimeData, QPointF, Qt, QUrl
-from qtpy.QtGui import QClipboard, QCursor, QDropEvent
+from qtpy.QtCore import QMimeData, QPointF, Qt, QTimer, QUrl
+from qtpy.QtGui import QClipboard, QColor, QCursor, QDropEvent
 from qtpy.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
                             QFileDialog, QFormLayout, QFrame, QGroupBox, QInputDialog, QLabel, QLineEdit,
-                            QMessageBox, QPushButton, QRadioButton, QScrollArea, QSpinBox, QVBoxLayout,
-                            QWidget)
+                            QMessageBox, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
+                            QVBoxLayout, QWidget)
 
 from raman.app import gui_flows
 
@@ -1349,3 +1349,290 @@ def test_the_apps_color_and_text_prompts_reach_that_refusal(_app):
         dialogs.pick_color(None)
     with pytest.raises(AssertionError, match="QInputDialog.getText"):
         dialogs.text_input(None, "Title", "Label")
+
+
+# ---- press looks after it has run what was queued, and a modal in front stops a hand (2026-11-03) -------------
+
+def test_press_sees_a_disable_that_was_waiting_in_the_queue(_app):
+    """``press`` runs the queue so a late layout cannot move its target, and that can change the answer too: looked
+    at before, a button disabled by the queue got its events and did nothing, which is the silent no-op press exists
+    to prevent."""
+    root, btn, pressed = _form_with_go()
+    QTimer.singleShot(0, lambda: btn.setEnabled(False))
+    with pytest.raises(gui_flows.NotPressable, match="disabled"):
+        gui_flows.press(root, "Go")
+    assert pressed == [] and not btn.isEnabled()
+    root.close()
+
+
+def test_press_sees_a_hide_that_was_waiting_in_the_queue(_app):
+    """Looked at before the queue ran, this read "covered: a click there lands on the bare window"."""
+    root = QWidget()
+    grp = QGroupBox("Advanced")
+    QVBoxLayout(grp).addWidget(QPushButton("Go"))
+    QVBoxLayout(root).addWidget(grp)
+    _hidden_window(root)
+    QTimer.singleShot(0, grp.hide)
+    with pytest.raises(gui_flows.NotPressable, match="hidden"):
+        gui_flows.press(root, "Go")
+    root.close()
+
+
+@pytest.fixture
+def show_modal(_app):
+    """Show a flagged modal window, and close it even when the test fails: one left up refuses every later press.
+    What holds it is kept too, because a holder that goes with the test's locals deletes its dialog."""
+    shown = []
+
+    def _show(parent, modality, cls=QDialog, title="Working"):
+        modal = cls(parent)
+        modal.setWindowTitle(title)
+        modal.setWindowModality(modality)
+        modal.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        modal.resize(200, 100)
+        modal.show()
+        QApplication.processEvents()
+        shown.append(gui_flows._with_holders(modal))
+        return modal
+
+    yield _show
+    for modal, *_holders in reversed(shown):
+        modal.close()
+
+
+@pytest.mark.parametrize("modality, cls", [(Qt.WindowModality.ApplicationModal, QDialog),
+                                           (Qt.WindowModality.WindowModal, QProgressDialog)])
+def test_press_refuses_a_button_behind_a_modal(show_modal, modality, cls):
+    """``dialogs.Busy`` is app-modal, so a flow could otherwise go green past an operator who is blocked."""
+    root, btn, pressed = _form_with_go()
+    modal = show_modal(root, modality, cls)
+    assert QApplication.activeModalWidget() is modal, "control: Qt says this window is in front"
+    with pytest.raises(gui_flows.NotPressable, match=f"behind {cls.__name__} 'Working'"):
+        gui_flows.press(root, "Go")
+    assert pressed == []
+    modal.close()
+    assert gui_flows.press(root, "Go") is btn and pressed == ["Go"]
+    root.close()
+
+
+def test_drag_and_drop_refuse_a_target_behind_a_modal(show_modal):
+    pad = _hidden_window(_Pointer())
+    target = _hidden_window(_DropTarget())
+    show_modal(None, Qt.WindowModality.ApplicationModal)
+    with pytest.raises(gui_flows.NotPressable, match="behind"):
+        gui_flows.drag_on(pad, [(1, 1), (2, 2)])
+    with pytest.raises(gui_flows.NotPressable, match="behind"):
+        gui_flows.drop_files(target, ["a.tif"])
+    assert pad.seen == [] and target.dropped == []
+    pad.close()
+    target.close()
+
+
+def test_press_reaches_a_button_on_the_modal_itself(show_modal):
+    root, _btn, pressed = _form_with_go()
+    modal = show_modal(root, Qt.WindowModality.ApplicationModal)
+    ok = QPushButton("OK", modal)
+    ok.setGeometry(10, 10, 80, 30)
+    ok.show()
+    answered = []
+    ok.clicked.connect(lambda: answered.append("OK"))
+    QApplication.processEvents()
+    assert gui_flows.press(modal, "OK") is ok and answered == ["OK"] and pressed == []
+    root.close()
+
+
+def test_press_reaches_a_window_the_modal_opened(show_modal):
+    """Qt does not block a window opened from the modal, though ``isAncestorOf`` stops at a window and says no."""
+    root, _btn, _pressed = _form_with_go()
+    modal = show_modal(root, Qt.WindowModality.ApplicationModal)
+    opened = QWidget(modal, Qt.WindowType.Window)
+    near = QPushButton("Near", opened)
+    near.setGeometry(10, 10, 80, 30)
+    answered = []
+    near.clicked.connect(lambda: answered.append("Near"))
+    _hidden_window(opened)
+    assert not modal.isAncestorOf(near), "control: the plain ancestor test would have refused this"
+    assert gui_flows.press(opened, "Near") is near and answered == ["Near"]
+    opened.close()
+    root.close()
+
+
+def test_a_window_modal_blocks_its_own_family_of_windows_and_no_other(show_modal):
+    """Qt's rule for a window-modal dialog: its parents and their other children are blocked, and a window with no
+    tie to it is not. An application-modal one blocks them all (``test_drag_and_drop_refuse_a_target_behind_a_modal``
+    has one with no parent at all)."""
+    top, _top_btn, _top_pressed = _form_with_go()
+    parent = QWidget(top, Qt.WindowType.Window)
+    sibling = QWidget(top, Qt.WindowType.Window)
+    QPushButton("In Parent", parent).setGeometry(10, 10, 80, 30)
+    QPushButton("In Sibling", sibling).setGeometry(10, 10, 80, 30)
+    _hidden_window(parent)
+    _hidden_window(sibling)
+    other, _other_btn, other_pressed = _form_with_go()
+    show_modal(parent, Qt.WindowModality.WindowModal)
+    for root, label in ((top, "Go"), (parent, "In Parent"), (sibling, "In Sibling")):
+        with pytest.raises(gui_flows.NotPressable, match="behind"):
+            gui_flows.press(root, label)
+    gui_flows.press(other, "Go")
+    assert other_pressed == ["Go"]
+    for window in (sibling, parent, top, other):
+        window.close()
+
+
+def test_a_driven_dialog_is_not_in_the_way(_app):
+    """The drivers patch ``exec``, so a driven dialog is never shown and nothing is really in front of the window."""
+    from raman.app import dialogs
+    root, _btn, pressed = _form_with_go()
+
+    class _Driven(QDialog):
+        pass
+
+    with gui_flows.ModalDriver(_Driven, lambda _dlg: gui_flows.press(root, "Go")) as drv:
+        _Driven(root).exec()
+    assert drv.error is None and pressed == ["Go"]
+    with gui_flows.MessageBoxDriver() as boxes:
+        dialogs.confirm(root, "Replace Green?")
+        gui_flows.press(root, "Go")
+    assert boxes.texts == ["Replace Green?"] and pressed == ["Go", "Go"]
+    root.close()
+
+
+# ---- no Qt static picker reaches the operator's screen (2026-11-03) ---------------------------------------------
+
+_QT_PICKERS = [(QFileDialog, "getOpenFileName", (None, "Open One"), "Open One", ("", "")),
+               (QFileDialog, "getSaveFileName", (None, "Save One"), "Save One", ("", "")),
+               (QFileDialog, "getOpenFileNames", (None, "Add Files"), "Add Files", ([], "")),
+               (QFileDialog, "getExistingDirectory", (None, "Pick Folder"), "Pick Folder", ""),
+               (QColorDialog, "getColor", (QColor("white"), None, "Stain Color"), "Stain Color", QColor()),
+               (QInputDialog, "getText", (None, "Name It", "Name"), "Name It", ("", False)),
+               (QInputDialog, "getMultiLineText", (None, "Note It", "Note"), "Note It", ("", False)),
+               (QInputDialog, "getItem", (None, "Pick One", "Well", ["A1"]), "Pick One", ("", False)),
+               (QInputDialog, "getInt", (None, "Count It", "Count"), "Count It", (0, False)),
+               (QInputDialog, "getDouble", (None, "Size It", "Size"), "Size It", (0.0, False))]
+
+
+@pytest.mark.parametrize("cls, name, args, caption, cancelled", _QT_PICKERS,
+                         ids=[f"{row[0].__name__}.{row[1]}" for row in _QT_PICKERS])
+def test_a_flow_that_reaches_a_real_picker_exits_one_and_never_opens_it(_app, monkeypatch, own_steps, cls, name, args,
+                                                                        caption, cancelled):
+    """Exit 1 alone proves nothing here: conftest's refusal raises, and ``main`` turns that into a failed step too. So
+    the static is replaced with a stand-in for Qt's own, and the flow must get a cancel and run on past it."""
+    opened = []
+    monkeypatch.setattr(cls, name, staticmethod(lambda *a, **k: opened.append(name)))
+    got = []
+    monkeypatch.setitem(gui_flows.FLOWS, "fl_channels",
+                        lambda objs, workdir, **kw: got.append(getattr(cls, name)(*args)))
+    monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
+    assert gui_flows.main(["--flow", "fl_channels"]) == 1
+    assert opened == [] and got == [cancelled]
+    failed = [s for s in gui_flows._STEPS if not s["ok"]]
+    assert len(failed) == 1, failed
+    assert f"{cls.__name__}.{name}" in failed[0]["name"] and caption in failed[0]["name"]
+
+
+def test_the_real_dialog_guard_restores_what_each_class_held(_app, own_steps):
+    held = {(cls, name): cls.__dict__[name] for cls, name, *_rest in _QT_PICKERS}
+    with gui_flows.RealDialogGuard():
+        assert not [key for key, value in held.items() if key[0].__dict__[key[1]] is value], "left unguarded"
+    assert {key: key[0].__dict__[key[1]] for key in held} == held
+    assert gui_flows._STEPS == []
+
+
+def test_the_apps_own_pickers_reach_the_real_dialog_guard(_app, own_steps):
+    from raman.app import dialogs
+    with gui_flows.RealDialogGuard() as guard:
+        assert dialogs.get_open_file(None, "Open One") == ""
+        assert dialogs.get_save_file(None, "Save One") == ""
+        assert dialogs.get_open_files(None, "Add Files") == []
+        assert dialogs.pick_color(None) is None
+        assert dialogs.text_input(None, "Name It", "Name") == ("", False)
+        assert dialogs.choose_item(None, "Pick One", "Well", ["A1"]) == ("", False)
+    assert [what.split("(")[0] for what in guard.seen] == [
+        "QFileDialog.getOpenFileName", "QFileDialog.getSaveFileName", "QFileDialog.getOpenFileNames",
+        "QColorDialog.getColor", "QInputDialog.getText", "QInputDialog.getItem"]
+    assert len(gui_flows._STEPS) == 6 and not any(s["ok"] for s in gui_flows._STEPS)
+
+
+def test_every_answer_nests_inside_the_real_dialog_guard_and_the_guard_comes_back(_app, own_steps):
+    with gui_flows.RealDialogGuard() as guard:
+        with gui_flows.FileDialogAnswer(open_paths=["a.tif"]).open_many(["b.tif"]):
+            assert QFileDialog.getOpenFileName(None, "One") == ("a.tif", "")
+            assert QFileDialog.getOpenFileNames(None, "Many") == (["b.tif"], "")
+            assert QFileDialog.getExistingDirectory(None, "Folder") == ""     # not one it answers: still the guard's
+        with gui_flows.ColorDialogAnswer(["#00ff00"]):
+            assert QColorDialog.getColor() == QColor("#00ff00")
+        with gui_flows.InputDialogAnswer(["B1"]):
+            assert QInputDialog.getText(None, "Name It", "Name") == ("B1", True)
+        assert guard.seen == ["QFileDialog.getExistingDirectory('Folder')"]
+        assert QFileDialog.getOpenFileName(None, "Again") == ("", "")
+        assert QColorDialog.getColor() == QColor()
+        assert QInputDialog.getText(None, "Again", "Name") == ("", False)
+    assert len(guard.seen) == 4 and len(gui_flows._STEPS) == 4
+
+
+def test_color_dialog_answer_answers_the_apps_picker_and_restores_qt(_app):
+    from raman.app import dialogs
+    orig = QColorDialog.__dict__["getColor"]
+    owner = QWidget()
+    with gui_flows.ColorDialogAnswer(["#00ff00", QColor(1, 2, 3), None]) as ans:
+        assert dialogs.pick_color(owner) == QColor("#00ff00")
+        assert dialogs.pick_color(owner) == QColor(1, 2, 3)
+        assert dialogs.pick_color(owner) is None                              # None queued: the operator cancels
+        assert ans.unexpected == []
+        assert dialogs.pick_color(owner) is None                              # nothing queued: cancelled, and noted
+        assert QColorDialog.getColor(QColor("white"), owner, "Stain Color") == QColor()
+    assert ans.unexpected == ["color: ''", "color: 'Stain Color'"]
+    assert [k for k, _c, _p in ans.calls] == ["color"] * 5 and ans.bad_parents == []
+    assert QColorDialog.__dict__["getColor"] is orig
+
+
+def test_color_dialog_answer_flags_a_non_widget_parent(_app):
+    with gui_flows.ColorDialogAnswer(["red"]) as ans:
+        QColorDialog.getColor(QColor("white"), "not a widget", "Pick")
+    assert ans.bad_parents == [("color", "Pick", "str")]
+
+
+def test_input_dialog_answer_gives_each_static_its_own_shape_and_restores_qt(_app):
+    names = ("getText", "getMultiLineText", "getItem", "getInt", "getDouble")
+    orig = {name: QInputDialog.__dict__[name] for name in names}
+    with gui_flows.InputDialogAnswer(["B1 DIC", "two\nlines", "A2", 7, 0.5]) as ans:
+        assert QInputDialog.getText(None, "T1", "L") == ("B1 DIC", True)
+        assert QInputDialog.getMultiLineText(None, "T2", "L") == ("two\nlines", True)
+        assert QInputDialog.getItem(None, "T3", "L", ["A1", "A2"], 0, False) == ("A2", True)
+        assert QInputDialog.getInt(None, "T4", "L") == (7, True)
+        assert QInputDialog.getDouble(None, "T5", "L") == (0.5, True)
+    assert [(k, c) for k, c, _p in ans.calls] == [("getText", "T1"), ("getMultiLineText", "T2"), ("getItem", "T3"),
+                                                  ("getInt", "T4"), ("getDouble", "T5")]
+    assert ans.unexpected == [] and ans.bad_parents == []
+    assert {name: QInputDialog.__dict__[name] for name in names} == orig
+    with gui_flows.InputDialogAnswer(["7", "0.5", 12]):                       # what the dialog would hand back
+        assert QInputDialog.getInt(None, "T", "L") == (7, True)
+        assert QInputDialog.getDouble(None, "T", "L") == (0.5, True)
+        assert QInputDialog.getText(None, "T", "L") == ("12", True)
+
+
+def test_input_dialog_answer_cancels_in_each_statics_own_shape(_app):
+    with gui_flows.InputDialogAnswer([None, None]) as ans:
+        assert QInputDialog.getText(None, "T", "L") == ("", False)            # None queued: the operator cancels
+        assert QInputDialog.getInt(None, "T", "L") == (0, False)
+        assert ans.unexpected == []
+        assert QInputDialog.getDouble(None, "Asked", "L") == (0.0, False)     # nothing queued: cancelled, and noted
+    assert ans.unexpected == ["getDouble: 'Asked'"]
+
+
+def test_input_dialog_answer_answers_the_apps_prompts(_app):
+    from raman.app import dialogs
+    owner = QWidget()
+    with gui_flows.InputDialogAnswer(["2026-07-17", "A2"]) as ans:
+        assert dialogs.text_input(owner, "Storage Date", "Date") == ("2026-07-17", True)
+        assert dialogs.choose_item(owner, "Pick One", "Well", ["A1", "A2"]) == ("A2", True)
+    assert ans.bad_parents == []
+
+
+def test_input_dialog_answer_will_not_pick_an_item_that_was_not_offered(_app):
+    """An operator cannot pick what the list does not hold, so an answer that does not fit is a cancel, and noted.
+    An editable list takes anything, as a field does."""
+    with gui_flows.InputDialogAnswer(["B9", "B9"]) as ans:
+        assert QInputDialog.getItem(None, "Pick One", "Well", ["A1", "A2"], 0, False) == ("", False)
+        assert QInputDialog.getItem(None, "Name One", "Well", ["A1", "A2"]) == ("B9", True)
+    assert ans.unexpected == ["getItem: 'Pick One' has no 'B9'"]
