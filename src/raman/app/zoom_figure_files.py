@@ -10,7 +10,9 @@ it is unsaved. What ``zoom_project`` leaves to its caller is here, each with its
   it writes, so otherwise ``needs_save_as`` stays true and Save keeps asking.
 * **``write_recovery`` raises OSError.** It is caught here and said once: a copy that cannot be written must not stop the edit
   it protects.
-* **The Recover Figure line** is answered in its own small record, and pruning waits for that answer.
+* **The Recover Figure line** is answered in its own small record, and pruning waits for that answer. A run that ended with
+  nothing unsaved joins that record as the app goes, in :meth:`FigureFiles.end_of_run`, so the line is for what was really left
+  behind (spec 7.11, changed 2026-11-04).
 * **An experiment's ``figures`` folder is made when a file lands,** and a press that lands none leaves the experiment as it was.
 """
 from __future__ import annotations
@@ -47,10 +49,13 @@ class FigureFiles:
         self._pick_save_path, self._pick_open_files = pick_save_path, pick_open_files
         self.path = None                   # the project this figure saves to, or None and Save goes to Save As
         self.clean = None                  # the last copy that counts as saved, or None
+        self.not_saved_because = ""        # why the last press of Save did not land, or blank if it did or was cancelled
+        self._prune_what_is_answered()
         self.offered_recovery = zp.recovery_offer()
         self.folds = zp.remembered_folds()
         self._last_folder = ""
         self._recovery_said = False
+        self._replaced_unsaved = False     # Open put another figure in the place of unsaved work, and nothing asks again
 
     # --- pickers ------------------------------------------------------------------------------------------------------
 
@@ -122,11 +127,12 @@ class FigureFiles:
         try:
             zp.save_project(S, path)
         except zm.Refused as refusal:
-            self._panel.say(str(refusal))
+            self.not_saved_because = str(refusal)
         except OSError as error:
-            self._panel.say(f"{os.path.basename(path)} Could Not Be Saved: {error.strerror or error}.")
+            self.not_saved_because = f"{os.path.basename(path)} Could Not Be Saved: {error.strerror or error}."
         else:
             return True
+        self._panel.say(self.not_saved_because)
         self._panel.sync()
         return False
 
@@ -134,6 +140,7 @@ class FigureFiles:
         """Save, unless there is no project yet, or an old one's name to keep clear of. A figure with no path saves nowhere
         by itself: a recovery copy or an export is not its file."""
         S = self._panel.state()
+        self.not_saved_because = ""
         if self.path is None or zp.needs_save_as(S):
             return self.save_project_as()
         if not self._write(S, self.path):
@@ -144,6 +151,7 @@ class FigureFiles:
 
     def save_project_as(self) -> bool:
         S = self._panel.state()
+        self.not_saved_because = ""
         path = self._pick_save(S)
         if not path:
             return False
@@ -176,7 +184,9 @@ class FigureFiles:
         brings this figure back."""
         if not self._panel.is_unsaved():
             return True
-        return dialogs.question(self._owner, "This Figure Is Not Saved. Open Another In Its Place?", default_no=True)
+        replaced = dialogs.question(self._owner, "This Figure Is Not Saved. Open Another In Its Place?", default_no=True)
+        self._replaced_unsaved = self._replaced_unsaved or replaced
+        return replaced
 
     def open_path(self, path) -> bool:
         """A project of either version, an export or a recovery copy, whichever the file is. No history step: this figure's
@@ -264,6 +274,23 @@ class FigureFiles:
         except OSError as error:
             self._panel.say(f"That Answer Could Not Be Kept, So The Line May Come Back: {error.strerror or error}.")
         self.offered_recovery = None
+
+    def _prune_what_is_answered(self):
+        try:
+            zp.prune_answered()
+        except OSError as error:
+            _logger.warning("the Zoom Figure's answered recovery copies could not be pruned: %s", error)
+
+    def end_of_run(self):
+        """The app is going, by the close that asked what it had to, so an unsaved figure here was answered Close Without Saving
+        and is still offered. A crash never gets here. A run that ended with nothing unsaved is not offered, and keeps its copies.
+        Whatever goes wrong here is not worth a word on the way out, and costs one offer too many."""
+        if not zp.ended_settled(self._panel.state(), self.clean, replaced_unsaved=self._replaced_unsaved):
+            return
+        try:
+            zp.settle_recovery()
+        except OSError as error:
+            _logger.warning("a settled run could not be marked, so its copies will be offered once: %s", error)
 
     def recover_figure(self):
         """Opens the copy as an unsaved figure, under no name of its own. Only then is the line answered, since what is

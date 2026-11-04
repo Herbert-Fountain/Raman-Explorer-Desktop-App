@@ -33,6 +33,10 @@ question is asked a moment later, from the event loop, not from inside the close
 large well to land, and that wait should not run nested inside Windows' WM_CLOSE. Once everything is settled the
 guard closes the window itself, by code, which passes the filter.
 
+**The Zoom Figure has its own unsaved flag,** outside ``AppState`` and the well's bundle, so ``classify`` cannot see it. It is
+asked about first, in its own question, and a Cancel there or at the well's keeps the window. ``_make_zoom_figure_controller``
+puts ``zoom_figure_unsaved`` and ``zoom_figure_save`` on the controller, and a controller with neither has no figure.
+
 **Windows ending the session** never reaches ``closeEvent``: Qt 6 emits ``commitDataRequest`` and then
 ``aboutToQuit``, and the process ends. So the guard also answers ``commitDataRequest``: with unsaved work or a
 job running it cancels the end of the session — Windows then shows Raman Cell Explorer as the app preventing
@@ -180,15 +184,34 @@ def _index_settled(controller, owner, state) -> bool:
     return False
 
 
-def settle_before_closing(window, controller, owner) -> bool:
+def _figure_unsaved(controller) -> bool:
+    """The Zoom Figure holds work no save of a well would keep. A controller with no figure has nothing to say."""
+    unsaved = getattr(controller, "zoom_figure_unsaved", None)
+    return callable(unsaved) and bool(unsaved())
+
+
+def _figure_settled(controller, owner, ask) -> bool:
+    """The figure's question: True to go on. Save waits for nothing, since a project is written on the spot, and one that did not
+    land or whose picker was cancelled keeps the window, where the controller's save has said anything worth saying."""
+    if not _figure_unsaved(controller):
+        return True
+    answer = ask(owner, "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?", save_label=SAVE,
+                 discard_label=CLOSE_WITHOUT_SAVING)
+    if answer == "discard":
+        return True
+    return answer == "save" and bool(controller.zoom_figure_save())
+
+
+def settle_before_closing(window, controller, owner=None, *, ask=None) -> bool:
     """Everything the close asks, in order. True = close now; False = the window stays, and anything worth
-    saying has been said (a Cancel says nothing).
+    saying has been said (a Cancel says nothing). ``ask`` answers the figure's question in place of a box.
 
     1. a job still running refuses the close, by name;
-    2. an index that failed to write is written again, or asked about;
-    3. never-named work: Save / Close Without Saving / Cancel, where Save names it as an experiment through the
+    2. an unsaved Zoom Figure: Save / Close Without Saving / Cancel;
+    3. an index that failed to write is written again, or asked about;
+    4. never-named work: Save / Close Without Saving / Cancel, where Save names it as an experiment through the
        route New Experiment uses (folder, then which well the image is) and waits for it to land;
-    4. modified work: Save / Close Without Saving / Cancel, where Save presses the floppy and waits, with no
+    5. modified work: Save / Close Without Saving / Cancel, where Save presses the floppy and waits, with no
        time limit and a Cancel, until the save has landed.
     """
     from raman.app import dialogs
@@ -198,6 +221,8 @@ def settle_before_closing(window, controller, owner) -> bool:
     job = running_job(window, getattr(controller, "explore_window", None))
     if job:
         dialogs.warn(owner, _wos.refusal(job, _wos.CLOSING))
+        return False
+    if not _figure_settled(controller, owner, ask or dialogs.save_discard_cancel):
         return False
     if not _index_settled(controller, owner, state):
         return False
@@ -283,6 +308,8 @@ class CloseGuard(QObject):
 
     def _unsaved(self) -> bool:
         from raman.app import work_on_screen as _wos
+        if _figure_unsaved(self._controller):
+            return True
         window = self._window()
         if window is None:
             return False

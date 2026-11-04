@@ -633,12 +633,12 @@ def test_zoom_figure_is_not_well_bound():
     assert "Zoom Figure" not in ne._WELL_BOUND_MODES
 
 
-def _zoom_figure_controller(owner="owner"):
+def _zoom_figure_controller(owner="owner", **wired):
     shown, styled = [], []
     controller = ne._make_zoom_figure_controller(
         show_central_override=shown.append, set_active_mode_style=styled.append,
         get_experiment=lambda: pytest.fail("the tab asks for an experiment only when one is open"),
-        experiment_folder=lambda: None, owner=owner, cfg={})
+        experiment_folder=lambda: None, owner=owner, cfg={}, **wired)
     return controller, shown, styled
 
 
@@ -651,6 +651,8 @@ def test_zoom_figure_builds_once_and_keeps_its_panel(monkeypatch):
         def __init__(self, **_kw):
             built.append(self)
             self.entered_times = 0
+
+        files = types.SimpleNamespace(end_of_run=lambda: None)
 
         def refresh_from_app(self):
             self.entered_times += 1
@@ -679,6 +681,146 @@ def test_zoom_figure_shows_a_build_failure_and_stays_where_it_was(monkeypatch):
         controller.switch()
     assert said and said[0][0] == "the owner" and "no panel today" in said[0][1]
     assert not shown and not styled and controller.held["widget"] is None
+
+
+class _Count:
+    """How many times a save ran, to read as a number."""
+
+    def __init__(self):
+        self.times = 0
+
+    def __call__(self):
+        self.times += 1
+        return True
+
+    def __eq__(self, other):
+        return self.times == other
+
+    __hash__ = None
+
+
+class _PanelStandIn:
+    """What the controller asks of the tab's panel."""
+
+    def __init__(self, figure_saves, figure_saves_as, unsaved=False):
+        self.save_project, self.save_project_as = figure_saves, figure_saves_as
+        self.files = types.SimpleNamespace(end_of_run=lambda: None, not_saved_because="")
+        self.unsaved = unsaved
+
+    def refresh_from_app(self):
+        pass
+
+    def is_unsaved(self):
+        return self.unsaved
+
+
+@pytest.fixture
+def figure_saves():
+    return _Count()
+
+
+@pytest.fixture
+def figure_saves_as():
+    return _Count()
+
+
+@pytest.fixture
+def well_saves():
+    return _Count()
+
+
+@pytest.fixture
+def well_saves_as():
+    return _Count()
+
+
+@pytest.fixture
+def wired_tab(monkeypatch, figure_saves, figure_saves_as, well_saves, well_saves_as):
+    """The real router with the real controller on it, and the floppy, Ctrl+S and Ctrl+Shift+S as ``_install_save_button`` is
+    handed them. Another mode is registered beside it, so a press can be made from elsewhere."""
+    from raman.app import app_shell, zoom_figure_panel
+    panel = _PanelStandIn(figure_saves, figure_saves_as)
+    monkeypatch.setattr(zoom_figure_panel, "build_zoom_figure_panel", lambda **_kw: panel)
+    router = app_shell.ModeRouter(swapper=None, styler=None)
+    button = types.SimpleNamespace(tip="Save session (Ctrl+S)")
+    button.setToolTip = lambda text: setattr(button, "tip", text)
+    menubar = types.SimpleNamespace(_save_button=button)
+    exits = types.SimpleNamespace()
+    controller, _shown, _styled = _zoom_figure_controller(router=router, menubar=menubar, exit_controller=exits)
+    router.register("Zoom Figure", controller.switch, kind="central")
+    router.register("Experiment", lambda: None, kind="central")
+    save, save_as = controller.routed_saves(well_saves, well_saves_as)
+    return types.SimpleNamespace(router=router, save=save, save_as=save_as, button=button, exits=exits, panel=panel,
+                           controller=controller)
+
+
+@pytest.fixture
+def router_on_zoom(wired_tab):
+    wired_tab.router.switch("Zoom Figure")
+    return wired_tab
+
+
+def trigger_save(wired):
+    return wired.save()
+
+
+def test_ctrl_s_on_the_tab_saves_the_figure_not_the_well(router_on_zoom, figure_saves, well_saves):
+    trigger_save(router_on_zoom)
+    assert figure_saves == 1 and well_saves == 0
+
+
+def test_ctrl_s_on_another_tab_saves_the_well_not_the_figure(router_on_zoom, figure_saves, well_saves):
+    router_on_zoom.router.switch("Experiment")
+    trigger_save(router_on_zoom)
+    assert figure_saves == 0 and well_saves == 1
+
+
+def test_save_as_on_the_tab_is_the_figures_and_elsewhere_the_wells(router_on_zoom, figure_saves_as, well_saves_as):
+    router_on_zoom.save_as()
+    assert figure_saves_as == 1 and well_saves_as == 0
+    router_on_zoom.router.switch("Experiment")
+    router_on_zoom.save_as()
+    assert figure_saves_as == 1 and well_saves_as == 1
+
+
+def test_a_save_before_the_tab_was_ever_built_is_the_wells(wired_tab, figure_saves, well_saves):
+    wired_tab.router.register("Zoom Figure", lambda: None, kind="central")
+    wired_tab.router.switch("Zoom Figure")       # a router that says so, with no panel behind it
+    trigger_save(wired_tab)
+    assert figure_saves == 0 and well_saves == 1
+
+
+def test_the_floppys_tooltip_says_whose_it_is(router_on_zoom):
+    assert "Zoom Figure" in router_on_zoom.button.tip and "Ctrl+S" in router_on_zoom.button.tip
+    router_on_zoom.router.switch("Experiment")
+    assert router_on_zoom.button.tip == "Save session (Ctrl+S)"
+
+
+def test_the_shared_bus_keeps_the_real_floppy():
+    """Only the button and the shortcuts are routed. The well's close question and the well swap press the bus's floppy, and on
+    this tab a routed one would save the figure and leave the well unsaved."""
+    import inspect
+    src = inspect.getsource(ne.main)
+    assert "_targeting_shared[_new_experiment.SAVE_SESSION] = _toolbar_save_session\n" in src
+    assert "routed_saves(_toolbar_save_session, _toolbar_save_session_as)" in src
+
+
+def test_the_close_guard_is_told_about_the_figure(wired_tab):
+    assert not wired_tab.exits.zoom_figure_unsaved(), "no panel yet, so nothing unsaved"
+    wired_tab.router.switch("Zoom Figure")
+    wired_tab.panel.unsaved = True
+    assert wired_tab.exits.zoom_figure_unsaved() and wired_tab.exits.zoom_figure_save()
+
+
+def test_a_figure_save_that_did_not_land_at_the_close_says_why_and_a_cancelled_one_says_nothing(router_on_zoom, monkeypatch):
+    from raman.app import dialogs
+    said = []
+    monkeypatch.setattr(dialogs, "warn", lambda owner, text: said.append(text))
+    router_on_zoom.panel.save_project = lambda: False
+    assert not router_on_zoom.exits.zoom_figure_save() and not said
+    router_on_zoom.panel.files.not_saved_because = "A.zoomfigure.json Could Not Be Saved: Disk Full."
+    assert not router_on_zoom.exits.zoom_figure_save()
+    assert said == ["A.zoomfigure.json Could Not Be Saved: Disk Full. The Window Was Not Closed."]
 
 
 class TestExperimentFolderName:

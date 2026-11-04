@@ -581,6 +581,143 @@ def test_every_background_job_is_named_or_known_to_lose_nothing():
 
 
 # --------------------------------------------------------------------------------------------------------------
+# The Zoom Figure: its own unsaved flag, asked about first, outside AppState and the well's bundle
+# --------------------------------------------------------------------------------------------------------------
+def state_saved():
+    """A window with nothing of its own to ask about: an experiment open and nothing edited."""
+    return types.SimpleNamespace(_state={})
+
+
+class _Record:
+    """The three-way question, answered and remembered."""
+
+    def __init__(self, answer="discard"):
+        self.answer, self.asked = answer, []
+
+    def __call__(self, owner, text, *, save_label, discard_label):
+        self.asked.append((text, save_label, discard_label))
+        return self.answer
+
+
+def _figure_on(ctrl, *, unsaved=True, saves=True):
+    """``ctrl`` as ``_make_zoom_figure_controller`` leaves it, with the presses of Save counted."""
+    pressed = []
+    ctrl.zoom_figure_unsaved = lambda: unsaved
+    ctrl.zoom_figure_save = lambda: pressed.append(True) or saves
+    return pressed
+
+
+def test_close_asks_about_an_unsaved_figure():
+    from raman.app import exit_guard
+    record = _Record()
+    ctrl = types.SimpleNamespace(zoom_figure_unsaved=lambda: True, experiment_folder=lambda: "Plate.rexp")
+    assert exit_guard.settle_before_closing(state_saved(), ctrl, ask=record) and record.asked
+    assert record.asked[0][1:] == (exit_guard.SAVE, exit_guard.CLOSE_WITHOUT_SAVING)
+
+
+def test_the_figures_question_is_in_title_case_and_says_what_is_unsaved():
+    from raman.app import exit_guard
+    record = _Record()
+    ctrl = types.SimpleNamespace(zoom_figure_unsaved=lambda: True, experiment_folder=lambda: "Plate.rexp")
+    exit_guard.settle_before_closing(state_saved(), ctrl, ask=record)
+    assert record.asked[0][0] == "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"
+
+
+@pytest.mark.parametrize("answer, saves, closes, pressed", [("save", True, True, 1), ("save", False, False, 1),
+                                                            ("discard", True, True, 0), ("cancel", True, False, 0)])
+def test_each_answer_about_the_figure(answer, saves, closes, pressed):
+    from raman.app import exit_guard
+    ctrl = types.SimpleNamespace(experiment_folder=lambda: "Plate.rexp")
+    saved = _figure_on(ctrl, saves=saves)
+    assert exit_guard.settle_before_closing(state_saved(), ctrl, ask=_Record(answer)) is closes
+    assert len(saved) == pressed
+
+
+def test_a_controller_with_no_figure_asks_nothing_about_one():
+    from raman.app import exit_guard
+    record = _Record()
+    ctrl = types.SimpleNamespace(experiment_folder=lambda: "Plate.rexp")
+    assert exit_guard.settle_before_closing(state_saved(), ctrl, ask=record) and not record.asked
+
+
+def test_a_clean_figure_closes_without_a_question(rig):
+    _figure_on(rig.ctrl, unsaved=False)
+    press_the_x(rig.main)
+    assert not rig.main.isVisible() and rig.asked == []
+
+
+def test_an_unsaved_figure_is_asked_about_and_cancel_keeps_the_window(rig):
+    saved = _figure_on(rig.ctrl)
+    rig.answers.append("cancel")
+    press_the_x(rig.main)
+    assert rig.main.isVisible() and len(_three_way_questions(rig)) == 1 and "Zoom Figure" in rig.asked[0].text and not saved
+
+
+def test_two_questions_figure_first_and_cancel_at_the_second_keeps_the_window(rig):
+    saved = _figure_on(rig.ctrl)
+    _a_modified_well(rig)
+    rig.answers.extend(["save", "cancel"])
+    press_the_x(rig.main)
+    asked = [a.text for a in _three_way_questions(rig)]
+    assert len(asked) == 2 and "Zoom Figure" in asked[0] and "Well B3" in asked[1], asked
+    assert saved and rig.main.isVisible() and rig.st.get("_dirty")
+
+
+def test_cancel_at_the_first_of_two_questions_asks_no_more(rig):
+    saved = _figure_on(rig.ctrl)
+    _a_modified_well(rig)
+    rig.answers.append("cancel")
+    press_the_x(rig.main)
+    assert len(_three_way_questions(rig)) == 1 and not saved and rig.main.isVisible()
+
+
+def test_closing_without_saving_either_closes_and_presses_no_save(rig):
+    saved = _figure_on(rig.ctrl)
+    zip_path = _a_modified_well(rig)
+    before = zip_path.read_bytes()
+    rig.answers.extend(["discard", "discard"])
+    press_the_x(rig.main)
+    assert not rig.main.isVisible() and not saved and zip_path.read_bytes() == before
+
+
+def test_save_at_the_second_question_saves_the_well_and_not_the_figure_again(rig):
+    """The well's question presses the bus's floppy, which is never the tab's: on the tab that would save the figure twice and
+    the well not at all."""
+    from raman.core.qt_wait import wait_for
+    saved = _figure_on(rig.ctrl)
+    _a_modified_well(rig)
+    rig.answers.extend(["discard", "save"])
+    press_the_x(rig.main)
+    assert wait_for(lambda: not rig.main.isVisible(), timeout_s=60), rig.said
+    assert not saved and not rig.st.get("_dirty")
+
+
+def test_an_unsaved_figure_blocks_windows_ending_the_session(rig):
+    _figure_on(rig.ctrl)
+    rig.answers.append("cancel")
+    manager = _Manager()
+    rig.guard.commit_data(manager)
+    assert manager.cancelled
+    _pump()
+    assert len(_three_way_questions(rig)) == 1
+
+
+def test_a_figure_exporting_refuses_the_close_by_name_ahead_of_any_question(rig):
+    saved = _figure_on(rig.ctrl)
+    with _a_worker_running("zoom-figure-export"):
+        press_the_x(rig.main)
+    assert rig.main.isVisible() and not rig.asked and not saved
+    assert any("Exporting the zoom figure" in text for _kind, text in rig.said), rig.said
+
+
+def test_a_figure_reading_does_not_hold_the_window(rig):
+    """A reading only reads, and a file joins the figure once it has ended, so one cut off has placed nothing."""
+    with _a_worker_running("zoom-figure-read"):
+        press_the_x(rig.main)
+    assert not rig.main.isVisible() and not rig.said
+
+
+# --------------------------------------------------------------------------------------------------------------
 # Windows ending the session (restart, shutdown, log-off)
 # --------------------------------------------------------------------------------------------------------------
 def test_the_guard_listens_for_windows_ending_the_session(_app):

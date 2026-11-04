@@ -1075,6 +1075,84 @@ def test_an_answer_lists_names_and_no_process_id_as_a_run(empty_recovery):
     assert doc == {"answered": [copy.name]}
 
 
+@pytest.fixture
+def the_next_launch(monkeypatch):
+    """What this run wrote, as the next one reads it: a copy from before a run began is another run's."""
+    return lambda: monkeypatch.setattr(zp, "_RUN_STARTED_NS", time.time_ns() + 1)
+
+
+def test_a_run_that_ended_with_nothing_unsaved_is_not_offered_and_keeps_its_copies(empty_recovery, the_next_launch):
+    copies = [write_recovery(changed()), write_recovery(changed())]
+    zp.settle_recovery()
+    the_next_launch()
+    assert zp.recovery_offer() is None and set(recovery_candidates()) == set(copies)
+
+
+def test_a_crash_leaves_no_settled_mark_and_is_offered(empty_recovery, the_next_launch):
+    copy = write_recovery(changed())
+    the_next_launch()
+    assert zp.recovery_offer() == copy
+
+
+def test_a_save_then_more_edits_and_close_without_saving_is_offered(empty_recovery, the_next_launch, tmp_path):
+    """Nothing about a save settles a run. Only how it ended does, so the last edit's copy comes back."""
+    S = changed()
+    write_recovery(S)
+    save_project(S, tmp_path / "a.zoomfigure.json")
+    clean = zm._copy(S)
+    edited = zm.set_table(S, blend="on_top")
+    last = write_recovery(edited)
+    assert not zp.ended_settled(edited, clean)      # Close Without Saving: still unsaved as the app goes
+    the_next_launch()
+    assert zp.recovery_offer() == last
+
+
+def _well_of_its_own():
+    return place(new_figure(), [dic("B1"), hoechst("B1")], {("stain-B1", "dic-B1"): ok_result()})
+
+
+@pytest.mark.parametrize("how_it_ended, settled", [
+    ({"clean": True}, True),
+    ({"clean": False}, False),              # Close Without Saving, or the save that did not land
+    ({"clean": True, "replaced_unsaved": True}, False),   # Open In Its Place dropped work that no question asks about again
+])
+def test_how_a_run_ended_says_if_it_settled(how_it_ended, settled):
+    S = _well_of_its_own()
+    clean = zm._copy(S) if how_it_ended["clean"] else None
+    assert zp.ended_settled(S, clean, replaced_unsaved=how_it_ended.get("replaced_unsaved", False)) is settled
+
+
+def test_an_emptied_figure_is_no_settled_run(empty_recovery):
+    """New or the last Remove asks nothing at the close, since an empty figure is never worth asking about, so a misclick's
+    only way back is the copy."""
+    assert not zp.ended_settled(new_figure(), None)
+
+
+def test_settling_leaves_another_runs_copy_on_offer(empty_recovery, the_next_launch):
+    crashed = _copy_of_another_run(101, age_days=1)
+    write_recovery(changed())
+    zp.settle_recovery()
+    the_next_launch()
+    assert zp.recovery_offer() == str(crashed)
+
+
+def test_settling_with_no_copy_writes_nothing(empty_recovery):
+    zp.settle_recovery()
+    assert not Path(os.environ[RECOVERY_ENV]).exists()
+
+
+def test_a_settled_copy_goes_at_its_age_and_an_unanswered_one_does_not(empty_recovery):
+    """A line that seldom comes up is seldom answered, and an answer is what used to prune. An unanswered copy may be all there
+    is of a crash, so it waits for its line as it always has."""
+    settled, unanswered, young = (_copy_of_another_run(101, age_days=30), _copy_of_another_run(102, age_days=30),
+                                  _copy_of_another_run(103))
+    folder = Path(os.environ[RECOVERY_ENV])
+    (folder / zp._ANSWERS_NAME).write_text(json.dumps({"answered": [settled.name, young.name]}), encoding="ascii")
+    zp.prune_answered()
+    assert not settled.exists() and unanswered.exists() and young.exists()
+    assert json.loads((folder / zp._ANSWERS_NAME).read_text(encoding="ascii")) == {"answered": [young.name]}
+
+
 def test_folds_come_back_as_left_and_a_damaged_record_is_no_folds(tmp_path, monkeypatch):
     monkeypatch.setenv(zp.RECOVERY_ENV, str(tmp_path / "recovery"))
     assert zp.remembered_folds() == {}

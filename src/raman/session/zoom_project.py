@@ -25,7 +25,12 @@ change, so "the last 10" is counted per run: counted across runs it would be 10 
 copy of the one lost in a crash would go with them. :func:`write_recovery` holds its own run to its last 10 as it
 writes, since the Recover Figure line can go unanswered all day and an arrow press is a change. Nothing else removes a
 copy but :func:`prune_recovery`, which the caller runs once that line has been answered, since a copy past its age would
-otherwise go unoffered.
+otherwise go unoffered, and :func:`prune_answered`, for a copy with nothing more to offer.
+
+**A run that ended with nothing unsaved is not offered back** (spec 7.11, changed 2026-11-04). Read literally the line would
+come up on most launches, for work already saved, and a line that always comes up is a line nobody reads on the day it
+matters. :func:`settle_recovery` joins such a run's copies to what has been answered, and no copy goes with it. A crash never
+gets there, and :func:`ended_settled` says no for Close Without Saving, so those come back as they always did.
 """
 from __future__ import annotations
 
@@ -533,12 +538,15 @@ def _run_of(path) -> str:
     return _RECOVERY_NAME.fullmatch(os.path.basename(path))[1]
 
 
+def _this_runs_copies() -> list:
+    return [path for mtime_ns, path in _files_named(_RECOVERY_NAME)
+            if mtime_ns >= _RUN_STARTED_NS and _run_of(path) == str(os.getpid())]
+
+
 def _trim_this_run():
     """Removes this run's copies past its newest :data:`_RECOVERY_KEEP`, by count alone, and no other run's: one of
     those may be all that is left of a crash, and it stays until its line has been answered."""
-    this_run = [path for mtime_ns, path in _files_named(_RECOVERY_NAME)
-                if mtime_ns >= _RUN_STARTED_NS and _run_of(path) == str(os.getpid())]
-    for path in this_run[_RECOVERY_KEEP:]:
+    for path in _this_runs_copies()[_RECOVERY_KEEP:]:
         with contextlib.suppress(OSError):
             os.remove(path)
 
@@ -581,6 +589,40 @@ def answer_recovery() -> None:
                     os.path.join(folder, _ANSWERS_NAME))
     finally:
         prune_recovery()
+
+
+def ended_settled(S, clean, *, replaced_unsaved=False) -> bool:
+    """Whether a run ending with ``S`` on screen has nothing to offer back. Not when the figure is still unsaved, which is
+    Close Without Saving. Not when it is empty either: New or the last Remove asks nothing at the close, since an empty figure
+    is never worth asking about, so a misclick's only way back is the copy. Nor when ``replaced_unsaved``, an Open that put
+    another figure in the place of unsaved work, which nothing asks about again. A figure saved and then emptied is offered once
+    too often for that, and never lost."""
+    return bool(S["wells"]) and not zm.is_unsaved(S, clean) and not replaced_unsaved
+
+
+def settle_recovery() -> None:
+    """This run ended with :func:`ended_settled`, so the line has nothing to ask about it: its copies join what has been
+    answered, by name, and all of them stay on disk (spec 7.11). A crash never reaches this. Another run's copy keeps its
+    offer. Raises OSError, which the caller words."""
+    mine = _this_runs_copies()
+    if mine:
+        _write_file({"answered": sorted(_answered_names() | {os.path.basename(path) for path in mine})},
+                    os.path.join(_recovery_folder(), _ANSWERS_NAME))
+
+
+def prune_answered(days=14) -> None:
+    """Copies past their age that the line has nothing more to say about go, and their names with them, at the next run's first
+    look, and never at a close. A run that settles is not offered, so an answer, which is what prunes, may not come for weeks
+    and a folder would only grow. One not yet answered waits for its line, as in :func:`prune_recovery`. Raises OSError, which
+    the caller logs."""
+    answered, oldest, gone = _answered_names(), time.time_ns() - days * 86400 * 10 ** 9, set()
+    for mtime_ns, path in _files_named(_RECOVERY_NAME):
+        if mtime_ns < oldest and os.path.basename(path) in answered:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+                gone.add(os.path.basename(path))
+    if gone:
+        _write_file({"answered": sorted(answered - gone)}, os.path.join(_recovery_folder(), _ANSWERS_NAME))
 
 
 def remembered_folds() -> dict:

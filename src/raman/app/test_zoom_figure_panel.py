@@ -582,6 +582,70 @@ def test_recover_figure_opens_it_as_an_unsaved_figure_with_no_path(make_panel, f
     assert os.path.exists(copy)
 
 
+@pytest.fixture
+def the_next_launch(monkeypatch):
+    """What this run wrote, as the next one reads it: a copy from before a run began is another run's."""
+    return lambda: monkeypatch.setattr(zp, "_RUN_STARTED_NS", time.time_ns() + 1)
+
+
+def test_a_saved_figure_is_not_offered_at_the_next_launch(panel_with_b1, make_panel, the_next_launch, tmp_path):
+    panel = panel_with_b1
+    drag_box(panel)
+    panel.files._pick_save_path = lambda _suggested: str(tmp_path / "a.zoomfigure.json")
+    assert panel.save_project()
+    panel.files.end_of_run()
+    the_next_launch()
+    assert "Recover Figure" not in visible_buttons(make_panel()) and zp.recovery_candidates()
+
+
+def test_a_save_then_more_edits_and_close_without_saving_is_offered(panel_with_b1, make_panel, the_next_launch, tmp_path):
+    panel = panel_with_b1
+    panel.files._pick_save_path = lambda _suggested: str(tmp_path / "a.zoomfigure.json")
+    assert panel.save_project()
+    drag_box(panel)
+    panel.files.end_of_run()
+    the_next_launch()
+    assert "Recover Figure" in visible_buttons(make_panel())
+
+
+def test_a_crash_is_offered(panel_with_b1, make_panel, the_next_launch):
+    drag_box(panel_with_b1)
+    the_next_launch()
+    assert "Recover Figure" in visible_buttons(make_panel())
+
+
+def test_an_emptied_figure_is_offered(panel_with_b1, make_panel, the_next_launch):
+    drag_box(panel_with_b1)
+    panel_with_b1.new_figure()
+    assert not panel_with_b1.is_unsaved()
+    panel_with_b1.files.end_of_run()
+    the_next_launch()
+    assert "Recover Figure" in visible_buttons(make_panel())
+
+
+def test_a_figure_opened_over_unsaved_work_is_offered(panel_with_b1, make_panel, the_next_launch, tmp_path, monkeypatch):
+    panel = panel_with_b1
+    path = tmp_path / "other.zoomfigure.json"
+    zp.save_project(state(panel), path)
+    drag_box(panel)
+    monkeypatch.setattr(dialogs, "question", lambda *_a, **_k: True)
+    assert panel.open_path(path) and not panel.is_unsaved()
+    panel.files.end_of_run()
+    the_next_launch()
+    assert "Recover Figure" in visible_buttons(make_panel())
+
+
+def test_a_figure_that_could_not_be_saved_says_why_for_the_close(panel_with_b1, tmp_path):
+    panel = panel_with_b1
+    (tmp_path / "a.zoomfigure.json").mkdir()                             # a folder of that name, so the replace cannot land
+    panel.files.path = str(tmp_path / "a.zoomfigure.json")
+    assert not panel.save_project()
+    assert panel.files.not_saved_because in panel.messages() and "Could Not Be Saved" in panel.files.not_saved_because
+    panel.files.path = None
+    panel.files._pick_save_path = lambda _suggested: ""                  # a cancelled picker has no failure to report
+    assert not panel.save_project() and panel.files.not_saved_because == ""
+
+
 def test_a_recovery_copy_goes_after_a_step_and_this_runs_is_never_offered(panel_with_b1, make_panel):
     before = len(zp.recovery_candidates())
     drag_box(panel_with_b1)

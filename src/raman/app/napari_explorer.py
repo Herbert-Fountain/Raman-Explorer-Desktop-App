@@ -665,6 +665,11 @@ def _bw_save_icon():
     return QIcon(pm)
 
 
+#: What the floppy says it does, on any tab but Zoom Figure and on that one (design section 5, item 10).
+_SAVE_BUTTON_TIP = "Save session (Ctrl+S)"
+_SAVE_BUTTON_TIP_ON_THE_FIGURE = "Save The Zoom Figure (Ctrl+S)"
+
+
 def _install_save_button(menubar, qt_window, on_save, on_save_as=None):
     """Put the session Save button at the menubar's top-left corner, to the LEFT of the File menu, and
     bind the session shortcuts. Returns ``(save_button, None)``.
@@ -695,7 +700,7 @@ def _install_save_button(menubar, qt_window, on_save, on_save_as=None):
     btn = QToolButton(menubar)
     btn.setIcon(_bw_save_icon())
     btn.setIconSize(QSize(24, 24))
-    btn.setToolTip("Save session (Ctrl+S)")
+    btn.setToolTip(_SAVE_BUTTON_TIP)
     btn.setAutoRaise(True)
     btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     btn.setStyleSheet("QToolButton { padding: 2px; margin-left: 12px; margin-right: 6px; }")
@@ -2859,7 +2864,7 @@ def _make_ml_controller(*, show_central_override, set_active_mode_style, explore
 
 
 def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style, get_experiment,
-                                 experiment_folder, owner, cfg):
+                                 experiment_folder, owner, cfg, router=None, menubar=None, exit_controller=None):
     """Assemble the Zoom Figure mode controller: a full-window mode to the right of Machine Learning, not bound
     to a well (design section 7.1), so clicking it never swaps wells or asks anything.
 
@@ -2869,17 +2874,32 @@ def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style
     the router does not record a tab that never appeared.
 
     ``get_experiment`` is to be called only when ``experiment_folder()`` is not None: with no folder it builds a
-    plate that was never saved. Nothing asks which well is selected yet: saved wells arrive with Delivery 3."""
+    plate that was never saved. Nothing asks which well is selected yet: saved wells arrive with Delivery 3.
+
+    **The floppy, Ctrl+S and Ctrl+Shift+S are wrapped here,** so ``main()`` gains no line (spec 7.11): on this tab they save the
+    figure and never the well, and anywhere else the well and never the figure. Only what ``_install_save_button`` is handed goes
+    through :func:`routed_saves`. The shared bus keeps the real floppy, because the well's close question and the well swap press
+    it to save a well, and on this tab a routed one would save the figure and leave the well as it was. ``exit_controller`` gets
+    ``zoom_figure_unsaved`` and ``zoom_figure_save``, which ``exit_guard`` asks first."""
     from types import SimpleNamespace
     held = {"widget": None}
+
+    def floppy_says(tip):
+        button = getattr(menubar, "_save_button", None)
+        if button is not None:
+            button.setToolTip(tip)
 
     def switch():
         if held["widget"] is None:
             try:
+                from qtpy.QtCore import QCoreApplication
                 from raman.app.zoom_figure_panel import build_zoom_figure_panel
                 held["widget"] = build_zoom_figure_panel(get_experiment=get_experiment,
                                                          experiment_folder=experiment_folder,
                                                          selected_well=lambda: None, owner=owner, cfg=cfg)
+                app = QCoreApplication.instance()
+                if app is not None:
+                    app.aboutToQuit.connect(held["widget"].files.end_of_run)
             except Exception as exc:
                 from raman.app import dialogs
                 dialogs.error(owner, f"The Zoom Figure Tab Could Not Be Built: {exc}")
@@ -2887,8 +2907,41 @@ def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style
         held["widget"].refresh_from_app()
         show_central_override(held["widget"])
         set_active_mode_style("Zoom Figure")
+        floppy_says(_SAVE_BUTTON_TIP_ON_THE_FIGURE)
 
-    return SimpleNamespace(switch=switch, held=held)
+    def leaving(name):
+        """Runs after the hook that can veto a switch, so a switch that was refused leaves the tooltip as it was."""
+        if name != "Zoom Figure":
+            floppy_says(_SAVE_BUTTON_TIP)
+
+    def routed_saves(on_save, on_save_as):
+        """``(save, save_as)`` for the floppy and its shortcuts: the figure's on this tab, and the given ones anywhere else."""
+        def routed(figure_verb, well_verb):
+            def press():
+                panel = held["widget"]
+                if panel is not None and router is not None and router.current == "Zoom Figure":
+                    return getattr(panel, figure_verb)()
+                return well_verb()
+            return press
+        return routed("save_project", on_save), routed("save_project_as", on_save_as)
+
+    def save_before_closing():
+        """The figure's Save, from the close question, on whichever tab that was asked. The panel's line about a save that did
+        not land may be out of sight there, so it is said in a box as well. A cancelled picker has nothing to say."""
+        panel = held["widget"]
+        if panel.save_project():
+            return True
+        if panel.files.not_saved_because:
+            from raman.app import dialogs
+            dialogs.warn(owner, f"{panel.files.not_saved_because} The Window Was Not Closed.")
+        return False
+
+    if router is not None:
+        router.add_pre_switch(leaving)
+    if exit_controller is not None:
+        exit_controller.zoom_figure_unsaved = lambda: held["widget"] is not None and held["widget"].is_unsaved()
+        exit_controller.zoom_figure_save = save_before_closing
+    return SimpleNamespace(switch=switch, held=held, routed_saves=routed_saves)
 
 
 def _quiesce_background_work():
@@ -3639,7 +3692,7 @@ def main():
     # Zoom Figure mode (right of Machine Learning), not bound to a well; see _make_zoom_figure_controller.
     _zoom_figure_controller = _make_zoom_figure_controller(
         show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, get_experiment=_experiment_controller.get_experiment,
-        experiment_folder=_experiment_controller.experiment_folder, owner=_targeting_window_obj, cfg=cfg)
+        experiment_folder=_experiment_controller.experiment_folder, owner=_targeting_window_obj, cfg=cfg, router=_mode_router, menubar=_menubar, exit_controller=_experiment_controller)
     _mode_router.register("Zoom Figure", _zoom_figure_controller.switch, kind="central")
 
     # Hide napari's built-in Layer List + Layer Controls docks at startup
@@ -3693,8 +3746,8 @@ def main():
     # The session Save button to the LEFT of the File menu, with Ctrl+S and Ctrl+Shift+S. Opening a
     # session .zip is File ▸ Open Experiment (Ctrl+Shift+O was removed 2026-10-19).
     try:
-        _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session,
-                             _toolbar_save_session_as)
+        _install_save_button(_menubar, viewer.window._qt_window,
+                             *_zoom_figure_controller.routed_saves(_toolbar_save_session, _toolbar_save_session_as))
     except Exception as _exc:
         _logger.debug(f"[toolbar] could not add the session buttons: {_exc}")
 
