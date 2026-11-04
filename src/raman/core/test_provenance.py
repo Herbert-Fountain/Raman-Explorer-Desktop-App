@@ -1,5 +1,9 @@
-"""Unit tests for provenance.py — the preprocessing provenance stamps (roadmap §3.3 fix)."""
+"""Unit tests for provenance.py — the preprocessing stamps (roadmap §3.3 fix), and the commit and versions."""
+import ast
+import json
 import logging as _logging
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -108,3 +112,58 @@ def test_the_stamp_records_the_substrate_corrected_representation():
     tok = preprocessing_params(cfg)["substrate_correction"]
     assert tok.startswith(sub.SUBSTRATE_POLICY_ID)
     assert sub.representation_id(preprocessing_params(cfg)) == tok
+
+
+# --- the commit and the versions, for anything exported ---------------------------------------
+def test_stamp_names_a_dirty_tree():
+    assert provenance.git_commit_stamp().endswith(("-dirty", *"0123456789abcdef"))
+
+
+def _git_says(head, status):
+    """A stand-in for ``subprocess.check_output``, answering each of the two git calls, or raising what it is given."""
+    def check_output(args, **_kw):
+        said = head if "rev-parse" in args else status
+        if isinstance(said, type):
+            raise said(1, args) if said is subprocess.CalledProcessError else said()
+        return said.encode()
+    return check_output
+
+
+@pytest.mark.parametrize("head, status, expected", [
+    ("abc1234\n", "", "abc1234"),
+    ("abc1234\n", " M src/a.py\n", "abc1234-dirty"),
+    (FileNotFoundError, "", "unknown"),                       # no git on this machine
+    (subprocess.CalledProcessError, "", "unknown"),           # a copy of the source, not a repository
+    ("abc1234\n", subprocess.CalledProcessError, "abc1234"),  # the hash stands when status fails
+    ("\n", " M src/a.py\n", "unknown"),
+])
+def test_stamp_returns_what_the_targeting_method_always_did(monkeypatch, head, status, expected):
+    monkeypatch.setattr(subprocess, "check_output", _git_says(head, status))
+    assert provenance.git_commit_stamp() == expected
+
+
+def test_the_targeting_method_is_the_core_function_and_not_a_second_copy(monkeypatch):
+    from raman.targeting.targeting_acquisition import AcquisitionMixin
+    monkeypatch.setattr(provenance, "git_commit_stamp", lambda: "from-core")
+    assert AcquisitionMixin._git_commit_stamp(None) == "from-core"
+
+
+def test_versions_name_what_an_export_went_through():
+    found = provenance.versions()
+    assert set(found) == {"python", "numpy", "cv2", "tifffile", "Pillow", "Qt"}
+    assert all(isinstance(v, str) and v for v in found.values())
+    assert json.loads(json.dumps(found)) == found
+
+
+def test_a_library_that_is_not_there_is_named_unknown_and_stops_nothing(monkeypatch):
+    def nothing(_name):
+        raise ImportError
+    monkeypatch.setattr(provenance.importlib, "import_module", nothing)
+    assert provenance.versions()["cv2"] == "unknown"
+
+
+def test_provenance_imports_neither_qt_nor_napari():
+    tree = ast.parse(Path(provenance.__file__).read_text(encoding="utf-8"))
+    names = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+    names += [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    assert not [n for n in names if n.split(".")[0] in {"napari", "qtpy", "PySide6", "PyQt5", "PyQt6"}]
