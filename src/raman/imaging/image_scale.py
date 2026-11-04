@@ -77,6 +77,13 @@ import re
 #: neutral default, never to the LAST image's number.
 PIXEL_SIZE_DEFAULT_UM = 0.363
 
+#: What an operator can do about an image with no scale, for a line that refuses because of it. The last
+#: sentence is there because the objective box ships at 40× and shows that with no scale in force, and
+#: choosing the value it already shows emits nothing, so "pick the objective" alone sends an operator to a
+#: box that appears to have been answered.
+GIVE_A_SCALE_WORDS = ("Place landmarks, enter the well diameter or choose an imaging objective. The objective "
+                      "the box shows now sets nothing until you change it.")
+
 #: Provenance tags for a µm/px value. A measurement reported in µm must be able to say which of these
 #: produced its scale — the whole content of the 2026-07-29 withdrawal is that a number whose origin
 #: cannot be named is not evidence. ``PIXEL_SIZE_DEFAULT_UM`` is deliberately NOT one of these: it is a
@@ -301,6 +308,27 @@ def measurement_scale(state):
         # only "no scale" answer.
         return img, (state.get("image_um_per_px_source") or None)
     return None, None
+
+
+def named_scale(state):
+    """The µm/px a size in µm may be converted at on the operator's behalf, or None when there is none.
+
+    :func:`measurement_scale`, provided that scale can name its origin. A value with no recorded origin
+    cannot be told from :data:`PIXEL_SIZE_DEFAULT_UM`, so it is refused, by the rule
+    :func:`raman.imaging.debris_filter.scale_provenance` already applies. The pixel-size widget is
+    deliberately not an input: it holds that placeholder on any image with no scale."""
+    upp, source = measurement_scale(state)
+    return upp if source in SCALE_SOURCE_WORDS else None
+
+
+def no_named_scale_reason(state):
+    """Why :func:`named_scale` has nothing for this image, as a clause for the operator; None when it has."""
+    upp, source = measurement_scale(state)
+    if upp is None:
+        return "this image has no pixel size in force"
+    if source not in SCALE_SOURCE_WORDS:
+        return f"the {upp:.4f} µm/px on this image cannot say where it came from"
+    return None
 
 
 def source_words(source):

@@ -278,6 +278,7 @@ class _TargetingSurface(Protocol):
     def _wire_sensor_mutual_exclusion(self, *args: Any, **kwargs: Any) -> Any: ...     # window core calls it
     def _click_sensor_select(self, *args: Any, **kwargs: Any) -> Any: ...              # dispatcher handler
     def _refresh_grid_preview(self, *args: Any, **kwargs: Any) -> Any: ...             # SessionMixin restore calls it
+    def _refresh_sensor_after_scale_change(self, *args: Any, **kwargs: Any) -> Any: ...   # RegistrationMixin calls it
     def _laser_spot_diam_um(self, *args: Any, **kwargs: Any) -> Any: ...               # RegistrationMixin
     def _now_stamp(self, *args: Any, **kwargs: Any) -> Any: ...                        # AcquisitionMixin
     def _git_commit_stamp(self, *args: Any, **kwargs: Any) -> Any: ...                 # AcquisitionMixin

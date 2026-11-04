@@ -116,6 +116,37 @@ def test_the_shipped_default_is_not_a_source():
     assert isc.measurement_scale({}) == (None, None)   # never falls back to the default
 
 
+# ---- what a size in µm may be converted at ---------------------------------------------------------
+
+@pytest.mark.parametrize("source", [isc.SCALE_SOURCE_METADATA, isc.SCALE_SOURCE_OBJECTIVE,
+                                    isc.SCALE_SOURCE_WELL_GEOMETRY])
+def test_named_scale_takes_an_image_scale_that_names_its_origin(source):
+    state = {"image_um_per_px": 0.7, "image_um_per_px_source": source}
+    assert isc.named_scale(state) == pytest.approx(0.7)
+    assert isc.no_named_scale_reason(state) is None
+
+
+@pytest.mark.parametrize("state", [{"um_per_px": 1.37}, {"fit_um_per_px": 1.37},
+                                   {isc.CAPTURE_FIT_KEY: 1.37}])
+def test_named_scale_takes_any_landmark_fit(state):
+    assert isc.named_scale(state) == pytest.approx(1.37)
+    assert isc.no_named_scale_reason(state) is None
+
+
+@pytest.mark.parametrize("state", [None, {}, {"image_um_per_px": None}, {"image_um_per_px": 0.0}])
+def test_named_scale_is_none_with_no_scale_and_says_so(state):
+    assert isc.named_scale(state) is None
+    assert "no pixel size" in isc.no_named_scale_reason(state)
+
+
+@pytest.mark.parametrize("source", [None, "", "a source nobody defined"])
+def test_named_scale_refuses_a_number_whose_origin_is_unknown(source):
+    state = {"image_um_per_px": 0.7, "image_um_per_px_source": source}
+    assert isc.named_scale(state) is None
+    said = isc.no_named_scale_reason(state)
+    assert "0.7000" in said and "where it came from" in said, said
+
+
 # ---- a fourth source: the wells on the slide are a RULER -----------------------------------------
 
 def test_a_moulded_well_diameter_over_its_measured_one_is_a_scale():
