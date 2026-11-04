@@ -5565,6 +5565,146 @@ def flow_plate_layout(objs, workdir, **_unused):
     return True
 
 
+def _plot_pixels(plot):
+    """What ``plot`` actually paints, as a grey array, and how many device pixels one image pixel spans."""
+    import numpy as np
+    from qtpy.QtGui import QImage
+    shot = plot.grab()
+    img = shot.toImage().convertToFormat(QImage.Format.Format_Grayscale8)
+    rows = np.frombuffer(img.constBits(), np.uint8, img.sizeInBytes()).reshape(img.height(), img.bytesPerLine())
+    return rows[:, :img.width()].copy(), shot.devicePixelRatio() / float(plot.getViewBox().viewPixelSize()[0])
+
+
+def _new_white_run(before, after):
+    """The longest horizontal run of pure white in ``after`` that was not there in ``before``. A bar is the one
+    long, pure white, horizontal thing that a tick adds, so this reads it off the pixels. Comparing against
+    ``before`` is the point: the plot's own edge is a white row as wide as the window, and a bare longest run
+    reads that and passes whether a bar was drawn or not."""
+    import numpy as np
+    h, w = min(before.shape[0], after.shape[0]), min(before.shape[1], after.shape[1])
+    new = (after[:h, :w] >= 254) & (before[:h, :w] < 254)
+    best = 0
+    for row in new:
+        edges = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
+        starts, ends = np.where(edges == 1)[0], np.where(edges == -1)[0]
+        if starts.size:
+            best = max(best, int((ends - starts).max()))
+    return best
+
+
+def _scroll_area_of(widget):
+    from qtpy.QtWidgets import QScrollArea
+    parent = widget.parentWidget()
+    while parent is not None and not isinstance(parent, QScrollArea):
+        parent = parent.parentWidget()
+    return parent
+
+
+def _inside_its_viewport(widget):
+    """Whether all of ``widget`` lies inside the scroll area holding it, so an operator scrolled to it reads all
+    of it. ``visibleRegion()`` cannot answer this here: a flow's window is never exposed, so that is empty."""
+    from qtpy.QtCore import QPoint, QRect
+    viewport = _scroll_area_of(widget).viewport()
+    return viewport.rect().contains(QRect(widget.mapTo(viewport, QPoint(0, 0)), widget.size()))
+
+
+def flow_scale_bar_refusal(objs, workdir, session=None, shot=None, **_unused):
+    """The Scale Bar with no pixel size behind it, read off the painted pixels in the real window (2026-11-03):
+
+        python -m raman.app.gui_flows --flow scale_bar_refusal --session <a saved well with no scale>.zip
+
+    Opens the well, zooms to where its bar belongs, ticks Scale Bar by its label, and checks the window paints
+    no bar and shows the reason. Then it picks the 10x objective in the box and checks the bar appears, by itself,
+    at the length that scale gives, which is also the control that this way of reading the pixels can see a bar.
+    Last it presses Remove and checks nothing of the bar outlives the image. It saves nothing, so a copy of a real
+    well stays as it was. The well is real data and is not tracked, so ``--session`` is required."""
+    from qtpy.QtWidgets import QCheckBox
+    from raman.app import gui_probe
+    from raman.imaging.image_scale import KEYENCE_S11_K, measurement_scale
+    if not session or not os.path.exists(session):
+        step("the well this flow reads exists", False,
+             f"{session!r} is not here. It is real data and is not tracked by the repository; pass --session "
+             f"<well.zip> with a saved well that holds no pixel size.")
+        return
+    tw = objs["targeting_window"]
+    root = objs["open_targeting_setup_window"]()
+    objs["mode_router"].switch("Targeting Setup")
+    with DialogRecorder() as rec_load:
+        objs["targeting_session_ops"].get("load_path")(session)
+        gui_probe.settle(1500)
+    step("the well opens", bool(tw._state.get("bf_path")) and not rec_load.errors,
+         f"{os.path.basename(session)}; messages={rec_load.texts}")
+    step("  ...and it has no scale in force", measurement_scale(tw._state) == (None, None),
+         f"measurement_scale={measurement_scale(tw._state)}; hidden widget={tw._pxsz_spin.value()}")
+
+    hits = find_widgets(root, QCheckBox, "Scale Bar", visible_only=True)
+    step("an operator can see a Scale Bar tick box", len(hits) == 1, f"found {len(hits)}")
+    if len(hits) != 1:
+        return
+    box = hits[0]
+    label = tw._lbl_scale_bar_refused
+    if box.isChecked():                   # saved with its bar on, which is the "Test of Export Quality" B2 case
+        step("a well saved with its bar on opens with no bar and the reason",
+             not tw._scalebar_roi.isVisible() and label.isVisibleTo(root), repr(label.text()))
+        box.click()
+        gui_probe.settle(200)
+
+    bar = tw._state["scale_bar"]
+    bar["angle"] = 0.0                    # a saved bar may be dragged diagonal (B2's is); a run reads a straight one
+    h, w = tw._state["bf_img"].shape[:2]
+    x, y = bar.get("pos") or (w * 0.5, h * 0.5)
+    placeholder_px = float(bar["length_um"]) / tw._pxsz_spin.value()
+    tw._plot.getViewBox().setRange(xRange=(x - 2 * placeholder_px, x + 3 * placeholder_px),
+                                   yRange=(y - 2.5 * placeholder_px, y + 2.5 * placeholder_px), padding=0)
+    gui_probe.settle(1500)                # the full-resolution detail for this view arrives on a timer
+    before, per_image_px = _plot_pixels(tw._plot)
+
+    box.click()
+    gui_probe.settle(500)
+    _scroll_area_of(label).ensureWidgetVisible(label, 0, 120)
+    gui_probe.settle(200)
+    refused = _new_white_run(before, _plot_pixels(tw._plot)[0])
+    would_run = placeholder_px * per_image_px
+    step("ticking it paints no bar on an image with no scale",
+         refused < 0.5 * would_run and not tw._scalebar_roi.isVisible(),
+         f"new white run {refused} px after the tick; the placeholder bar would run {would_run:.0f} px at this zoom")
+    step("  ...and says why, where the operator is looking",
+         label.isVisibleTo(root) and "pixel size" in label.text() and _inside_its_viewport(label)
+         and label.height() >= label.heightForWidth(label.width()),
+         f"{label.width()}x{label.height()} needs {label.heightForWidth(label.width())} tall: {label.text()!r}")
+    step("  ...and the tick stays, because the request stands", box.isChecked())
+    if shot:
+        root.grab().save(str(shot))
+        step("a screenshot of the refusal was written", os.path.isfile(str(shot)), str(shot))
+
+    combo = tw._imaging_obj_combo
+    index = next(i for i in range(combo.count()) if combo.itemData(i) and float(combo.itemData(i)) == 10.0)
+    combo.setCurrentIndex(index)
+    gui_probe.settle(500)
+    upp = KEYENCE_S11_K / 10.0
+    image_px = float(bar["length_um"]) / upp
+    want = image_px * per_image_px
+    pen = int(bar.get("thickness", 6)) * tw._plot.grab().devicePixelRatio()   # the pen's square caps add this
+    drawn = _new_white_run(before, _plot_pixels(tw._plot)[0])
+    step("picking the 10x objective brings the bar, by itself, at that scale's length",
+         tw._scalebar_roi.isVisible() and abs(float(tw._scalebar_roi.size()[0]) - image_px) < 1e-6
+         and 0.9 * want <= drawn <= want + pen + 3,
+         f"item length {float(tw._scalebar_roi.size()[0]):.2f} px; new white run {drawn} px, wanted {want:.0f} px "
+         f"plus up to {pen:.0f} px of pen caps; scale in force {measurement_scale(tw._state)}")
+    step("  ...and the refusal is gone", not label.isVisibleTo(root), repr(label.text()))
+    if shot:
+        stem, ext = os.path.splitext(str(shot))
+        root.grab().save(f"{stem}_with_a_scale{ext}")
+
+    click_named(root, "btn_remove_bf")
+    gui_probe.settle(500)
+    step("Remove takes the bar down with the image, and the box reads the reset settings",
+         not tw._scalebar_roi.isVisible() and not tw._scalebar_text.isVisible() and not box.isChecked()
+         and not label.isVisibleTo(root),
+         f"bar drawn {tw._scalebar_roi.isVisible()}; box ticked {box.isChecked()}; sentence {label.text()!r}")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
@@ -5574,7 +5714,8 @@ FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "save_as_filed_well": flow_save_as_filed_well, "open_recent": flow_open_recent,
          "file_new_experiment": flow_file_new_experiment,
          "close_with_unsaved_work": flow_close_with_unsaved_work,
-         "close_a_clean_session": flow_close_a_clean_session, "plate_layout": flow_plate_layout}
+         "close_a_clean_session": flow_close_a_clean_session, "plate_layout": flow_plate_layout,
+         "scale_bar_refusal": flow_scale_bar_refusal}
 
 
 def main(argv=None):
@@ -5599,7 +5740,8 @@ def main(argv=None):
                          "detector decides and the count is reported rather than asserted")
     ap.add_argument("--session", default=None,
                     help="cell_spectra_figure: the well bundle / saved session to open "
-                         "(default: the A5 well this tab was built and measured against)")
+                         "(default: the A5 well this tab was built and measured against); "
+                         "scale_bar_refusal: a saved well with no pixel size (required)")
     ap.add_argument("--shot", default=None,
                     help="save a screenshot of the window at the flow's main checkpoint")
     ap.add_argument("--rss-steady-mb", type=float, default=None,

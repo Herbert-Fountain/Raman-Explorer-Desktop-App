@@ -644,6 +644,7 @@ class WellSwapDriver:
         "_redraw_include_polys",     # include-region polygons
         "_clear_nucleus_overlay",    # nucleus mask + hand-drawn nuclei
         "_redraw_corners",           # landmark corner markers
+        "_sync_scale_bar_controls",  # the Scale Bar box and settings, and the bar or the reason for none
         "_rerender_coverage",        # laser-spot / coverage overlay
         "_refresh_band_overlay",     # focal-band bands drawn on the image
         "_rebuild_landmark_table",   # the Landmarks table rows (L1..L27) — re-read from state["landmarks"]

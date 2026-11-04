@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-513 entries across 6 months, newest first — the same order as the notebook itself.
+514 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 1 entry
+### 2026-11 — 2 entries
 
+- 2026-11-03 — [The Targeting Setup scale bar refuses without a named scale, and the 0.346 µm/px in the A2 figure turns out to be the 0.363 placeholder](#2026-11-03--the-targeting-setup-scale-bar-refuses-without-a-named-scale-and-the-0346-µmpx-in-the-a2-figure-turns-out-to-be-the-0363-placeholder)
 - 2026-11-03 — [The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window](#2026-11-03--the-figure-board-draws-the-stain-under-its-rings-the-saved-well-reader-keeps-a-wells-offset-canvas-kept-files-and-window)
 
 ### 2026-10 — 32 entries
@@ -554,6 +555,141 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 <!-- TOC:END -->
 
+## 2026-11-03 — The Targeting Setup scale bar refuses without a named scale, and the 0.346 µm/px in the A2 figure turns out to be the 0.363 placeholder
+
+**Motivation.** Research for a Zoom Figure tab read in the code that the live Scale Bar in Targeting Setup could
+still fall back to the hidden pixel-size widget, whose shipped value `PIXEL_SIZE_DEFAULT_UM` = 0.363 nobody
+measured. The 2026-07-29 entry withdrew a bar drawn from exactly that number, and the 2026-09-23 work moved the bar
+onto `measurement_scale` but kept the widget "as the fallback for an image that has no scale at all". The Figure
+Board refuses the same case, so one app held two policies about one number. This entry checks whether the path is
+real, closes it, and says what it may already have reached.
+
+### What was measured
+
+Every run below opened copies of the real wells, or read the real zips for reading only.
+
+- **The path is real.** Lyophilized wells A2, B2 and C2 hold `fit_um_per_px` None, `image_um_per_px` None and
+  `pixel_size_um` 0.363, so `measurement_scale` is `(None, None)`. Copies opened in the real window, before the fix:
+  ticking Scale Bar on A2 drew 137.74 px labelled "50 µm", which is 50 / 0.363. "Test of Export Quality" well B2,
+  saved with its bar on, drew the same on opening, with nobody ticking anything.
+- **How far it reaches.** Of 107 saved bundles, 56 have no scale in force. Four of those have a bar that was placed,
+  switched on or restyled: Lyophilized A2 (font 60, thickness 15), B2 and C2 (font 60, thickness 20), and Test of
+  Export Quality B2 (switched on, default look). The look on the Lyophilized wells is what a bar set up for a picture
+  looks like, which is what sent us to the next measurement.
+- **The bar in the A2 figure is this bar.** The earlier Zoom Figure work worked a pixel size of 0.346 µm/px back
+  from the white "50 µm" bar on the last panel of Herb's A2 figure, and recorded it as an open conflict with about 0.59
+  measured on C2. A2's saved bar is at pixel (4358.8, 6336.8). That panel's crop, located earlier by correlation, is
+  x 3914 to 4527, y 5759 to 6372, 613 px shown at 437 px. So a 137.74 px bar there runs 0.726 to 0.950 across the
+  panel and sits 0.943 down it. The figure's bar, read off its own pixels with the pen's ends included, runs about 0.712
+  to 0.950 and sits about 0.941 down. Its length also matches once the pen is counted: 137.74 × 437/613 = 98.2 px, plus the
+  square caps a 6 px pen adds (its thickness in the figure), is 104.2 px, and the figure's bar measures 104 px at its
+  longest. Rendering A2 in the unfixed window at that crop puts the bar in the same place at the same length. **0.346
+  is therefore not a second measurement of anything.** It is 0.363 read with the pen's caps counted as length. This
+  settles where that bar came from unless Herb made it another way, and it does not settle what the Keyence pixel
+  size is: the 0.59 remains unconfirmed and this entry does not state it as fact.
+
+### What was implemented
+
+- **`image_scale.scale_bar_refusal(state)`** returns one sentence for the operator, or None when a bar may be
+  drawn. No scale in force is refused. So is a value whose origin was never recorded, by the rule
+  `debris_filter.scale_provenance` already applies, because it cannot be told from the placeholder. The sentence
+  names the number in that case, so it reads differently from the no-scale case.
+- **`_refresh_scale_bar` no longer reads the widget at all.** It draws from `measurement_scale` when the refusal is
+  None. Otherwise it hides the bar and its label and prints the sentence directly under the tick box, in the new
+  `_lbl_scale_bar_refused`. The sentence shows only while the box is ticked, since nobody who has not asked for a bar
+  needs one refused.
+- **The tick stays the operator's request.** The bar arrives by itself when a scale does, because the objective, the
+  well diameter and the landmark fit all re-decide it through `_restate_scale_in_force`, and a reopen re-decides it after
+  the scale is back. It goes away again on a new image with no scale. The widget's `valueChanged` connection to the bar
+  was removed, because the widget is no longer an input to it.
+- **Resetting a well is different: the settings themselves go back to defaults.** `reset_well_state` (Remove, and
+  opening an empty or never-saved well) sets the bar to off and replaces its length and look, and nothing read those
+  settings back. So "50 µm" stayed on a blank canvas, a refusal stayed under the box for an image that was gone, and the
+  next image could show a ticked box, a named scale, no bar and no reason. `_sync_scale_bar_controls` now makes the box
+  and the three settings read the state and re-decides the bar. It is one of `well_swap.OVERLAY_REFRESHERS`, and the
+  session restore's own copy of the same lines now calls it. So after a reset the box comes off, because the settings
+  say the bar is off. The stale bar predates this work; the refusal is what made it matter.
+- **A new flow,** `python -m raman.app.gui_flows --flow scale_bar_refusal --session <well.zip>`, drives this in the real
+  app and reads the bar off the painted pixels.
+
+### Who else reads the fallback
+
+Found while here and left alone, because each is a decision of its own and none draws a bar:
+
+- **`_seg_pixel_size_um`** (`targeting_segmentation.py`) still converts the cell diameter between µm and px at the
+  widget when no scale is in force. A cell diameter typed in µm on such an image reaches Cellpose through 0.363, and
+  its docstring's defence, "a number the operator can see and change", is not true of a hidden widget. No saved well
+  is affected: all 56 no-scale bundles recorded a diameter of 0 (auto), or none. `_default_cell_diam_px` goes through
+  the same function, and is used only to cap the size of the dots on screen.
+- **`_sensor_scale_um_per_px`** (`targeting_sensor_placement.py`) uses the landmark fit, else the widget, and never
+  consults `measurement_scale`. Its grid preview and its time budget can therefore be stated at 0.363, and its hint
+  "calibrate landmarks to resolve µm→px" shows only until the first grid refresh, because after the window is built
+  the widget always answers. Its export refuses without three complete landmarks, so the placeholder does not reach a
+  stage coordinate. No no-scale bundle holds a sensor block.
+- **`experiments/pointfl_colocalization_experiment.py:197`** reads `manifest["pixel_size_um"]` as `um_per_px` for the
+  Raman spot radius. It is a standalone script, not the app, and its header records the 0.363 as an audited fact, which
+  the 2026-07-29 and 2026-09-23 entries show it is not.
+- **The objective box reads `40× (0.6)` with no scale in force,** because it ships there, and choosing the value it
+  already shows emits nothing. This is why the refusal says the box sets nothing until it is changed. A named scale
+  is also not a right one: on these Keyence wells 40× at the saved binning of 1 gives 0.189 µm/px, and the bar would
+  draw from it. That is the open Keyence question and this entry does not change it.
+
+### Can a saved figure or export carry such a bar?
+
+- **The app's figure paths, no.** The Figure Board reads the view record's scale: exercised on the three real
+  Lyophilized records, it refuses all of them, because they hold NaN. The Cell Spectra Figure reads only
+  `measurement_scale` and falls back to pixels. Neither reads the widget now. The one time a Figure Board bar did reach
+  that number, through a repair reading the manifest's copy of it, is the 2026-07-29 withdrawal.
+- **The saved settings, no.** `scale_bar.json` stores the length in µm, position, angle and look, and never a length
+  in pixels, so no wrong number is on disk and no bundle needs a repair. Reopened under this fix, those wells refuse.
+- **Anything captured off the Targeting Setup canvas, yes.** That means a screen capture, or pyqtgraph's own right-click
+  Export on that plot, which is enabled there and paints whatever is drawn (on a synthetic image, with a bar drawn the
+  exported PNG differs from one without it by 608 pixels; refused, by none). Those files are outside the app and it cannot find them. The A2
+  figure is one, and captures of B2, C2 and Test of Export Quality B2 could be others.
+- **Before 2026-09-23 the widget was the bar's only source,** on wells with a fit too. Save Sessions 20 to 23 hold bars
+  switched on, a widget at 0.363 and landmarks that fit at 0.7566 µm/px. A capture of one of those from that time
+  carries 137.7 px where the fit says 66.1 px, 2.08x too long.
+
+### Methodological decisions
+
+- **A bar requires a scale that can name its origin, not a scale that was measured.** The objective's table value
+  draws a bar, because it can say what it is, and refusing it would remove the bar from every slide before its
+  landmarks are placed. This is the line `debris_filter.scale_provenance` drew, for the same reason. It means the bar
+  is only as right as the source it names, and the green scale line says which that is.
+- **The widget is not a source at any value.** Three old sessions hold 0.5 there, and that is refused as 0.363 is: the
+  objection is that the widget cannot say where its number came from, not that the number is the placeholder.
+- **Nothing on disk changed and no quantity changed.** This touches what is drawn and said. Cell areas, debris
+  verdicts, gates and exports do not read the bar. No bundle was rewritten and no value was back-filled.
+
+### Verification
+
+- **Failing first,** on the real `TargetingWindow` through the real save and reopen
+  (`test_the_scale_bar_refuses_without_a_named_scale.py`): the failures read "a 137.74 px bar labelled 50 µm was drawn
+  from nothing anyone measured", "a 100.00 px bar was drawn from the hidden widget's 0.5" and "the reopened well drew
+  137.74 px from the saved placeholder". Guards that a named scale still draws (objective, landmark fit, capture fit,
+  a cut well's measured scale, and reopening with a bar on) passed before and after. Pure tests of the refusal are in
+  `test_image_scale.py`.
+- **An independent review before the merge** found the stale bar on Remove and on an empty well (above), which failed
+  first as "the bar stayed on the canvas after its image was removed" and "box ticked: True, bar drawn: False, reason:
+  ''". It also corrected a false claim here about the sensor hint, and found that the reopen test could not fail. A
+  mutation run confirmed that last one: with the restore's closing refreshes disabled that test still passed, and so did
+  the first guard written to replace it. The reopen now starts from a window with the bar off and checks the box, and
+  with those refreshes disabled the reopen tests go red. A later step of the restore also redraws the bar correctly, so
+  the bar itself survives that mutation; it is the box that needs the closing refresh.
+- **In the real app,** on copies of A2 and of B2, through the new flow on the native platform: 10 of 10 and 11 of 11 steps.
+  The tick paints a new white run of 0 px where the placeholder bar would run 275 px. Picking 10× then paints 132 px and
+  127 px where 132 px plus the pen's caps is wanted, which is also the control that this reading of the pixels can see
+  a bar. Pressing Remove leaves no bar, no sentence and no tick. The first version of the pixel check passed vacuously,
+  because it read the plot's own white edge as a 1375 px run. It was caught on reading the numbers and now compares
+  against the frame before the tick. The sentence was read in a screenshot, whole and directly under the tick box.
+- **Side effects.** Every run used `.venv` with `NAPARI_CONFIG` pointed at a scratch file, and the scratch file was
+  written, so the redirect was in effect. The operator's own napari settings (`Python314_…`) still show their last
+  write of 2026-11-02, and the `.venv` copy's hash is unchanged (`00b85b0f…`). No new crash dump. The real zips were
+  only read as zips and copied, never opened in a window, and the A2 and B2 dates are unchanged. The operator's app was
+  running throughout and was not touched. Reading a zip can make a save of that same file fail on Windows, so a failed
+  save during those few minutes would have this as its cause.
+- **The full suite,** `pytest src`, on this work's final code: 7450 passed, 54 skipped, none failed. On the tree merged
+  with the Figure Board's saved-well reader fixes: 7483 passed, 54 skipped, none failed.
 ## 2026-11-03 — The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window
 
 ### Motivation

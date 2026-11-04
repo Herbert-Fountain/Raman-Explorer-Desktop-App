@@ -1516,19 +1516,7 @@ class SessionMixin(_Base):
             from raman.core import scale_bar as _sb_a
             self._state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])
             try:
-                self._chk_scalebar.blockSignals(True)
-                self._chk_scalebar.setChecked(bool(self._state["scale_bar"]["visible"]))
-                self._chk_scalebar.blockSignals(False)
-                self._sb_um.blockSignals(True)
-                self._sb_um.setValue(float(self._state["scale_bar"]["length_um"]))
-                self._sb_um.blockSignals(False)
-                self._sb_font.blockSignals(True)
-                self._sb_font.setValue(int(self._state["scale_bar"].get("font_size", 12)))
-                self._sb_font.blockSignals(False)
-                self._sb_thick.blockSignals(True)
-                self._sb_thick.setValue(int(self._state["scale_bar"].get("thickness", 6)))
-                self._sb_thick.blockSignals(False)
-                self._refresh_scale_bar()
+                self._sync_scale_bar_controls()
             except Exception as _sbre:
                 _logger.debug(f"[session] scale_bar apply skipped: {_sbre}")
 
