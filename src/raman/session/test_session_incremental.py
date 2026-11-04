@@ -188,6 +188,21 @@ def test_a_save_refused_for_a_moment_still_lands(tmp_path, monkeypatch):
     assert si.read_manifest_revision(out) == 2 and not os.path.exists(out + ".tmp")
 
 
+def test_a_well_save_tries_often_enough_to_find_a_readers_gap(tmp_path, monkeypatch):
+    """A reader that decodes while it holds the file lets go only for the copy of a batch, a few ms. At every 50 ms the
+    save missed that for all of its 5 s on 2 of 6 whole planes at USB speed, and at every 10 ms it landed on 6 of 6. What
+    it finds is timing and no use in CI, so what is pinned here is what it asks for, with the budget left as it was."""
+    calls, real = [], si.replace_retrying
+
+    def spy(src, dst, **kw):
+        calls.append(kw)
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(si, "replace_retrying", spy)
+    si.write_zip_incremental(str(tmp_path / "sess.zip"), {"revision": 1}, [])
+    assert calls == [{"wait": 0.01}]
+
+
 # ---- file-backed (streamed) entries: the bright field and every fluorescence color ----------
 
 def _file_entry(name, path, copyforward=False):

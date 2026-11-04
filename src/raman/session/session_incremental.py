@@ -227,6 +227,7 @@ def write_zip_incremental(out_path, manifest, entries, prior_path=None,
             except Exception:
                 pass
             refuse_if_revision_advanced(expected_revision, _ondisk)   # raises ConcurrentWriteError
-    # Atomic: prior session intact until here. Waits about 5 s for a reader that holds the file for one batch.
-    replace_retrying(tmp, out_path)
+    # Atomic: prior session intact until here. A reader that decodes while it holds the file lets go only for a few ms
+    # between batches, so this tries every 10 ms. The 5 s is a budget: a long enough hold still refuses, and raises.
+    replace_retrying(tmp, out_path, wait=0.01)
     return result

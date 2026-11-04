@@ -602,9 +602,14 @@ Zoom Figure reader holds a file for one batch at a time, yet a reader like that 
 
 ### What was implemented
 
-`write_zip_incremental` now ends in `raman.core.safe_replace.replace_retrying`, which tries again every 50 ms for up to 5 s
-and then raises the last refusal. `witec_folder.replace_retrying` moved onto the same function and keeps its own budget of
-0.2 s, what its five tries took, so a list open in another program is still reported at once.
+`write_zip_incremental` now ends in `raman.core.safe_replace.replace_retrying`, asked to try again every 10 ms for up to 5 s and
+then raise the last refusal. `witec_folder.replace_retrying` moved onto the same function and keeps its own budget of 0.2 s, tried
+every 50 ms, what its five tries took, so a list open in another program is still reported at once.
+
+It is every 10 ms and not the function's default of 50 because the reader decodes while it holds the file, so it lets go only for
+the few ms it takes to copy a batch, and a slower poll can miss that for the whole budget. A whole plane read from a copy of a
+761 MB file at 100 MB/s, about what E: gives cold, with one save arriving half a second in, refused 2 of 6 saves at 5 s at every
+50 ms. At every 10 ms all 8 of 8 landed, in 1.06 to 1.49 s, at no cost to the reader.
 
 ### Methodological decisions
 
@@ -613,10 +618,18 @@ is really refused now takes up to 5 s longer to say so. The revision guard is st
 something holds the file, another process's save landing inside those 5 s could be overwritten, where the window was a moment
 before. It takes two writers on one session at that moment, so it is left as it is and noted here.
 
+The 5 s is a budget, and a save can still be refused. The real `write_zip_incremental` against a holder on a thread landed 5 of 5
+with holds of 0.1, 0.5 and 1 s and gaps of 5 to 10 ms (at every 50 ms the last two each refused 2 of 5). A holder of 20 ms that
+re-opens with no pause at all still refused 4 of 5, and one that never lets go refuses every time. The save then raises after 5 s
+with the old session whole, and leaves its `.tmp` for the next save to overwrite.
+
 ### Verification
 
-A reader on a thread against 20 real saves passes 25 of 25 runs, and fails 3 of 3 with the retry taken out at runtime. New tests
-pin the wait at the save and the short budget at the hand-off, and each goes red when its site is put back by a runtime patch.
+A reader on a thread against 20 real saves passes 25 of 25 runs, and fails 3 of 3 with the retry taken out at runtime. That reader
+is a friendly one, windows of 100 x 100 px with a 10 ms sleep, so it shows the retry exists and not that it is enough. The runs
+above are what show that, and so do real reads looped with no sleep on a copy of a 453 MB file: 8 of 8 saves landed against each
+of a hash, a whole plane and windows of 2000 and 500 px, the longest wait being 0.35 s. None of this timing is a CI test. New tests
+pin the wait at the save, what the save asks for, and the short budget at the hand-off, and each goes red when its site is put back.
 The tests of both modules' users pass: `test_session_incremental.py`, `test_session_io.py`, `test_shared_capture.py`,
 `test_witec_folder.py`, `test_for_witec_exports.py`, `test_session_fl_restore.py`.
 
