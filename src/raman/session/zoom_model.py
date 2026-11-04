@@ -1211,11 +1211,12 @@ def _hidden_lines(S, hidden) -> list:
     return [(well["id"], _hidden_words(_well_name(S, well), c["name"], share)) for well, c, share in _hidden_rows(S, hidden)]
 
 
-def _hidden_summary(S, hidden) -> list:
-    """What the page says, one line per stain and only for more than one well: the line is common on lightly hidden wells, so
-    nine of them must not push the table out of view, and the footer already says it of one (spec 7.2, one note per cause)."""
+def _hidden_summary(S, hidden, *, footer_says_it) -> list:
+    """What the page says, one line per stain: the line is common on lightly hidden wells, so nine of them must not push the
+    table out of view, and with one well the footer already says it, unless an amber contrast line holds that place (spec 7.2,
+    one note per cause)."""
     rows = _hidden_rows(S, hidden)
-    if len(rows) < 2:
+    if not rows or (len(rows) < 2 and footer_says_it):
         return []
     by_stain = {}
     for well, c, share in rows:
@@ -1316,13 +1317,13 @@ class Status:
     - ``not_ready``: ``[(well_id, name, reason)]`` for the footer's ``Not Ready: F1 Alignment`` and its Show F1, which
       opens that id, since a label can repeat.
     - ``scale_lines``, ``contrast_lines``, ``alignment_lines``: what the export will carry, worst first.
-    - ``check_lines``: the Export Check, at most three lines: the first of each, with the refusal in alignment's place
-      and a stain hidden in Merged in contrast's place (spec 7.7).
+    - ``check_lines``: the Export Check, at most three lines: the first of each, with the refusal in alignment's place,
+      and a stain hidden in Merged in the place of a contrast line that has nothing amber to say (spec 7.2, 7.7, 7.8).
     - ``amber``: those of all these lines to draw in amber.
     - ``notes``: one amber note per cause, on the page rather than in the footer.
     - ``hidden_wells``: ``[well_id]`` of the wells whose stain Merged hides, for Use Stain On Top beside that line.
     - ``hidden_lines``: those lines in ``notes``, one per well as the legend wants them, and ``hidden_summary``, what the page
-      shows in their place.
+      shows in their place: nothing if the footer says the one there is.
     - ``channel_states``: ``{channel_id: {text, refuses, amber, actions, reason, signal, file}}``. ``refuses`` is about
       alignment, and ``file`` says why the file cannot be read, or is blank.
     - ``well_states``: ``{well_id: {text, trouble}}``, for each well's one line.
@@ -1353,8 +1354,10 @@ def figure_status(S, *, hidden=None) -> Status:
     hidden_lines = _hidden_lines(S, hidden)
     hidden_first = hidden_lines[0][1] if hidden_lines else None
     amber = [text for text, is_amber in alignment + scale + contrast if is_amber]
-    firsts = [refusal or (alignment[0][0] if alignment else None), scale[0][0] if scale else None,
-              hidden_first or (contrast[0][0] if contrast else None)]
+    # Amber comes first, so an amber contrast line is the first: a gamma, or a range that differs across one stain, has to be named.
+    contrast_says = contrast[0][0] if contrast else None
+    third = contrast_says if not hidden_first or (contrast and contrast[0][1]) else hidden_first
+    firsts = [refusal or (alignment[0][0] if alignment else None), scale[0][0] if scale else None, third]
     notes = (_file_notes(S) + _blank_note(S) + _zero_share_notes(S) + [text for _, text in hidden_lines]
              + _min_is_white_note(S))
     if S["layout"] == LAYOUT_ZOOM and S["wells"]:
@@ -1367,7 +1370,8 @@ def figure_status(S, *, hidden=None) -> Status:
                   amber=(amber + ([refusal] if refusal and refusal != NOTHING_TO_EXPORT else [])
                          + ([hidden_first] if hidden_first else [])),
                   notes=notes, hidden_wells=list(dict.fromkeys(well_id for well_id, _ in hidden_lines)),
-                  hidden_lines=[text for _, text in hidden_lines], hidden_summary=_hidden_summary(S, hidden),
+                  hidden_lines=[text for _, text in hidden_lines],
+                  hidden_summary=_hidden_summary(S, hidden, footer_says_it=third == hidden_first),
                   channel_states={c["id"]: _channel_state(w, c) for w in S["wells"] for c in w["channels"]},
                   well_states={w["id"]: _well_state(w) for w in S["wells"]},
                   section_headers=_section_headers(S, scale))

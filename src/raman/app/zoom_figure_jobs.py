@@ -19,6 +19,7 @@ import itertools
 import os
 
 from qtpy.QtCore import QTimer
+from qtpy.QtWidgets import QApplication, QLineEdit
 
 from raman.app.zoom_engine import (KIND_REFINE, KIND_REFINE_OFF, PRIORITY_OFF_SCREEN, PRIORITY_VISIBLE, DiskReader,
                                    FilesRead, ZoomEngine, channel_identity)
@@ -238,7 +239,14 @@ class FigureJobs:
         for note in zm.placement_notes(group):
             panel.say(note)
         panel.sync()
-        panel.canvas.setFocus()
+        self._give_the_figure_the_keys()
+
+    def _give_the_figure_the_keys(self):
+        """Unless a field under the panel is being typed in: taking focus would commit it half typed, and the rest of the keys
+        would go to the figure (``zoom_sections``: a field with focus keeps what is being typed)."""
+        focus = QApplication.focusWidget()
+        if not (isinstance(focus, QLineEdit) and self._panel.isAncestorOf(focus)):
+            self._panel.canvas.setFocus()
 
     def _land_relink(self, key, files_read: FilesRead):
         """Spec 7.11. One history step, and if the figure was not unsaved the result is its clean copy, so plugging a file
@@ -306,7 +314,8 @@ class WellActions:
         elif label == "Look Again":
             panel.files.look_again()
         elif label == "Relink":
-            for path in panel.files.pick_files():
+            path = panel.files.pick_relink(zm._find_channel(panel.state(), channel_id)[1])
+            if path:
                 jobs.relink(channel_id, path)
         elif label == "Check By Eye":
             panel.say(_CHECK_BY_EYE_LATER)

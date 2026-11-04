@@ -324,6 +324,25 @@ def test_an_exports_hidden_number_is_dropped_if_the_figure_has_moved_on(hidden_j
     assert panel.jobs._hidden == {"what the job last said": 0.5}
 
 
+def test_a_gamma_beside_a_hidden_stain_is_in_the_export_check_and_the_hidden_line_on_the_page(exporting_panel, export_to):
+    """Spec 7.2 and 7.8. Real P4 F1 with Gamma 1.5 said neither on the page nor in the done message that it had one."""
+    panel = exporting_panel
+    type_number(panel, "field_contrast_gamma", "1.5")
+    wells = state(panel)["wells"]
+    hidden = "B1: Up To 40% Of Hoechst Reads As White In A Merged Panel"
+    panel.jobs.take_hidden({(wells[0]["id"], _HOECHST_KIND): 0.4}, state(panel)["blend"])
+    check = [w.text() for w in panel.footer.findChildren(QLabel) if w.objectName().startswith("zoom_check_line") and w.isVisibleTo(panel)]
+    assert check[2].startswith("Contrast: Hoechst") and check[2].endswith("Gamma 1.5")
+    assert [w.text() for w in panel.notes.findChildren(QLabel, "zoom_note") if w.isVisibleTo(panel) and w.text()] == [hidden]
+    assert "Use Stain On Top" in visible_buttons(panel)
+    S = state(panel)
+    legend = zcap.legend(S, hidden=panel.jobs.hidden_now(S["blend"]))
+    assert "Gamma 1.5" in legend and "Reads As White" in legend
+    done = panel.exports  # what the done message says of a file, from its own hidden number
+    assert hidden in done._done_words(zm.figure_status(S, hidden=panel.jobs.hidden_now(S["blend"])))
+    assert "Gamma 1.5" in done._done_words(zm.figure_status(S, hidden=panel.jobs.hidden_now(S["blend"])))
+
+
 def test_a_hidden_stain_on_several_wells_is_one_line_on_the_page(panel_with_b1, folder):
     panel = panel_with_b1
     add(panel, _gray(folder / "P5_B2_DIC.tif", seed=4), _stain(folder / "P5_B2_Hoechst.tif", seed=6))

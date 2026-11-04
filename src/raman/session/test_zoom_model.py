@@ -1301,6 +1301,27 @@ def test_a_well_hiding_two_stains_is_one_well_for_use_stain_on_top_and_the_first
     assert status.check_lines[2] == status.notes[0] and status.notes[1] not in status.amber
 
 
+def test_an_amber_contrast_line_keeps_its_place_and_the_hidden_line_goes_to_the_page():
+    """Spec 7.2 and 7.8: the Export Check names a gamma on a stain, on exactly the wells where a stain is hidden too."""
+    S = placed_b1()
+    S["shared"][HOECHST_KEY]["gamma"] = 1.5
+    line = "B1: Up To 24% Of Hoechst Reads As White In A Merged Panel"
+    status = figure_status(S, hidden={("w1", HOECHST_KEY): 0.24})
+    assert status.check_lines[2].startswith("Contrast: Hoechst") and status.check_lines[2].endswith("Gamma 1.5")
+    assert status.check_lines[2] in status.amber
+    assert status.hidden_summary == [line] and line in status.amber and status.hidden_wells == ["w1"]
+
+
+def test_a_range_that_differs_across_one_stain_is_not_pushed_out_by_a_hidden_line():
+    S = pair(pair(new_figure(), "B1"), "B2")
+    S["unshared"] = [HOECHST_KEY]
+    S["wells"][0]["channels"][1]["contrast"]["max"] = [40000]
+    w1, w2 = (well["id"] for well in S["wells"])
+    status = figure_status(S, hidden={(w1, HOECHST_KEY): 0.2, (w2, HOECHST_KEY): 0.3})
+    assert "Differs" in status.check_lines[2] and status.check_lines[2] in status.amber
+    assert status.hidden_summary == ["B1, B2: Up To 30% Of Hoechst Reads As White In A Merged Panel"]
+
+
 def test_the_export_check_is_at_most_three_lines_with_the_worst_first():
     status = figure_status(refused_f1())
     assert status.check_lines == ["Not Ready: F1 Alignment", "Scale: None On 1 Well",

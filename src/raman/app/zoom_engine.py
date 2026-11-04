@@ -21,6 +21,8 @@ codec's own error, ValueError or struct.error. It is caught at the job's edge, w
 :attr:`ZoomEngine.notes` says so until that file reads again. One bad file never ends the worker. The job's edge cannot
 tell that from a bug in what the job does after a good read, so the log carries the traceback. A job that fails before
 it names a file has read nothing, so that is a bug and goes only to the log: no sentence blames a file it never touched.
+What is there and plainly no TIFF, a folder or the WITec PNGs beside the TIFFs, says so instead, since Not Available reads
+as trouble with the drive. A file that begins as a TIFF and fails later stays Not Available.
 
 **Nothing is placed until its pass and its alignment have both ended** (spec section 7.3), so
 :meth:`ZoomEngine.add_files` delivers a group whole, and a Merged panel is never half right. A stain's partner depends
@@ -35,6 +37,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+import tifffile
 from qtpy.QtCore import QTimer
 
 from raman.core import qt_worker
@@ -74,6 +77,7 @@ _READING = "reading"
 _ENDED = "ended"
 
 _NO_MORE_STEPS = object()
+_NO_TIFF = object()
 
 
 class DiskReader:
@@ -188,6 +192,11 @@ def _path_of(job, exc) -> str | None:
     not reached a file."""
     filename = getattr(exc, "filename", None)
     return filename if isinstance(filename, str) else job.file_path
+
+
+def _is_no_tiff(path, exc) -> bool:
+    """A folder, or a file without a TIFF's first bytes, which is tifffile's own wording for that and only that."""
+    return os.path.isdir(path) or (isinstance(exc, tifffile.TiffFileError) and str(exc).startswith("not a TIFF"))
 
 
 def _hold_back_stains(job, placed, scans, failed) -> list:
@@ -458,7 +467,8 @@ class ZoomEngine:
             return
         job.files_read.discard(_file_key(path))
         _logger.warning("Zoom Figure: %s is not available: %r", path, exc, exc_info=exc)
-        job.report(_NOTE, (_file_key(path), f"{os.path.basename(path)} Is Not Available, {consequence}."))
+        words = "Is Not A TIFF" if _is_no_tiff(path, exc) else "Is Not Available"
+        job.report(_NOTE, (_file_key(path), f"{os.path.basename(path)} {words}, {consequence}."))
 
     def _on_report(self, report):
         """On the main thread. ``qt_worker`` logs a slot that raises at debug level, which nobody would ever read."""
@@ -512,7 +522,7 @@ class ZoomEngine:
                     return
                 if read is None:
                     failed.append(path)
-                else:
+                elif read is not _NO_TIFF:         # no gray file of this group either, so its stains need not wait for one
                     placed.append(read[0])
                     scans[read[0].path] = read[1]
                 yield
@@ -534,7 +544,7 @@ class ZoomEngine:
             return self._pass_and_hash(job, path, number, files)
         except Exception as exc:
             self._not_available(job, exc, _NOT_ADDED)
-            return None
+            return _NO_TIFF if _is_no_tiff(job.file_path, exc) else None
 
     def _pass_and_hash(self, job, path, number, files):
         """``(PlacedFile, Scan)``, or None once cancelled. A pass does not hash and a late alignment is matched by hash,

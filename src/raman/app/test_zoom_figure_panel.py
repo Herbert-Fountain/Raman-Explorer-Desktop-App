@@ -746,6 +746,191 @@ def test_new_is_one_undo_step_and_pending_files_vanish(make_panel, fake_align, b
         qt_worker.set_synchronous(previous)
 
 
+def test_new_then_save_asks_for_a_name_and_leaves_the_last_project_alone(make_panel, fake_align, b1_pair, folder, tmp_path):
+    """Save after New wrote the new figure over the old project, with no picker, and the empty figure's header read Saved."""
+    first, second, asks = tmp_path / "figure_a.zoomfigure.json", tmp_path / "figure_b.zoomfigure.json", []
+    answers = iter([first, second, tmp_path / "figure_a_again.zoomfigure.json"])
+    panel = make_panel(pick_save_path=lambda suggested: asks.append(suggested) or str(next(answers)))
+    add(panel, *b1_pair)
+    assert panel.save_project()
+    saved = first.read_bytes()
+    press(panel, "New")
+    assert panel.findChild(QLabel, "zoom_project_state").text() == "Project Not Saved" and panel.files.path is None
+    add(panel, _gray(folder / "P5_C1_DIC.tif", seed=4))
+    assert panel.save_project() and len(asks) == 2
+    assert first.read_bytes() == saved and [w["label"] for w in json.loads(second.read_text("utf-8"))["state"]["wells"]] == ["C1"]
+
+
+def test_an_undo_of_new_goes_to_save_as_too(make_panel, fake_align, b1_pair, tmp_path):
+    first, asks = tmp_path / "figure_a.zoomfigure.json", []
+    panel = make_panel(pick_save_path=lambda suggested: asks.append(suggested) or str(first if not asks[1:] else tmp_path / "again.json"))
+    add(panel, *b1_pair)
+    assert panel.save_project()
+    press(panel, "New")
+    panel.undo()
+    assert [w["label"] for w in state(panel)["wells"]] == ["B1"] and panel.is_unsaved()
+    assert panel.save_project() and len(asks) == 2
+
+
+# --- what is typed while a file lands -----------------------------------------------------------------------------------------
+
+def _typing_in(panel, name):
+    field = panel.findChild(QLineEdit, name)
+    gui_flows._scroll_into_view(field)
+    field.setFocus()
+    assert QApplication.focusWidget() is field
+    return field
+
+
+def test_a_group_landing_leaves_a_number_being_typed_alone(panel_with_b1, folder):
+    """Max on its way to 30000 was committed as 300, and the rest of the number went to the canvas."""
+    panel = panel_with_b1
+    was = zm.resolved_contrast(state(panel), channel(panel, "Hoechst"))["max"]
+    steps = panel._history.steps()[0]
+    _make_active(panel)
+    try:
+        field = _typing_in(panel, "field_contrast_max")
+        QTest.keyClicks(field, "300")
+        add(panel, _gray(folder / "P5_C1_DIC.tif", seed=4))
+        assert QApplication.focusWidget() is field and field.text().endswith("300")
+        assert zm.resolved_contrast(state(panel), channel(panel, "Hoechst"))["max"] == was
+        assert panel._history.steps()[0] == steps + 1            # the group, and nothing half typed with it
+    finally:
+        _make_active(None)
+
+
+def test_a_group_landing_otherwise_gives_the_figure_the_keys(panel_with_b1, folder):
+    panel = panel_with_b1
+    _make_active(panel)
+    try:
+        panel.findChild(QAbstractButton, "btn_add_files").setFocus()
+        add(panel, _gray(folder / "P5_C1_DIC.tif", seed=4))
+        assert QApplication.focusWidget() is panel.canvas
+    finally:
+        _make_active(None)
+
+
+# --- a long sentence stays in the room it has -----------------------------------------------------------------------------------
+
+_LONG = "Exported P5_10_27_26_B1_Actin_Positive_Control_Merged_With_Hoechst_For_The_Committee_Meeting.png. " * 2
+
+
+def test_a_long_done_message_leaves_the_panels_width_and_is_whole_in_its_tooltip(panel_with_b1):
+    """A label's width is its words, so 200 characters held a 1366 window at 1507 and redid the figure's height and pixels."""
+    panel = panel_with_b1
+    QApplication.processEvents()
+    width = panel.minimumSizeHint().width()
+    panel.flash(_LONG)
+    QApplication.processEvents()
+    assert panel.minimumSizeHint().width() == width and panel.status_line.toolTip() == _LONG
+
+
+def test_a_long_file_being_read_leaves_the_panels_width_and_is_whole_in_its_tooltip(make_panel, fake_align, folder, monkeypatch):
+    previous = qt_worker.set_synchronous(False)
+    reached, go_on = Event(), Event()
+    path = _gray(folder / ("P5_B1_A_Very_Long_Name_Of_A_File_" * 3 + "DIC.tif"))
+
+    def held(path, *, on_progress=None, should_stop=None, **options):
+        on_progress(380 * 10 ** 6, 761 * 10 ** 6)
+        reached.set()
+        go_on.wait(30)
+        return _REAL_SCAN(path, **options)
+
+    monkeypatch.setattr(zoom_sources, "scan", held)
+    try:
+        panel = make_panel()
+        panel.add_files([path])
+        assert qt_wait.wait_for(reached.is_set, timeout_s=30)
+        assert qt_wait.wait_for(lambda: panel.strip.isVisibleTo(panel), timeout_s=30)
+        QApplication.processEvents()
+        words = panel.strip.words
+        assert os.path.basename(path) in words.toolTip() and words.minimumSizeHint().width() > 400
+        assert panel.strip.minimumSizeHint().width() < 100          # its Cancel and its margins, and none of the words
+    finally:
+        go_on.set()
+        settled(panel)
+        qt_worker.set_synchronous(previous)
+
+
+# --- the figures folder, and what a picker is called ------------------------------------------------------------------------
+
+@pytest.fixture
+def experiment(tmp_path):
+    folder = tmp_path / "Fake Experiment.rexp"
+    folder.mkdir()
+    (folder / "index.json").write_text("{}", encoding="utf-8")
+    return folder
+
+
+def test_a_cancelled_save_writes_nothing_to_the_experiment(make_panel, fake_align, b1_pair, experiment):
+    """Only the figure's own file may be written under an experiment (spec 7.13), and a press that lands none has none."""
+    asks = []
+    panel = make_panel(experiment_folder=lambda: str(experiment), pick_save_path=lambda suggested: asks.append(suggested) or "")
+    add(panel, *b1_pair)
+    assert not panel.save_project()
+    press(panel, "PNG")
+    assert sorted(os.listdir(experiment)) == ["index.json"]
+    assert all(os.path.dirname(asked) == str(experiment / "figures") for asked in asks) and len(asks) == 2
+
+
+def test_a_real_picker_opens_in_the_figures_folder_and_a_cancel_takes_it_away(make_panel, fake_align, b1_pair, experiment, monkeypatch):
+    """Qt falls back on the last folder for a start that is not there, so it has to be there while a picker is open."""
+    seen = []
+    monkeypatch.setattr(dialogs, "get_save_file", lambda _owner, _title, *, start_dir, name, filt: seen.append(os.path.isdir(start_dir)) or "")
+    panel = add(make_panel(experiment_folder=lambda: str(experiment)), *b1_pair)
+    assert not panel.save_project()
+    press(panel, "PNG")
+    assert seen == [True, True] and sorted(os.listdir(experiment)) == ["index.json"]
+
+
+def test_a_save_and_an_export_make_the_figures_folder_when_a_file_lands(make_panel, fake_align, b1_pair, experiment):
+    figures, answers = experiment / "figures", iter(["figure.zoomfigure.json", "figure.png"])
+    panel = make_panel(experiment_folder=lambda: str(experiment), pick_save_path=lambda _suggested: str(figures / next(answers)))
+    panel.apply(zo.set_panel_height, 48)
+    add(panel, *b1_pair)
+    assert panel.save_project() and (figures / "figure.zoomfigure.json").is_file()
+    shutil.rmtree(figures)
+    press(panel, "PNG")
+    settled(panel)
+    assert (figures / "figure.png").is_file()
+
+
+def test_the_relink_picker_names_the_file_and_takes_one(make_panel, fake_align, b1_pair, folder, tmp_path, monkeypatch):
+    moved, titles = tmp_path / "moved.tif", []
+    shutil.copy2(b1_pair[1], moved)
+
+    def asks(_owner, title, *, start_dir, filt):
+        titles.append(title)
+        return str(moved)
+
+    monkeypatch.setattr(dialogs, "get_open_file", asks)
+    panel = make_panel()
+    add(panel, *b1_pair)
+    _gone(panel, folder=folder)
+    press(panel, "Relink")
+    settled(panel)
+    assert titles == [f"Choose Where {_HOECHST} Is Now"]
+    assert channel(panel, "Hoechst")["file"]["path"] == str(moved) and not figure_status(state(panel)).not_ready
+
+
+@pytest.mark.parametrize("make", [lambda folder: folder / "picture.png", lambda folder: folder / "a folder"], ids=["png", "folder"])
+def test_what_is_there_and_no_tiff_says_so_and_not_that_it_is_gone(panel, folder, make):
+    path = make(folder)
+    if path.suffix:
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(64))
+    else:
+        path.mkdir()
+    add(panel, str(path))
+    assert panel.jobs.engine.notes == [f"{path.name} Is Not A TIFF, So It Was Not Added."] and not state(panel)["wells"]
+
+
+def test_a_png_beside_a_stain_does_not_hold_the_stain_back(panel, folder):
+    """It cannot be the gray file the stain belongs with, so there is nothing for the stain to wait for."""
+    (folder / "P5_B1_Picture.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(64))
+    add(panel, str(folder / "P5_B1_Picture.png"), _stain(folder / _HOECHST))
+    assert channel(panel, "Hoechst") and panel.jobs.engine.notes == ["P5_B1_Picture.png Is Not A TIFF, So It Was Not Added."]
+
+
 # --- pixels --------------------------------------------------------------------------------------------------------------
 
 @pytest.fixture

@@ -349,8 +349,10 @@ class ZoomFigurePanel(QWidget):
         self.files.read_what_is_missing()
 
     def new_figure(self):
-        """Starts over, as one undo step (spec 5). Pending files vanish, and no late well appears."""
+        """Starts over, as one undo step (spec 5). Pending files vanish, and no late well appears. The project's name goes too, or
+        the next Save would write this figure over it, and an undo then goes to Save As, which is safe."""
         self.jobs.drop_everything()
+        self.files.path, self.files.clean = None, None
         self.commit(zm.new_figure())
         self.pixels.keep_scans_of(self._S)
 

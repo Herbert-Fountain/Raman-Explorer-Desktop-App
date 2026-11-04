@@ -82,14 +82,17 @@ class FigureExports:
     def _pick(self, S, fmt, panel=None) -> str:
         """A path for this file, or blank if the press was cancelled. The name counts on past what is in the folder, and the
         suffix is put right, since Open goes by it."""
-        folder = self._folder or self._panel.files.start_folder()
+        files = self._panel.files
+        folder = self._folder or files.start_folder()
         suggested = zoom_export.suggest_name(S, fmt, folder or None, panel=panel)
         if self._pick_save_path is not None:
             path = os.fspath(self._pick_save_path(os.path.join(folder, suggested)) or "")
         else:
-            path = dialogs.get_save_file(self._owner, _TITLES[fmt], start_dir=folder, name=suggested, filt=_FILTERS[fmt])
+            with files.picking():
+                path = dialogs.get_save_file(self._owner, _TITLES[fmt], start_dir=folder, name=suggested, filt=_FILTERS[fmt])
         if not path:
             return ""
+        files.make_room_for(path)
         suffix = zoom_export._NAME_SUFFIX[fmt]
         allowed = zoom_export._SUFFIXES.get(fmt, (suffix,))
         if os.path.splitext(path)[1].lower() not in allowed:
@@ -166,10 +169,16 @@ class FigureExports:
         self._running, self._words, self._fraction = False, "", 0.0
         self._pause(False)
 
+    @staticmethod
+    def _done_words(status) -> str:
+        """The Export Check, and the hidden stain's line if an amber contrast line has taken its place there."""
+        check = status.check_lines
+        return "; ".join(check if set(status.hidden_lines) & set(check) else [*check, *status.hidden_summary])
+
     def _done(self, result):
         snapshot, panel = self._snapshot, self._panel
-        check = zm.figure_status(snapshot, hidden=result.hidden).check_lines
-        self._last = _Landed(time.strftime("%H:%M"), os.fspath(result.path), zm._text(snapshot), "; ".join(check))
+        words = self._done_words(zm.figure_status(snapshot, hidden=result.hidden))
+        self._last = _Landed(time.strftime("%H:%M"), os.fspath(result.path), zm._text(snapshot), words)
         if zm._text(panel.state()) == self._last.made_from:
             panel.jobs.take_hidden(result.hidden, snapshot["blend"])
         panel.flash(f"Exported {os.path.basename(self._last.path)}. {self._last.words}")

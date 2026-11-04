@@ -1006,6 +1006,7 @@ class ReadingStrip(QFrame):
         row = _row(self, margins=(12, 4, 12, 4))
         self.words = QLabel("", self)
         self.words.setObjectName("zoom_reading_words")
+        self.words.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         row.addWidget(self.words, 1)
         row.addWidget(_button("Cancel", "btn_cancel_reading", "Stop Reading These Files. Nothing Part Read Is Placed",
                               actions.cancel_reading, self))
@@ -1015,24 +1016,31 @@ class ReadingStrip(QFrame):
         reading = view.engine.reading
         self.setVisible(reading is not None)
         if reading is not None:
-            self.words.setText(reading_words(reading))
+            words = reading_words(reading)
+            self.words.setText(words)
+            self.words.setToolTip(words)
 
 
 class StatusLine(QLabel):
     """Under the canvas, in place of the app's status bar: what the pointer is over, what a control had to say for a moment,
-    and the one word for a panel on screen with only overview pixels (spec 7.2), in that order."""
+    and the one word for a panel on screen with only overview pixels (spec 7.2), in that order. A label's words would be its
+    width, and a long done message would push the window wider and redo the figure, so they get the room there is and the
+    whole sentence stays in the tooltip."""
 
     def __init__(self, parent=None):
         super().__init__("", parent)
         self.setObjectName("zoom_status_line")
         self.setContentsMargins(12, 2, 12, 2)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._hover, self._flash, self._quality = "", "", ""
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(lambda: self.flash(""))
 
     def _show(self):
-        self.setText(self._hover or self._flash or self._quality)
+        words = self._hover or self._flash or self._quality
+        self.setText(words)
+        self.setToolTip(words)
 
     def hover(self, words):
         self._hover = words

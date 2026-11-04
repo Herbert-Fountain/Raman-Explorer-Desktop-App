@@ -15,6 +15,7 @@ it is unsaved. What ``zoom_project`` leaves to its caller is here, each with its
 from __future__ import annotations
 
 import contextlib
+import ntpath
 import os
 from pathlib import Path
 
@@ -54,14 +55,43 @@ class FigureFiles:
 
     def start_folder(self) -> str:
         """Spec 7.11: the experiment's ``figures`` folder when one is open, otherwise the last folder. Only asked once the
-        experiment's own folder exists, and ``get_experiment`` is not called, so a plate never saved is not built."""
+        experiment's own folder exists, and ``get_experiment`` is not called, so a plate never saved is not built. Asking writes
+        nothing, so the folder may not be there yet: see :meth:`picking` and :meth:`make_room_for`."""
         folder = self._experiment_folder()
-        if not folder:
-            return self._last_folder
-        figures = os.path.join(str(folder), _FIGURES_FOLDER)
+        return os.path.join(str(folder), _FIGURES_FOLDER) if folder else self._last_folder
+
+    @contextlib.contextmanager
+    def picking(self):
+        """Around a real save picker. Qt opens one on the last folder if its start is not there, so ``figures`` is made for as
+        long as it is open and goes again if it is still empty: a press that lands no file leaves the experiment as it was."""
+        figures, made = self.start_folder(), False
+        if self._experiment_folder() and not os.path.isdir(figures):
+            with contextlib.suppress(OSError):
+                os.makedirs(figures)
+                made = True
+        try:
+            yield
+        finally:
+            if made:
+                with contextlib.suppress(OSError):
+                    os.rmdir(figures)
+
+    def make_room_for(self, path):
+        """The folder of a file about to land, which may be ``figures``, made by nobody until now. One that cannot be made says so
+        when the file cannot be written."""
         with contextlib.suppress(OSError):
-            os.makedirs(figures, exist_ok=True)
-        return figures if os.path.isdir(figures) else self._last_folder
+            os.makedirs(os.path.dirname(os.fspath(path)), exist_ok=True)
+
+    def pick_relink(self, c) -> str:
+        """The one file a gone channel now is, or blank if the press was cancelled. Its title names it, since that is all an old
+        project has to look for it by."""
+        if self._pick_open_files is not None:
+            return next((os.fspath(p) for p in self._pick_open_files()), "")
+        name = ntpath.basename(c["file"]["path"])
+        path = dialogs.get_open_file(self._owner, f"Choose Where {name} Is Now", start_dir=self._last_folder, filt=_ADD_FILTER)
+        if path:
+            self._last_folder = os.path.dirname(path)
+        return path
 
     def pick_files(self) -> list:
         """The files a press chose, or nothing if it was cancelled."""
@@ -80,12 +110,14 @@ class FigureFiles:
         suggested = self._suggested_path(S)
         if self._pick_save_path is not None:
             return os.fspath(self._pick_save_path(suggested) or "")
-        return dialogs.get_save_file(self._owner, "Save The Zoom Figure", start_dir=os.path.dirname(suggested),
-                                     name=os.path.basename(suggested), filt=_PROJECT_FILTER)
+        with self.picking():
+            return dialogs.get_save_file(self._owner, "Save The Zoom Figure", start_dir=os.path.dirname(suggested),
+                                         name=os.path.basename(suggested), filt=_PROJECT_FILTER)
 
     # --- saving -------------------------------------------------------------------------------------------------------
 
     def _write(self, S, path) -> bool:
+        self.make_room_for(path)
         try:
             zp.save_project(S, path)
         except zm.Refused as refusal:
