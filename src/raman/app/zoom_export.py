@@ -195,6 +195,10 @@ def _add_largest(hidden, shares):
 
 # --- the file ------------------------------------------------------------------------------------------------
 
+def _not_written(name, error) -> zm.Refused:
+    return zm.Refused(f"{name} Could Not Be Written: {error.strerror or error}. Nothing Was Left Behind.")
+
+
 def _land(path, write, steps):
     """``write(f)`` to a temp file beside ``path``, then that in place of ``path``. Everything that can go wrong leaves
     ``path`` as it was and removes the temp. An error while writing is worded here, whatever was writing."""
@@ -202,7 +206,7 @@ def _land(path, write, steps):
     try:
         handle, temp = tempfile.mkstemp(prefix=_TEMP_PREFIX, suffix=_TEMP_SUFFIX, dir=path.parent)
     except OSError as error:
-        raise zm.Refused(f"{name} Could Not Be Written: {error.strerror or error}.") from error
+        raise _not_written(name, error) from error
     os.close(handle)    # Opened again by name: tifffile asks a file for its name, and one made from a handle has a number.
     try:
         try:
@@ -211,7 +215,7 @@ def _land(path, write, steps):
                 f.flush()
                 os.fsync(f.fileno())
         except OSError as error:
-            raise zm.Refused(f"{name} Could Not Be Written: {error.strerror or error}. Nothing Was Left Behind.") from error
+            raise _not_written(name, error) from error
         steps(_PLACING)
         try:
             replace_retrying(temp, path, budget_s=_REPLACE_BUDGET_S)
@@ -219,7 +223,7 @@ def _land(path, write, steps):
             raise zm.Refused(f"{name} Could Not Be Replaced: Another Program Has It Open, Or It Is Read Only. The File "
                              "There Is As It Was. Close It And Export Again.") from error
         except OSError as error:
-            raise zm.Refused(f"{name} Could Not Be Written: {error.strerror or error}. Nothing Was Left Behind.") from error
+            raise _not_written(name, error) from error
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(temp)

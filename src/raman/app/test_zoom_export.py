@@ -94,11 +94,13 @@ def figure_in(folder, *, stain_name="Hoechst", dic=None, stem="P5_B1", frame=FRA
     h, w = frame
     dic = (rng.random(frame) * 20000).astype(np.uint16) if dic is None else dic
     stain = np.zeros((h, w, 3), np.uint16)
-    stain[h * 2 // 9:h * 2 // 3, w // 4:w * 5 // 6, 2] = 20000 + rng.random((h * 2 // 3 - h * 2 // 9, w * 5 // 6 - w // 4)) * 40000
+    top, bottom, left, right = h * 2 // 9, h * 2 // 3, w // 4, w * 5 // 6
+    stain[top:bottom, left:right, 2] = 20000 + rng.random((bottom - top, right - left)) * 40000
     dic_path, stain_path = folder / f"{stem}_DIC.tif", folder / f"{stem}_Hoechst.tif"
     tifffile.imwrite(dic_path, dic)
     tifffile.imwrite(stain_path, stain, photometric="rgb")
-    files = (_placed(dic_path, "dic", "gray", 0, "DIC", frame), _placed(stain_path, "stain", "stain", 2, stain_name, frame))
+    files = (_placed(dic_path, "dic", "gray", 0, "DIC", frame),
+             _placed(stain_path, "stain", "stain", 2, stain_name, frame))
     S = zm.place_group(new_figure(), PlacedGroup(files, {("stain", "dic"): _ok()}))
     kinds = {kind: True for kind in zm.table_kinds(S)}
     S = zm.set_typed_scale(set_table(S, show=kinds), S["wells"][0]["id"], FIXTURE_UM_PER_PX)
@@ -318,6 +320,21 @@ def test_a_refusal_is_the_model_s_own_sentence_and_nothing_is_written(figure, tm
     assert wanted
     with pytest.raises(Refused, match=re.escape(wanted)):
         export_figure(snap(S), tmp_path / "f.png", "png")
+    assert list(tmp_path.iterdir()) == []
+
+
+class _NoFrame:
+    """``QImage`` as it is when memory has run out: a null image, with no word said (contract section 20)."""
+    Format = QImage.Format
+
+    def __new__(cls, *_args):
+        return QImage()
+
+
+def test_a_frame_qt_cannot_make_is_said_in_words_and_never_written_as_a_blank(figure, tmp_path, monkeypatch):
+    monkeypatch.setattr(zoom_export, "QImage", _NoFrame)
+    with pytest.raises(Refused, match="Not Enough Memory.*Lower The Panel Height"):
+        exported(figure, tmp_path)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -632,6 +649,7 @@ def test_the_audit_says_what_it_finds_on_a_file_that_is_not_as_promised(tmp_path
     a = audit.check_file(rgba)
     assert a["mode"] == "RGBA" and a["record_id"] is None and a["icc"] is None and a["dpi"] is None
     deflate = tmp_path / "deflate.tif"
-    tifffile.imwrite(deflate, np.zeros((4, 6, 4), np.uint8), photometric="rgb", compression="zlib", extrasamples=["unassalpha"])
+    tifffile.imwrite(deflate, np.zeros((4, 6, 4), np.uint8), photometric="rgb", compression="zlib",
+                     extrasamples=["unassalpha"])
     a = audit.check_file(deflate)
     assert a["samples"] == 4 and a["compression"] == "ADOBE_DEFLATE" and a["icc"] is None and a["record_id"] is None

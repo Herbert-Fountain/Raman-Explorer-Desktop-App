@@ -173,22 +173,25 @@ def svg_panels(path) -> dict:
 
 def export_job(project, path, fmt, dpi=None) -> dict:
     """One export of the saved figure ``project`` in this process, on a worker thread as in the app, for
-    ``mem.peak_in_child``. Says whether anything that should stay out of it came in, and what the file turned out to be."""
+    ``mem.peak_in_child``. Says whether its read was cold, whether napari came in, and what the file turned out to be."""
     from qtpy.QtWidgets import QApplication
 
+    from raman.app.zoom_eval import mem
     from raman.app.zoom_export import export_figure
     from raman.session.zoom_project import load_project
 
     app = QApplication.instance() or QApplication([])
     S, notes = load_project(project)
+    source = S["wells"][0]["channels"][0]["file"]["path"]
     outcome = {}
 
     def work():
+        before = mem.read_counters(source)
         started = time.perf_counter()
         try:
             result = export_figure(S, path, fmt, dpi=dpi)
-            outcome.update(export_s=time.perf_counter() - started, size=result.size, dpi=result.dpi,
-                           record_id=result.record_id, legend=result.legend,
+            outcome.update(export_s=time.perf_counter() - started, read=mem.classify_read(before, mem.read_counters(source)),
+                           size=result.size, dpi=result.dpi, record_id=result.record_id, legend=result.legend,
                            hidden={f"{well} {kind}": share for (well, kind), share in result.hidden.items()})
         except BaseException as error:      # Kept broad: the job has to report it from the thread it died on.
             outcome["error"] = repr(error)
