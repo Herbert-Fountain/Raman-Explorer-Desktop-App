@@ -206,7 +206,7 @@ class ZoomFigurePanel(QWidget):
                          selected_box=min(self.canvas.selected[1], self._S["nPanels"] - 1), selected_kind=self._selected_kind,
                          unsaved=self.is_unsaved(), has_project=self.files.path is not None, can_undo=back > 0,
                          can_redo=forward > 0, said=tuple(self._said), recover=self.files.offered_recovery,
-                         export=self.exports.view(), preview_exact=self._preview_exact)
+                         export=self.exports.view(), preview_exact=self._preview_exact, faint=self.jobs.faint)
 
     def say(self, text):
         """One line, until the next edit."""
@@ -381,10 +381,10 @@ class ZoomFigurePanel(QWidget):
     def dismiss_recovery(self):
         self.files.dismiss_recovery()
 
-    def add_files(self, paths=None):
+    def add_files(self, paths=None, into=None):
         paths = self.files.pick_files() if paths is None else paths
         if paths:
-            self.jobs.add_files([os.path.normpath(os.fspath(path)) for path in paths])
+            self.jobs.add_files([os.path.normpath(os.fspath(path)) for path in paths], into)
 
     def cancel_reading(self):
         self.jobs.cancel_reading()
@@ -422,14 +422,7 @@ class ZoomFigurePanel(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        """Goes as Add Files does, except that a dropped project opens as a project (spec 7.3)."""
-        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
-        projects = [path for path in paths if path.lower().endswith(".json")]
-        if projects:
-            self.open_path(projects[0])
-        else:
-            self.add_files(paths)
-        event.acceptProposedAction()
+        self.wells._actions.take_drop(event)
 
     def dispose(self):
         """Stop what is reading, as a test's teardown needs: in the app the panel lives as long as the window."""
@@ -485,7 +478,7 @@ class ZoomFigurePanel(QWidget):
         """Every sentence on the page: what a control said, the engine's notes, ``figure_status``'s, and the offers."""
         offers = [offer.text for offer in zm.combine_offer(self._S)]
         flash = [self.status_line.flashed()] if self.status_line.flashed() else []
-        return [*self._said, *flash, *self.jobs.engine.notes, *self._status.notes, *offers]
+        return [*self._said, *flash, *self.jobs.engine.notes, *self._status.notes, *offers, *(f.text for f in self.jobs.faint)]
 
 
 def build_zoom_figure_panel(*, get_experiment, experiment_folder, selected_well, owner, cfg, pick_save_path=None,

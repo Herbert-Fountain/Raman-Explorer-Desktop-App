@@ -12,10 +12,14 @@ which came out under the target, and is kept here because its panel went away:
 * **A Merged panel swaps once:** it stays on the pyramid until all its reads are exact, so it is never half refined. A
   refine reads for one panel, and writes each read here as it gets it, so a read two panels share is read once.
 * **The GUI thread never touches a file here.** With no pass yet a panel has no pixels and the canvas says Image Needed.
+
+:func:`hard_to_see` asks of those pixels what the tool's hint asks after each paint: has a label, a bar or a box nearly gone on the
+picture under it (contract section 19, spec 7.6)?
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -24,6 +28,7 @@ from raman.core.app_logging import get_logger as _get_logger
 from raman.core.channel_merge import Merger
 from raman.imaging import zoom_sources
 from raman.session import zoom_contrast as zc
+from raman.session import zoom_geometry as zg
 from raman.session import zoom_model as zm
 from raman.session import zoom_render as zr
 
@@ -42,6 +47,10 @@ OVERVIEW = "overview"         # the pyramid, and by the tool's rule that is enou
 WAITING = "waiting"           # the pyramid, and the file's own pixels are wanted
 NO_PIXELS = "none"            # no pass yet, so the canvas draws the tool's gray
 BLANK = "blank"               # no such channel in this well
+
+_FAINT_LEVELS = 20            # The tool's, of 255: a mark this close in gray to what is under it has nearly gone.
+_FAINT_SHARE = 0.4            # Not the tool's, and a starting value: this much of it that close has too, whatever the rest is.
+_FAINT_WORDS = {"label": "The Label", "scale": "The Scale Bar", "box": "The Box"}
 
 
 class _NoPixels(Exception):
@@ -214,6 +223,61 @@ class FigurePixels:
                                                      out_h=r.out_h, interp=r.interp)
             return True
         return work
+
+
+# --- a mark that has nearly gone ------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Faint:
+    """One line of the hint. ``part`` is ``label``, ``scale`` or ``box``, ``color`` what it is drawn in, ``names`` the rows it has
+    gone on, and ``levels``, for a box, the frame colors of the boxes. One press takes it to black if it is light, and to white."""
+    part: str
+    color: str
+    names: tuple
+    levels: tuple = ()
+
+    @property
+    def text(self) -> str:
+        return f"{_FAINT_WORDS[self.part]} On {', '.join(self.names)} Is Hard To See On This Background."
+
+    @property
+    def use(self) -> str:
+        return "#000000" if zg.color_gray(self.color) > 127 else "#ffffff"
+
+    @property
+    def word(self) -> str:
+        return "Use Black" if self.use == "#000000" else "Use White"
+
+
+def _is_lost(pixels, rects, img, gray) -> bool:
+    """Whether a mark of ``gray`` has nearly gone on those rectangles of a panel's 0xffRRGGBB ``pixels``, clipped to it, by the tool's
+    weights, each of a box's lines counting for its length. The tool asks only of the mean, which reads a label half on a white corner
+    and half on a dark well as 207 under its 255, plain as can be, when P5 B1's is hard to read (measured, hidden)."""
+    under = []
+    for x0, y0, x1, y1 in rects:
+        left, top = max(0, int(x0 - img["x"])), max(0, int(y0 - img["y"]))
+        part = pixels[top:max(top, int(np.ceil(y1 - img["y"]))), left:max(left, int(np.ceil(x1 - img["x"])))]
+        under.append((0.299 * ((part >> 16) & 255) + 0.587 * ((part >> 8) & 255) + 0.114 * (part & 255)).ravel())
+    under = np.concatenate(under)
+    if not under.size:
+        return False
+    return abs(under.mean() - gray) < _FAINT_LEVELS or np.mean(np.abs(under - gray) < _FAINT_LEVELS) >= _FAINT_SHARE
+
+
+def hard_to_see(S, layout, images) -> tuple:
+    """A :class:`Faint` per part and color, from ``images``, what :meth:`FigurePixels.images` gave for ``layout``. It takes one rule to
+    all three, on gray alone: a box in red on a picture of the same gray can be told by its hue, but not in print or by every eye. A
+    panel with no pixels yet says nothing."""
+    panels = {(p["row"], p["column"]): p for p in layout.panels}
+    groups = {}
+    for mark in zg.mark_regions(zm.figure_state(S), layout):
+        panel, pixels = panels[mark["row"], mark["panel"]], images.get((mark["row"], mark["panel"]))
+        if pixels is not None and _is_lost(pixels, mark["rects"], panel["img"], zg.color_gray(mark["color"])):
+            names, levels = groups.setdefault((mark["part"], mark["color"]), ({}, {}))
+            names[zm._panel_name(S, panel)] = True
+            if "level" in mark:
+                levels[mark["level"]] = True
+    return tuple(Faint(part, color, tuple(names), tuple(sorted(levels))) for (part, color), (names, levels) in groups.items())
 
 
 # --- the hidden stain ---------------------------------------------------------------------------------------------------

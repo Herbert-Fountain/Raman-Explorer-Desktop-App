@@ -217,6 +217,38 @@ def test_an_outline_is_a_line_on_the_panel_s_scale_in_what_its_mark_stands_out_f
     assert next(op for op in _text_and_bar_ops(state, panel_h) if "outline" in op)["outline"] == {"color": edge, "t": t}
 
 
+def _hint_state(**label):
+    style = {"frameColors": ["#000000", "#ff0000", "#ffff00"], "frameT": 0.8, "boxT": 0.7, "gap": 0.7, "margin": 1,
+             "bg": "#ffffff", "rowAlign": "right",
+             "label": {"size": 7, "inset": 5, "corner": "tl", "color": "#ffffff", "bold": True, **label},
+             "scale": {"mode": "auto", "lengthUm": None, "panels": "last", "color": "#ffffff", "thick": 1.4, "textSize": 9,
+                       "margin": 5, "gap": 3}}
+    chain = [{"x": 0, "y": 0, "w": 200, "h": 200}, {"x": 50, "y": 50, "w": 100, "h": 100}, {"x": 75, "y": 75, "w": 50, "h": 50}]
+    return {"nPanels": 3, "zoomAspect": 1, "style": style, "rows": [{"id": "w1", "chain": chain, "label": "B1", "pixelSize": 0.5}]}
+
+
+def test_a_labels_region_is_the_tools_and_a_bars_is_itself_and_a_box_is_its_four_lines():
+    """Contract section 19: width size * 0.62 * letters, height size * 0.72, up from the baseline, and left of an end anchor."""
+    state = _hint_state()
+    layout = zg.compute_layout(state, 200)
+    marks = {mark["part"]: mark for mark in reversed(zg.mark_regions(state, layout))}
+    ops = zg.figure_ops(state, layout)
+    label = next(op for op in ops if op.get("role") == "label")
+    width = label["size"] * 0.62 * 2
+    assert marks["label"]["rects"] == [(label["x"], label["y"] - label["size"] * 0.72, label["x"] + width, label["y"])]
+    bar = next(op for op in ops if op.get("role") == "scalebar")
+    assert marks["scale"]["rects"] == [(bar["x"], bar["y"], bar["x"] + bar["w"], bar["y"] + bar["h"])]
+    assert marks["box"]["color"] == "#ff0000" and marks["box"]["level"] == 1 and len(marks["box"]["rects"]) == 4
+    right = zg.mark_regions(_hint_state(corner="br") | {}, zg.compute_layout(_hint_state(corner="br"), 200))[0]
+    assert right["rects"][0][2] - right["rects"][0][0] == pytest.approx(width)
+
+
+def test_a_mark_with_an_outline_needs_no_hint():
+    state = {**_hint_state(), "outline": {"label": True, "scale": True}}
+    parts = {mark["part"] for mark in zg.mark_regions(state, zg.compute_layout(state, 200))}
+    assert parts == {"box"}
+
+
 def test_channels_frames_take_the_first_color_and_a_press_only_selects():
     """Spec 7.6: a press in Channels selects the row and channel. To move boxes, switch to Zoom Levels."""
     state = {**A2_STATE, "layout": "channels"}

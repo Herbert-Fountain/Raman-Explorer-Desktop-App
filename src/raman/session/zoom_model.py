@@ -467,6 +467,35 @@ def _refuse_a_size(well, c):
         raise Refused(size_refusal_text(c["name"], reference["shape"], c["shape"]))
 
 
+def _refuse_joining(S, target, c, *, instead=""):
+    """What a well will not take (spec 7.3), however a channel comes to it."""
+    if c["role"] == zc.ROLE_OVERLAY or _is_overlay_well(target):
+        raise Refused("A Finished Overlay Stands Alone, So Nothing Moves Into Or Out Of Its Well.")
+    if c["role"] == zc.ROLE_GRAY and _reference(target)["role"] != zc.ROLE_GRAY:
+        raise Refused(f"{_well_name(S, target)} Is Framed On Its First Stain, So A {c['name']} Cannot Join It.{instead}")
+    _refuse_a_size(target, c)
+
+
+def place_on_well(S, group, well_id) -> tuple:
+    """What a drop on a well's line brings (spec 7.3), joining that well by the rules of :func:`move_channel`. ``(S, the channels
+    to measure, sentences)``, with one sentence per file refused, which is not added. All refused, ``S`` is the one given, so it is
+    no step. An all-zero file is left out, as :func:`placement_notes` says."""
+    placed, joined, refused = _copy(S), [], []
+    target = _find_well(placed, well_id)
+    for f in group.files:
+        if f.kind == "empty":
+            continue
+        c = _new_channel(placed, f)
+        try:
+            _refuse_joining(placed, target, c)
+        except Refused as refusal:
+            refused.append(str(refusal))
+            continue
+        _join_unmeasured(target, c)
+        joined.append(c["id"])
+    return (_settled(placed) if joined else S), joined, refused
+
+
 def move_channel(S, channel_id, well_id) -> dict:
     """``channel_id`` moved to another well, or to a new one with ``well_id=None`` (spec 7.3). A move clears a hand-set
     offset, and the caller runs the aligner and delivers both as one step through :func:`apply_alignment`. A DIC cannot
@@ -479,11 +508,8 @@ def move_channel(S, channel_id, well_id) -> dict:
     if c["role"] == zc.ROLE_OVERLAY or (target is not None and _is_overlay_well(target)):
         raise Refused("A Finished Overlay Stands Alone, So Nothing Moves Into Or Out Of Its Well.")
     _refuse_taking_a_reference(S, source, c, "Move")
-    if c["role"] == zc.ROLE_GRAY and target is not None and _reference(target)["role"] != zc.ROLE_GRAY:
-        raise Refused(f"{_well_name(S, target)} Is Framed On Its First Stain, So A {c['name']} Cannot Join It. "
-                      f"Move The Stains Into {_well_name(S, source)} Instead.")
     if target is not None:
-        _refuse_a_size(target, c)
+        _refuse_joining(S, target, c, instead=f" Move The Stains Into {_well_name(S, source)} Instead.")
     source["channels"].remove(c)
     if target is None:
         target = _new_well(S, detect_well_label(c["file"]["path"]))
@@ -1327,7 +1353,8 @@ class Status:
     - ``channel_states``: ``{channel_id: {text, refuses, amber, actions, reason, signal, file}}``. ``refuses`` is about
       alignment, and ``file`` says why the file cannot be read, or is blank.
     - ``well_states``: ``{well_id: {text, trouble}}``, for each well's one line.
-    - ``section_headers``: ``{fold title: state}``.
+    - ``section_headers``: ``{fold title: state}``, and ``amber_sections``, the titles of those the Export Check has an amber
+      line about, whose header says it folded (spec 7.2).
     """
     ready: bool
     refusal: str | None
@@ -1344,6 +1371,7 @@ class Status:
     channel_states: dict
     well_states: dict
     section_headers: dict
+    amber_sections: tuple = ()
 
 
 def figure_status(S, *, hidden=None) -> Status:
@@ -1374,4 +1402,6 @@ def figure_status(S, *, hidden=None) -> Status:
                   hidden_summary=_hidden_summary(S, hidden, footer_says_it=third == hidden_first),
                   channel_states={c["id"]: _channel_state(w, c) for w in S["wells"] for c in w["channels"]},
                   well_states={w["id"]: _well_state(w) for w in S["wells"]},
-                  section_headers=_section_headers(S, scale))
+                  section_headers=_section_headers(S, scale),
+                  amber_sections=tuple(title for title, lines in (("Contrast", contrast), ("Scale Bar", scale))
+                                       if any(is_amber for _, is_amber in lines)))

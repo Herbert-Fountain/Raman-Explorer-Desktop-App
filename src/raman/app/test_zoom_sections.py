@@ -3,6 +3,7 @@ and the export's footer, pressed and typed into in a hidden window. A control is
 it owes. What each operation does is ``test_zoom_ops``'s, so what is checked here is that a hand gets there and comes back."""
 import time
 import zipfile
+from threading import Event
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ from qtpy.QtGui import QColor, QKeyEvent, QWheelEvent
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QWidget
 
-from raman.app import dialogs, gui_flows, zoom_export, zoom_figure_export, zoom_figure_files, zoom_sections
+from raman.app import dialogs, gui_flows, zoom_export, zoom_figure_export, zoom_figure_files, zoom_preview, zoom_sections
 from raman.app.test_zoom_figure_panel import (_DIC, _HOECHST, _a_folder_of_its_own, _app, _bright_nuclei, _figure_pixels,  # noqa: F401
                                               _gray, _make_active, _no_hidden_stain_unless_asked, _overlay, _refused, _stain,
                                               add, amber_lines, b1_pair, channel, drag_box, fake_align, folder, hidden_job,
@@ -343,6 +344,37 @@ def test_a_gamma_beside_a_hidden_stain_is_in_the_export_check_and_the_hidden_lin
     assert "Gamma 1.5" in done._done_words(zm.figure_status(S, hidden=panel.jobs.hidden_now(S["blend"])))
 
 
+def test_an_export_carries_the_figure_as_it_was_at_the_press(hidden_job, make_panel, fake_align, folder, export_to, monkeypatch):
+    """Spec 7.10. Use Stain On Top stays enabled during an export, so a snapshot taken any later than the press would have it."""
+    panel = small(add(make_panel(pick_save_path=export_to), *_bright_nuclei(folder)))
+    target = export_to.path / "at_the_press.png"
+    export_to.answer = str(target)
+    reached, go_on = Event(), Event()
+    engine = panel.jobs.engine
+    real = engine.export
+
+    def held_export(work, **callbacks):
+        def held(should_stop, report):
+            reached.set()
+            go_on.wait(30)
+            return work(should_stop, report)
+        return real(held, **callbacks)
+
+    monkeypatch.setattr(engine, "export", held_export)
+    was = qt_worker.set_synchronous(False)
+    try:
+        press(panel, "PNG")
+        assert qt_wait.wait_for(reached.is_set, timeout_s=20)
+        press(panel, "Use Stain On Top")
+        assert state(panel)["blend"] == "on_top"
+        go_on.set()
+        settled(panel)
+        assert zcap.read_record(str(target))["blend"]["name"] == "screen"
+    finally:
+        go_on.set()
+        qt_worker.set_synchronous(was)
+
+
 def test_a_hidden_stain_on_several_wells_is_one_line_on_the_page(panel_with_b1, folder):
     panel = panel_with_b1
     add(panel, _gray(folder / "P5_B2_DIC.tif", seed=4), _stain(folder / "P5_B2_Hoechst.tif", seed=6))
@@ -363,6 +395,31 @@ def test_the_printed_size_is_the_exports_own_words(panel_with_b1):
 
 
 # --- what a section owes the panel ----------------------------------------------------------------------------------------
+
+def test_a_folds_header_goes_amber_with_the_line_it_states(panel_with_b1):
+    """Spec 7.2: a folded section still gives the answer, and that includes whether to worry."""
+    panel = panel_with_b1
+    header = named(panel, "zoom_fold_state_contrast", QLabel)
+    assert not header.property("amber") and header.property("muted")
+    type_number(panel, "field_contrast_gamma", "1.5")
+    assert header.property("amber") and not header.property("muted")
+
+
+def test_a_shared_stains_header_goes_amber_too(two_wells):
+    """It says Hoechst 1 To 65535, Shared By 2, where the Export Check says Same In All Wells."""
+    panel = two_wells
+    type_number(panel, "field_contrast_gamma", "1.5")
+    assert named(panel, "zoom_fold_state_contrast", QLabel).text().endswith("Shared By 2")
+    assert named(panel, "zoom_fold_state_contrast", QLabel).property("amber")
+
+
+def test_a_press_on_merged_leaves_the_tab_where_it_was(panel_with_b1):
+    """Spec 7.2: Merged has no one channel to pick, and the last one in hand stays in hand."""
+    panel = panel_with_b1
+    panel.canvas.channel_selected.emit(zc.ROLE_GRAY)
+    panel.canvas.channel_selected.emit(None)
+    assert _contrast_on(panel)["name"] == "DIC"
+
 
 def test_a_fold_stays_as_a_hand_left_it_across_runs(make_panel, fake_align):
     """Spec 7.2. A fold no hand has touched opens with a figure or not, as the mock does, and one a hand has stays."""
@@ -432,6 +489,172 @@ def test_well_moved_up_is_a_row_up(panel_with_b1, folder):
     button = panel.wells.block_of(second).findChild(QAbstractButton, "btn_move_well_up")
     button.click()
     assert [w["label"] for w in state(panel)["wells"]] == ["B2", "B1"]
+
+
+# --- a mark that has nearly gone on its picture -----------------------------------------------------------------------------
+
+@pytest.fixture
+def bright_gray(panel, folder):
+    """A gray figure, so with Outline Off as it opens, on a picture Auto draws nearly white, as P5 B1's DIC is at its corners."""
+    data = np.full((96, 128), 60000, np.uint16)
+    data[:1, :4] = 100
+    tifffile.imwrite(folder / _DIC, data)
+    return add(panel, str(folder / _DIC))
+
+
+def faint_lines(panel):
+    return [w.text() for w in panel.notes.findChildren(QLabel, "zoom_faint_words") if w.isVisibleTo(panel)]
+
+
+def test_a_label_lost_on_a_bright_picture_says_so_and_one_press_brings_it_back(bright_gray):
+    """Contract section 19. White on nearly white, with nothing to say so."""
+    panel = bright_gray
+    assert not zm.outline_on(state(panel), "label")
+    assert faint_lines(panel) == ["The Label On B1 Is Hard To See On This Background."]
+    assert "The Label On B1 Is Hard To See On This Background." in panel.messages()
+    before = steps(panel)
+    press(panel, "Use Black")
+    settled(panel)
+    assert state(panel)["style"]["label"]["color"] == "#000000" and steps(panel) == before + 1
+    assert not faint_lines(panel) and "Use Black" not in visible_buttons(panel)
+    press(panel, "Undo")
+    settled(panel)
+    assert faint_lines(panel) == ["The Label On B1 Is Hard To See On This Background."]
+
+
+def test_an_outline_is_what_makes_a_label_safe_on_anything(bright_gray):
+    panel = bright_gray
+    open_fold(panel, "Style")
+    named(panel, "tick_label_outline").click()
+    settled(panel)
+    assert not faint_lines(panel)
+
+
+def test_a_dark_label_on_a_dark_picture_is_offered_white(panel, folder):
+    tifffile.imwrite(folder / _DIC, np.full((96, 128), 100, np.uint16))
+    add(panel, str(folder / _DIC))
+    panel.apply(zo.set_style, "labelColor", "#000000")
+    panel.apply(zo.set_contrast_limit, channel(panel, "DIC")["id"], "min", 5000)
+    settled(panel)
+    assert faint_lines(panel) == ["The Label On B1 Is Hard To See On This Background."]
+    press(panel, "Use White")
+    assert state(panel)["style"]["label"]["color"] == "#ffffff"
+
+
+def test_a_scale_bar_lost_on_its_picture_has_its_own_line_and_press(bright_gray):
+    panel = bright_gray
+    open_fold(panel, "Scale Bar")
+    type_number(panel, "field_pixel_size", "0.5")
+    settled(panel)
+    assert "The Scale Bar On B1 Is Hard To See On This Background." in faint_lines(panel)
+    line = next(w for w in panel.notes.findChildren(QWidget, "zoom_faint_line") if "Scale Bar" in w.findChild(QLabel).text())
+    line.findChild(QAbstractButton).click()
+    settled(panel)
+    assert state(panel)["style"]["scale"]["color"] == "#000000" and state(panel)["style"]["label"]["color"] == "#ffffff"
+    assert faint_lines(panel) == ["The Label On B1 Is Hard To See On This Background."]
+
+
+def test_a_box_lost_on_its_picture_says_so_and_changes_what_opens_into_that_panel(bright_gray):
+    """Spec 7.6: the hint extends to boxes. A box and the frame of the panel it opens into are one color."""
+    panel = bright_gray
+    panel.apply(zo.set_frame_color, 2, "#ffffff")
+    panel.apply(zo.set_frame_color, 3, "#ffffff")
+    settled(panel)
+    assert "The Box On B1 Is Hard To See On This Background." in faint_lines(panel)
+    line = next(w for w in panel.notes.findChildren(QWidget, "zoom_faint_line") if "Box" in w.findChild(QLabel).text())
+    line.findChild(QAbstractButton).click()
+    settled(panel)
+    assert state(panel)["style"]["frameColors"][:4] == ["#000000", "#ff0000", "#000000", "#000000"]
+    assert "The Box On B1 Is Hard To See On This Background." not in faint_lines(panel)
+
+
+def test_nothing_is_said_of_a_mark_that_stands_out(panel_with_b1):
+    assert not faint_lines(panel_with_b1)
+
+
+@pytest.mark.parametrize("share, says", [(0.5, True), (0.25, False)])
+def test_a_label_half_on_a_white_corner_is_lost_though_its_mean_is_not(bright_gray, share, says):
+    """P5 B1's DIC, alone: a white corner under part of its label and a dark well under the rest, with a mean of 207 under its 255."""
+    panel = bright_gray
+    S, layout = panel.state(), panel._layout
+    label = next(mark for mark in zg.mark_regions(zm.figure_state(S), layout) if mark["part"] == "label")
+    x0, y0, x1, y1 = label["rects"][0]
+    img = next(p["img"] for p in layout.panels if (p["row"], p["column"]) == (label["row"], label["panel"]))
+    pixels = np.full((img["h"], img["w"]), 0xff101010, np.uint32)
+    left, top = int(x0 - img["x"]), int(y0 - img["y"])
+    wide, tall = int(np.ceil(x1 - img["x"])) - left, int(np.ceil(y1 - img["y"])) - top
+    pixels[top:top + tall, left:left + round(wide * share)] = 0xffffffff
+    found = [faint for faint in zoom_preview.hard_to_see(S, layout, {(label["row"], label["panel"]): pixels}) if faint.part == "label"]
+    assert bool(found) is says
+    assert abs(((pixels[top:top + tall, left:left + wide] >> 8) & 255).mean() - 255) > 20
+
+
+# --- what a row says on the figure --------------------------------------------------------------------------------------------
+
+def row_label(panel, row=0):
+    S = state(panel)
+    return next(op for op in zg.figure_ops(zm.figure_state(S), zm.figure_layout(S)) if op.get("role") == "label" and op["row"] == row)
+
+
+def row_fields(panel):
+    QApplication.processEvents()      # a widget a layout has just taken in shows on the next pass of the loop
+    return sorted((w for w in panel.findChildren(QLineEdit, "field_row_label") if w.isVisibleTo(panel)), key=lambda w: w.y())
+
+
+def test_a_row_label_is_edited_there_as_one_step_and_never_changes_by_itself(panel_with_b1):
+    """Spec 7.6. With one well in several rows, the Label field reaches no row at all."""
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    panel.select_well("w1")
+    field = row_fields(panel)[0]
+    assert field.text() == "B1"
+    before = steps(panel)
+    gui_flows.type_text(field, "Hoechst Merged")
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert row_label(panel)["text"] == "Hoechst Merged" and steps(panel) == before + 1
+    panel.wells._actions.rename_well("w1", "B9")
+    assert row_label(panel)["text"] == "Hoechst Merged"
+    press(panel, "Undo")
+    press(panel, "Undo")
+    assert row_label(panel)["text"] == "B1" and field.text() == "B1"
+
+
+def test_a_blank_row_label_draws_no_label(panel_with_b1):
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    panel.select_well("w1")
+    field = row_fields(panel)[0]
+    gui_flows.type_text(field, "")
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    S = state(panel)
+    assert not [op for op in zg.figure_ops(zm.figure_state(S), zm.figure_layout(S)) if op.get("role") == "label"]
+    assert field.text() == ""
+
+
+def test_a_row_label_field_passed_through_changes_nothing(panel_with_b1):
+    """An edited label never changes by itself, so merely passing through must not freeze one that should still follow the well."""
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    panel.select_well("w1")
+    before, text = steps(panel), panel.state_json()
+    row_fields(panel)[0].editingFinished.emit()
+    assert steps(panel) == before and panel.state_json() == text
+
+
+def test_each_view_of_a_well_has_its_own_row_label(panel_with_b1):
+    panel = panel_with_b1
+    panel.wells._actions.toggle_well("w1")
+    panel.select_well("w1")
+    named(panel, "tick_show_hoechststainuint16").click()
+    assert sorted(field.text() for field in row_fields(panel)) == ["Hoechst", "Merged"]
+    assert sorted(w.text() for w in panel.findChildren(QLabel, "zoom_row_label_word") if w.isVisibleTo(panel)) == ["Hoechst", "Merged"]
+    assert [row_label(panel, 0)["text"], row_label(panel, 1)["text"]] == [row_fields(panel)[0].text(), row_fields(panel)[1].text()]
+    S = state(panel)
+    views = zm.views_for(S, S["wells"][0])
+    panel.wells._actions.set_row_label("w1", views[0], "First Row")
+    assert row_label(panel, 0)["text"] == "First Row" and row_label(panel, 1)["text"] == zm.view_name(S, views[1])
+    named(panel, "tick_show_merged").click()
+    assert [field.text() for field in row_fields(panel)] == ["First Row" if views[0] != zm.MERGED else "Hoechst"]
 
 
 # --- the table ------------------------------------------------------------------------------------------------------------

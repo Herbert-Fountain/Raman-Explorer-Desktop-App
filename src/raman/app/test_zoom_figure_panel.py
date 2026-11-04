@@ -17,7 +17,7 @@ import tifffile
 from qtpy.QtCore import QEvent, QPointF, Qt
 from qtpy.QtGui import QKeyEvent
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit
+from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QWidget
 
 from raman.app import dialogs, gui_flows, zoom_engine, zoom_figure_jobs, zoom_figure_panel
 from raman.app.zoom_eval import census, placement
@@ -772,6 +772,92 @@ def test_an_undo_of_new_goes_to_save_as_too(make_panel, fake_align, b1_pair, tmp
     assert panel.save_project() and len(asks) == 2
 
 
+def test_a_project_opened_in_a_fresh_panel_gets_its_pixels(make_panel, fake_align, b1_pair, tmp_path):
+    """A project holds no pixels, so nothing shows until a pass reads its files. Without one it stays Image Needed for good, with no
+    histogram to set a contrast by."""
+    path = tmp_path / "b1.zoomfigure.json"
+    first = make_panel(pick_save_path=lambda _suggested: str(path))
+    add(first, *b1_pair)
+    assert first.save_project()
+    panel = make_panel()
+    assert panel.open_path(path)
+    settled(panel)
+    assert panel.panel_quality() and "none" not in _quality(panel) and not panel.is_unsaved()
+    picture = panel.findChild(QWidget, "zoom_histogram").grab().toImage()
+    assert len({picture.pixel(x, picture.height() - 2) for x in range(picture.width())}) > 1      # bars, on its white
+
+
+# --- a file dropped on a well's line -------------------------------------------------------------------------------------------
+
+def _dropped_on(panel, well_id, *paths):
+    gui_flows.drop_files(panel.wells.block_of(well_id), paths)
+    return settled(panel)
+
+
+@pytest.fixture
+def two_gray_wells(panel, folder):
+    return add(panel, _gray(folder / "P5_B1_DIC.tif"), _gray(folder / "P5_B2_DIC.tif", seed=9))
+
+
+def test_a_file_dropped_on_a_well_line_joins_that_well_and_is_measured_as_one_step(two_gray_wells, fake_align, folder):
+    """Spec 7.3. Dropped anywhere else it would start a well of its own."""
+    panel = two_gray_wells
+    second = state(panel)["wells"][1]["id"]
+    steps = panel._history.steps()[0]
+    _dropped_on(panel, second, _stain(folder / "Later_Hoechst.tif"))
+    wells = state(panel)["wells"]
+    assert [[c["name"] for c in w["channels"]] for w in wells] == [["DIC"], ["DIC", "Hoechst"]]
+    assert channel(panel, "Hoechst")["how"] == zm.HOW_ALIGNED and fake_align.asked == ["Later_Hoechst.tif"]
+    assert panel._history.steps()[0] == steps + 1
+    panel.undo()
+    assert [len(w["channels"]) for w in state(panel)["wells"]] == [1, 1]
+
+
+@pytest.mark.parametrize("make, words", [(lambda folder: _stain(folder / "Small_Hoechst.tif", shape=(40, 40)), "Hoechst"),
+                                         (lambda folder: _overlay(folder / "XY01_Overlay.tif"), "A Finished Overlay Stands Alone")],
+                         ids=["a size no canvas rule takes", "a finished overlay"])
+def test_a_file_a_well_will_not_take_is_refused_with_a_sentence_and_adds_nothing(two_gray_wells, folder, make, words):
+    panel = two_gray_wells
+    before = panel.state_json()
+    steps = panel._history.steps()[0]
+    _dropped_on(panel, state(panel)["wells"][0]["id"], make(folder))
+    assert panel.state_json() == before and panel._history.steps()[0] == steps
+    assert any(words in message for message in panel.messages())
+
+
+def test_a_dic_dropped_on_a_stain_only_well_is_refused_with_a_sentence(panel, folder):
+    add(panel, _stain(folder / _HOECHST))
+    well = state(panel)["wells"][0]
+    _dropped_on(panel, well["id"], _gray(folder / _DIC))
+    assert len(state(panel)["wells"][0]["channels"]) == 1
+    assert any("Is Framed On Its First Stain" in message for message in panel.messages())
+
+
+def test_a_project_dropped_on_a_well_line_opens_as_a_project(two_gray_wells, b1_pair, tmp_path):
+    path = tmp_path / "b1.zoomfigure.json"
+    zp.save_project(_a_figure_with(b1_pair), path)
+    panel = two_gray_wells
+    with gui_flows.MessageBoxDriver():
+        _dropped_on(panel, state(panel)["wells"][0]["id"], path)
+    assert panel.files.path == str(path) and [w["label"] for w in state(panel)["wells"]] == ["B1"]
+
+
+def test_a_drop_for_a_well_gone_by_then_starts_a_well_of_its_own(make_panel, fake_align, folder):
+    """A drop is not placed until its pass has ended, and an undo may have taken the well away by then."""
+    previous = qt_worker.set_synchronous(False)
+    try:
+        panel = make_panel()
+        add(panel, _gray(folder / "P5_B1_DIC.tif"))
+        add(panel, _gray(folder / "P5_B2_DIC.tif", seed=9))
+        second = state(panel)["wells"][1]["id"]
+        gui_flows.drop_files(panel.wells.block_of(second), [_stain(folder / "Later_Hoechst.tif")])
+        panel.undo()
+        settled(panel)
+        assert [[c["name"] for c in w["channels"]] for w in state(panel)["wells"]] == [["DIC"], ["Hoechst"]]
+    finally:
+        qt_worker.set_synchronous(previous)
+
+
 # --- what is typed while a file lands -----------------------------------------------------------------------------------------
 
 def _typing_in(panel, name):
@@ -1081,6 +1167,14 @@ def test_a_hidden_stain_job_goes_when_the_state_moves(hidden_job, make_panel, fa
         assert key not in panel.jobs.engine.status().keys
     finally:
         qt_worker.set_synchronous(previous)
+
+
+def test_a_stain_with_its_own_panel_is_not_judged(hidden_job, panel_with_b1):
+    """Spec 7.7: the export-size read is the longest there is, and with its own panel in the figure nothing is hidden for good."""
+    panel = panel_with_b1
+    assert zoom_figure_panel.panels_to_judge(panel.state())
+    panel.apply(lambda S: zm.set_table(S, show={"hoechst:stain:uint16": True}))
+    assert not zoom_figure_panel.panels_to_judge(panel.state())
 
 
 def test_a_box_drag_reads_panel_one_again_for_no_hidden_share(hidden_job, panel_with_b1, monkeypatch):

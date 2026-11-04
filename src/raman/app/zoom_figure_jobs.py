@@ -23,7 +23,7 @@ from qtpy.QtWidgets import QApplication, QLineEdit
 
 from raman.app.zoom_engine import (KIND_REFINE, KIND_REFINE_OFF, PRIORITY_OFF_SCREEN, PRIORITY_VISIBLE, DiskReader,
                                    FilesRead, ZoomEngine, channel_identity)
-from raman.app.zoom_preview import hidden_steps
+from raman.app.zoom_preview import hard_to_see, hidden_steps
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session import zoom_contrast as zc
 from raman.session import zoom_model as zm
@@ -59,6 +59,8 @@ class FigureJobs:
         self._measuring = {}               # channel id -> the key of the measure asked for it
         self._joins_step = {}              # a measure's key -> the document text it may land on with no step of its own
         self._relinking = {}               # a relink's key -> the channel it was pressed on
+        self._dropped_on = {}              # a press's key -> the well whose line its files were dropped on
+        self.faint = ()                    # what zoom_preview.hard_to_see last said
         self._hidden, self._hidden_blend, self._hidden_key = {}, None, None
         self._hidden_memory = {}
         self._to_judge = []
@@ -119,6 +121,16 @@ class FigureJobs:
             self.engine.request(key, KIND_REFINE if near else KIND_REFINE_OFF, pixels.refine_work(reads),
                                 PRIORITY_VISIBLE if near else PRIORITY_OFF_SCREEN)
         panel.say_quality()
+        self.judge_marks()
+
+    def judge_marks(self):
+        """Spec 7.6: has a mark nearly gone on its picture? Asked once things settle and as exact pixels land, never during a drag,
+        which has no time for it and would only make a line blink. What it composes the next paint then has."""
+        panel = self._panel
+        faint = () if panel._layout is None else hard_to_see(panel.state(), panel._layout, panel.pixels.images())
+        if faint != self.faint:
+            self.faint = faint
+            panel.tell_sections()
 
     def _forget_hidden_job(self):
         self._hidden_timer.stop()
@@ -140,9 +152,12 @@ class FigureJobs:
 
     # --- asking ---------------------------------------------------------------------------------------------------------
 
-    def add_files(self, paths):
-        """Each press has its own key, since a key still wanted asks for nothing new."""
-        self.engine.add_files((_ADD, next(self._counter)), paths)
+    def add_files(self, paths, into=None):
+        """Each press has its own key, since a key still wanted asks for nothing new. ``into`` is the well whose line a drop named."""
+        key = (_ADD, next(self._counter))
+        if into is not None:
+            self._dropped_on[key] = into
+        self.engine.add_files(key, paths)
 
     def relink(self, channel_id, path):
         """The hash is taken on a job, with the file's pass, and never on the GUI thread (spec 7.11)."""
@@ -188,6 +203,7 @@ class FigureJobs:
         self._measuring.clear()
         self._joins_step.clear()
         self._relinking.clear()
+        self._dropped_on.clear()
         self._hidden, self._hidden_key = {}, None
 
     def cancel_reading(self):
@@ -204,16 +220,18 @@ class FigureJobs:
             if value:
                 panel.show_figure()
                 panel.say_quality()
+                self.judge_marks()
         elif kind == _HIDDEN:
             self._land_hidden(key, value)
         elif kind == _ADD:
-            self._land_files(value)
+            self._land_files(value, self._dropped_on.get(key))
         elif kind == _RELINK:
             self._land_relink(key, value)
         elif kind == _ALIGN:
             self._land_alignment(key, value)
         elif kind == _SCAN and value is not None:
             panel.pixels.add_scan(value)
+            panel.tell_sections()              # a histogram comes from a pass, so an opened project draws its first here
             panel.show_figure()
             self.ask_for_exact_pixels()
 
@@ -221,9 +239,10 @@ class FigureJobs:
         for scan in files_read.scans.values():
             self._panel.pixels.add_scan(scan)
 
-    def _land_files(self, files_read: FilesRead):
+    def _land_files(self, files_read: FilesRead, into=None):
         """One group of a press, as one history step. A group that lost all its files says so through the engine, and is
-        no edit. A file that is exactly what a gone channel lost fills it, and adds no well (spec 7.3)."""
+        no edit. A file that is exactly what a gone channel lost fills it, and adds no well (spec 7.3). A drop on a well's line
+        joins that well if it is still there, and each of its channels is then measured, in the same step."""
         panel, group = self._panel, files_read.group
         self._keep_scans(files_read)
         if not group.files:
@@ -235,11 +254,21 @@ class FigureJobs:
                 S = zp.relink(S, placed, gone[0])[0]
             else:
                 added.append(placed)
-        panel.commit(zm.place_group(S, dataclasses.replace(group, files=tuple(added))))
-        for note in zm.placement_notes(group):
+        added = dataclasses.replace(group, files=tuple(added))
+        to_measure, refused = [], []
+        if any(well["id"] == into for well in S["wells"]):
+            S, to_measure, refused = zm.place_on_well(S, added, into)
+        else:
+            S = zm.place_group(S, added)
+        panel.commit(S)
+        if refused:
+            panel.pixels.keep_scans_of(S)      # up to 132 MB each, for files the figure does not name
+        for note in [*zm.placement_notes(group), *refused]:
             panel.say(note)
         panel.sync()
         self._give_the_figure_the_keys()
+        for channel_id in to_measure:
+            self.measure(channel_id, joins_step=True)
 
     def _give_the_figure_the_keys(self):
         """Unless a field under the panel is being typed in: taking focus would commit it half typed, and the rest of the keys
@@ -336,6 +365,28 @@ class WellActions:
 
     def rename_well(self, well_id, text):
         self._panel.apply(zo.set_well_label, well_id, text)
+
+    def set_row_label(self, well_id, view, text):
+        """What a row says on the figure (spec 7.6). Only what a hand changed: an edited label never changes by itself, so merely
+        passing through a field must not make one of the label a row was only following."""
+        panel, text = self._panel, text.strip()
+        S = panel.state()
+        well = zm._find_well(S, well_id)
+        views = zm.views_for(S, well)
+        if view in views and text != zm._row_label(S, well, view, len(views) > 1):
+            panel.apply(zm.set_row_label, well_id, view, text)
+
+    def take_drop(self, event, well_id=None):
+        """Goes as Add Files does, except that a dropped project opens as a project (spec 7.3), and that what is dropped on a well's
+        line joins that well."""
+        panel = self._panel
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        projects = [path for path in paths if path.lower().endswith(".json")]
+        if projects:
+            panel.open_path(projects[0])
+        else:
+            panel.add_files(paths, into=well_id)
+        event.acceptProposedAction()
 
     def move_well_up(self, well_id):
         self._panel.apply(zo.move_well_up, well_id)

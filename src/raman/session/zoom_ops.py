@@ -541,6 +541,16 @@ def set_frame_color(S, i, color) -> dict:
     return S
 
 
+def set_mark_color(S, part, levels, color) -> dict:
+    """The one press of the hint that a mark has nearly gone (spec 7.6): every label, every bar, or the boxes opening into
+    ``levels``, whose frames are the same color."""
+    if part == "box":
+        for i in levels:
+            S = set_frame_color(S, i, color)
+        return S
+    return set_style(S, {"label": "labelColor", "scale": "barColor"}[part], color)
+
+
 def bar_shown(S, i) -> bool:
     shown = S["style"]["scale"]["panels"]
     return i == S["nPanels"] - 1 if shown == "last" or not isinstance(shown, list) else i in shown

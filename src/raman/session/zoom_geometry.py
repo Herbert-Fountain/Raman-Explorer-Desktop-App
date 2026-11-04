@@ -401,14 +401,19 @@ def _label_op(style, p, H) -> dict:
             "y": img["y"] + img["h"] - inset if bottom else img["y"] + inset + js_round(size * LABEL_CAP_HEIGHT)}
 
 
+def color_gray(color) -> float:
+    """Rec. 601, 0 to 255, of a color written ``#rrggbb``. Anything else raises ValueError."""
+    red, green, blue = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.299 * red + 0.587 * green + 0.114 * blue
+
+
 def _outline_color(color) -> str:
     """What a mark stands out from: black around a light one, which is white on bright DIC, and white around a dark one,
     which black would only thicken. A color not written ``#rrggbb`` counts as light."""
     try:
-        red, green, blue = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        return "#000000" if color_gray(color) >= _LIGHT_LUMA else "#ffffff"
     except ValueError:
         return "#000000"
-    return "#000000" if 0.299 * red + 0.587 * green + 0.114 * blue >= _LIGHT_LUMA else "#ffffff"
 
 
 def _outlined(op, layout, part) -> dict:
@@ -457,6 +462,31 @@ def figure_ops(state, layout) -> list:
     for text in layout.texts:
         ops.append({"k": "text", **{k: v for k, v in text.items() if k != "rotate" or v}})
     return ops
+
+
+def mark_regions(state, layout) -> list:
+    """What each mark lies over, for the hint that one has nearly gone on its picture (contract section 19, spec 7.6). A row per
+    label, bar and box with no outline, since an outline reads on anything: ``part``, ``label``, ``scale`` or ``box``; ``row`` and
+    ``panel``, the one it is drawn on; ``level``, for a box, the frame color it takes; ``color``; and ``rects``, ``(x0, y0, x1,
+    y1)`` in the figure's pixels. A label's is the tool's guess at its ink, and a box's is its four lines."""
+    marks = []
+    for op in figure_ops(state, layout):
+        if op.get("role") == "label" and "outline" not in op:
+            width = op["size"] * LABEL_TEXT_WIDTH * len(op["text"])
+            x0 = op["x"] - width if op["anchor"] == "end" else op["x"]
+            rect = (x0, op["y"] - op["size"] * LABEL_CAP_HEIGHT, x0 + width, op["y"])
+            marks.append({"part": "label", "row": op["row"], "panel": op["panel"], "color": op["color"], "rects": [rect]})
+        elif op.get("role") == "scalebar" and "outline" not in op:
+            rect = (op["x"], op["y"], op["x"] + op["w"], op["y"] + op["h"])
+            marks.append({"part": "scale", "row": op["row"], "panel": op["panel"], "color": op["color"], "rects": [rect]})
+    for p in layout.panels:
+        if not p["blank"] and p["next_box"] is not None:
+            box = _box_op(state["style"], layout, p)
+            x, y, w, h, t = box["x"], box["y"], box["w"], box["h"], box["t"]
+            marks.append({"part": "box", "row": p["row"], "panel": p["column"], "level": p["level"] + 1, "color": box["color"],
+                          "rects": [(x, y, x + w, y + t), (x, y + h - t, x + w, y + h), (x, y, x + t, y + h),
+                                    (x + w - t, y, x + w, y + h)]})
+    return marks
 
 
 # --- the pointer ---------------------------------------------------------------------------------------

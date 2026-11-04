@@ -66,12 +66,13 @@ REACHED_ELSEWHERE = {
     "btn_plane_b": "test_an_overlay_edits_a_plane_or_all_three (test_zoom_sections)",
     "tick_link_planes": "test_an_overlay_edits_a_plane_or_all_three (test_zoom_sections)",
     "tick_in_merged_merged": "Never Shows: Merged Is Not A Channel That Goes In Merged",
+    "btn_use_mark_color": "test_a_label_lost_on_a_bright_picture_says_so_and_one_press_brings_it_back (test_zoom_sections)",
 }
 
 _EFFECTS = ("state", "ops", "pixels", "messages", "page", "selection", "file", "clipboard", "reveal")
 _SETTLE_S = 600                # a real pass of a real file, on the USB drive
 _STATUS_LINE = "zoom_status_line"   # says what the pointer is over and whether pixels are sharp: not any control's doing
-_WELL_NAMES = ("field_channel_name", "field_well_label")
+_WELL_NAMES = ("field_channel_name", "field_well_label", "field_row_label")
 _TO_TYPE_IN_A_BLANK = {"field_pixel_size": "0.5", "field_bar_length": "10"}
 _A_COLOR = "#123456"
 _COLOR_BUTTONS = ("btn_label_color", "btn_background")
@@ -86,7 +87,8 @@ _SECTIONS = {"zoom_header": "Header", "zoom_notes": "Notes", "zoom_wells": "Well
 #: Lower case on purpose, in the approved mock's words: units, and the x of a size. A channel's or a well's name is the operator's,
 #: and is not checked.
 _LOWER_CASE_ALLOWED = {"um", "um/px", "µm", "x", "px", "mm", "pt"}
-_NOT_THE_APPS_WORDS = ("zoom_channel_name", "zoom_well_channels", "zoom_well_label", "zoom_last_export_words", "zoom_ratio_table")
+_NOT_THE_APPS_WORDS = ("zoom_channel_name", "zoom_well_channels", "zoom_well_label", "zoom_last_export_words", "zoom_ratio_table",
+                       "zoom_row_label_word")
 
 
 def is_title_case(words) -> bool:

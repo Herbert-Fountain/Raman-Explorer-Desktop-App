@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from qtpy.QtCore import QPointF, QSignalBlocker, Qt, QTimer
 from qtpy.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
-from qtpy.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
+from qtpy.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
                             QSizePolicy, QStyle, QStyleOptionButton, QToolButton, QVBoxLayout, QWidget)
 
 from raman.app import zoom_export
@@ -45,6 +45,7 @@ _CHANNEL_NAME_W = 70      # Bright Field on one line. A longer name wraps: see _
 _SWATCH = 14
 _SHOW_WELL_W = 120        # The footer's Show, beside Use Stain On Top. A label too long for it stays in the tooltip.
 _LABEL_SHARE = 2          # A well's label against its channels' names, when both want more than its line has.
+_ROW_WORD_W = 84          # Beside a row's label on the figure: the name of its view, which wraps.
 _GRAY_SWATCH = "#808080"
 _FLASH_MS = 7000     # The tool's status note (contract section 4).
 
@@ -131,6 +132,7 @@ class PanelView:
     - ``said``: what the last control had to say, once.
     - ``recover``: the recovery copy on offer, or ``None``.
     - ``export``: :class:`ExportView`. ``preview_exact``: Preview Size is at Export Pixels.
+    - ``faint``: ``zoom_preview.Faint`` for each mark that has nearly gone on its picture, as last measured.
     """
     S: dict
     status: zm.Status
@@ -146,6 +148,7 @@ class PanelView:
     recover: str | None
     export: ExportView
     preview_exact: bool
+    faint: tuple = ()
 
 
 def _flag(widget, name, on):
@@ -472,7 +475,7 @@ class Fold(QWidget):
         words = view.status.section_headers.get(self._title, "")
         if self.state.text() != words:
             self.state.setText(words)
-        amber = bool(words) and any(words in line for line in view.status.amber)
+        amber = bool(words) and self._title in view.status.amber_sections
         _flag(self.state, "amber", amber)
         _flag(self.state, "muted", not amber)
 
@@ -532,6 +535,34 @@ def _when(path) -> str:
 
 
 
+class _FaintLine(QWidget):
+    """Spec 7.6: a mark that has nearly gone on its picture, and the one press that brings it back."""
+
+    _TIPS = {"label": "Draw Every Well Label In {}. Outline, Under Style, Reads On Any Picture",
+             "scale": "Draw Every Scale Bar And Its Text In {}. Outline, Under Scale Bar, Reads On Any Picture",
+             "box": "Draw These Boxes, And The Frames Of The Panels They Open Into, In {}"}
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_faint_line")
+        self._faint = None
+        row = _row(self)
+        self._words = _WrappedLabel(_INNER_W - 84, self)
+        self._words.setObjectName("zoom_faint_words")
+        _flag(self._words, "amber", True)
+        row.addWidget(self._words)
+        row.addStretch(1)
+        self._use = _button("Use Black", "btn_use_mark_color", "Draw This In Black Or White", lambda: actions.apply(
+            zo.set_mark_color, self._faint.part, self._faint.levels, self._faint.use), self)
+        row.addWidget(self._use)
+
+    def set_faint(self, faint):
+        self._faint = faint
+        self._words.setText(faint.text)
+        self._use.setText(faint.word)
+        self._use.setToolTip(self._TIPS[faint.part].format(faint.word.removeprefix("Use ")))
+
+
 class NotesSection(QWidget):
     """One amber line per cause, at the top of what scrolls (spec 7.2), and the Recover Figure line until it is answered
     (spec 7.11). What a control said goes first, and stays until the next edit."""
@@ -539,8 +570,10 @@ class NotesSection(QWidget):
     def __init__(self, actions, parent=None):
         super().__init__(parent)
         self.setObjectName("zoom_notes")
+        self._actions = actions
         self._column = _column(self, margins=(0, 0, 0, 4))
         self._lines = []
+        self._faint_lines = []
         self._recover_told = None
         self.recover = QFrame(self)
         self.recover.setObjectName("zoom_recover_line")
@@ -576,10 +609,20 @@ class NotesSection(QWidget):
             if label.text() != words:
                 label.setText(words)
             label.setVisible(bool(words))
+        self._sync_faint(view.faint)
         self.recover.setVisible(view.recover is not None)
         if view.recover is not None and view.recover != self._recover_told:
             self._recover_told = view.recover
             self.recover_words.setText(f"A Figure From An Earlier Run Can Be Recovered, {_when(view.recover)}")
+
+    def _sync_faint(self, faint):
+        while len(self._faint_lines) < len(faint):
+            self._faint_lines.append(_FaintLine(self._actions, self))
+            self._column.addWidget(self._faint_lines[-1])
+        for i, line in enumerate(self._faint_lines):
+            if i < len(faint):
+                line.set_faint(faint[i])
+            line.setVisible(i < len(faint))
 
 
 # --- the wells ------------------------------------------------------------------------------------------------------------
@@ -755,18 +798,20 @@ def _names_that_fit(names, label, room) -> str:
 class _WellBlock(QFrame):
     """One line per well with its state, and its channels once opened (spec 7.3). A well in trouble is amber. A label is the
     operator's and can be any length, so its line gives it what it needs up to a share of what there is, with the whole of it in the
-    tooltip and the Label field, and what is left goes to the channels' names."""
+    tooltip and the Label field, and what is left goes to the channels' names. A file dropped anywhere on it joins this well."""
 
     def __init__(self, actions, well_id, parent=None):
         super().__init__(parent)
         self.setObjectName("zoom_well_block")
+        self.setAcceptDrops(True)
         self._actions, self._id = actions, well_id
         self._channels = {}
+        self._row_labels, self._row_order = {}, []
         self._column = _column(self, margins=(0, 1, 0, 1), spacing=2)
         line = _row(spacing=4)
         self._arrow = QToolButton(self)
         self._arrow.setObjectName("btn_well_fold")
-        self._arrow.setToolTip("Open Or Fold This Well, And Select It")
+        self._arrow.setToolTip("Open Or Fold This Well, And Select It. A File Dropped On This Line Joins This Well")
         self._arrow.clicked.connect(lambda _checked=False: actions.toggle_well(well_id))
         line.addWidget(self._arrow)
         self._label = QLabel("", self)
@@ -825,7 +870,9 @@ class _WellBlock(QFrame):
     def _build_edits(self):
         edits = QWidget(self)
         edits.setObjectName("zoom_well_edits")
-        row = _row(edits, margins=(_INDENT, 0, 0, 2))
+        column = _column(edits, margins=(_INDENT, 0, 0, 2), spacing=3)
+        row = _row()
+        column.addLayout(row)
         words = QLabel("Label", edits)
         row.addWidget(words)
         self._label_field = _text_field("field_well_label", "What This Well Is Called On Its Line And On The Figure",
@@ -836,7 +883,53 @@ class _WellBlock(QFrame):
         row.addWidget(self._move_up)
         row.addWidget(_button("Remove Well", "btn_remove_well", "Remove This Well And Its Channels From The Figure",
                               lambda: self._actions.remove_well(self._id), edits))
+        self._row_grid = QGridLayout()
+        self._row_grid.setContentsMargins(0, 0, 0, 0)
+        self._row_grid.setHorizontalSpacing(6)
+        self._row_grid.setVerticalSpacing(3)
+        self._row_grid.setColumnStretch(1, 1)
+        column.addLayout(self._row_grid)
         return edits
+
+    def _sync_row_labels(self, S, well):
+        """A field for each row of this well, what it says on the figure. A field stays by its view, since a hand may be on it, and
+        goes back in the grid only when the rows really change."""
+        views = zm.views_for(S, well)
+        for gone in [view for view in self._row_labels if view not in views]:
+            for widget in self._row_labels.pop(gone):
+                widget.hide()
+                widget.deleteLater()
+        if views != self._row_order:
+            for word, field in self._row_labels.values():
+                self._row_grid.removeWidget(word)
+                self._row_grid.removeWidget(field)
+            for i, view in enumerate(views):
+                if view not in self._row_labels:
+                    self._row_labels[view] = self._new_row_label(view)
+                self._row_grid.addWidget(self._row_labels[view][0], i, 0)
+                self._row_grid.addWidget(self._row_labels[view][1], i, 1)
+            self._row_order = list(views)
+        for view in views:
+            word, field = self._row_labels[view]
+            word.ensurePolished()
+            shown = _breakable(zm.view_name(S, view) if len(views) > 1 else "On Figure", word, _ROW_WORD_W)
+            if word.text() != shown:
+                word.setText(shown)
+            _set_field(field, zm._row_label(S, well, view, len(views) > 1))
+
+    def _new_row_label(self, view) -> tuple:
+        word = _WrappedLabel(_ROW_WORD_W, self._edits)
+        word.setObjectName("zoom_row_label_word")
+        field = _text_field("field_row_label", "What This Row Says On The Figure. Blank Draws No Label, And Once Edited It Never "
+                            "Changes By Itself", lambda text: self._actions.set_row_label(self._id, view, text), self._edits)
+        return word, field
+
+    def dragEnterEvent(self, event):       # noqa: N802 (Qt naming)
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):            # noqa: N802 (Qt naming)
+        self._actions.take_drop(event, self._id)
 
     def sync(self, view, well, *, is_open, selected, offer, look_again_taken):
         state = view.status.well_states[well["id"]]
@@ -852,6 +945,7 @@ class _WellBlock(QFrame):
         self._move_up.setVisible(well is not view.S["wells"][0])
         if is_open and selected:
             _set_field(self._label_field, well["label"])
+            self._sync_row_labels(view.S, well)
         return self._sync_channels(view, well, is_open, selected, look_again_taken)
 
     def _sync_channels(self, view, well, is_open, selected, look_again_taken) -> bool:
