@@ -1,11 +1,18 @@
 """Unit tests for provenance.py — the preprocessing stamps (roadmap §3.3 fix), and the commit and versions."""
 import ast
+import importlib.metadata
 import json
 import logging as _logging
+import os
+import platform
 import subprocess
 from pathlib import Path
 
+import cv2
+import numpy
+import PIL
 import pytest
+import tifffile
 
 from raman.core import provenance
 from raman.imaging.preprocess import RamanPreprocessor
@@ -142,6 +149,18 @@ def test_stamp_returns_what_the_targeting_method_always_did(monkeypatch, head, s
     assert provenance.git_commit_stamp() == expected
 
 
+def test_the_stamp_asks_about_this_folder_and_not_where_the_process_started(monkeypatch):
+    """Noted here and asserted after, since the stamp would swallow an assertion inside the stand-in as a failed git."""
+    asked = []
+
+    def check_output(_args, cwd=None, **_kw):
+        asked.append(cwd)
+        return b"abc1234\n"
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    provenance.git_commit_stamp()
+    assert asked == [os.path.dirname(provenance.__file__)] * 2
+
+
 def test_the_targeting_method_is_the_core_function_and_not_a_second_copy(monkeypatch):
     from raman.targeting.targeting_acquisition import AcquisitionMixin
     monkeypatch.setattr(provenance, "git_commit_stamp", lambda: "from-core")
@@ -153,6 +172,14 @@ def test_versions_name_what_an_export_went_through():
     assert set(found) == {"python", "numpy", "cv2", "tifffile", "Pillow", "Qt"}
     assert all(isinstance(v, str) and v for v in found.values())
     assert json.loads(json.dumps(found)) == found
+
+
+def test_each_version_is_that_librarys_own():
+    found = provenance.versions()
+    assert found["python"] == platform.python_version()
+    assert found["numpy"] == numpy.__version__ and found["cv2"] == cv2.__version__
+    assert found["tifffile"] == tifffile.__version__ and found["Pillow"] == PIL.__version__
+    assert found["Qt"] == importlib.metadata.version("PySide6")     # What is installed, and Qt stays unloaded.
 
 
 def test_a_library_that_is_not_there_is_named_unknown_and_stops_nothing(monkeypatch):

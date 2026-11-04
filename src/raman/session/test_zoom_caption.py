@@ -38,6 +38,7 @@ SPARSE = np.zeros(65536)
 SPARSE[0], SPARSE[1000], SPARSE[65535] = 98900, 451, 649
 
 PIXELS = np.zeros((4, 6, 3), np.uint8)
+DIC_FILE, HOECHST_FILE = "E:\\d\\P5_B1_DIC.tif", "E:\\d\\P5_B1_Hoechst.tif"
 HARD_FOLDER = "E:\\Raman & Fluorescence Data\\P5 wells"
 HARD_NAME = "β-Actin & Live"
 
@@ -83,11 +84,26 @@ def mirrored(S, flip_h=True, flip_v=False, rot=270):
     return S
 
 
+def two_wells():
+    return pair(pair(new_figure(), "B1"), "B2")
+
+
 def ranges_differ():
     """Two wells of one stain, unshared, on different ranges."""
-    S = pair(pair(new_figure(), "B1"), "B2")
+    S = two_wells()
     S["unshared"].append(HOECHST_KEY)
     channel(S, "c6")["contrast"]["max"] = [1000.0]
+    return S
+
+
+def dics_on_gammas(*gammas):
+    """One well per gamma, each DIC on its own, so the value can differ from well to well."""
+    S = new_figure()
+    for label in ("B1", "B2", "B3")[:len(gammas)]:
+        S = pair(S, label)
+    S["unshared"].append(channel(S, DIC_ID)["contrast_key"])
+    for well, gamma in zip(S["wells"], gammas):
+        well["channels"][0]["contrast"]["gamma"] = gamma
     return S
 
 
@@ -185,12 +201,22 @@ def test_the_description_folds_a_name_without_losing_it(name, folded):
 
 # --- reading a record back -------------------------------------------------------------------------------
 
-def _foreign_tiff(path):
-    tifffile.imwrite(path, PIXELS, photometric="rgb", metadata=None, description="ImageJ=1.53t\nimages=1")
+def _tiff_saying(description):
+    return lambda path: tifffile.imwrite(path, PIXELS, photometric="rgb", metadata=None, description=description)
 
 
 def _shaped_tiff(path):
     tifffile.imwrite(path, PIXELS, photometric="rgb")      # tifffile's default: its own JSON, with no "app" in it
+
+
+def _tiff_with_a_damaged_tag(path):
+    """ImageLength marked as text, so tifffile compares a string with a number: a TypeError, from inside it."""
+    tifffile.imwrite(path, PIXELS, photometric="rgb", metadata=None)
+    with tifffile.TiffFile(path) as tf:
+        at = tf.pages[0].tags[257].offset
+    data = bytearray(path.read_bytes())
+    data[at + 2:at + 4] = struct.pack("<H", 2)
+    path.write_bytes(data)
 
 
 def _plain_png(path):
@@ -199,13 +225,26 @@ def _plain_png(path):
     Image.fromarray(PIXELS).save(path, pnginfo=info)
 
 
+def _png_with_corrupt_compressed_text(path):
+    info = PngInfo()
+    info.add(b"iTXt", b"Description\0\x01\0\0\0not zlib")
+    Image.fromarray(PIXELS).save(path, pnginfo=info)
+
+
 @pytest.mark.parametrize("name, write", [
-    ("foreign.tif", _foreign_tiff),
+    ("foreign.tif", _tiff_saying("ImageJ=1.53t\nimages=1")),
     ("shaped.tif", _shaped_tiff),
+    # JSON on the last line, one key short of a record: Open would fail on either with a KeyError.
+    ("only_an_id.tif", _tiff_saying('{"id": 7}')),
+    ("only_the_app.tif", _tiff_saying(json.dumps({"app": zm.APP}))),
     ("plain.png", _plain_png),
+    ("corrupt_text.png", _png_with_corrupt_compressed_text),
     ("plain.svg", lambda p: p.write_text('<svg xmlns="http://www.w3.org/2000/svg"><metadata>Words</metadata></svg>')),
     ("broken.svg", lambda p: p.write_text("<svg><metadata>")),
+    ("bad_encoding.svg", lambda p: p.write_text('<?xml version="1.0" encoding="nonsense"?><svg/>')),   # LookupError
     ("not_really.tif", lambda p: p.write_bytes(b"not a tiff")),
+    ("cut_to_2_bytes.tif", lambda p: p.write_bytes(b"II")),                                            # struct.error
+    ("damaged_tag.tif", _tiff_with_a_damaged_tag),
     ("not_really.png", lambda p: p.write_bytes(b"not a png")),
     ("figure.jpg", lambda p: p.write_bytes(b"a kind that carries none")),
 ])
@@ -228,6 +267,27 @@ def test_another_description_ahead_of_it_does_not_hide_the_record(tmp_path, RECO
         shaped.overwrite(tiff_description("A Legend.", RECORD))
         assert tf.pages[0].description == "Another program's words"
     assert read_record(path) == RECORD
+
+
+def test_another_metadata_ahead_of_it_does_not_hide_the_record(tmp_path, RECORD):
+    path = tmp_path / "f.svg"
+    path.write_text('<svg xmlns="http://www.w3.org/2000/svg"><metadata>Words</metadata>'
+                    f'{zcap.svg_metadata("A Legend.", RECORD)}</svg>', encoding="utf-8")
+    assert read_record(path) == RECORD
+
+
+def test_another_png_text_ahead_of_it_does_not_hide_the_record(tmp_path, RECORD):
+    info = PngInfo()
+    info.add_itxt("Description", "A camera's own words")
+    info.add_itxt("Description", zcap._embedded("A Legend.", RECORD))
+    Image.fromarray(PIXELS).save(tmp_path / "f.png", pnginfo=info)
+    assert read_record(tmp_path / "f.png") == RECORD
+
+
+def test_the_svg_metadata_is_ascii_and_keeps_the_name(hard_figure, RECORD):
+    """So it means the same in any encoding the SVG around it declares."""
+    element = zcap.svg_metadata(legend(hard_figure), RECORD)
+    assert element.isascii() and "&#946;-Actin" in element
 
 
 def test_a_png_past_pillows_limit_still_gives_its_record(tmp_path, RECORD):
@@ -255,6 +315,7 @@ def test_a_png_another_program_compressed_still_gives_its_record(tmp_path, RECOR
 @pytest.mark.parametrize("phrase, make", [
     ("Contrast: Hoechst 159 To 59940, Gamma 2", lambda: with_gamma(placed_b1(), HOECHST_ID)),
     ("DIC Gamma 2", lambda: with_gamma(placed_b1(), DIC_ID)),
+    ("Overlay Gamma 2", lambda: with_gamma(place(new_figure(), [overlay()]), "c2")),
     ("Set By Hand: 12, -4 px On B1", lambda: zm.set_by_hand(placed_b1(), HOECHST_ID, (12, -4))),
     ("The Aligner Said 29, 23", lambda: zm.set_by_hand(placed_b1(), HOECHST_ID, (12, -4))),
     ("Best Match: 41, -3 px (5 Of 12 Regions) On F1", lambda: zm.try_best_match(refused_f1(), HOECHST_ID)),
@@ -262,12 +323,24 @@ def test_a_png_another_program_compressed_still_gives_its_record(tmp_path, RECOR
     ("Treated As Same Field: D1 Hoechst", same_field_said_yes),
     ("B1 Typed 0.5 um/px, Whole Image 0.6 x 0.5 mm", typed_figure),
     ("Hoechst Differs", ranges_differ),
-    ("Are Mirrored And Turned 270 Degrees", lambda: mirrored(pair(pair(new_figure(), "B1"), "B2"))),
+    ("Are Mirrored And Turned 270 Degrees", lambda: mirrored(two_wells())),
     ("B1 Is Flipped", lambda: mirrored(placed_b1(), flip_h=False, flip_v=True, rot=0)),
 ])
 def test_each_disclosure_only_when_true(phrase, make):
     assert phrase in legend(make())
     assert phrase not in legend(placed_b1())
+
+
+@pytest.mark.parametrize("gammas, said", [
+    ((2, 0.5), "B1 DIC Gamma 2. B2 DIC Gamma 0.5. "),       # The first value must not stand for both,
+    ((1, 0.5), "B2 DIC Gamma 0.5. "),                       # nor one well's for all of them.
+    ((2, 2), "DIC Gamma 2. "),                              # All alike names no well,
+    ((1, 1), ""),                                           # and a plain curve is not said.
+    ((2, 2, 0.5), "B1, B2 DIC Gamma 2. B3 DIC Gamma 0.5. "),
+])
+def test_a_gamma_that_differs_across_a_dic_says_which_well(gammas, said):
+    wells = ", ".join(("B1", "B2", "B3")[:len(gammas)])
+    assert legend(dics_on_gammas(*gammas)).startswith(f"{said}{wells} Show ")
 
 
 def test_a_refused_figure_says_so_first_should_it_ever_be_copied():
@@ -277,6 +350,10 @@ def test_a_refused_figure_says_so_first_should_it_ever_be_copied():
 def test_no_offset_goes_ahead_of_the_floor_when_both_are_true():
     text = legend(zm.use_no_offset(sparse_hoechst_figure(), HOECHST_ID))
     assert "Not Aligned" in text.split(".")[0] and "Values Are As Exported" in text
+
+
+def test_the_floor_goes_ahead_of_the_other_contrast_disclosures():
+    assert legend(with_gamma(sparse_hoechst_figure(), HOECHST_ID)).startswith("Values Are As Exported")
 
 
 def test_the_floor_states_its_numbers():
@@ -320,10 +397,24 @@ def test_it_ends_on_what_is_left_to_complete_and_the_id_of_its_record():
     assert not legend(typed_figure(S)).endswith(wanted)                          # a changed figure is another record
 
 
+def test_an_edit_the_panels_do_not_show_is_still_another_record():
+    assert record(with_gamma(placed_b1(), HOECHST_ID))["id"] != record(placed_b1())["id"]
+
+
+def test_one_views_legend_keeps_to_that_view_and_names_that_views_record():
+    S = zm.set_table(with_gamma(placed_b1(), HOECHST_ID), show={zc.ROLE_GRAY: True})
+    one = [p for p in panels(S) if p["view"] == zc.ROLE_GRAY]
+    assert "Gamma" in legend(S) and "Gamma" not in legend(S, one)
+    assert legend(S, one).endswith(f"Record {record(S, one)['id']}.")
+    assert record(S, one)["id"] != record(S)["id"]
+
+
 def test_it_says_what_is_shown_and_how_merged_was_made():
     assert "A2 Shows DIC At 4 Zoom Levels." in legend(gray_figure())
     assert "B1 Shows Merged Of DIC And Hoechst In Blue By Screen (Keyence) At 4 Zoom Levels." in legend(placed_b1())
     assert "By Stain On Top" in legend(zm.set_table(placed_b1(), blend="on_top"))
+    assert "B1, B2 Show Merged Of DIC And Hoechst In Blue By Screen (Keyence) At 4 Zoom Levels." in legend(two_wells())
+    assert "Well 1 Shows Finished Overlay At 4 Zoom Levels." in legend(place(new_figure(), [overlay()]))
 
 
 def test_a_stain_spelled_two_ways_is_named_once():
@@ -361,6 +452,14 @@ def test_a_typed_number_no_bar_uses_is_not_disclosed():
     assert "Typed" not in legend(S)
 
 
+def test_a_typed_number_is_disclosed_only_for_the_well_whose_bar_fits():
+    S = zm.set_typed_scale(typed_figure(two_wells()), "w4", 10 * FIXTURE_UM_PER_PX)
+    # On the last zoom level, 50 um is 324 px at 5 um/px and 3240 px at 0.5, which is wider than that panel.
+    S["style"]["scale"].update(mode="manual", lengthUm=50)
+    assert [bar["well"] for bar in record(S)["bars"]] == ["w4"]
+    assert "B2 Typed 5 um/px" in legend(S) and "B1 Typed" not in legend(S)
+
+
 def test_one_panels_legend_speaks_only_of_that_panel():
     S = use_no_offset(pair(placed_b1(), "F1", {**ok_result(), "ok": False, "offset": [41, -3]}), "F1")
     b1, f1 = [[p for p in panels(S) if p["well"] == w] for w in ("w1", "w4")]
@@ -387,14 +486,14 @@ def test_the_record_holds_what_the_design_lists():
     assert r["app"] == zm.APP and r["commit"] == COMMIT
     assert set(r["versions"]) >= {"numpy", "cv2", "tifffile", "Pillow", "Qt"}
     assert r["project"] == {"app": zm.APP, "version": zm.VERSION, "state": S}
-    assert r["hashes"] == {"E:\\d\\P5_B1_DIC.tif": "dic-B1", "E:\\d\\P5_B1_Hoechst.tif": "stain-B1"}
+    assert r["hashes"] == {DIC_FILE: "dic-B1", HOECHST_FILE: "stain-B1"}
     assert datetime.fromisoformat(r["time"]).tzinfo is not None
     assert {"channel", "file", "rect_in_file", "output_size", "resampling", "factor"} <= set(r["panels"][0])
     assert json.loads(json.dumps(r)) == r
 
 
 def test_a_hash_handed_in_beats_the_one_in_the_figure():
-    assert record(placed_b1(), None, {"E:\\d\\P5_B1_DIC.tif": "checked"})["hashes"]["E:\\d\\P5_B1_DIC.tif"] == "checked"
+    assert record(placed_b1(), None, {DIC_FILE: "checked"})["hashes"][DIC_FILE] == "checked"
 
 
 @pytest.mark.parametrize("blend", BLENDS)
@@ -409,6 +508,14 @@ def test_a_merged_panel_has_a_row_per_channel_and_a_blank_cell_none():
     rows = record(S)["panels"]
     assert sum(r["well"] == "w3" and r["view"] == zm.MERGED and r["level"] == 0 for r in rows) == 2
     assert not [r for r in rows if r["well"] == "w1" and r["view"] == HOECHST_KEY]
+
+
+def test_a_panel_lists_only_the_channels_it_draws():
+    S = zm.set_table(placed_b1(), show={zc.ROLE_GRAY: True})
+    r = record(S, [p for p in panels(S) if p["view"] == zc.ROLE_GRAY])
+    assert [row["level"] for row in r["panels"]] == [0, 1, 2, 3]
+    assert {(row["channel"], row["name"], row["file"]) for row in r["panels"]} == {(DIC_ID, "DIC", DIC_FILE)}
+    assert r["hashes"] == {DIC_FILE: "dic-B1"}
 
 
 def _boxed(S, box, orientation=None, panel_h=None):
@@ -426,17 +533,27 @@ def _row(S, channel_id, level=1):
     return next(r for r in record(S)["panels"] if r["channel"] == channel_id and r["level"] == level)
 
 
+def test_a_row_names_the_file_and_plane_of_its_own_channel():
+    S = placed_b1()
+    stain, gray = _row(S, HOECHST_ID), _row(S, DIC_ID)
+    assert (stain["name"], stain["file"], stain["plane"]) == ("Hoechst", HOECHST_FILE, 2)
+    assert (gray["name"], gray["file"], gray["plane"]) == ("DIC", DIC_FILE, 0)
+
+
 @pytest.mark.parametrize("orientation, rect", [
     # Frame W 1200, H 1000, on-screen box (100, 50, 200, 100), offset (29, 23), worked by hand from spec section 7.5.
     ({"flip_h": False, "flip_v": False, "rot": 0}, [71, 27, 200, 100]),
     ({"flip_h": True, "flip_v": False, "rot": 270}, [21, 77, 100, 200]),     # 270: (1050, 100, 100, 200), then the flip
     ({"flip_h": False, "flip_v": True, "rot": 90}, [21, 77, 100, 200]),      # 90: (50, 700, 100, 200), then the flip
+    # Doxo A5's. The two above are one picture and W and H cancel in both, so only this one tells them apart.
+    ({"flip_h": True, "flip_v": False, "rot": 90}, [1021, 677, 100, 200]),   # 90 as above, then rx = 1200 - 50 - 100
 ])
 def test_rect_in_file_follows_the_orientation_table_and_the_offset(orientation, rect):
     box = {"x": 100, "y": 50, "w": 200, "h": 100}
     S = _boxed(placed_b1(), box, orientation)
     assert _row(S, HOECHST_ID)["rect_in_file"] == rect
     assert _row(S, DIC_ID)["rect_in_file"] == [rect[0] + 29, rect[1] + 23, rect[2], rect[3]]
+    assert _row(S, HOECHST_ID)["output_size"] == [2400, 1200]                # As it reads on screen, whatever the turn.
 
 
 @pytest.mark.parametrize("w, h, panel_h, resampling, factor", [

@@ -116,14 +116,20 @@ def _floor_clauses(status, drawn) -> list:
 
 def _contrast_clauses(part, status, drawn) -> list:
     """Gamma on a stain and a range that differs across one are the status's amber lines. It has no line for gamma on a
-    DIC beside a stain, and that is a curve applied to a picture too, so it is said here."""
+    DIC beside a stain, and that is a curve applied to a picture too, so it is said here, with the wells it is on unless
+    every drawn well of that name is on the same one."""
     lines = [line for line in status.contrast_lines if line in status.amber]
     others = {}
-    for _well, c in drawn:
-        gamma = zm.resolved_contrast(part, c)["gamma"]
-        if c["role"] != zc.ROLE_STAIN and gamma != 1:
-            others.setdefault(c["name"], f"{c['name']} Gamma {gamma:g}")
-    return lines + list(others.values())
+    for well, c in drawn:
+        if c["role"] != zc.ROLE_STAIN:
+            gammas = others.setdefault(c["name"], {})
+            gammas.setdefault(zm.resolved_contrast(part, c)["gamma"], []).append(well["label"])
+    for name, gammas in others.items():
+        for gamma, labels in gammas.items():
+            who = name if len(gammas) == 1 else f"{', '.join(labels)} {name}"
+            if gamma != 1:
+                lines.append(f"{who} Gamma {gamma:g}")
+    return lines
 
 
 def _bars(S, panels) -> list:
@@ -385,5 +391,7 @@ def read_record(path) -> dict | None:
         return None
     try:
         return reader(path)
-    except (ValueError, IndexError, zlib.error, ET.ParseError):   # tifffile's own error is a ValueError
+    except OSError:
+        raise
+    except Exception:   # Kept broad: a damaged file can fail inside tifffile in many ways, and all mean no record.
         return None
