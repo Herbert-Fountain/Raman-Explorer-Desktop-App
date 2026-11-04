@@ -1374,6 +1374,17 @@ _UNGROUPED_CLASSIFICATION = {
                        "exclusive with a swap (which uses _load_session_path directly)",
     "zoom-feel-pass":  "the Zoom Figure feel check's streaming pass of two named files. Touches no _state and no "
                        "_art, is not bound to a well, and lands only in that panel's own memory",
+    "zoom-figure-read":
+                       "the Zoom Figure tab's reads and alignment, one worker draining the engine's list. Touches no "
+                       "_state and no _art: it reads files the figure names, whichever well is open, and lands only "
+                       "in that panel's own document. A swap has nothing to do with it, and what it stops caring "
+                       "about is dropped by its own keys. Un-grouped ON PURPOSE: a cancelled task delivers no end, "
+                       "and the engine's idle() waits on that end",
+    "zoom-figure-export":
+                       "writes a figure to a path the operator chose, from a copy of the figure's document taken when "
+                       "it was asked for, and touches no _state and no _art. Not quiesced, for the figure-board-export "
+                       "reason: a swap has no bearing on what it writes, and cancelling it would abandon work asked "
+                       "for by name. Its Cancel travels by its own Event, so its end always arrives",
     "fl-load":         "Targeting-Setup FL decode → savable _state['fl']; dirty-marking + user-sequential "
                        "with a swap; residual late-apply is the deferred epoch-stamp hazard",
     "fl-rotate":       "Targeting-Setup FL rotation → savable _state['fl']; same class as fl-load",

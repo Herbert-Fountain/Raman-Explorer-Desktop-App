@@ -79,6 +79,7 @@ JOB_NAMES = {
     "perp-gif-export": "Exporting a t-SNE animation",
     "cell-figure-export": "Exporting the cell spectra figure",
     "figure-board-export": "Exporting the figure board",
+    "zoom-figure-export": "Exporting the zoom figure",
 }
 
 #: Background jobs that leave nothing behind, so they do not hold the window open. Their results are only drawn
@@ -87,14 +88,15 @@ JOB_NAMES = {
 #: comparison, the cell field map, a t-SNE perplexity sweep — or only read (Open's network-drive check). The
 #: UMAP / t-SNE precompute writes a CACHE, refitted when it cannot be read; it starts by itself after every band
 #: load and fits for 5-30 s per method, so refusing on it would refuse most closes made soon after opening a well,
-#: while the exit already waits up to 20 s for it to finish its write.
+#: while the exit already waits up to 20 s for it to finish its write. Zoom Figure's reads and alignment only read,
+#: and a file joins the figure only once they have ended, so one cut off has placed nothing.
 #: ``test_ask_before_closing.test_every_background_job_is_named_or_known_to_lose_nothing`` fails on a job that is
 #: in neither list, so a new one has to be decided; one that slips through anyway is refused under its own name.
 LEAVES_NOTHING = frozenset({
     "ask-compare", "ask-correlate", "ask-nuc-cyt", "ask-nuc-cyt-equiv", "ask-equiv",
     "group-stats", "shape_clusters", "cell-field-map", "perp-sweep", "well-comparison",
     "cell-figure-preview", "figure-board-read", "trends-records", "open-reachability", "embed-precompute",
-    "zoom-feel-pass", "zoom-feel-refine",
+    "zoom-feel-pass", "zoom-feel-refine", "zoom-figure-read",
 })
 
 
