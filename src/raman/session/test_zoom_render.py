@@ -589,7 +589,7 @@ def test_the_hidden_share_of_a_panel_reaches_the_export_check(bright_dic_figure)
     shares = zoom_render.hidden_shares(S, panels(S), reader)
     assert shares == {("w1", "hoechst:stain:uint16"): pytest.approx(1)}
     status = figure_status(S, hidden=shares)
-    line = "Well 1: 100% Of Hoechst Reads As White In Merged"
+    line = "Well 1: Up To 100% Of Hoechst Reads As White In A Merged Panel"
     assert status.check_lines[2] == line and line in status.notes and status.hidden_wells == ["w1"]
 
 

@@ -1254,7 +1254,7 @@ def test_only_a_real_reduction_counts_and_it_must_differ_by_more_than_10_percent
 
 def test_a_stain_hidden_in_merged_is_said_only_above_5_percent_and_with_no_panel_of_its_own():
     S = placed_b1()
-    line = "B1: 24% Of Hoechst Reads As White In Merged"
+    line = "B1: Up To 24% Of Hoechst Reads As White In A Merged Panel"
     status = figure_status(S, hidden={("w1", HOECHST_KEY): 0.24})
     assert status.notes == [line] and status.hidden_wells == ["w1"]
     assert status.check_lines == ["Aligned: B1 29, 23 px (27 Of 28 Regions)", "Scale: None On 1 Well", line]

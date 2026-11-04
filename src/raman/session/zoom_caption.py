@@ -162,7 +162,7 @@ def _scale_lines(part, panels) -> tuple:
 
 
 def _hidden_clauses(status) -> list:
-    return [note for note in status.notes if "Reads As White In Merged" in note]
+    return [note for note in status.notes if "Reads As White In A Merged Panel" in note]
 
 
 def _orientation_clauses(part) -> list:

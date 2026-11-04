@@ -366,7 +366,8 @@ def test_the_floor_is_not_claimed_for_a_stain_nothing_draws():
 
 
 def test_the_number_merged_hides_is_handed_in_and_stated():
-    assert "B1: 24% Of Hoechst Reads As White In Merged" in legend(placed_b1(), hidden={("w1", HOECHST_KEY): 0.24})
+    wanted = "B1: Up To 24% Of Hoechst Reads As White In A Merged Panel"
+    assert wanted in legend(placed_b1(), hidden={("w1", HOECHST_KEY): 0.24})
     assert "Reads As White" not in legend(placed_b1())
 
 

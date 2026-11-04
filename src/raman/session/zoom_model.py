@@ -1177,15 +1177,15 @@ def _zero_share_notes(S) -> list:
 
 
 def _hidden_lines(S, hidden) -> list:
-    """Spec 7.7, as ``(well_id, text)``. ``hidden`` is ``{(well_id, stain kind): share}``, from the composited panel. It
-    only matters where that stain's own panel is not in the figure for that well, since then nothing else shows the
-    stain."""
+    """Spec 7.7, as ``(well_id, text)``. ``hidden`` is ``{(well_id, stain kind): share}``, the largest of the well's Merged
+    panels, so the words say Up To and A Panel: the same stain over the whole frame can read far less. It only matters where
+    that stain's own panel is not in the figure for that well, since then nothing else shows the stain."""
     lines = []
     for well, c in _drawn(S):
         kind = _kind_of(c)
         share = (hidden or {}).get((well["id"], kind), 0)
         if share > _HIDDEN_SHARE and kind not in views_for(S, well):
-            text = f"{_well_name(S, well)}: {share * 100:.0f}% Of {c['name']} Reads As White In Merged"
+            text = f"{_well_name(S, well)}: Up To {share * 100:.0f}% Of {c['name']} Reads As White In A Merged Panel"
             lines.append((well["id"], text))
     return lines
 
@@ -1297,7 +1297,7 @@ class Status:
 
 def figure_status(S, *, hidden=None) -> Status:
     """Every note, refusal and state of a figure. Nothing in ``S`` says how much stain Merged hides, so ``hidden`` hands
-    that in: ``{(well_id, stain kind): share}``, from ``zoom_render.hidden_stain_share``."""
+    that in: ``{(well_id, stain kind): share}``, from ``zoom_render.hidden_shares``."""
     refusal = export_refusal(S)
     scale, contrast, alignment = _scale_lines(S), _contrast_lines(S), _alignment_lines(S)
     hidden_lines = _hidden_lines(S, hidden)
