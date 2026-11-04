@@ -575,7 +575,8 @@ def main(argv=None):
     print(f"{version}: {len(gestures)} gestures, {sum(g['changed'] for g in gestures)} changed a box", flush=True)
     for kind, count in sorted(kinds.items()):
         print(f"  {count:3d} {kind}", flush=True)
-    meta = {"tool_sha256": hashlib.sha256(TOOL.read_bytes()).hexdigest(), "browser": version, "seed": SEED}
+    meta = {"tool_sha256_lf": hashlib.sha256(TOOL.read_bytes().replace(b"\r\n", b"\n")).hexdigest(), "browser": version,
+            "seed": SEED}
     # One gesture a line, so a change in the tool reads as a short diff.
     lines = [f'{{"meta":{json.dumps(meta)},"sets":[']
     for i, s in enumerate(sets):
