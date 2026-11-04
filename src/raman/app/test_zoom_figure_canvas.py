@@ -983,9 +983,9 @@ def test_the_cursor_says_what_a_press_would_do_with_tolerances_at_its_scale(figu
 
 # --- paint_ops, against what its rules say the pixels are ------------------------------------------------------------
 
-def _painted(ops, images=None, size=(60, 40)):
+def _painted(ops, images=None, size=(60, 40), background="#ffffff"):
     image = QImage(size[0], size[1], QImage.Format.Format_RGB32)
-    image.fill(QColor("#ffffff"))
+    image.fill(QColor(background))
     paint_ops(image, ops, images or {})
     return _rgb(image)
 
@@ -1057,6 +1057,72 @@ def test_text_is_anchored_on_its_x_and_sits_on_its_baseline(arial, anchor, left,
         assert x0 == pytest.approx(left, abs=4)
     else:
         assert x1 == pytest.approx(right, abs=4)
+
+
+def test_a_bar_s_outline_lies_outside_its_rectangle_which_stays_the_bar_to_the_pixel():
+    """Its length is a measurement, so the outline adds to the sides of the bar and never comes out of it."""
+    pixels = _painted([{"k": "fill", "x": 10, "y": 8, "w": 20, "h": 6, "color": "#ff0000",
+                        "outline": {"color": "#0000ff", "t": 2}}])
+    bar, edge = np.zeros(pixels.shape[:2], bool), np.zeros(pixels.shape[:2], bool)
+    bar[8:14, 10:30] = True
+    edge[6:16, 8:32] = True
+    edge[bar] = False
+    assert np.array_equal((pixels == (255, 0, 0)).all(axis=2), bar)
+    assert np.array_equal((pixels == (0, 0, 255)).all(axis=2), edge)
+
+
+@pytest.mark.parametrize("anchor", ["start", "middle", "end"])
+@pytest.mark.parametrize("turned", [0, -90], ids=["level", "turned"])
+def test_a_text_s_outline_goes_around_its_letters_and_under_them(arial, turned, anchor):
+    """White letters on white: nothing shows but the outline. It reaches its width past the letters on every side, so it
+    is not cut off by what it is made on, even at a descender or a micro sign, and the letters are all still there on top
+    of it, as paint-order has them in an SVG."""
+    size = (240, 240)
+    op = {"k": "text", "text": "Mg 5 \u00b5", "size": 30, "bold": True, "color": "#ffffff", "anchor": anchor, "x": 120,
+          "y": 120, "rotate": turned}
+    letters = (_painted([op], size=size, background="#000000") == 255).all(axis=2)
+    outlined = _painted([{**op, "outline": {"color": "#000000", "t": 3}}], size=size)
+    assert letters.sum() > 100 and (outlined[letters] == 255).all()
+    x0, x1, y0, y1 = _ink(_painted([{**op, "color": "#000000"}], size=size))
+    assert _ink(outlined) == pytest.approx((x0 - 3, x1 + 3, y0 - 3, y1 + 3), abs=1)
+
+
+def test_an_outline_is_on_its_letters_to_a_fraction_of_a_pixel(arial):
+    """A text in the middle or at the end starts part of the way through a pixel, and its outline must start there too."""
+    size = (240, 180)
+    op = {"k": "text", "text": "HHH", "size": 30, "bold": True, "color": "#ffffff", "anchor": "middle", "x": 120, "y": 90}
+    letters = _painted([op], size=size, background="#000000")[..., 0].astype(float)
+    outline = 255.0 - _painted([{**op, "outline": {"color": "#000000", "t": 3}}], size=size)[..., 0]
+    columns = np.arange(size[0])
+    middle_of_letters, middle_of_outline = (ink.sum(axis=0) @ columns / ink.sum() for ink in (letters, outline))
+    assert middle_of_letters == pytest.approx(middle_of_outline, abs=0.2)
+
+
+def test_an_outline_has_no_gap_however_small_the_mark(arial):
+    """A full stop in a wide outline: a disc around it, and not a ring, as a stroke would be."""
+    size = (60, 60)
+    op = {"k": "text", "text": ".", "size": 12, "bold": False, "color": "#ffffff", "anchor": "start", "x": 25, "y": 30}
+    letters = (_painted([op], size=size, background="#000000") > 128).all(axis=2)
+    outlined = _painted([{**op, "outline": {"color": "#000000", "t": 6}}], size=size)
+    x0, x1, y0, y1 = _ink(_painted([{**op, "color": "#000000"}], size=size))
+    inside = (slice(y0 - 3, y1 + 3), slice(x0 - 3, x1 + 3))
+    assert ((outlined[inside] < 128).all(axis=2) | letters[inside]).all()
+
+
+def test_an_outline_kept_between_paints_changes_no_pixel_and_is_made_once(arial):
+    """The canvas keeps them, for a drag's sake, and an export makes its own, and preview and export must not differ."""
+    size = (240, 180)
+    op = {"k": "text", "text": "Merged", "size": 30, "bold": True, "color": "#ffffff", "anchor": "start", "x": 40, "y": 90,
+          "outline": {"color": "#000000", "t": 2}}
+    others = [{**op, "outline": {"color": "#000000", "t": 3}}, {**op, "text": "DIC"}, {**op, "size": 24},
+              {**op, "bold": False}, {**op, "outline": {"color": "#ffffff", "t": 2}, "color": "#000000"}]
+    layers = {}
+    image = QImage(size[0], size[1], QImage.Format.Format_RGB32)
+    for drawn in (op, op, *others):
+        image.fill(QColor("#808080"))
+        paint_ops(image, [drawn], {}, layers)
+        assert np.array_equal(_rgb(image), _painted([drawn], size=size, background="#808080")), drawn
+    assert len(layers) == 1 + len(others)
 
 
 def test_text_in_the_middle_is_centred_and_a_turned_one_runs_upward(arial):

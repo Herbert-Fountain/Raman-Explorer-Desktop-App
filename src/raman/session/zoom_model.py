@@ -832,7 +832,8 @@ def set_row_label(S, well_id, view, text) -> dict:
 
 def figure_state(S) -> dict:
     """``S`` as ``zoom_geometry`` reads it: a row for each view of each well, all of a well's rows on its one chain. A
-    scale is per well, so nothing is linked. The chain stays the well's own: read this, never edit through it."""
+    scale is per well, so nothing is linked, and an outline is resolved here, since ``zoom_geometry`` has no channels to ask.
+    The chain stays the well's own: read this, never edit through it."""
     rows = []
     for well in S["wells"]:
         views = views_for(S, well)
@@ -841,7 +842,8 @@ def figure_state(S) -> dict:
                          "chain": well["chain"], "blank": not view_channels(S, well, view),
                          "pixelSize": well["scale"]["um_per_px"]})
     return {"nPanels": S["nPanels"], "zoomAspect": S["zoomAspect"], "style": S["style"], "layout": S["layout"],
-            "pixelLinked": False, "pixelSize": None, "rows": rows}
+            "pixelLinked": False, "pixelSize": None, "rows": rows,
+            "outline": {part: outline_on(S, part) for part in ("label", "scale")}}
 
 
 def figure_layout(S, panel_h=None) -> zg.Layout:

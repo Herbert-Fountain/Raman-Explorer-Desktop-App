@@ -24,6 +24,7 @@ route to data from a real display: a hidden window presents nothing.
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import ntpath
@@ -55,6 +56,9 @@ _MIN_AVAILABLE = 40            # the tool's floor on what the figure may fit int
 _FIGURE_FONT = "Arial"
 _UI_FONT = "Segoe UI"
 _MISSING_PANEL = "#dcdcda"     # the tool's gray where an image is not there yet
+_MIN_STAMPS = 8                # how many stamps a text's outline has on its smallest ring
+_LAYER_MARGIN = 2              # px past the font's measure of a text, in what its outline is made on
+_OUTLINES_KEPT = 512           # outlines a canvas keeps, each some tens of KB at its size, past what a figure draws
 _MISSING_WORDS = "#666666"
 _SURROUND = "#ffffff"
 _WORDS_COLOR = (60, 60, 60)
@@ -103,7 +107,67 @@ def _stroke(painter, op):
     painter.fillRect(x + w - t, y + t, t, h - 2 * t, color)
 
 
-def _text(painter, op):
+def _fill(painter, op):
+    """A rectangle, with an outline lying outside it if it has one, so that a bar is its length to the pixel."""
+    x, y, w, h = op["x"], op["y"], op["w"], op["h"]
+    if "outline" in op:
+        t = op["outline"]["t"]
+        painter.fillRect(x - t, y - t, w + 2 * t, h + 2 * t, QColor(op["outline"]["color"]))
+    painter.fillRect(x, y, w, h, QColor(op["color"]))
+
+
+@functools.lru_cache(maxsize=None)
+def _outline_stamps(t) -> tuple:
+    """``(dx, dy)`` on a ring at each whole pixel out to ``t``, about a pixel apart, so nothing shows between them however
+    thin the letter. All of them is the shape of a stroke ``2 * t`` wide with round joins."""
+    stamps = []
+    for r in range(1, t + 1):
+        n = max(_MIN_STAMPS, math.ceil(2 * math.pi * r))
+        stamps += [(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+    return tuple(stamps)
+
+
+def _outline_layer(font, op, fraction_x, fraction_y) -> tuple:
+    """``(image, x, y)``: a text's outline by itself on clear pixels, with the text's origin at ``(x, y)`` in it and the
+    fractions of a pixel past that. The letters in the outline's color, stamped, the same shape as an SVG's stroke with
+    paint-order. Not a stroke here: a path's glyphs are placed by what the font engine has already drawn, which moved the
+    outline of 8 px text by up to 6 levels between threads under FreeType, and drawn text is the same bytes on any
+    thread."""
+    t = op["outline"]["t"]
+    ink, margin = QFontMetricsF(font).boundingRect(op["text"]), t + _LAYER_MARGIN
+    left, top = math.floor(ink.left()) - margin, math.floor(ink.top()) - margin
+    layer = QImage(math.ceil(ink.right()) + margin - left, math.ceil(ink.bottom()) + margin - top,
+                   QImage.Format.Format_ARGB32_Premultiplied)
+    layer.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(layer)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setFont(font)
+        painter.setPen(QColor(op["outline"]["color"]))
+        for dx, dy in _outline_stamps(t):
+            painter.drawText(QPointF(fraction_x + dx - left, fraction_y + dy - top), op["text"])
+    finally:
+        painter.end()
+    return layer, -left, -top
+
+
+def _text_outline(painter, font, at, op, layers):
+    """A text's outline, to go under the letters. ``layers`` keeps each one made: stamping one takes 0.3 ms, three rows
+    with a bar on each have six, and a box drag has under 20 ms for its whole frame, in which these never change."""
+    if "outline" not in op:
+        return
+    whole_x, whole_y = math.floor(at.x()), math.floor(at.y())
+    fractions = at.x() - whole_x, at.y() - whole_y
+    key = (op["text"], op["size"], bool(op["bold"]), op["outline"]["color"], op["outline"]["t"], *fractions)
+    if key not in layers:
+        if len(layers) >= _OUTLINES_KEPT:
+            layers.clear()
+        layers[key] = _outline_layer(font, op, *fractions)
+    image, x, y = layers[key]
+    painter.drawImage(whole_x - x, whole_y - y, image)
+
+
+def _text(painter, op, layers):
     """``y`` is a baseline and ``x`` is where ``anchor`` says, as on the tool's canvas. Measured here only to apply the
     anchor: where a label goes is the geometry's guess, which stays a guess so that no label on any figure moves. No
     subpixel color in the glyphs, since this ends up in a file."""
@@ -118,21 +182,28 @@ def _text(painter, op):
     shift = {"end": advance, "middle": advance / 2}.get(op["anchor"], 0)
     turned = op.get("rotate", 0)
     if not turned:
-        painter.drawText(QPointF(op["x"] - shift, op["y"]), op["text"])
+        at = QPointF(op["x"] - shift, op["y"])
+        _text_outline(painter, font, at, op, layers)
+        painter.drawText(at, op["text"])
         return
     painter.save()
     painter.translate(op["x"], op["y"])
     painter.rotate(turned)
+    _text_outline(painter, font, QPointF(-shift, 0), op, layers)
     painter.drawText(QPointF(-shift, 0), op["text"])
     painter.restore()
 
 
-def paint_ops(qimage, ops, panel_images) -> None:
+def paint_ops(qimage, ops, panel_images, layers=None) -> None:
     """Paint a drawing list on ``qimage``, the one call for preview and export. The caller fills the background first.
 
     ``panel_images`` is ``{(row, panel): array}``, each ``uint32`` 0xffRRGGBB, which blits with no conversion, or
     ``uint8`` RGB, and exactly the size its op says. A crop, a flip or a turn of one will do. A panel with no array
-    draws the tool's gray. An export must not get that far: it knows what it has read."""
+    draws the tool's gray. An export must not get that far: it knows what it has read.
+
+    ``layers`` is a dict a caller that paints again and again keeps between paints, so that each outline is made once. It
+    changes no pixel, and with none each paint makes its own."""
+    layers = {} if layers is None else layers
     painter = QPainter(qimage)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
@@ -151,9 +222,9 @@ def paint_ops(qimage, ops, panel_images) -> None:
             elif kind == "stroke":
                 _stroke(painter, op)
             elif kind == "fill":
-                painter.fillRect(op["x"], op["y"], op["w"], op["h"], QColor(op["color"]))
+                _fill(painter, op)
             elif kind == "text":
-                _text(painter, op)
+                _text(painter, op, layers)
             else:
                 raise ValueError(f"A drawing list has no op {kind!r}")
     finally:
@@ -349,6 +420,7 @@ class ZoomCanvas(QWidget):
         self._status = CanvasStatus()
         self._layout = None
         self._ops = []
+        self._outline_layers = {}
         self._images = {}
         self._stale = False
         self._frame = None                      # one pixel per device pixel, with nothing on screen only in it
@@ -614,7 +686,7 @@ class ZoomCanvas(QWidget):
             self._frame = QImage(w, h, QImage.Format.Format_RGB32)
         self._painted = self._images() if callable(self._images) else self._images
         self._frame.fill(QColor(self._status.state["style"]["bg"]))
-        paint_ops(self._frame, self._ops, self._painted)
+        paint_ops(self._frame, self._ops, self._painted, self._outline_layers)
         return True
 
     def paintEvent(self, _event):

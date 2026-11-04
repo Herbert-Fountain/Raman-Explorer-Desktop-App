@@ -8,6 +8,8 @@ Herb's.
 ``zoom_render.panel_rgb`` is Task 16's and is not there yet, so :class:`_BenchFigure` drives the canvas's buffers the
 way the feel check did, with ``zoom_sources.pyramid_window`` and ``channel_merge.Merger``, one thread per level, three
 rows of four panels and a second stain to load the compositor. Only for this bench: it reads no exact pixels on release.
+``--outline`` draws what a new stain figure draws: every label and bar with its outline, and so a bar and its text on each
+row, which this bench otherwise has none of, at a pixel size for the run and no measurement.
 
 Files on E: are opened read-only. Run from the worktree root with src on PYTHONPATH, under the venv, and output outside
 the repo:
@@ -49,13 +51,15 @@ _STYLE = {"frameColors": ["#000000", "#ff0000", "#ffff00", "#ffff00"], "frameT":
                     "margin": 5, "gap": 3}}
 #: Step 1's hidden numbers at scale 1.5 on these files: input to painted, median and p95, ms (Task 8's report).
 _STEP1 = {"box drag": (18, 21), "contrast drag": (11, 14), "drag during cold read": (18.6, 24)}
+_BAR_UM_PER_PX = 0.5895        # Only so that a bar is drawn: the value the old project typed, as in s19_export.py.
 
 
 class _BenchFigure:
     """The buffers of three rows of four panels, composed only when the canvas is about to paint them."""
 
-    def __init__(self, zg, zc, zoom_sources, Merger):
+    def __init__(self, zg, zc, zoom_sources, Merger, outlined=False):
         self.zg, self.zc, self.zoom_sources = zg, zc, zoom_sources
+        self.outlined = outlined
         self.scans = {"dic": None, "stain": None}
         self.levels = {"dic": None, "stain": None}
         self.chain = self.state = self.layout = self.ops = self.panel_h = None
@@ -76,9 +80,10 @@ class _BenchFigure:
         if self.chain is None:
             h, w = scan.shape[:2]
             self.chain = self.zg.seed_chain(w, h, _N_LEVELS, 1, "whole")
-            self.state = {"nPanels": _N_LEVELS, "zoomAspect": 1, "style": _STYLE, "pixelSize": None,
-                          "pixelLinked": True,
-                          "rows": [{"id": "B1", "view": name, "label": name, "chain": self.chain} for name in _ROWS]}
+            self.state = {"nPanels": _N_LEVELS, "zoomAspect": 1, "style": _STYLE,
+                          "pixelSize": _BAR_UM_PER_PX if self.outlined else None, "pixelLinked": True,
+                          "rows": [{"id": "B1", "view": name, "label": name, "chain": self.chain} for name in _ROWS],
+                          "outline": {"label": self.outlined, "scale": self.outlined}}
         self.go_stale(windows=True)
 
     def go_stale(self, levels=None, rows=(0, 1, 2), windows=False):
@@ -315,6 +320,7 @@ def main(argv=None):
     parser.add_argument("--scenarios", default="box,contrast,cold")
     parser.add_argument("--label", default="")
     parser.add_argument("--film", action="store_true", help="add a filmed run of each scenario, kept out of the numbers")
+    parser.add_argument("--outline", action="store_true", help="draw what a new stain figure draws, outlines and bars")
     args = parser.parse_args(argv)
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
@@ -335,7 +341,7 @@ def main(argv=None):
         return 2
     before = gui_env.snapshot(gui_env.profile_paths())
 
-    figure = _BenchFigure(zoom_geometry, zoom_contrast, zoom_sources, Merger)
+    figure = _BenchFigure(zoom_geometry, zoom_contrast, zoom_sources, Merger, outlined=args.outline)
     panel = _build_panel(figure, {"ZoomCanvas": ZoomCanvas, "CanvasStatus": CanvasStatus, "qt_worker": qt_worker,
                                   "zoom_sources": zoom_sources})
     rig.show_hidden(panel, _WINDOW)

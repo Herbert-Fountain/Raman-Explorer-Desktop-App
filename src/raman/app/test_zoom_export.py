@@ -300,34 +300,46 @@ def _svg_drawn(path):
 
 def _svg_wanted(op):
     """What ``op`` must come out as, worked out here from the op. A stroke is centered on its path and the canvas draws
-    inside its rectangle, so a line goes in by half its width, and solid when it would meet itself (contract section 9)."""
-    x, y, w, h = op.get("x"), op.get("y"), op.get("w"), op.get("h")
+    inside its rectangle, so a line goes in by half its width, and solid when it would meet itself (contract section 9). A
+    bar's outline goes out by half its own, which keeps it off the bar in a program that has no paint-order. A letter's is
+    twice the width it shows, with the letter over the inner half, the shape the canvas's stamps make."""
+    x, y, w, h, edge = op.get("x"), op.get("y"), op.get("w"), op.get("h"), op.get("outline")
     if op["k"] == "image":
         return "image", {"id": f"row{op['row'] + 1}_panel{op['panel'] + 1}", "x": x, "y": y, "width": w, "height": h,
                          "preserveAspectRatio": "none"}, None
     if op["k"] == "text":
+        lined = {"stroke": edge["color"], "stroke-width": 2 * edge["t"], "stroke-linejoin": "round",
+                 "paint-order": "stroke"} if edge else {}
         return "text", {"class": op["role"], "x": x, "y": y, "font-family": "Arial, Helvetica, sans-serif",
                         "font-size": op["size"], "font-weight": "bold" if op["bold"] else "normal",
-                        "text-anchor": op["anchor"], "fill": op["color"]}, op["text"]
+                        "text-anchor": op["anchor"], "fill": op["color"], **lined}, op["text"]
     if op["k"] == "stroke" and 2 * op["t"] < min(w, h):
         t = op["t"]
         return "rect", {"class": op["role"], "x": x + t / 2, "y": y + t / 2, "width": w - t, "height": h - t,
                         "fill": "none", "stroke": op["color"], "stroke-width": t}, None
+    if edge:
+        t = edge["t"]
+        return "rect", {"class": op["role"], "x": x - t / 2, "y": y - t / 2, "width": w + t, "height": h + t,
+                        "fill": op["color"], "stroke": edge["color"], "stroke-width": t}, None
     return "rect", {"class": op["role"], "x": x, "y": y, "width": w, "height": h, "fill": op["color"]}, None
 
 
-@pytest.mark.parametrize("box_t", [1.7, 20], ids=["a box line", "a box too small for its line"])
-def test_the_svg_draws_each_op_of_the_drawing_list_where_and_how_it_says(figure, tmp_path, box_t):
+@pytest.mark.parametrize("box_t, outline", [(1.7, None), (20, False)], ids=["a box line and outlines",
+                                                                            "a box too small for its line and none"])
+def test_the_svg_draws_each_op_of_the_drawing_list_where_and_how_it_says(figure, tmp_path, box_t, outline):
     """Element by element against ``figure_ops``, in its order: the export audit's SVG against the raster, with no browser,
     since the raster paints the same list and what each does with an op is the rule in :func:`_svg_wanted`. Lines over 1 px,
     or a stroke-width of 1 would pass, at a dpi that is not the figure's, or a physical size fixed at 600 would."""
     figure["style"].update(frameT=2.5, boxT=box_t)
+    figure["style"]["label"]["outline"] = figure["style"]["scale"]["outline"] = outline
     path = export_figure(snap(figure), tmp_path / "f.svg", "svg", dpi=300).path
     layout = zm.figure_layout(figure)
     w, h = layout.figure
     ops = zg.figure_ops(figure, layout)
     assert {op["k"] for op in ops} == {"image", "stroke", "fill", "text"}
     assert any(2 * op["t"] >= min(op["w"], op["h"]) for op in ops if op.get("role") == "box") == (box_t == 20)
+    outlined = {op["role"] for op in ops if "outline" in op}
+    assert outlined == ({"label", "scalebar", "scaletext"} if outline is None else set())
     background, *drawn = _svg_drawn(path)
     assert background == ("rect", {"id": "background", "x": 0, "y": 0, "width": w, "height": h,
                                    "fill": figure["style"]["bg"]}, None)
@@ -416,6 +428,23 @@ def test_a_window_the_rows_share_is_read_once(figure, tmp_path, monkeypatch):
     monkeypatch.setattr(zoom_sources, "read_window", counting)
     exported(figure, tmp_path)
     assert len(calls) == 2 * figure["nPanels"] and set(calls.values()) == {1}
+
+
+@pytest.mark.parametrize("chosen, edge", [(None, 0), (False, 255)], ids=["a new stain figure", "outline chosen off"])
+def test_a_white_label_and_bar_on_a_white_panel_are_there_by_their_outline_and_the_bar_stays_its_length(
+        tmp_path_factory, tmp_path, chosen, edge):
+    """Spec 7.6: a white label on bright DIC is 1.33:1. This is the file's own pixels, on the row that is all white."""
+    S = figure_in(tmp_path_factory.mktemp("bright"), dic=np.full(FRAME, 60000, np.uint16))
+    S["style"]["label"]["outline"] = S["style"]["scale"]["outline"] = chosen
+    pixels = rgb_of(exported(S, tmp_path).path)
+    first_row = [op for op in zg.figure_ops(S, zm.figure_layout(S)) if op.get("row") == 0]
+    label = next(op for op in first_row if op.get("role") == "label")
+    around = pixels[label["y"] - label["size"]:label["y"] + 2, label["x"] - 2:label["x"] + 2 * label["size"]]
+    assert ((around < 128).all(axis=2).sum() > 0) == (chosen is None)
+    x, y, w, h = (next(op for op in first_row if op.get("role") == "scalebar")[k] for k in "xywh")
+    assert (pixels[y:y + h, x:x + w] == 255).all()
+    assert (pixels[y - 1, x:x + w] == edge).all() and (pixels[y + h, x:x + w] == edge).all()
+    assert (pixels[y:y + h, x - 1] == edge).all() and (pixels[y:y + h, x + w] == edge).all()
 
 
 # --- refusing ------------------------------------------------------------------------------------------------
@@ -612,7 +641,7 @@ def _text_on_the_gui_thread():
     image = QImage(200, 60, QImage.Format.Format_RGB32)
     image.fill(QColor("#000000"))
     paint_ops(image, [{"k": "text", "text": "A2 µm", "size": 30, "bold": True, "color": "#ffffff", "anchor": "start",
-                       "x": 4, "y": 40}], {})
+                       "x": 4, "y": 40, "outline": {"color": "#000000", "t": 2}}], {})
 
 
 def test_a_worker_thread_paints_what_the_gui_thread_paints(figure, tmp_path, threads):
@@ -750,8 +779,8 @@ def _placed_then_gone(folder):
 
 @pytest.mark.parametrize("placed, view_alone", [(_placed_not_aligned, HOECHST_KEY), (_placed_then_gone, zc.ROLE_GRAY)],
                          ids=["could not align", "a file has gone"])
-def test_a_panel_or_a_zip_that_draws_what_cannot_stand_is_refused_and_a_row_that_can_stand_exports(tmp_path_factory, tmp_path,
-                                                                                                  placed, view_alone):
+def test_a_panel_or_a_zip_that_draws_what_cannot_stand_is_refused_and_a_row_that_can_stand_exports(
+        tmp_path_factory, tmp_path, placed, view_alone):
     """Spec decision 13: a Merged panel of a stain not aligned must not land as a file, and neither may a panel whose file
     has gone. A stain alone has nothing to be misaligned against, and a row with its file has its pixels."""
     S = placed(tmp_path_factory.mktemp("spoiled"))

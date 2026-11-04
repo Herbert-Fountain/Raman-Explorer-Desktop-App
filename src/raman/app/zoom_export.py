@@ -15,8 +15,9 @@ Merged panel a second time, which is the only work done twice.
 **A file lands whole.** It is written to a temp file beside the target and goes in by ``safe_replace``, so a cancel, a full
 disk or a target held open leaves what was there as it was, and no temp, and a file the figure is made from is never the
 target. A sentence for Herb comes out as :class:`zoom_model.Refused`, which is also what ``export_refusal`` says when an
-export must not start, and a cancel as :class:`Cancelled`. Cancel is asked between panels and again after encoding, and an encode already running is not stopped:
-neither Pillow nor tifffile has a hook for it. A refused replace says so once its budget is spent.
+export must not start, and a cancel as :class:`Cancelled`. Cancel is asked between panels and again after encoding, and an
+encode already running is not stopped: neither Pillow nor tifffile has a hook for it. A refused replace says so once its
+budget is spent.
 
 **This runs on the export's worker,** and touches no Qt except a ``QImage`` to paint on, which is safe from any thread, text
 included: ``test_a_worker_thread_paints_what_the_gui_thread_paints`` holds that to the byte. The frame is ``Format_RGB32``
@@ -126,7 +127,7 @@ class _Reads:
                                                            interp=interp)
             except MemoryError:     # The export's own sentence is for this, and the file is not at fault.
                 raise
-            except Exception as error:  # Kept broad, as the engine's are: a damaged file fails inside a codec in its own way.
+            except Exception as error:  # Kept broad, as the engine's are: a damaged file fails in its codec's own way.
                 raise zm.Refused(f"{os.path.basename(identity.path)} Is Not Available, So Nothing Was Exported.") from error
         return self._kept[key]
 
@@ -318,12 +319,26 @@ def _svg_stroke(op) -> str:
                  stroke=op["color"], **{"stroke-width": t})
 
 
+def _svg_fill(op) -> str:
+    """A rectangle, with an outline lying outside it if it has one. A stroke is centered on its path, so out by half: then
+    the bar is its length to the pixel with no paint-order, which a program without it would draw over the bar."""
+    if "outline" not in op:
+        return _rect(op, x=op["x"], y=op["y"], width=op["w"], height=op["h"], fill=op["color"])
+    t = op["outline"]["t"]
+    return _rect(op, x=_number(op["x"] - t / 2), y=_number(op["y"] - t / 2), width=_number(op["w"] + t),
+                 height=_number(op["h"] + t), fill=op["color"], stroke=op["outline"]["color"], **{"stroke-width": t})
+
+
 def _svg_text(op) -> str:
+    """Live text. An outline is stroked twice as wide as it shows, with the letter over the inner half, and round joins,
+    the shape of the canvas's stamps. A program with no paint-order draws it over the letter."""
     turned = op.get("rotate", 0)
     turn = f' transform="rotate({_number(turned)} {op["x"]} {op["y"]})"' if turned else ""
+    edge = (f' stroke={quoteattr(op["outline"]["color"])} stroke-width="{2 * op["outline"]["t"]}" stroke-linejoin="round" '
+            'paint-order="stroke"') if "outline" in op else ""
     return (f'<text class="{op["role"]}" x="{op["x"]}" y="{op["y"]}" font-family="{_SVG_FONT}" font-size="{op["size"]}" '
             f'font-weight="{"bold" if op["bold"] else "normal"}" text-anchor="{op["anchor"]}" '
-            f'fill={quoteattr(op["color"])}{turn}>{escape(op["text"])}</text>\n')
+            f'fill={quoteattr(op["color"])}{edge}{turn}>{escape(op["text"])}</text>\n')
 
 
 def _write_svg(f, S, layout, ops, encoded, legend, record):
@@ -352,7 +367,7 @@ def _write_svg(f, S, layout, ops, encoded, legend, record):
         elif op["k"] == "stroke":
             put(_svg_stroke(op))
         elif op["k"] == "fill":
-            put(_rect(op, x=op["x"], y=op["y"], width=op["w"], height=op["h"], fill=op["color"]))
+            put(_svg_fill(op))
         elif op["k"] == "text":
             put(_svg_text(op))
         else:

@@ -722,6 +722,25 @@ def test_outline_is_on_for_a_new_stain_figure_off_for_gray_and_an_old_choice_sta
     assert not zm.outline_on(S)
 
 
+def _outlined_roles(S):
+    """What the document's two ways to the drawing list each draw with an outline, which must be the same."""
+    state = zm.figure_state(S)
+    by_state = zg.figure_ops(state, zg.compute_layout(state, S["export"]["panelH"]))
+    assert by_state == zg.figure_ops(S, zm.figure_layout(S))
+    return {op["role"] for op in by_state if "outline" in op}
+
+
+def test_what_outline_on_says_is_what_is_drawn():
+    """The Style line says Outline On, so a new stain figure's white label is not lost on bright DIC (spec 7.6)."""
+    S = zm.set_typed_scale(placed_b1(), "w1", 0.5)
+    assert _outlined_roles(S) == {"label", "scalebar", "scaletext"}
+    S["style"]["scale"]["outline"] = False
+    assert _outlined_roles(S) == {"label"}
+    S["style"]["label"]["outline"] = False
+    assert _outlined_roles(S) == set()
+    assert _outlined_roles(zm.set_typed_scale(place(new_figure(), [dic()]), "w1", 0.5)) == set()
+
+
 def test_channels_layout_is_not_built_yet_and_says_so():
     with pytest.raises(NotImplementedError, match="Delivery 2"):
         panels(set_table(placed_b1(), layout=zm.LAYOUT_CHANNELS))

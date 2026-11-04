@@ -19,6 +19,9 @@ work from those alone rather than from the tool's rows. That is the one thing ge
 wells by views by zoom levels (spec section 7.6) can draw a blank cell, or put an image inside a wider column,
 without a second drawing list. :func:`compute_layout` makes the records for Zoom Levels. A gray figure drawn
 through them comes out byte-identical to the tool's own ``figureOps``, which the goldens check.
+
+**An outline is the other thing the tool never had** (spec 7.6). ``zoom_model.figure_state`` says which parts have one, and
+the layout carries that. It goes on an op as a key of its own, as ``rotate`` does, so with none the list is the tool's.
 """
 from __future__ import annotations
 
@@ -36,6 +39,8 @@ SCALE_TEXT_WIDTH = 0.56
 LABEL_TEXT_WIDTH = 0.62    # Only for the region a legibility hint samples under a label.
 LABEL_CAP_HEIGHT = 0.72
 SCALE_TEXT_DESCENT = 0.2   # The gap is measured to the bottom of the ink, and the micro sign descends this far.
+OUTLINE_PCT = 0.4          # Of panel height, as the figure's other lines are: 5 px at 1200, beside a label's 84 px.
+_LIGHT_LUMA = 128          # Rec. 601, 0 to 255. Over this a mark takes a black outline, and under it a white one.
 
 _BOX_FILLS_PANEL = 0.9     # A box this much of its panel has nowhere to move, so a drag in it draws a new one.
 _TINY_BOX = 12             # Under this many device-independent px a box would be all handle.
@@ -249,6 +254,9 @@ class Layout:
 
     ``texts`` are text items placed by the layout rather than on a panel, such as a column title or a row label turned
     sideways. Each is a text op without its ``k``, and may carry ``rotate``. Zoom Levels has none.
+
+    ``outline`` is ``{"label": bool, "scale": bool}`` from the state, resolved once like the rest, since the state's own
+    style may say only "as the figure's channels decide". The tool's states have none.
     """
     figure: tuple
     panel_h: int
@@ -258,6 +266,7 @@ class Layout:
     box: int
     panels: list = field(default_factory=list)
     texts: list = field(default_factory=list)
+    outline: dict = field(default_factory=dict)
 
     @property
     def widths(self) -> list:
@@ -309,7 +318,8 @@ def compute_layout(state, panel_h) -> Layout:
             x += img["w"] + gap
         y += H + gap
     return Layout(figure=(figure_w, y - gap + margin if rows else 0), panel_h=H, gap=gap, margin=margin,
-                  frame=pct_px(H, style["frameT"], True), box=pct_px(H, style["boxT"]), panels=panels)
+                  frame=pct_px(H, style["frameT"], True), box=pct_px(H, style["boxT"]), panels=panels,
+                  outline=state.get("outline") or {})
 
 
 def preview_panel_height(state, available_w, available_h):
@@ -391,6 +401,24 @@ def _label_op(style, p, H) -> dict:
             "y": img["y"] + img["h"] - inset if bottom else img["y"] + inset + js_round(size * LABEL_CAP_HEIGHT)}
 
 
+def _outline_color(color) -> str:
+    """What a mark stands out from: black around a light one, which is white on bright DIC, and white around a dark one,
+    which black would only thicken. A color not written ``#rrggbb`` counts as light."""
+    try:
+        red, green, blue = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    except ValueError:
+        return "#000000"
+    return "#000000" if 0.299 * red + 0.587 * green + 0.114 * blue >= _LIGHT_LUMA else "#ffffff"
+
+
+def _outlined(op, layout, part) -> dict:
+    """``op``, with an outline if ``part`` has one: ``{color, t}``, ``t`` being how far it shows past the mark. The op's own
+    rectangle stays the mark, so a bar's outline lies outside the length it was worked out for."""
+    if layout.outline.get(part):
+        op["outline"] = {"color": _outline_color(op["color"]), "t": pct_px(layout.panel_h, OUTLINE_PCT)}
+    return op
+
+
 def _box_op(style, layout, p) -> dict:
     """The next level's box on panel ``p``, in the color of the panel it opens into. Both edges are rounded, not the
     edge and the size, so that nested boxes sit on the same pixels as their crops."""
@@ -408,7 +436,7 @@ def figure_ops(state, layout) -> list:
     For each row, in order: all images, then per panel its box and its frame, then the label on the first filled cell,
     then per panel the scale bar and its text. Last come the layout's own texts. A text op has a ``rotate`` key only
     when it is turned, so a Zoom Levels figure has none and stays byte-identical to the tool's list: read it with
-    ``op.get("rotate", 0)``."""
+    ``op.get("rotate", 0)``. An ``outline`` key is the same, and only a label, a bar or a bar's text has one."""
     style, H = state["style"], layout.panel_h
     channels = state.get("layout") == "channels"   # Spec 7.6: Channels' frames all take the first color.
     ops = []
@@ -423,9 +451,9 @@ def figure_ops(state, layout) -> list:
                 ops.append({"k": "stroke", "role": "frame", **p["img"], "t": layout.frame,
                             "color": style["frameColors"][0 if channels else p["level"]]})
         if filled and filled[0]["label"]:
-            ops.append(_label_op(style, filled[0], H))
+            ops.append(_outlined(_label_op(style, filled[0], H), layout, "label"))
         for p in filled:
-            ops.extend(_scale_bar_ops(style, p, H))
+            ops.extend(_outlined(op, layout, "scale") for op in _scale_bar_ops(style, p, H))
     for text in layout.texts:
         ops.append({"k": "text", **{k: v for k, v in text.items() if k != "rotate" or v}})
     return ops

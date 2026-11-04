@@ -192,6 +192,31 @@ def test_a_free_text_keeps_its_rotation_and_a_plain_figure_has_none():
     assert ops[-1]["role"] == "coltitle" and "rotate" not in ops[-1]
 
 
+def _text_and_bar_ops(state, panel_h=1200):
+    return zg.figure_ops(state, zg.compute_layout(state, panel_h))
+
+
+@pytest.mark.parametrize("label, scale, roles", [(True, True, {"label", "scalebar", "scaletext"}),
+                                                 (True, False, {"label"}), (False, True, {"scalebar", "scaletext"}),
+                                                 (False, False, set())])
+def test_an_outline_goes_on_the_part_that_has_one_and_moves_nothing(label, scale, roles):
+    """Spec 7.6. It is a key of its own on the op, as ``rotate`` is, so a figure with none stays byte-identical to the
+    tool's list, and with one the op's rectangle is still the bar a length was worked out for."""
+    ops = _text_and_bar_ops({**A2_STATE, "outline": {"label": label, "scale": scale}})
+    assert {op["role"] for op in ops if "outline" in op} == roles
+    assert [{k: v for k, v in op.items() if k != "outline"} for op in ops] == _text_and_bar_ops(A2_STATE)
+
+
+@pytest.mark.parametrize("panel_h, t", [(1200, 5), (120, 1)])
+@pytest.mark.parametrize("color, edge", [("#ffffff", "#000000"), ("#ffff00", "#000000"), ("#000000", "#ffffff"),
+                                         ("#0000ff", "#ffffff"), ("white", "#000000")])
+def test_an_outline_is_a_line_on_the_panel_s_scale_in_what_its_mark_stands_out_from(panel_h, t, color, edge):
+    style = copy.deepcopy(_STYLE)
+    style["label"]["color"] = color
+    state = {**A2_STATE, "style": style, "outline": {"label": True, "scale": False}}
+    assert next(op for op in _text_and_bar_ops(state, panel_h) if "outline" in op)["outline"] == {"color": edge, "t": t}
+
+
 def test_channels_frames_take_the_first_color_and_a_press_only_selects():
     """Spec 7.6: a press in Channels selects the row and channel. To move boxes, switch to Zoom Levels."""
     state = {**A2_STATE, "layout": "channels"}
