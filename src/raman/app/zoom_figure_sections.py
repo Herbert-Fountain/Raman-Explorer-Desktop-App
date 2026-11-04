@@ -17,8 +17,9 @@ from qtpy.QtWidgets import QGridLayout, QLabel, QSizePolicy, QToolButton, QWidge
 
 from raman.app import dialogs, zoom_export
 from raman.app.figure_board_panel import _WrappedLabel
-from raman.app.zoom_sections import (_INDENT, _INNER_W, _SWATCH, NumberField, _button, _color_icon, _column, _combo, _flag,
-                                     _muted, _row, _say_on, _set_combo, _set_style, _set_tick, _swatch_style, _tab, _tick)
+from raman.app.zoom_sections import (_INDENT, _INNER_W, _SWATCH, NumberField, _breakable, _button, _color_icon, _column, _combo,
+                                     _fit_list, _flag, _in_rows, _muted, _row, _say_on, _set_combo, _set_style, _set_tick,
+                                     _sized_by_nothing, _swatch_style, _tab, _tick)
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session import zoom_caption as zcap
 from raman.session import zoom_contrast as zc
@@ -30,7 +31,7 @@ _logger = _get_logger("raman.app.zoom_figure_sections")
 
 _BODY_W = _INNER_W - _INDENT            # A fold's body is indented by this.
 _MAX_PANELS = 6                         # The tool's. ``zoom_ops.set_panels`` keeps to it, and a tab or tick stands for each.
-_ROW_NAME_W = 70
+_ROW_NAME_W = 190                       # What the table has beside Show, In Merged and its arrows. A longer name wraps.
 _LARGE_MPX = 100                        # The tool's "Large figure" hint (contract section 4).
 _FRAME_PALETTE = (("Black", "#000000"), ("White", "#ffffff"), ("Red", "#ff0000"), ("Yellow", "#ffff00"), ("Green", "#00ff00"),
                   ("Cyan", "#00ffff"), ("Magenta", "#ff00ff"), ("Blue", "#0000ff"))
@@ -44,6 +45,7 @@ _BAR_MODES = (("Auto, About 1/4 Of Panel", "auto"), ("Enter Length", "manual"))
 _BAR_COLORS = (("White", "#ffffff"), ("Black", "#000000"))
 _PREVIEW_SIZES = (("Fit Window", False), ("Export Pixels", True))
 _PERCENT_WORDS = "Percent Of Panel Height, So It Stays In Proportion At Any Export Size"
+_SHORTEST_ROW_NAME = 8                  # Characters One Panel Of's list holds at least: a well's label can be any length.
 
 
 def _word(text, parent, tip="") -> QLabel:
@@ -93,7 +95,7 @@ class _TableRow:
 
     def __init__(self, section, kind):
         slug = zc.fold_name(kind)
-        self.name = QLabel("", section)
+        self.name = _WrappedLabel(_ROW_NAME_W, section)
         self.name.setObjectName("zoom_table_name")
         self.show = _tick("", f"tick_show_{slug}", "Show This View As A Row Of Each Well",
                           lambda on, k=kind: section.ticked_show(k, on), section)
@@ -187,7 +189,10 @@ class TableSection(QWidget):
         self._merged_head.setVisible(has_merged)
         for i, kind in enumerate(order):
             row = self._rows[kind]
-            row.name.setText(zm.view_name(S, kind))
+            row.name.ensurePolished()
+            name = _breakable(zm.view_name(S, kind), row.name, _ROW_NAME_W)
+            if row.name.text() != name:
+                row.name.setText(name)
             _set_tick(row.show, ticks.get(kind))
             _set_tick(row.merged, table["in_merged"].get(kind, True))
             row.merged.setVisible(has_merged and kind != zm.MERGED)
@@ -225,16 +230,14 @@ class BoxesSection(QWidget):
         self._box = QWidget(self)
         self._box.setObjectName("zoom_box_editor")
         column = _column(self._box, spacing=3)
-        tabs = _row(spacing=2)
+        self._tab_rows = _column(spacing=2)
         self._tabs = []
         for i in range(_MAX_PANELS):
             words, tip = ("Panel 1", "The Region Panel 1 Shows") if i == 0 else (f"Box {i}", f"The Box In Panel {i} That Opens "
                                                                                  f"Into Panel {i + 1}")
             tab = _tab(words, f"btn_box_tab_{i}", tip, lambda chosen=i: self._actions.select_box(chosen), self._box)
-            tabs.addWidget(tab)
             self._tabs.append(tab)
-        tabs.addStretch(1)
-        column.addLayout(tabs)
+        column.addLayout(self._tab_rows)
         grid = _grid()
         self._fields = {}
         for at, (field, word) in enumerate((("x", "X"), ("y", "Y"), ("w", "Width"), ("h", "Height"))):
@@ -339,6 +342,7 @@ class BoxesSection(QWidget):
             if k < S["nPanels"]:
                 tab.setIcon(_color_icon(S["style"]["frameColors"][k]))
                 _flag(tab, "on", k == i)
+        _in_rows(self._tab_rows, self._tabs, _BODY_W)
         box = well["chain"][i]
         for field, number in self._fields.items():
             number.show_value(str(box[field]))
@@ -706,8 +710,8 @@ class ExportOptionsSection(QWidget):
         chooser = _row()
         chooser.addWidget(_word("One Panel Of", self._panels, "A Panel By Itself: Its Picture With No Frame, Box, Label Or Bar"))
         self._row = _combo("cmb_export_row", "Which Row To Export A Panel Of", self._panels)
-        chooser.addWidget(self._row)
-        chooser.addStretch(1)
+        _sized_by_nothing(self._row, _SHORTEST_ROW_NAME)
+        chooser.addWidget(self._row, 1)
         column.addLayout(chooser)
         buttons = _row(spacing=2)
         self._panel_buttons = []
@@ -768,5 +772,6 @@ class ExportOptionsSection(QWidget):
             self._row.clear()
             self._row.addItems(names)
             self._row.setCurrentIndex(min(max(at, 0), len(names) - 1))
+            _fit_list(self._row)
         for i, button in enumerate(self._panel_buttons):
             button.setVisible(i < S["nPanels"])

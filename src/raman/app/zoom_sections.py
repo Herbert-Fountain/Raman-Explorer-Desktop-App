@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from dataclasses import dataclass
 
 from qtpy.QtCore import QPointF, QSignalBlocker, Qt, QTimer
-from qtpy.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from qtpy.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from qtpy.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
                             QSizePolicy, QStyle, QStyleOptionButton, QToolButton, QVBoxLayout, QWidget)
 
@@ -40,8 +41,10 @@ _INNER_W = SIDEBAR_W - 2 * _MARGIN - 18      # 18 for the scroll bar a long side
 _LAST_LINE_W = _INNER_W - 100    # The Last Export line, beside its Show In Folder.
 _FOLD_TITLE_W = 116       # Export Options, in bold Segoe UI, with its arrow (placement.audit, on the windows platform).
 _INDENT = 16
-_CHANNEL_NAME_W = 58
+_CHANNEL_NAME_W = 70      # Bright Field on one line. A longer name wraps: see _breakable.
 _SWATCH = 14
+_SHOW_WELL_W = 120        # The footer's Show, beside Use Stain On Top. A label too long for it stays in the tooltip.
+_LABEL_SHARE = 2          # A well's label against its channels' names, when both want more than its line has.
 _GRAY_SWATCH = "#808080"
 _FLASH_MS = 7000     # The tool's status note (contract section 4).
 
@@ -184,6 +187,50 @@ def _place(layout, index, widget):
         layout.insertWidget(index, widget)
 
 
+def _in_rows(column, widgets, room, spacing=2):
+    """``widgets``, those not hidden counting, in as many rows of ``column`` as their widths take, each left where it is if it
+    is right already: a section's tabs and offers, which a fourth channel or a long choice would otherwise push past the sidebar,
+    whose scroll area has no horizontal bar. A widget is measured at its widest, so a tab going bold cannot change its row."""
+    rows, left = [[]], room
+    for widget in widgets:
+        # One just made reads as hidden too, until its layout shows it, so only one a hand or a sync has hidden counts as hidden.
+        hidden = widget.isHidden() and widget.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide)
+        need = 0 if hidden else _widest(widget) + spacing
+        if rows[-1] and need and left < need:
+            rows.append([])
+            left = room
+        rows[-1].append(widget)
+        left -= need
+    while column.count() < len(rows):
+        row = _row(spacing=spacing)
+        row.addStretch(1)
+        column.addLayout(row)
+    for at, in_row in enumerate(rows):
+        for i, widget in enumerate(in_row):
+            _place(column.itemAt(at).layout(), i, widget)
+    while column.count() > len(rows):
+        column.takeAt(column.count() - 1).layout().deleteLater()
+
+
+def _widest(button) -> int:
+    """A button's width, or a tab's when it is the one showing, whose words are bold (``ROOT_QSS``), so wider."""
+    bold = QFont(button.font())
+    bold.setWeight(QFont.Weight.DemiBold)
+    words = button.text()
+    return button.sizeHint().width() + max(0, QFontMetrics(bold).horizontalAdvance(words) - button.fontMetrics().horizontalAdvance(words))
+
+
+def _breakable(text, label, width) -> str:
+    """``text`` as a wrapping label can hold it in ``width``: word wrap breaks only between words, and cuts a longer one, so a
+    piece too long for the line is let break anywhere. Otherwise it comes back as it was. A name is the operator's, so this is
+    how Bright Field, Hoechst 33342, gamma-H2AX and anything else get to be read whole."""
+    metrics = label.fontMetrics()
+    pieces = re.split(r"(?<=[-_ ])", text)
+    if all(metrics.horizontalAdvance(piece) <= width for piece in pieces):
+        return text
+    return "\u200b".join("\u200b".join(piece) if metrics.horizontalAdvance(piece) > width else piece for piece in pieces)
+
+
 def _text_field(name, tip, on_done, parent) -> QLineEdit:
     """A field of words, whose Ctrl+Z is its own (contract section 22), and which a drop passes through to the tab."""
     field = QLineEdit(parent)
@@ -211,6 +258,19 @@ def _combo(name, tip, parent, items=()) -> QComboBox:
     for words, data in items:
         combo.addItem(words, data)
     return combo
+
+
+def _sized_by_nothing(combo, shortest):
+    """A list of what the operator named: one well's long label must not set its width, or the sidebar's. It holds ``shortest``
+    characters at least, takes what its row gives it, and its list opens as wide as its words: see :func:`_fit_list`."""
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(shortest)
+
+
+def _fit_list(combo):
+    """A list narrower than its words cuts them with an ellipsis, so it opens wider than its box where it has to."""
+    metrics = combo.fontMetrics()
+    combo.view().setMinimumWidth(max((metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())), default=0) + 24)
 
 
 def _set_combo(combo, data):
@@ -540,20 +600,17 @@ class _ActionRow(QWidget):
     def __init__(self, actions, channel_id, parent=None):
         super().__init__(parent)
         self._actions, self._channel_id = actions, channel_id
-        self._row = _row(self, margins=(_INDENT, 0, 0, 0))
+        self._rows = _column(self, margins=(_INDENT, 0, 0, 0), spacing=2)
         self._buttons = {}
-        self._row.addStretch(1)
 
     def set_actions(self, labels):
         for label in [label for label in self._buttons if label not in labels]:
             self._buttons.pop(label).deleteLater()
-        for i, label in enumerate(labels):
-            button = self._buttons.get(label)
-            if button is None:
-                button = _button(label, f"btn_{label.split(' ')[0].lower()}_action", _action_tip(label),
-                                 lambda chosen=label: self._actions.channel_action(self._channel_id, chosen), self)
-                self._buttons[label] = button
-            _place(self._row, i, button)
+        for label in labels:
+            if label not in self._buttons:
+                self._buttons[label] = _button(label, f"btn_{label.split(' ')[0].lower()}_action", _action_tip(label),
+                                               lambda chosen=label: self._actions.channel_action(self._channel_id, chosen), self)
+        _in_rows(self._rows, [self._buttons[label] for label in labels], _INNER_W - 2 * _INDENT, spacing=6)
         self.setVisible(bool(labels))
 
 
@@ -566,9 +623,8 @@ class _ChannelBlock(QWidget):
         self._actions, self._id = actions, channel_id
         column = _column(self, margins=(_INDENT, 0, 0, 2), spacing=2)
         line = _row()
-        self._name = QLabel("", self)
+        self._name = _WrappedLabel(_CHANNEL_NAME_W, self)
         self._name.setObjectName("zoom_channel_name")
-        self._name.setFixedWidth(_CHANNEL_NAME_W)
         line.addWidget(self._name)
         self._swatch = QToolButton(self)
         self._swatch.setObjectName("zoom_channel_swatch")
@@ -626,6 +682,7 @@ class _ChannelBlock(QWidget):
         moves = _row()
         self._move = _combo("cmb_move_to", "Move This Channel To Another Well Or A New One, And Measure It There",
                             self._edits)
+        _sized_by_nothing(self._move, len("Move To"))
         self._move.currentIndexChanged.connect(self._moved)
         moves.addWidget(self._move, 1)
         self._align = _button("Align Again", "btn_align_again", "Measure This Stain Against Its Well's Bright Field Or DIC "
@@ -644,7 +701,10 @@ class _ChannelBlock(QWidget):
         S, state = view.S, view.status.channel_states[c["id"]]
         is_stain = c["role"] == zc.ROLE_STAIN
         is_reference = c["id"] == well["reference"]
-        self._name.setText(c["name"])
+        self._name.ensurePolished()
+        shown = _breakable(c["name"], self._name, _CHANNEL_NAME_W)
+        if self._name.text() != shown:
+            self._name.setText(shown)
         self._name.setToolTip(os.path.basename(c["file"]["path"]))
         _set_style(self._swatch, _swatch_style(color_css(c["color"])))
         self._swatch.setEnabled(is_stain)
@@ -678,11 +738,24 @@ class _ChannelBlock(QWidget):
                     self._move.addItem(zm._well_name(S, other), other["id"])
             self._move.addItem("New Well", None)
             self._move.setCurrentIndex(0)
+        _fit_list(self._move)
         self._align.setVisible(not is_reference and zm._reference(well)["role"] == zc.ROLE_GRAY)
 
 
+def _names_that_fit(names, label, room) -> str:
+    """As many of a well's channel names as its line has room for, and how many more. No name is cut, and its tooltip has them all."""
+    metrics = label.fontMetrics()
+    for count in range(len(names), 0, -1):
+        words = ", ".join(names[:count]) + (f" And {len(names) - count} More" if count < len(names) else "")
+        if metrics.horizontalAdvance(words) <= room:
+            return words
+    return ""
+
+
 class _WellBlock(QFrame):
-    """One line per well with its state, and its channels once opened (spec 7.3). A well in trouble is amber."""
+    """One line per well with its state, and its channels once opened (spec 7.3). A well in trouble is amber. A label is the
+    operator's and can be any length, so its line gives it what it needs up to a share of what there is, with the whole of it in the
+    tooltip and the Label field, and what is left goes to the channels' names."""
 
     def __init__(self, actions, well_id, parent=None):
         super().__init__(parent)
@@ -698,7 +771,8 @@ class _WellBlock(QFrame):
         line.addWidget(self._arrow)
         self._label = QLabel("", self)
         self._label.setObjectName("zoom_well_label")
-        line.addWidget(self._label)
+        self._label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        line.addWidget(self._label, _LABEL_SHARE)
         self._names = QLabel("", self)
         self._names.setObjectName("zoom_well_channels")
         _flag(self._names, "muted", True)
@@ -713,6 +787,18 @@ class _WellBlock(QFrame):
         self._column.addWidget(QWidget(self))        # where a Combine line goes: see _sync_offer
         self._edits = self._build_edits()
         self._column.addWidget(self._edits)
+
+    def _sync_line(self, name, channels):
+        for label in (self._label, self._names, self._state):
+            label.ensurePolished()
+        wants = self._label.fontMetrics().horizontalAdvance(name) + 1
+        self._label.setText(name)
+        self._label.setToolTip(name)
+        self._label.setMaximumWidth(wants)
+        room = _INNER_W - self._arrow.sizeHint().width() - 3 * 4 - self._state.sizeHint().width()
+        room -= min(wants, room * _LABEL_SHARE // (_LABEL_SHARE + 1))
+        self._names.setText(_names_that_fit(channels, self._names, room))
+        self._names.setToolTip(", ".join(channels))
 
     def _sync_offer(self, offer):
         """Spec 7.3: one line at the stain-only well. Made when there is one, and gone when not, since a button that is only
@@ -756,9 +842,8 @@ class _WellBlock(QFrame):
         state = view.status.well_states[well["id"]]
         channels = well["channels"]
         self._arrow.setArrowType(Qt.ArrowType.DownArrow if is_open else Qt.ArrowType.RightArrow)
-        self._label.setText(zm._well_name(view.S, well))
-        self._names.setText(", ".join(c["name"] for c in channels))
         self._state.setText(state["text"])
+        self._sync_line(zm._well_name(view.S, well), [c["name"] for c in channels])
         amber = state["trouble"] or any(view.status.channel_states[c["id"]]["amber"] for c in channels)
         _flag(self._state, "amber", amber)
         _flag(self, "trouble", state["trouble"])
@@ -977,7 +1062,10 @@ class ExportFooter(QFrame):
         self._not_ready = first[0] if first else None
         self.show_well.setVisible(first is not None)
         if first is not None:
-            self.show_well.setText(f"Show {first[1]}")
+            words = f"Show {first[1]}"
+            fits = self.show_well.fontMetrics().horizontalAdvance(words) <= _SHOW_WELL_W
+            self.show_well.setText(words if fits else "Show This Well")
+            self.show_well.setToolTip(f"Open The Well That Stops This Export: {first[1]}")
         self.stain_on_top.setVisible(bool(status.hidden_wells))
         _flag(self.tiff, "primary", first is None)
         self._sync_export(view)

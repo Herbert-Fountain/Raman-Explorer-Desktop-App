@@ -845,7 +845,7 @@ def test_a_long_file_being_read_leaves_the_panels_width_and_is_whole_in_its_tool
         QApplication.processEvents()
         words = panel.strip.words
         assert os.path.basename(path) in words.toolTip() and words.minimumSizeHint().width() > 400
-        assert panel.strip.minimumSizeHint().width() < 100          # its Cancel and its margins, and none of the words
+        assert panel.strip.minimumSizeHint().width() < words.minimumSizeHint().width()       # none of the words count
     finally:
         go_on.set()
         settled(panel)

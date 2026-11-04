@@ -22,7 +22,7 @@ from qtpy.QtGui import QColor, QPainter, QPolygonF
 from qtpy.QtWidgets import QSizePolicy, QWidget
 
 from raman.app.zoom_figure_sections import _BODY_W, _word
-from raman.app.zoom_sections import (NumberField, _button, _color_icon, _column, _combo, _flag, _muted, _row, _say_on,
+from raman.app.zoom_sections import (NumberField, _button, _color_icon, _column, _combo, _flag, _in_rows, _muted, _row, _say_on,
                                      _set_combo, _set_tick, _tab, _tick, color_css)
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session import zoom_contrast as zc
@@ -177,14 +177,16 @@ class ContrastSection(QWidget):
         self._body.setObjectName("zoom_contrast_body")
         _column(self).addWidget(self._body)
         column = _column(self._body, spacing=3)
-        top = _row(spacing=2)
-        self._tab_row = _row(spacing=2)
-        top.addLayout(self._tab_row)
-        top.addStretch(1)
+        self._tab_rows = _column(spacing=2)
+        column.addLayout(self._tab_rows)
+        ticks = _row()
         self._same = _tick("Use Same Contrast", "tick_same_contrast", "Every Channel Of This Group Draws With One Range. "
                            "Unticking Keeps It, So Ticking Again Brings It Back", self._same_ticked, self)
-        top.addWidget(self._same)
-        column.addLayout(top)
+        ticks.addWidget(self._same)
+        self._invert = _tick("Invert", "tick_invert", "Draw This Gray Channel Inverted", self._invert_ticked, self)
+        ticks.addWidget(self._invert)
+        ticks.addStretch(1)
+        column.addLayout(ticks)
         column.addWidget(self._build_planes())
         self._who = _muted(self, "zoom_contrast_who", _BODY_W)
         column.addWidget(self._who)
@@ -231,8 +233,6 @@ class ContrastSection(QWidget):
         self._gamma = NumberField(self._actions, "Gamma", "field_contrast_gamma", "Above 1 Brightens The Mid Tones. On A Stain, "
                                   "Anything But 1 Is Stated In The Legend", self._gamma_typed, self, width=38)
         row.addWidget(self._gamma)
-        self._invert = _tick("Invert", "tick_invert", "Draw This Gray Channel Inverted", self._invert_ticked, self)
-        row.addWidget(self._invert)
         row.addStretch(1)
         return row
 
@@ -349,17 +349,20 @@ class ContrastSection(QWidget):
     def _sync_tabs(self, channels):
         ids = [c["id"] for c in channels]
         for gone in [i for i in self._tabs if i not in ids]:
-            self._tabs.pop(gone).deleteLater()
-        for at, c in enumerate(channels):
+            tab = self._tabs.pop(gone)
+            tab.hide()                       # now, or it would hold its room in the row until it is deleted
+            tab.deleteLater()
+        for c in channels:
             tab = self._tabs.get(c["id"])
             if tab is None:
                 tab = self._tabs[c["id"]] = _tab(c["name"], "btn_contrast_tab", "Edit This Channel's Contrast",
                                                  lambda chosen=c["id"]: self._tab_chosen(chosen), self)
-            if self._tab_row.indexOf(tab) != at:
-                self._tab_row.insertWidget(at, tab)
+                tab.setMaximumWidth(_BODY_W)    # A name longer than the fold is cut here, and whole in the tooltip and the well.
             tab.setText(c["name"])
+            tab.setToolTip(f"Edit The Contrast Of {c['name']}")
             tab.setIcon(_color_icon(color_css(c["color"])))
             _flag(tab, "on", c["id"] == self._channel)
+        _in_rows(self._tab_rows, [self._tabs[i] for i in ids], _BODY_W)
 
     def _members(self, S, c) -> list:
         return [(w, o) for w in S["wells"] for o in w["channels"] if o["contrast_key"] == c["contrast_key"]]
