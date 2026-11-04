@@ -61,13 +61,33 @@ def _git_head(folder: str) -> str:
         return "unknown"
 
 
+def _git_toplevel(folder: str) -> str | None:
+    """The root of the git tree holding ``folder``, ready to compare, or ``None`` where git cannot say."""
+    try:
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=folder,
+                                      stderr=subprocess.DEVNULL, timeout=10).decode().strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return os.path.normcase(os.path.realpath(top))
+
+
+def _in_working_tree(path: str, root: str) -> bool:
+    """``path`` belongs to the tree worked in at ``root``. By folder alone a worktree passes from the main checkout,
+    because every one sits inside it (``.claude\\worktrees``), so git has to agree too, wherever it can answer."""
+    if not _is_under(path, root):
+        return False
+    theirs, ours = _git_toplevel(os.path.dirname(os.path.abspath(path))), _git_toplevel(root)
+    return theirs is None or ours is None or theirs == ours
+
+
 def isolate(*, run_dir: str | None = None, check_tree: bool = True) -> dict:
     """Point everything a harness run could write at ``run_dir``. Call it before anything imports napari.
 
     ``NAPARI_CONFIG`` gets a copy of this interpreter's real settings file, so the run starts from the same
     settings and only the copy can be rewritten. napari reads that variable once, at import
     (``napari/settings/_napari_settings.py``), so a later call would protect nothing and is refused. So is
-    running ``raman`` from outside the working tree, because then the run tests another tree's code.
+    running ``raman`` from outside the working tree, by folder or by git tree, because then the run tests another
+    tree's code.
 
     With no ``run_dir`` a new folder is made under ``%TEMP%\\raman_zoom_eval``. Returns the facts of the run, also
     printed as one line: ``prefix``, ``raman_file``, ``head``, ``napari_config``, ``recent_file``, ``recovery_dir``
@@ -77,7 +97,7 @@ def isolate(*, run_dir: str | None = None, check_tree: bool = True) -> dict:
         raise RuntimeError("gui_env.isolate() must run before napari is imported: napari reads NAPARI_CONFIG "
                            "once, at import, so the real settings file is already in use")
     import raman
-    if check_tree and not _is_under(raman.__file__, os.getcwd()):
+    if check_tree and not _in_working_tree(raman.__file__, os.getcwd()):
         raise RuntimeError(f"raman is {raman.__file__}, which is not under the working tree {os.getcwd()}: "
                            f"this run would exercise another tree's code")
 
@@ -123,32 +143,48 @@ def isolate(*, run_dir: str | None = None, check_tree: bool = True) -> dict:
     return facts
 
 
+def _files_under(folder: str) -> list[str]:
+    """Every file below ``folder``, at any depth, and none for a folder that is not there. ``os.walk`` passes over a
+    folder it cannot list unless told otherwise, and a tripwire with a blind spot would read as all clear, so that
+    raises, as a file that cannot be read does in :func:`snapshot`."""
+    def unreadable(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):
+            raise error
+    return [os.path.join(parent, name) for parent, _folders, names in os.walk(folder, onerror=unreadable)
+            for name in names]
+
+
 def profile_paths() -> list[str]:
-    """The operator's files a run must leave alone: every napari ``settings.yaml``, and the Open Recent list.
+    """The operator's files a run must leave alone: every napari ``settings.yaml``, and every file under
+    ``~/.raman_cell_explorer``, which holds the Open Recent list, the model cache and the Zoom Figure recovery copies.
 
     Walked with ``scandir``, not ``glob``: the venv's own folder is ``.venv_<hash>``, and ``*`` skips a leading
-    dot. ``recent.json`` is listed even when missing, so a snapshot sees it appear; a settings file that appears
-    in a new folder is caught by taking a fresh list for the second snapshot."""
+    dot. ``recent.json`` is listed even when missing, so a snapshot sees it appear; a file that appears in a new
+    folder is caught by taking a fresh list for the second snapshot. Hashing the 158 MB model takes a snapshot to
+    0.06 s (measured), so no hash is skipped on a file whose size and time match."""
     root = _napari_root()
     folders = sorted(entry.path for entry in os.scandir(root) if entry.is_dir()) if os.path.isdir(root) else []
     settings = [os.path.join(folder, "settings.yaml") for folder in folders]
-    return [path for path in settings if os.path.isfile(path)] + [
-        str(Path.home() / ".raman_cell_explorer" / "recent.json")]
+    ours = Path.home() / ".raman_cell_explorer"
+    return [path for path in settings if os.path.isfile(path)] + sorted(
+        {str(ours / "recent.json"), *_files_under(str(ours))})
 
 
 def snapshot(paths: Iterable[str]) -> dict[str, tuple[int, int, str] | None]:
-    """``{path: (size, mtime_ns, sha256)}``, or ``None`` for a path with no file. The time counts on its own:
-    napari rewrites its settings whole on a window close, often with the same bytes."""
+    """``{path: (size, mtime_ns, sha256)}``, or ``None`` for a path with no file. A folder, such as a ``.rexp``, comes
+    in as the files under it. The time counts on its own: napari rewrites its settings whole on a window close, often
+    with the same bytes."""
     found: dict[str, tuple[int, int, str] | None] = {}
-    for path in map(str, paths):
-        try:
-            stat = os.stat(path)
-            with open(path, "rb") as fh:
-                digest = hashlib.file_digest(fh, "sha256").hexdigest()
-        except FileNotFoundError:
-            found[path] = None
-        else:
-            found[path] = (stat.st_size, stat.st_mtime_ns, digest)
+    for given in map(str, paths):
+        for path in _files_under(given) if os.path.isdir(given) else [given]:
+            try:
+                stat = os.stat(path)
+                with open(path, "rb") as fh:
+                    digest = hashlib.file_digest(fh, "sha256").hexdigest()
+            except FileNotFoundError:
+                found[path] = None
+            else:
+                found[path] = (stat.st_size, stat.st_mtime_ns, digest)
     return found
 
 

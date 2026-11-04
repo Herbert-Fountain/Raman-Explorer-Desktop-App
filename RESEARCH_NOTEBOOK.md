@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-521 entries across 6 months, newest first — the same order as the notebook itself.
+522 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 9 entries
+### 2026-11 — 10 entries
 
+- 2026-11-03 — [The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout](#2026-11-03--the-tripwire-watches-the-whole-explorer-folder-and-any-rexp-and-the-tree-guard-refuses-a-worktree-run-from-the-main-checkout)
 - 2026-11-03 — [The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row](#2026-11-03--the-benchs-self-test-can-say-no-to-a-coarse-timer-a-moved-cursor-or-a-raising-handler-and-the-audit-gives-an-unnamed-control-a-row)
 - 2026-11-03 — [A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers](#2026-11-03--a-report-refuses-a-self-test-that-is-not-a-bool-the-rigs-guards-say-what-they-cover-and-a-16-bit-color-png-keeps-its-numbers)
 - 2026-11-03 — [A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach](#2026-11-03--a-bench-times-every-drag-frame-from-outside-the-widget-and-an-audit-says-which-controls-an-operator-can-reach)
@@ -561,6 +562,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout
+
+### Motivation
+
+A review of the harness's guard found two holes. The tripwire watched only `recent.json` under `~/.raman_cell_explorer`, and
+`snapshot` could not take a folder, so a write to the model cache or the Zoom Figure recovery copies went unseen, and a `.rexp`,
+which is a folder, could not be checked at all. Design section 9.1 names both. And the tree guard compared folders, but every
+worktree sits inside the main checkout, so a run started there with `raman` from a worktree passed.
+
+### What was implemented
+
+- **`gui_env.profile_paths`** walks `~/.raman_cell_explorer` and lists every file at any depth. `recent.json` is still listed when
+  it is missing, so a snapshot sees it appear.
+- **`gui_env.snapshot`** expands a folder into the files under it. A folder it cannot list raises, as a file it cannot read
+  already did, where `os.walk` by default would pass over it without a word.
+- **`gui_env.isolate`** also compares `git rev-parse --show-toplevel` for the working directory and for `raman`'s folder, and gives
+  the same "not under" refusal when both are known and differ. Where git cannot answer for either, the folder test stands alone.
+
+### Methodological decisions
+
+Test support only: the app's normal path never calls any of this, and no measurement, analysis or saved data changes. Every file
+is hashed on every snapshot, with no shortcut for a matching size and time: with the 158 MB model checkpoint a snapshot of the real
+profile took 0.06 s, far under the second that would have called for one. The tripwire watches files, so an empty new folder is
+not named. It also cannot tell who wrote: once the tab saves recovery copies, Herb's own running app can trip it, as it already
+could through `recent.json`.
+
+### Verification
+
+- `test_gui_env.py`, 32 tests, including two nested `git init` folders and a fake home throughout. Eight defects seeded in a copy
+  of the module were each caught: the walk skipping a locked folder, only the top level of either folder, a folder not expanded,
+  the recent list dropped, the git check gone, a refusal on one unknown answer, and git's absence raising.
+- The real pair, asked read-only from the worktree: `raman` from this worktree is under the main checkout by folder, and `isolate`'s
+  test now says it is not in that working tree, while from the worktree's root and its `src` it is.
+- Every test that reaches `isolate` still passes from the tree root: `test_gui_flows.py`, `test_gui_capture_scenarios.py`,
+  `test_gui_probe.py`, `test_recent_experiments.py`, `test_rig.py` and `test_bench.py`, 284 passed and 1 skipped with `test_gui_env.py`.
+  No app was booted, and `test_gui_golden.py`, which boots one from the repo root, was not run.
 
 ## 2026-11-03 — The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row
 

@@ -24,7 +24,7 @@
 - UI text: Title Case, spelled out, no ellipsis, "Color", no dashes in sentences, "Saved" only for the project. Figure text Arial, sidebar Segoe UI. Every control has an `objectName` and a tooltip.
 - New modules do not import napari. `fn` in `run_task` touches no Qt except `QImage` painting.
 - Never read `pixel_size_um`, `PIXEL_SIZE_DEFAULT_UM`, the hidden widget or `captures[id].um_per_px`. No hard-coded pixel size anywhere.
-- The feature adds under 60 s and about 250 tests to the fast suite. No timing is a pass or fail in CI.
+- The evaluation harness adds about 300 tests and 30 s to the fast suite, already spent in Step 0. The feature itself adds under 60 s and about 250 tests on top. No timing is a pass or fail in CI.
 - Each commit that changes behaviour carries a dated `RESEARCH_NOTEBOOK.md` entry, then `python tools/notebook_toc.py`. Notebook entries here are short.
 - End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
@@ -73,7 +73,7 @@ Expected: a new folder on `feat/zoom-figure-tab` at 7d08626.
 **Interfaces:**
 - Produces:
   - `gui_env.isolate(*, run_dir: str | None = None, check_tree: bool = True) -> dict`: facts `{prefix, raman_file, head, napari_config, recent_file, recovery_dir, log_dir}`. Raises `RuntimeError` if `"napari" in sys.modules`, or if `check_tree` and `raman.__file__` is not under `os.getcwd()`.
-  - `gui_env.profile_paths() -> list[str]`: every `settings.yaml` under `%LOCALAPPDATA%\napari\*`, plus `~/.raman_cell_explorer\recent.json`.
+  - `gui_env.profile_paths() -> list[str]`: every `settings.yaml` under `%LOCALAPPDATA%\napari\*`, plus every file under `~/.raman_cell_explorer` at any depth, with `recent.json` listed even when it is missing.
   - `gui_env.snapshot(paths: Iterable[str]) -> dict[str, tuple[int, int, str] | None]`: `(size, mtime_ns, sha256)`, or `None` if missing.
   - `gui_env.changes(before: dict, after: dict) -> list[str]`: names of paths that differ.
   - `RECOVERY_ENV = "RAMAN_ZOOM_RECOVERY_DIR"`.

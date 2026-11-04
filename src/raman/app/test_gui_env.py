@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,44 @@ def test_isolate_refuses_a_sibling_whose_name_starts_the_same(monkeypatch, tmp_p
 def test_another_drive_is_simply_not_under():
     """``os.path.commonpath`` raises on two drives; the guard's answer has to stay a clean refusal."""
     assert gui_env._is_under(r"C:\tree\src\raman\__init__.py", "E:\\11_2_26 Date") is False
+
+
+def test_isolate_refuses_a_worktree_run_from_the_checkout_that_holds_it(monkeypatch, tmp_path):
+    """Every worktree sits inside the main checkout, so going by folders this run looks fine, yet it would read the
+    checkout's files while running the worktree's code. Only git can say they are two trees."""
+    monkeypatch.delitem(sys.modules, "napari", raising=False)
+    outer = tmp_path / "checkout"
+    inner = outer / ".claude" / "worktrees" / "feature"
+    (inner / "src" / "raman").mkdir(parents=True)
+    for tree in (outer, inner):
+        subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
+    monkeypatch.setattr(raman, "__file__", str(inner / "src" / "raman" / "__init__.py"))
+    monkeypatch.chdir(outer)
+    with pytest.raises(RuntimeError, match="not under"):
+        gui_env.isolate(run_dir=str(tmp_path / "run"))
+    assert not (tmp_path / "run").exists()
+    monkeypatch.chdir(inner)
+    assert gui_env.isolate(run_dir=str(tmp_path / "run"))["raman_file"] == raman.__file__
+
+
+@pytest.mark.parametrize("failure, answers_in", [(FileNotFoundError("git"), None),
+                                                 (subprocess.CalledProcessError(128, "git"), None),
+                                                 (subprocess.CalledProcessError(128, "git"), "tree"),
+                                                 (subprocess.CalledProcessError(128, "git"), "raman")])
+def test_isolate_goes_by_the_folder_alone_unless_git_answers_for_both(monkeypatch, tmp_path, failure, answers_in):
+    """No git on the machine, a copy of the tree that is no repository, or a worktree whose entry has gone: git has
+    not said these are two trees, so it is no reason to refuse a run."""
+    monkeypatch.delitem(sys.modules, "napari", raising=False)
+    (tmp_path / "tree" / "src" / "raman").mkdir(parents=True)
+    monkeypatch.setattr(raman, "__file__", str(tmp_path / "tree" / "src" / "raman" / "__init__.py"))
+    monkeypatch.chdir(tmp_path / "tree")
+
+    def git(_args, *, cwd, **_kwargs):
+        if os.path.basename(cwd) == answers_in:
+            return b"C:/some/tree\n"
+        raise failure
+    monkeypatch.setattr(subprocess, "check_output", git)
+    assert gui_env.isolate(run_dir=str(tmp_path / "run"))["raman_file"] == raman.__file__
 
 
 # --- isolate: what it sets -----------------------------------------------------------------------
@@ -261,7 +300,16 @@ def test_changes_sees_the_same_bytes_written_again(tmp_path):
     assert gui_env.changes(before, gui_env.snapshot([a])) == [str(a)]
 
 
-def test_profile_paths_sees_a_dot_folder_and_the_recent_list(monkeypatch, tmp_path):
+@pytest.fixture
+def fake_home(monkeypatch, tmp_path):
+    """A profile of this test's own. ``Path.home()`` reads USERPROFILE on Windows and HOME elsewhere."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
+def test_profile_paths_sees_a_dot_folder_and_the_recent_list(fake_home, tmp_path):
     """The venv's own settings live in ``.venv_<hash>``, and glob's ``*`` skips a leading dot. Missing that folder
     would leave the tripwire blind to the file a venv run is most likely to rewrite."""
     local = tmp_path / "local"
@@ -269,17 +317,55 @@ def test_profile_paths_sees_a_dot_folder_and_the_recent_list(monkeypatch, tmp_pa
         (local / "napari" / name).mkdir(parents=True)
         (local / "napari" / name / "settings.yaml").write_text("x")
     (local / "napari" / "Cache").mkdir()
-    monkeypatch.setenv("LOCALAPPDATA", str(local))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     assert sorted(gui_env.profile_paths()) == sorted(
         [str(local / "napari" / ".venv_abc" / "settings.yaml"),
          str(local / "napari" / "Python314_def" / "settings.yaml"),
-         str(tmp_path / "home" / ".raman_cell_explorer" / "recent.json")])
+         str(fake_home / ".raman_cell_explorer" / "recent.json")])
 
 
-def test_profile_paths_with_no_napari_folder_still_watches_the_recent_list(monkeypatch, tmp_path):
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    assert gui_env.profile_paths() == [str(tmp_path / "home" / ".raman_cell_explorer" / "recent.json")]
+def test_profile_paths_with_no_napari_folder_still_watches_the_recent_list(fake_home):
+    assert gui_env.profile_paths() == [str(fake_home / ".raman_cell_explorer" / "recent.json")]
+
+
+def test_changes_names_a_file_appearing_in_a_new_subfolder_of_the_explorer_folder(fake_home):
+    """That folder holds more than the recent list: the model cache now, the Zoom Figure recovery copies next (design
+    section 9.1). Here it has no recent list yet, which is still watched, so a snapshot sees one appear."""
+    ours = fake_home / ".raman_cell_explorer"
+    (ours / "models").mkdir(parents=True)
+    (ours / "models" / "nucleus.ckpt").write_text("weights")
+    paths = gui_env.profile_paths()
+    assert sorted(paths) == [str(ours / "models" / "nucleus.ckpt"), str(ours / "recent.json")]
+    before = gui_env.snapshot(paths)
+    copy = ours / "recovery" / "figure.json"
+    copy.parent.mkdir()
+    copy.write_text("{}")
+    assert gui_env.changes(before, gui_env.snapshot(gui_env.profile_paths())) == [str(copy)]
+
+
+def test_a_folder_given_to_snapshot_is_covered_file_by_file(tmp_path):
+    """A ``.rexp`` is a folder, and the design has the tripwire check any one given (section 9.1)."""
+    rexp = tmp_path / "experiment.rexp"
+    (rexp / "wells").mkdir(parents=True)
+    top, deep = rexp / "experiment.json", rexp / "wells" / "A1.npz"
+    top.write_text("1")
+    deep.write_text("1")
+    before = gui_env.snapshot([rexp])
+    assert sorted(before) == sorted([str(top), str(deep)])
+    deep.write_text("22")
+    assert gui_env.changes(before, gui_env.snapshot([rexp])) == [str(deep)]
+    shutil.rmtree(rexp)
+    assert gui_env.changes(before, gui_env.snapshot([rexp])) == sorted([str(top), str(deep)])
+
+
+def test_a_folder_the_walk_cannot_read_stops_the_snapshot(monkeypatch, tmp_path):
+    """``os.walk`` passes over a folder it cannot list without a word, and a blind spot would read as all clear."""
+    (tmp_path / "locked").mkdir()
+    real_scandir = os.scandir
+
+    def refuse_one(path):
+        if os.path.basename(path) == "locked":
+            raise PermissionError(path)
+        return real_scandir(path)
+    monkeypatch.setattr(os, "scandir", refuse_one)
+    with pytest.raises(PermissionError):
+        gui_env.snapshot([tmp_path])
