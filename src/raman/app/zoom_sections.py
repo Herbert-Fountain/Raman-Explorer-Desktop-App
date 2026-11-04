@@ -879,8 +879,8 @@ class _WellBlock(QFrame):
     def _sync_line(self, name, channels):
         for label in (self._label, self._names, self._state):
             label.ensurePolished()
-        wants = self._label.fontMetrics().horizontalAdvance(name) + 1
         self._label.setText(name)
+        wants = self._label.sizeHint().width() + 1     # Its margins too: napari's theme gives a label 1 px each side.
         self._label.setToolTip(name)
         self._label.setMaximumWidth(wants)
         room = _INNER_W - self._arrow.sizeHint().width() - 3 * 4 - self._state.sizeHint().width()

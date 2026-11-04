@@ -61,6 +61,20 @@ def test_the_apps_theme_puts_no_tint_behind_the_sidebar(panel_with_b1):
     assert not [(x, y) for y in range(0, picture.height(), 3) for x in range(0, picture.width(), 3) if picture.pixelColor(x, y) == tint]
 
 
+def test_a_wells_label_is_whole_on_its_line_under_the_apps_theme(panel_with_b1):
+    """Seen in the real window's picture: B1 read B', because napari's theme gives a label a margin that its cap did not count."""
+    panel, app = panel_with_b1, QApplication.instance()
+    was = app.styleSheet()
+    app.setStyleSheet("QLabel { margin: 1px; }")
+    try:
+        panel.sync()
+        QApplication.processEvents()
+        label = panel.findChild(QLabel, "zoom_well_label")
+        assert label.contentsRect().width() >= label.fontMetrics().horizontalAdvance(label.text()) > 0
+    finally:
+        app.setStyleSheet(was)
+
+
 def test_align_again_with_the_same_answer_says_what_it_found(panel_with_b1):
     """The census read Hoechst Was Not Moved, and then nothing, on a re-run that had no refusal to report."""
     panel = panel_with_b1
