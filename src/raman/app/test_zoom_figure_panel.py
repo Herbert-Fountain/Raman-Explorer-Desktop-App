@@ -3,6 +3,7 @@ hidden window. The real pass, hash and read run, inline as conftest has them unl
 aligner answers at once, since these files are too small to measure, so what it says is what each test needs. The hidden stain
 reads and blends every Merged panel at export size, a quarter of a second even on these, so it runs only where a test asks for
 ``hidden_job``. Real files, real threads and real timings are the rig's (``docs/zoom_figure/probes/harness``)."""
+import gc
 import hashlib
 import json
 import os
@@ -158,6 +159,9 @@ def make_panel(request):
     # Here and now, on this thread. processEvents leaves a deferred delete alone, so a dead panel's widgets lived on, tree and all,
     # until the collector found them, on whichever thread it then ran: zarr's, a level's. Deleted there, one stalled a read for good.
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    # And what is left in a cycle goes here too: with only the delivery above, this list still hung three runs of three, and with
+    # this it did not (the review of Task 20, measured, though with no native stack to prove the cause).
+    gc.collect()
 
 
 @pytest.fixture
