@@ -1023,20 +1023,29 @@ def _state_text(c) -> str:
     return how
 
 
+def _file_actions(c) -> list:
+    """What a file that cannot be read offers. A drive that is not connected may only need plugging back in, and every
+    file on it comes back at once, so Look Again comes first (spec 7.11)."""
+    problem = c.get("file_problem")
+    if not problem:
+        return []
+    return ["Relink"] if problem in (FILE_MISSING, FILE_CHANGED) else ["Look Again", "Relink"]
+
+
 def _actions(well, c) -> list:
     """What a refused channel offers, in the order of spec 7.4. Try only when there is something to try, and Treat As
     Same Field in its place when a yes is what would give something to try (spec 7.3). A file that cannot be read offers
-    Relink ahead of them all, since nothing else can be checked without it."""
-    relink = ["Relink"] if c.get("file_problem") else []
+    its own ahead of them all, since nothing else can be checked without it."""
+    file_actions = _file_actions(c)
     if c["how"] not in _HOW_REFUSES:
-        return relink
+        return file_actions
     actions = ["Check By Eye", "Use No Offset"]
     if _can_try(c):
         dx, dy = c["aligner"]["offset"]
         actions.insert(0, f"Try {dx}, {dy}")
     if _may_treat_as_same_field(well, c):
         actions.insert(0, "Treat As Same Field")
-    return relink + actions
+    return file_actions + actions
 
 
 def _signal_text(c) -> str:

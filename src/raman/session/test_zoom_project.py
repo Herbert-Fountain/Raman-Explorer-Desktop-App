@@ -6,6 +6,7 @@ state directly, the port that the goldens hold to the tool. Files are made here,
 mattering, so a file on E: is never read. Every recovery copy goes where ``RAMAN_ZOOM_RECOVERY_DIR`` says, which
 src/conftest.py points away from Herb's folder.
 """
+import itertools
 import json
 import ntpath
 import os
@@ -30,7 +31,8 @@ from raman.session import zoom_geometry as zg
 from raman.session import zoom_model as zm
 from raman.session import zoom_project as zp
 from raman.session.test_zoom_caption import PIXELS, write_with_record
-from raman.session.test_zoom_model import DIC_ID, HOECHST_ID, HOECHST_KEY, channel, dic, hoechst, ok_result, place
+from raman.session.test_zoom_model import (DIC_ID, HOECHST_ID, HOECHST_KEY, channel, dic, hoechst, ok_result, place,
+                                           refused_f1)
 from raman.session.zoom_caption import record
 from raman.session.zoom_model import (Refused, contrast_groups, export_refusal, figure_status, new_figure, set_table,
                                       table_kinds)
@@ -244,6 +246,84 @@ def test_damage_that_still_parses_is_refused_rather_than_met_at_a_later_click(b1
         load_project(b1.path)
 
 
+def _part(doc, path):
+    for key in path:
+        doc = doc[key]
+    return doc
+
+
+LATER = {"n": 1}
+_IN_THE_FIGURE = {"the figure": (), "its export": ("export",), "its style": ("style",), "a label": ("style", "label"),
+                  "a scale bar": ("style", "scale"), "its table": ("table",), "what it shows": ("table", "show")}
+_IN_A_WELL = {"a well": (), "a well's orientation": ("orientation",), "a well's source": ("source",)}
+
+
+def add_a_later_field(monkeypatch, in_figure=None, in_well=None):
+    """The blanks of a later build, each holding ``later`` where it says, which nothing saved today has."""
+    figure_today, well_today = zm.new_figure, zm._new_well
+
+    def later_figure():
+        blank = figure_today()
+        if in_figure is not None:
+            _part(blank, in_figure)["later"] = dict(LATER)
+        return blank
+
+    def later_well(S, label):
+        blank = well_today(S, label)
+        if in_well is not None:
+            _part(blank, in_well)["later"] = dict(LATER)
+        return blank
+
+    monkeypatch.setattr(zm, "new_figure", later_figure)
+    monkeypatch.setattr(zm, "_new_well", later_well)
+
+
+@pytest.mark.parametrize("in_figure, in_well", [*((path, None) for path in _IN_THE_FIGURE.values()),
+                                                *((None, path) for path in _IN_A_WELL.values())],
+                         ids=[*_IN_THE_FIGURE, *_IN_A_WELL])
+def test_a_project_from_before_a_field_was_added_opens_with_its_default(b1, monkeypatch, in_figure, in_well):
+    """The false "It May Be Damaged" a fresh save can never show, since a fresh save always has the field. The typed
+    scale is there because a typed one has no reason, which a fill from the blank well would give it."""
+    S = zm.set_typed_scale(b1.S, "w1", 0.5)
+    save_project(S, b1.path)
+    expected = json.loads(json.dumps(S))
+    if in_figure is not None:
+        _part(expected, in_figure)["later"] = dict(LATER)
+    else:
+        _part(expected["wells"][0], in_well)["later"] = dict(LATER)
+    add_a_later_field(monkeypatch, in_figure, in_well)
+    assert load_project(b1.path) == (expected, [])
+
+
+def test_an_export_from_before_a_field_was_added_opens_and_its_id_still_holds(tmp_path, folder, monkeypatch):
+    """The id is a hash of the state as it was saved, so one with a default filled in must not be read as damage."""
+    path = write_with_record(tmp_path, "png", record(pair_on_disk(new_figure(), folder)))
+    add_a_later_field(monkeypatch, ("export",), ("orientation",))
+    S, notes = load_project(path)
+    assert notes == [] and S["export"]["later"] == LATER and S["wells"][0]["orientation"]["later"] == LATER
+
+
+def test_the_frozen_fields_are_todays_so_the_next_field_added_has_to_decide():
+    """Red means a field was added to a blank. Write it here, as ``zp._FIGURE_FIELDS | {"fit_whole"}``, and leave the
+    frozen set alone: a file from before it rightly lacks it, and it opens with the blank's default. If no default can
+    stand in for what it says, that is a new version, which an older build then refuses as newer."""
+    blank, well = new_figure(), zm._new_well({"nextId": 1}, "")
+    assert set(blank) == zp._FIGURE_FIELDS
+    assert set(blank["style"]) == zp._STYLE_FIELDS and set(blank["export"]) == zp._EXPORT_FIELDS
+    assert set(blank["style"]["label"]) == zp._LABEL_FIELDS and set(blank["style"]["scale"]) == zp._BAR_FIELDS
+    assert set(blank["table"]) == zp._TABLE_FIELDS and set(blank["table"]["show"]) == zp._SHOW_FIELDS
+    assert set(well) == zp._WELL_FIELDS
+    assert set(well["orientation"]) == zp._ORIENTATION_FIELDS and set(well["source"]) == zp._SOURCE_FIELDS
+
+
+def test_a_panels_fields_are_what_every_exported_id_was_hashed_over():
+    """Red means a panel record changed, and every export made before it will open saying its record may be damaged,
+    since its id is a hash over these. ``zoom_project._id_still_holds`` then has to hash an old record's panels."""
+    assert set(zm.panels(place(new_figure(), [dic()]))[0]) == {
+        "well", "level", "view", "cell", "img", "box", "blank", "row", "column", "next_box", "label", "um_per_px",
+        "show_bar"}
+
+
 @pytest.mark.parametrize("name", ["gone.zoomfigure.json", "gone.tif", "gone.png", "gone.svg"])
 def test_a_file_that_is_not_there_is_a_refusal(tmp_path, name):
     with pytest.raises(Refused, match=f"{name} Is Not There"):
@@ -314,6 +394,13 @@ def test_one_rows_export_is_not_taken_for_damage(tmp_path, folder, cut):
     assert load_project(write_with_record(tmp_path, "png", rec)) == (S, [])
 
 
+def test_a_whole_figure_with_blank_panels_is_not_taken_for_damage(tmp_path, folder):
+    """Its record lists only the filled panels, and its id is over all of them, blank ones too."""
+    S = set_table(place(pair_on_disk(new_figure(), folder), [on_disk(folder, dic("C1"))]), show={HOECHST_KEY: True})
+    assert any(p["blank"] for p in zm.panels(S))
+    assert load_project(write_with_record(tmp_path, "png", record(S))) == (S, [])
+
+
 def test_damage_to_what_open_does_not_read_says_nothing(tmp_path, folder):
     S = pair_on_disk(new_figure(), folder)
     assert load_project(write_with_record(tmp_path, "png", {**record(S), "time": "damaged"})) == (S, [])
@@ -331,12 +418,19 @@ def test_a_gone_file_keeps_its_channel_says_so_and_refuses_export(b1):
     assert status.notes[0] == "File Missing: B1 Hoechst (P5_B1_Hoechst.tif)"
     assert status.channel_states[HOECHST_ID]["file"] == "File Missing"
     assert status.channel_states[HOECHST_ID]["actions"] == ["Relink"]
+    assert status.channel_states[HOECHST_ID]["refuses"] is False     # Its alignment still stands, so no Not Aligned.
     assert status.channel_states[DIC_ID]["file"] == "" and status.channel_states[DIC_ID]["actions"] == []
     assert status.well_states["w1"] == {"text": "File Missing", "trouble": True}
 
 
+def _another_size_at_the_same_time(p):
+    st = p.stat()
+    p.write_bytes(b"a picture of something else")
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
 @pytest.mark.parametrize("change", [
-    lambda p: p.write_bytes(b"a picture of something else"),
+    _another_size_at_the_same_time,
     lambda p: os.utime(p, ns=(p.stat().st_atime_ns, p.stat().st_mtime_ns + 10**9)),      # The same size is common here.
 ], ids=["size", "time"])
 def test_a_changed_file_says_so_and_refuses_export(b1, change):
@@ -344,6 +438,29 @@ def test_a_changed_file_says_so_and_refuses_export(b1, change):
     S, _ = load_project(b1.path)
     assert export_refusal(S) == "Not Ready: B1 File Changed"
     assert "File Changed: B1 Hoechst (P5_B1_Hoechst.tif)" in figure_status(S).notes
+
+
+@pytest.mark.parametrize("problem, offers", [(zm.FILE_MISSING, ["Relink"]), (zm.FILE_CHANGED, ["Relink"]),
+                                             (zm.DRIVE_NOT_CONNECTED.format("Q:"), ["Look Again", "Relink"])],
+                         ids=["missing", "changed", "no drive"])
+def test_a_refused_channel_offers_its_file_ahead_of_its_alignment(problem, offers):
+    """Nothing else can be checked without the file."""
+    S = refused_f1()
+    channel(S, HOECHST_ID)["file_problem"] = problem
+    state = figure_status(S).channel_states[HOECHST_ID]
+    assert state["actions"] == [*offers, "Try 41, -3", "Check By Eye", "Use No Offset"]
+    assert state["refuses"] is True and state["file"] == problem
+
+
+def test_look_again_says_what_the_disk_says_now_and_leaves_what_it_was_given_alone(b1):
+    held, st = b1.stain.read_bytes(), b1.stain.stat()
+    b1.stain.unlink()
+    gone = zp.check_files(b1.S)
+    assert channel(gone, HOECHST_ID)["file_problem"] == zm.FILE_MISSING
+    assert "file_problem" not in channel(b1.S, HOECHST_ID)
+    b1.stain.write_bytes(held)
+    os.utime(b1.stain, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert zp.check_files(gone) == b1.S and channel(gone, HOECHST_ID)["file_problem"] == zm.FILE_MISSING
 
 
 def test_a_lone_channel_whose_file_has_gone_still_refuses(b1):
@@ -386,6 +503,8 @@ def test_a_drive_that_is_not_connected_is_named(folder):
     save_project(S, path)
     back, _ = load_project(path)
     assert export_refusal(back) == f"Not Ready: B1 Drive {letter}: Not Connected"
+    state = figure_status(back).channel_states[DIC_ID]
+    assert state["file"] == f"Drive {letter}: Not Connected" and state["actions"] == ["Look Again", "Relink"]
 
 
 def test_a_name_with_no_folder_is_missing_whatever_folder_the_app_runs_in(tmp_path, monkeypatch):
@@ -422,7 +541,59 @@ def test_v1_draws_what_the_tool_drew():
     new = zm.figure_layout(S)
     assert new.figure == old.figure and zg.figure_ops(S, new) == zg.figure_ops(doc["state"], old)
     assert any(op.get("role") == "scalebar" for op in zg.figure_ops(S, new))
-    assert S["export"]["dpi"] == 300 and not zm.outline_on(S, "label") and not zm.outline_on(S, "scale")
+    assert S["export"]["dpi"] == 300
+    stained = place(S, [hoechst("D2")])      # With no stain the outline is off by default, whatever the upgrade chose.
+    assert not zm.outline_on(stained, "label") and not zm.outline_on(stained, "scale")
+
+
+def odd_v1():
+    """An old project away from the example and the tool's defaults wherever a person can change something, and holding
+    as little as the tool's ``normalizeState`` will fill: a wide uint8 row with no boxes, beside one with its own."""
+    contrast = {"min": [3], "max": [200], "gamma": 1.2, "invert": False, "linked": False, "auto": False}
+    wide = {"id": 7, "fileName": "wide.tif", "fileSize": 640123, "width": 800, "height": 300, "channels": 1,
+            "dtype": "uint8", "bits": 8, "label": "D4", "contrast": contrast, "pixelSize": None}
+    tall = {"id": 8, "fileName": "tall.tif", "fileSize": 200456, "width": 400, "height": 500, "channels": 1,
+            "dtype": "uint8", "bits": 8, "label": "E4", "contrast": contrast, "pixelSize": None,
+            "chain": [{"x": 0, "y": 100, "w": 400, "h": 400}, {"x": 40, "y": 160, "w": 150, "h": 100},
+                      {"x": 70, "y": 180, "w": 60, "h": 40}]}
+    return {"app": "ZoomFigure", "version": 1, "state": {
+        "nPanels": 3, "panel1Mode": "square", "zoomAspect": 1.5, "interp": "nearest", "autoPct": [1, 99],
+        "pixelLinked": True, "pixelSize": 0.25, "shared": {"1:uint8": contrast}, "rows": [wide, tall],
+        "style": {"frameColors": ["#112233"], "rowAlign": "left", "label": {"size": 11, "corner": "br"},
+                  "scale": {"color": "#00ff00"}},
+        "export": {"panelH": 800, "dpi": 600}}}
+
+
+def test_v1_away_from_every_default_keeps_what_it_says_and_draws_what_the_tool_drew():
+    """What is held here is worked out by hand from the contract's defaults: the wide row's boxes are the centred square
+    of 800 by 300, then a third of each at 1.5:1, and a bar is a quarter of its crop's width at 0.25 um/px, to a nice
+    length."""
+    doc = odd_v1()
+    S, notes = upgrade_v1(doc)
+    assert (S["panel1Mode"], S["zoomAspect"], S["interp"], S["autoPct"]) == ("square", 1.5, "nearest", [1, 99])
+    assert S["export"] == {"panelH": 800, "dpi": 600}
+    assert notes[1:] == ["D4, E4: Pixel Size 0.25 um/px Came From The Old Project, So It Stays Typed"]
+    c = S["wells"][0]["channels"][0]
+    assert c["file"] == {"path": "wide.tif", "size": 640123, "mtime_ns": None, "sha256": None, "plane": 0}
+    assert c["shape"] == [300, 800] and c["dtype"] == "uint8" and c["contrast_key"] == f"{zc.ROLE_GRAY}:uint8"
+    assert S["style"]["frameColors"] == ["#112233"] + ["#ffff00"] * 5
+    assert S["style"]["label"]["inset"] == 5 and S["style"]["label"]["outline"] is False
+    assert S["style"]["scale"]["thick"] == 1.4 and S["style"]["scale"]["outline"] is False
+    wide_boxes = [{"x": 250, "y": 0, "w": 300, "h": 300}, {"x": 350, "y": 117, "w": 100, "h": 67},
+                  {"x": 384, "y": 140, "w": 33, "h": 22}]
+    rows = doc["state"]["rows"]
+    assert S["wells"][0]["chain"] == wide_boxes and S["wells"][1]["chain"] == rows[1]["chain"]
+    old = {**doc["state"], "rows": [{**rows[0], "chain": wide_boxes}, rows[1]],
+           "style": {"frameColors": ["#112233"] + ["#ffff00"] * 5, "frameT": 0.8, "boxT": 0.7, "gap": 0.7, "margin": 1,
+                     "bg": "#ffffff", "rowAlign": "left",
+                     "label": {"size": 11, "inset": 5, "corner": "br", "color": "#ffffff", "bold": True},
+                     "scale": {"mode": "auto", "lengthUm": None, "panels": "last", "color": "#00ff00", "thick": 1.4,
+                               "textSize": 9, "margin": 5, "gap": 3}}}
+    layout_then = zg.compute_layout(old, 800)
+    drawn_then = zg.figure_ops(old, layout_then)
+    layout = zm.figure_layout(S)
+    assert layout.figure == layout_then.figure and zg.figure_ops(S, layout) == drawn_then
+    assert [op["text"] for op in drawn_then if op.get("role") == "scaletext"] == ["2 µm", "5 µm"]
 
 
 def test_v1_keeps_each_rows_own_contrast_beside_the_shared_one():
@@ -484,6 +655,15 @@ def test_an_old_rgb_row_becomes_a_finished_overlay_with_its_contrast_intact():
     assert [p["blank"] for p in zm.panels(S)] == [False] * 16
 
 
+def test_v1_unshared_covers_every_group_and_not_only_the_first(v1_unshared):
+    v1_unshared["state"]["rows"].append(_rgb_row(v1_unshared))
+    v1_unshared["state"]["shared"]["3:uint16"] = {"min": [1, 2, 3], "max": [4, 5, 6], "gamma": 1, "invert": False,
+                                                  "linked": True, "auto": False}
+    S, _ = upgrade_v1(v1_unshared)
+    assert S["unshared"] == [GRAY_KEY, "3:uint16"]
+    assert zm.resolved_contrast(S, S["wells"][3]["channels"][0])["max"] == [200, 210, 220]
+
+
 def test_an_old_row_that_says_min_is_white_keeps_its_own_group():
     doc = v1_doc()
     doc["state"]["rows"][1].update(minIsWhite=True)
@@ -533,10 +713,12 @@ def test_an_upgraded_well_is_a_well_like_any_other():
     assert export_refusal(zm.remove_well(zm.remove_well(zm.remove_well(S, "w1"), "w3"), "w5")) is None
 
 
-def test_a_save_never_replaces_a_version_1_file(tmp_path):
-    """Saving one would turn it into a file the HTML refuses, and the HTML is Herb's fallback (spec 7.11)."""
+@pytest.mark.parametrize("mark", [b"", b"\xef\xbb\xbf"], ids=["plain", "byte order mark"])
+def test_a_save_never_replaces_a_version_1_file(tmp_path, mark):
+    """Saving one would turn it into a file the HTML refuses, and the HTML is Herb's fallback (spec 7.11). The tool's
+    loader tolerates a byte order mark, so this guard has to see through one too."""
     old = tmp_path / "old_project.json"
-    shutil.copyfile(EXAMPLE, old)
+    old.write_bytes(mark + EXAMPLE.read_bytes())
     before = old.read_bytes()
     S, _ = load_project(old)
     with pytest.raises(Refused, match="New Name"):
@@ -603,6 +785,30 @@ def test_changes_in_a_new_run_do_not_push_out_a_crashed_runs_copies(recovery):
     run = [copy_of_a_run(recovery, 222, n) for n in range(15)]
     prune_recovery()
     assert set(recovery_candidates()) == set(crashed) | set(run[-10:])
+
+
+@pytest.fixture
+def writes(recovery, monkeypatch):
+    """Copies from this process, each named a second after the last, or a fast disk could replace the one before."""
+    ticks = itertools.count(time.time(), 1.0)
+    monkeypatch.setattr(time, "time", lambda: next(ticks))
+    return lambda n: [write_recovery(new_figure()) for _ in range(n)]
+
+
+def test_a_run_holds_its_own_copies_to_its_last_10_as_it_writes(writes):
+    """A copy goes after each change, an arrow press is one change, and the Recover Figure line can be left unanswered,
+    so nothing else would ever cap them."""
+    paths = writes(12)
+    assert recovery_candidates() == paths[:-11:-1]
+
+
+def test_a_write_never_touches_a_copy_of_another_run(recovery, writes):
+    """By count alone and not by age, so a copy past its age still waits for its line to be answered. On Windows a
+    process id comes back, so an earlier run with this one's id is another run too."""
+    others = [copy_of_a_run(recovery, os.getpid() + 1, n, age_s=15 * 86400) for n in range(12)]
+    earlier = copy_of_a_run(recovery, os.getpid(), 1, age_s=3600)
+    mine = writes(11)
+    assert set(recovery_candidates()) == {*others, earlier, *mine[-10:]}
 
 
 def test_past_the_age_a_copy_goes_even_if_it_is_a_runs_last(recovery):

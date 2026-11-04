@@ -6,6 +6,10 @@ clean refusal. :func:`load_project` opens one of these, an old project of the to
 through its record, and anything else, or anything newer than this build, is :class:`zoom_model.Refused`: a sentence to
 show as it stands, and never half a figure.
 
+**A file from before a field was added is not damaged.** What version 2 must hold is frozen here as field sets, and
+anything added since comes from the blanks with its default, at each level, as the tool's ``normalizeState`` does, so a
+file opens as what it is two years on (spec 7.10). A new field that no default can stand in for needs a new version.
+
 **An old project is a one-way upgrade.** Each row becomes a well of one channel with its own boxes, read as the tool's
 ``normalizeState`` reads it, so it draws as it did. Its pixel size stays a typed value labelled as the old project's,
 and it is never a measured one (spec 7.9). Saving goes to Save As: :func:`needs_save_as` says so, and
@@ -18,8 +22,10 @@ hash the design also asks for on open waits for the tab-entry checks off the GUI
 
 **Recovery copies are for a crash and a misclick,** so nothing deletes one on a clean close. A copy goes after each
 change, so "the last 10" is counted per run: counted across runs it would be 10 drags of the new figure, and the only
-copy of the one lost in a crash would go with them. :func:`prune_recovery` is the only thing that removes one, and the
-caller runs it once the Recover Figure line has been answered, since a copy past its age would otherwise go unoffered.
+copy of the one lost in a crash would go with them. :func:`write_recovery` holds its own run to its last 10 as it
+writes, since the Recover Figure line can go unanswered all day and an arrow press is a change. Nothing else removes a
+copy but :func:`prune_recovery`, which the caller runs once that line has been answered, since a copy past its age would
+otherwise go unoffered.
 """
 from __future__ import annotations
 
@@ -46,6 +52,8 @@ _CLICK_WAIT_S = 0.01
 _TEMP_PREFIX, _TEMP_SUFFIX = ".zoomfigure_", ".tmp"
 _TEMP_NAME = re.compile(r"\.zoomfigure_.*\.tmp")
 _RECOVERY_NAME = re.compile(r"zoom_recovery_\d{8}_\d{9}_(\d+)\.zoomfigure\.json")
+_RECOVERY_KEEP = 10       # Spec 7.11's last 10, of each run: see the module's docstring.
+_RUN_STARTED_NS = time.time_ns()     # A process id comes back on Windows, so a copy from before this is another run's.
 
 _TOOL_APP = "ZoomFigure"
 _TOOL_VERSION = 1
@@ -56,7 +64,22 @@ _UPGRADED = "upgraded_from"
 #: How an old project's pixel size was set, in a well's ``scale`` beside the state ``Typed``.
 HOW_OLD_PROJECT = "Old Project"
 
-# What the model reads from a channel and its parts. The rest of the document's fields come from its own blanks.
+# What every version 2 file holds, or it is damaged. Frozen, and not read off the blanks, because a field added later is
+# one a file saved before it rightly lacks: it goes in no set here, and :func:`_with_later_fields` gives it its default.
+# A channel has no blank, since making one takes a file, so a field added to one has to write its own default there.
+_FIGURE_FIELDS = frozenset({"app", "version", "nPanels", "panel1Mode", "zoomAspect", "interp", "contrastSource",
+                            "shared", "shared_from", "unshared", "autoPct", "style", "export", "wells", "nextId",
+                            "layout", "table", "blend", "zoom_level", "show_next_box"})
+_STYLE_FIELDS = frozenset({"frameColors", "frameT", "boxT", "gap", "margin", "bg", "rowAlign", "label", "scale"})
+_LABEL_FIELDS = frozenset({"size", "inset", "corner", "color", "bold", "outline"})
+_BAR_FIELDS = frozenset({"mode", "lengthUm", "panels", "color", "thick", "textSize", "margin", "gap", "outline"})
+_EXPORT_FIELDS = frozenset({"panelH", "dpi"})
+_TABLE_FIELDS = frozenset({"order", "show", "in_merged"})
+_SHOW_FIELDS = frozenset({zm.LAYOUT_ZOOM, zm.LAYOUT_CHANNELS})
+_WELL_FIELDS = frozenset({"id", "label", "source", "reference", "channels", "chain", "orientation", "scale",
+                          "row_labels"})
+_ORIENTATION_FIELDS = frozenset({"flip_h", "flip_v", "rot"})
+_SOURCE_FIELDS = frozenset({"kind"})
 _CHANNEL_FIELDS = frozenset({"id", "name", "role", "color", "file", "dtype", "shape", "min_is_white", "offset", "how",
                              "aligner", "same_field", "contrast_key", "contrast", "zero_share", "saturated_share"})
 _FILE_FIELDS = frozenset({"path", "size", "mtime_ns", "sha256", "plane"})
@@ -147,23 +170,22 @@ def _require(part, fields):
 
 
 def _check_document(S):
-    """Raises unless ``S`` holds every field the model reads and only the words it knows for how a channel is drawn and
-    whether it may be exported. Damage inside a name still parses, and would otherwise be a KeyError at whichever click
-    first read that field, or a refused channel read as a fine one."""
-    blank, blank_well = zm.new_figure(), zm._new_well({"nextId": 1}, "")
-    _require(S, blank)
-    for part, fields in ((S["style"], blank["style"]), (S["style"]["label"], blank["style"]["label"]),
-                         (S["style"]["scale"], blank["style"]["scale"]), (S["export"], blank["export"]),
-                         (S["table"], blank["table"]), (S["table"]["show"], blank["table"]["show"])):
+    """Raises unless ``S`` holds every field of version 2 and only the words the model knows for how a channel is drawn
+    and whether it may be exported. Damage inside a name still parses, and would otherwise be a KeyError at whichever
+    click first read that field, or a refused channel read as a fine one."""
+    _require(S, _FIGURE_FIELDS)
+    for part, fields in ((S["style"], _STYLE_FIELDS), (S["style"]["label"], _LABEL_FIELDS),
+                         (S["style"]["scale"], _BAR_FIELDS), (S["export"], _EXPORT_FIELDS),
+                         (S["table"], _TABLE_FIELDS), (S["table"]["show"], _SHOW_FIELDS)):
         _require(part, fields)
     for contrast in S["shared"].values():
         _require(contrast, _CONTRAST_FIELDS)
     if S["layout"] not in (zm.LAYOUT_ZOOM, zm.LAYOUT_CHANNELS) or S["blend"] not in zcap.BLEND_LABELS:
         raise ValueError(f"layout {S['layout']!r}, blend {S['blend']!r}")
     for well in S["wells"]:
-        _require(well, blank_well)
-        _require(well["orientation"], blank_well["orientation"])
-        _require(well["source"], blank_well["source"])
+        _require(well, _WELL_FIELDS)
+        _require(well["orientation"], _ORIENTATION_FIELDS)
+        _require(well["source"], _SOURCE_FIELDS)
         _require(well["scale"], _SCALE_FIELDS)
         if well["orientation"]["rot"] % 90:
             raise ValueError(f"turned {well['orientation']['rot']!r}")
@@ -178,19 +200,36 @@ def _check_document(S):
                 raise ValueError(f"role {c['role']!r}, how {c['how']!r}")
 
 
-def _id_still_holds(record, S) -> bool:
-    """Whether ``S``, from a record, is the one its id was taken from, since ``read_record`` asks only that the JSON
-    parses. The id is a hash of the state and the panels, and the panels can be worked out again from the state: all of
-    them for a figure's export, and the rows the record lists for one panel's. Channels has no panels here until
-    Delivery 2, so it has no answer yet."""
+def _over_blank(part, blank) -> dict:
+    """``part`` with whatever ``blank`` has that it lacks, at each level."""
+    filled = {**blank, **part}
+    for key, value in blank.items():
+        if isinstance(value, dict) and key in part:
+            filled[key] = _over_blank(part[key], value)
+    return filled
+
+
+def _with_later_fields(S) -> dict:
+    """``S`` with each field added since it was saved, at its default. A well's ``scale`` is not filled: its fields go
+    with its state, and a typed one has no reason."""
+    blank_well = zm._new_well({"nextId": 1}, "")
+    del blank_well["scale"]
+    return {**_over_blank(S, zm.new_figure()), "wells": [_over_blank(well, blank_well) for well in S["wells"]]}
+
+
+def _id_still_holds(record, stored, S) -> bool:
+    """Whether ``stored``, the state in a record, is the one its id was taken from, since ``read_record`` asks only that
+    the JSON parses. The id is a hash of that state as it was saved and the panels, and the panels can be worked out
+    again from ``S``, the same state ready to use: all of them for a figure's export, and the rows the record lists for
+    one panel's. Channels has no panels here until Delivery 2, so it has no answer yet."""
     if S["layout"] != zm.LAYOUT_ZOOM:
         return True
     whole = zm.panels(S)
-    if zcap._record_id(S, whole) == record["id"]:
+    if zcap._record_id(stored, whole) == record["id"]:
         return True
     exported = {(row.get("well"), row.get("view"), row.get("level")) for row in record.get("panels", [])}
     part = [p for p in whole if (p["well"], p["view"], p["level"]) in exported]
-    return zcap._record_id(S, part) == record["id"]
+    return zcap._record_id(stored, part) == record["id"]
 
 
 def _read_document(path, name) -> tuple:
@@ -213,10 +252,11 @@ def load_project(path) -> tuple:
     name = _name(path)
     try:
         doc, record = _read_document(path, name)
-        S, notes = _state_of(doc, name)
-        _check_document(S)
+        stored, notes = _state_of(doc, name)
+        _check_document(stored)
+        S = _with_later_fields(stored)
         zm.figure_status(S)      # Reads the document's values too, so a figure that opens is one the tab can show.
-        if record is not None and not _id_still_holds(record, S):
+        if record is not None and not _id_still_holds(record, stored, S):
             notes = [*notes, f"{name}: The Record Does Not Match Its Own Id, So The File May Be Damaged. "
                              "Check The Boxes And Contrast Against The Picture."]
         return check_files(S), notes
@@ -331,7 +371,7 @@ def upgrade_v1(doc) -> tuple:
         S[key] = old.get(key, S[key])
     S["nPanels"] = zg.clamp(zg.js_round(old.get("nPanels", 4)) or 4, 2, 6)
     S["style"] = _tool_style(old.get("style") or {})
-    S["export"] = {"panelH": S["export"]["panelH"], "dpi": _TOOL_DPI, **(old.get("export") or {})}
+    S["export"] = {**S["export"], "dpi": _TOOL_DPI, **(old.get("export") or {})}
     S["shared"] = {_tool_key(key): _tool_contrast(contrast) for key, contrast in (old.get("shared") or {}).items()}
     S[_UPGRADED] = _TOOL_VERSION
     linked = old.get("pixelLinked", True)
@@ -377,6 +417,7 @@ def write_recovery(S) -> str:
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"zoom_recovery_{stamp}_{os.getpid()}.zoomfigure.json")
     _write_file(_project(S), path)
+    _trim_this_run()
     return path
 
 
@@ -390,19 +431,33 @@ def _files_named(pattern) -> list:
     return sorted(found, reverse=True)
 
 
+def _run_of(path) -> str:
+    return _RECOVERY_NAME.fullmatch(os.path.basename(path))[1]
+
+
+def _trim_this_run():
+    """Removes this run's copies past its newest :data:`_RECOVERY_KEEP`, by count alone, and no other run's: one of
+    those may be all that is left of a crash, and it stays until its line has been answered."""
+    this_run = [path for mtime_ns, path in _files_named(_RECOVERY_NAME)
+                if mtime_ns >= _RUN_STARTED_NS and _run_of(path) == str(os.getpid())]
+    for path in this_run[_RECOVERY_KEEP:]:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
 def recovery_candidates() -> list:
     """The recovery copies, newest first."""
     return [path for _, path in _files_named(_RECOVERY_NAME)]
 
 
-def prune_recovery(keep=10, days=14):
+def prune_recovery(keep=_RECOVERY_KEEP, days=14):
     """Removes each run's copies past its newest ``keep``, and any copy older than ``days``. A temp file a crash left
     goes by age alone, since a young one may be another run's, part way through a write. Nothing else in the folder is
     ours, whatever the variable points it at."""
     oldest = time.time_ns() - days * 86400 * 10 ** 9
     copies_of_run = {}
     for mtime_ns, path in _files_named(_RECOVERY_NAME):
-        run = _RECOVERY_NAME.fullmatch(os.path.basename(path))[1]
+        run = _run_of(path)
         copies_of_run[run] = copies_of_run.get(run, 0) + 1
         if mtime_ns < oldest or copies_of_run[run] > keep:
             with contextlib.suppress(OSError):

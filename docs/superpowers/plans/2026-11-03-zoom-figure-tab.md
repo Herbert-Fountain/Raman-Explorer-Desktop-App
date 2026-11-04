@@ -842,7 +842,8 @@ def test_svg_has_physical_size_and_editable_classes(figure, tmp_path):
 
 def test_reopen_an_export_and_export_again_is_identical(figure, tmp_path):
     first = export_figure(snap(figure), tmp_path / "a.tif", "tiff").path
-    S, _ = load_project(first)
+    S, notes = load_project(first)
+    assert notes == [] and export_refusal(S) is None
     second = export_figure(snap(S), tmp_path / "b.tif", "tiff").path
     assert np.array_equal(tifffile.imread(first), tifffile.imread(second))
 
@@ -859,9 +860,9 @@ def test_export_never_uses_the_pyramid(figure, tmp_path, monkeypatch):
     export_figure(snap(figure), tmp_path / "f.png", "png")
 ```
 
-- [ ] **Step 2: Run, implement, run.** PNG through Pillow, TIFF through tifffile with `iccprofile`, SVG hand-built with `paint_ops` for pixels only. Expected: FAIL, then PASS. Mutation check: export from the overview, and confirm the test goes red.
+- [ ] **Step 2: Run, implement, run.** PNG through Pillow, TIFF through tifffile with `iccprofile`, SVG hand-built with `paint_ops` for pixels only. `figure` names real files at their size and time on disk: `load_project` runs `check_files`, and a file it cannot find refuses the second export. `notes == []` holds the record to its id: `zoom_project._id_still_holds` works the panels out again with `zm.panels(S)`, so hand `zoom_caption.record` the panels at `S["export"]["panelH"]`, or every reopen says the file may be damaged. Expected: FAIL, then PASS. Mutation check: export from the overview, and confirm the test goes red.
 
-- [ ] **Step 3: HTML side-by-side.** Locally only, since the pictures are not in the repo: open the example project through real `load_project`, export PNG, and `imgdiff.compare` with `E:	_2_26 Date\Zoom_Figure_Tool\examples\P5_wells_A2_B2_C2_example.png` by panel. Missing file: NOT RUN. Expected: within 1 of 255 on about 0.1% of pixels, apart from the deliberate RGB against RGBA. **Read `side_by_side.png` and `difference.png`.**
+- [ ] **Step 3: HTML side-by-side.** Locally only, since the pictures are not in the repo: open the example project through real `load_project`. A version 1 project names its files and stores no path, so it opens File Missing and its export refuses with `Not Ready: A2 File Missing, ...`, and Relink has no panel until Task 20. So the harness does what Relink will: find each row's file by name, check its size against the project's, write `path`, `size` and `mtime_ns` on the channel's `file`, run `zoom_project.check_files`, and assert `export_refusal(S) is None`. Then export PNG, and `imgdiff.compare` with `E:\11_2_26 Date\Zoom_Figure_Tool\examples\P5_wells_A2_B2_C2_example.png` by panel. Missing file: NOT RUN. Expected: within 1 of 255 on about 0.1% of pixels, apart from the deliberate RGB against RGBA. **Read `side_by_side.png` and `difference.png`.**
 
 - [ ] **Step 4: Commit.**
 
@@ -889,6 +890,14 @@ def test_export_never_uses_the_pyramid(figure, tmp_path, monkeypatch):
   - **`route_keys_of`** goes on every number field, every button and checkbox, and the panel's root, and on each button a section builds later. A button takes an arrow's KeyPress for itself, to hand focus to its neighbour, before its parent is asked, so an unrouted one drops the nudge and moves focus to where the next Space would press it (contract section 23). Anything that is not a `QAbstractButton` counts as a field, so a color swatch must be a button. The panel's test walks `findChildren(QAbstractButton)`, presses an arrow on each with focus on it, and asserts that the chain moved and focus stayed.
   - **`channel_selected` carries the table's kind key,** such as `hoechst:stain:uint16`, never a display name, and no well. Find the tab through `zoom_model.view_name` or `view_channels`. `row_selected`, which comes first, gives the row and so the well.
   - **`drag_started` stops a refine, and the finished `box_changed` after it restarts one, changed or not.** It fires on the first move past the threshold and on an arrow that changes the chain, never on a click that only selects or an arrow against a clamp. A drag out and back does fire it and then finishes on the chain it started from, where `History.commit` makes no step, so a handler that syncs only when a step was made leaves the panels on overview pixels.
+- **Handed on from Task 12, which has no panel to wire:**
+  - **Relink (design decision 20, spec 7.11).** `channel_states[id]["actions"]` lists it on any channel with a `file_problem`, and until it works an opened version 1 project stays File Missing and can never export. One operation in `zoom_project`, beside `check_files`, with the hash taken on a job and not on the GUI thread. It writes `path`, `size`, `mtime_ns` and `sha256` on the channel's `file` and clears `file_problem`. **The hash rule:** a stored `sha256` that matches keeps the stored alignment, and a different one gives one amber line and re-checks, unless hand-set. A version 1 channel stores no hash and no time, so it has nothing to match and links by name and size, as the tool does (contract section 21): a name not in the project is ignored with a warning, a size that differs says so, and every channel of that name links at once. Take `dtype`, `shape` and `min_is_white` from the new file every time, since the tool leaves `dtype` stale after a same-size relink (contract, latent bugs). A shape that differs refits as the tool's `linkRows` does, and says so. Other drive letters and Look In Folder stay in Delivery 3.
+  - **Look Again** comes ahead of Relink in `actions` when the drive is not connected. The button calls `zoom_project.check_files(state)`, one `stat` per channel, so it can run on the click.
+  - **`file_problem` is in `S`, so `History.commit` and `is_unsaved` read what the disk said as an edit.** Do as the tool's `relink` does with its `wasDirty` (L2952-2967): note whether the figure was unsaved, apply, and if it was not, take the result as the clean copy, so plugging a drive back in never raises the close question. Opening and Look Again are no history step, and Relink is one, as in the tool. What `undo` and `redo` return holds what the disk said back then, so run `check_files` on it before showing it, and retake that as `History`'s current text with no step and no loss of redo. `History` has no call for that yet.
+  - **The Recover Figure line** (spec 7.11) shows inline until answered. `recovery_candidates()` lists the copies, and the line offers the newest of a run that is not this one, a run being the process id in the name. **Recover Figure** opens it through `load_project`, as an unsaved figure, and **Dismiss** answers it too. The answer goes in its own small record, never in `S` or a project, named so that `_RECOVERY_NAME` and `prune_recovery` leave it alone, and it lists file names rather than process ids, since an id comes back. `prune_recovery()` runs only after an answer, as its docstring says.
+  - **`write_recovery` raises `OSError`.** The one place that calls it, after each step, catches it and says so once, in a line: a copy that cannot be written must not stop the edit it protects.
+  - **After a Save As lands,** the panel's state and clean copy become `zoom_project.without_upgrade_mark(S)`. `save_project` takes the mark off only what it writes, so otherwise `needs_save_as` stays true and Save keeps asking. This is no history step. Undo past it brings the mark back, so take it off what `undo` returns once the figure has a path.
+  - **A first Save As for a figure opened from an export or a recovery copy.** `needs_save_as` knows only version 1. Neither keeps the path it came from: the panel's project path stays `None`, so Save goes to Save As. `save_project` refuses an export's name but not a recovery copy's, which ends `.json`, so a save to that path would land and `prune_recovery` would later delete the figure. An export counts as saved for the close question (spec 7.10), and a recovery copy does not.
 
 - [ ] **Step 1: Write failing tests:**
 
@@ -896,6 +905,44 @@ def test_export_never_uses_the_pyramid(figure, tmp_path, monkeypatch):
 def test_treat_as_same_field_measures_again_and_lands_its_refusal(panel_with_d1, fake_align):
     press(panel_with_d1, "Treat As Same Field"); wait_for(panel_with_d1.when_idle)
     assert fake_align.confirmed and {"Try 63, 150", "Check By Eye", "Use No Offset"} <= visible_buttons(panel_with_d1)
+
+def test_relink_lets_an_opened_version_1_project_export(panel_with_v1, v1_files):
+    relink_each(panel_with_v1, v1_files); wait_for(panel_with_v1.when_idle)
+    assert export_refusal(state(panel_with_v1)) is None and not panel_with_v1.is_unsaved()
+
+def test_relink_keeps_the_alignment_on_a_match_and_re_checks_otherwise(panel_with_gone_stain, same_file, other_file):
+    relink(panel_with_gone_stain, same_file); wait_for(panel_with_gone_stain.when_idle)
+    assert stain_state(panel_with_gone_stain)["text"].startswith("Aligned: 29, 23 px")
+    relink(panel_with_gone_stain, other_file); wait_for(panel_with_gone_stain.when_idle)
+    assert any("Different" in line for line in amber_lines(panel_with_gone_stain))
+
+def test_look_again_after_the_drive_returns_is_no_edit(panel_with_no_drive, drive_back):
+    drive_back(); press(panel_with_no_drive, "Look Again")
+    assert not figure_status(state(panel_with_no_drive)).not_ready
+    assert not panel_with_no_drive.is_unsaved() and undo_steps(panel_with_no_drive) == 0
+
+def test_undo_does_not_bring_back_what_the_disk_said_then(panel_with_gone_stain, file_back):
+    drag_box(panel_with_gone_stain); file_back(); press(panel_with_gone_stain, "Look Again")
+    undo(panel_with_gone_stain); assert not figure_status(state(panel_with_gone_stain)).not_ready
+
+def test_recover_figure_is_offered_until_answered_and_prunes_only_then(make_panel, crashed_copy, copy_past_its_age):
+    assert "Recover Figure" in visible_buttons(make_panel()) and copy_past_its_age.exists()
+    press(make_panel(), "Dismiss")
+    assert "Recover Figure" not in visible_buttons(make_panel()) and not copy_past_its_age.exists()
+
+def test_a_recovery_copy_that_cannot_be_written_does_not_stop_the_edit(panel_with_b1, monkeypatch):
+    monkeypatch.setattr(zoom_project, "write_recovery", raise_permission_error)
+    drag_box(panel_with_b1)
+    assert panel_with_b1.is_unsaved() and any("Recovery" in m for m in messages(panel_with_b1))
+
+def test_save_as_takes_the_upgrade_mark_off(panel_with_v1, tmp_path):
+    save_as(panel_with_v1, tmp_path / "new.zoomfigure.json")
+    assert not needs_save_as(state(panel_with_v1)) and not panel_with_v1.is_unsaved()
+
+def test_a_figure_from_an_export_or_a_recovery_copy_goes_to_save_as(panel, an_export, a_recovery_copy, save_as_asks):
+    for path in (an_export, a_recovery_copy):
+        open_figure(panel, path); panel.save_project()
+    assert save_as_asks == 2 and a_recovery_copy.read_bytes() == RECOVERY_BEFORE
 
 def test_show_f1_opens_the_well_at_fault_when_two_share_its_label(panel_with_two_f1):
     press(panel_with_two_f1, "Show F1")
