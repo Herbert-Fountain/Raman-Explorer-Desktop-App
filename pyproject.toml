@@ -50,10 +50,16 @@ dependencies = [
     "pandas==2.3.3",
     "pyarrow==23.0.1",
     "PyYAML==6.0.3",
+    "zarr==3.2.1",  # the Zoom Figure reader's windows (raman/imaging/zoom_sources.py), through tifffile
+    "numcodecs==0.16.5",
     # imaging / segmentation
     "scikit-image==0.26.0",
     "Pillow==12.2.0",
     "tifffile==2026.5.15",
+    # Floors, not pins: C:\Python314, which runs the app, and .venv hold different versions, and both must work
+    # (see requirements.txt).
+    "opencv-python-headless>=4.13",
+    "imagecodecs>=2026.5.10",
     "cellpose==4.1.1",
     "torch==2.11.0",  # NB: bare pin = CPU wheel on PyPI; GPU users install the CUDA build first (see above / requirements.txt)
     # spectral preprocessing / analysis / clustering
@@ -74,8 +80,8 @@ dev = [
     "ruff",              # linter/formatter (config below)
     "mypy",              # static type-checker (advisory; CI runs it non-blocking on the typed core — see [tool.mypy])
 ]
-# Session-format migration (zarr store; imported only by raman/session/session_zarr.py + its test,
-# nothing in the running app). Kept OUT of the hard deps so a plain install stays lean:
+# Session-format migration (zarr store; raman/session/session_zarr.py + its test). zarr itself is now a hard dep
+# for the Zoom Figure reader; this extra stays so the documented command keeps working:
 #   pip install ".[zarr]"
 zarr = [
     "zarr==3.2.1",
