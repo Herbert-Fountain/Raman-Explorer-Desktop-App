@@ -311,13 +311,13 @@ def state_refuses(panel):
     return export_refusal(state(panel))
 
 
-def test_check_by_eye_says_it_is_coming_and_harms_nothing(panel, fake_align, b1_pair):
-    """Task 21 replaces this, and the census's allowed list goes with it."""
+def test_check_by_eye_opens_the_view_and_harms_nothing(panel, fake_align, b1_pair):
+    """What the view does is ``test_zoom_check_view``'s. Here, that the line's offer reaches it."""
     fake_align.answers[_HOECHST] = _refused()
     add(panel, *b1_pair)
     before = panel.state_json()
     press(panel, "Check By Eye")
-    assert panel.state_json() == before and any("Check By Eye" in m for m in panel.messages())
+    assert panel.state_json() == before and panel.check.is_open() and not panel.canvas_area.isVisibleTo(panel)
 
 
 def test_treat_as_same_field_measures_again_and_lands_its_refusal(panel, fake_align, folder):
@@ -738,7 +738,7 @@ def test_cancel_stops_what_is_being_read_and_nothing_lands(make_panel, fake_alig
         panel.add_files(b1_pair)
         assert qt_wait.wait_for(reached.is_set, timeout_s=30)
         assert qt_wait.wait_for(lambda: panel.strip.isVisibleTo(panel), timeout_s=30)
-        press(panel, "Cancel")
+        gui_flows.press_widget(panel.findChild(QAbstractButton, "btn_cancel_reading"))
         go_on.set()
         settled(panel)
         assert not state(panel)["wells"] and not panel.strip.isVisibleTo(panel)

@@ -154,6 +154,7 @@ class FigureExports:
         panel.canvas.set_paused(paused)
         panel.header.setEnabled(not paused)
         panel.side_area.setEnabled(not paused)
+        panel.check.setEnabled(not paused)
         panel.tell_sections()
 
     def cancel(self):

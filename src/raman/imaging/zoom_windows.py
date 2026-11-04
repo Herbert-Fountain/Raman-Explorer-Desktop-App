@@ -110,7 +110,8 @@ def _outline_cells(cells, within, level, file_w, file_h) -> np.ndarray:
         x0, y0, x1, y1 = within
         kept = np.zeros(signal.shape, np.uint8)
         left, top = max(0, math.ceil(x0 / level)), max(0, math.ceil(y0 / level))
-        right, bottom = min(math.floor(min(x1, file_w) / level), signal.shape[1]), min(math.floor(min(y1, file_h) / level), signal.shape[0])
+        right = signal.shape[1] if x1 >= file_w else math.floor(x1 / level)     # a file's last cell may be part of one
+        bottom = signal.shape[0] if y1 >= file_h else math.floor(y1 / level)
         if right > left and bottom > top:
             kept[top:bottom, left:right] = signal[top:bottom, left:right]
         signal = kept

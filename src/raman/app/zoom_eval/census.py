@@ -44,9 +44,8 @@ from raman.targeting import targeting_common
 
 #: A control that may read as changing nothing, with the reason. Everything else on the tab has to show for it.
 NO_CHANGE_ALLOWED = {
-    # Task 21 removes these two: Check By Eye is built there. Until then each says it is coming and leaves the figure alone.
-    "btn_check_action": "Check By Eye Arrives With Task 21",
-    "btn_adjust": "Check By Eye Arrives With Task 21",
+    # A press let go at once has hidden nothing by the time a walk looks: test_hold_to_hide_hides_while_pressed_and_comes_back_with_no_read.
+    "btn_hold_to_hide": "Hides Its Stain Only While Held, So Nothing Is Left To See Once It Is Let Go",
     "cmb_export_row": "Says Which Row P1 To P6 And All As Zip Read, So Nothing Shows Until One Of Them Is Pressed",
 }
 
@@ -83,7 +82,7 @@ _SIDEBAR_ORDER = ("zoom_notes", "zoom_wells", "zoom_layout", "zoom_table", "zoom
 _SECTIONS = {"zoom_header": "Header", "zoom_notes": "Notes", "zoom_wells": "Wells", "zoom_table": "Table",
              "zoom_fold_boxes": "Boxes", "zoom_fold_contrast": "Contrast", "zoom_fold_scale_bar": "Scale Bar",
              "zoom_fold_style": "Style", "zoom_fold_export_options": "Export Options", "zoom_footer": "Footer",
-             "zoom_figure_canvas": "Figure"}
+             "zoom_figure_canvas": "Figure", "zoom_check_view": "Check By Eye"}
 #: Lower case on purpose, in the approved mock's words: units, and the x of a size. A channel's or a well's name is the operator's,
 #: and is not checked.
 _LOWER_CASE_ALLOWED = {"um", "um/px", "µm", "x", "px", "mm", "pt"}
@@ -155,7 +154,7 @@ def _can_be_used(w, panel) -> bool:
         return bool(w._layers)
     if w is panel.canvas:
         return panel.canvas._layout is not None
-    return isinstance(w, QLineEdit)
+    return isinstance(w, QLineEdit) or w is panel.check.canvas
 
 
 def _controls(panel) -> dict:
@@ -226,7 +225,7 @@ class _Walk:
                 "pixels": None if frame is None else hashlib.sha1(frame.constBits()).hexdigest(),
                 "messages": panel.messages(), "page": page, "selection": panel.selection(), "file": _files(self.out_dir),
                 "clipboard": len(self.clipboard.writes), "reveal": len(self.reveals), "settled": settled,
-                "steps": panel._history.steps(), "history": panel._history, "open": set(panel.wells._open),
+                "steps": panel._history.steps(), "history": panel._history, "open": set(panel.wells._open), "check": panel.check.opened(),
                 "folds": {title: fold.body.isVisibleTo(fold) for title, fold in panel.folds.items()},
                 "palettes": [w.isVisibleTo(w.parentWidget()) for w in panel.findChildren(QWidget, "zoom_channel_palette")]}
 
@@ -296,6 +295,8 @@ class _Walk:
             gui_flows.drag_on(w, [(int(w.width() * 0.9), 30), (int(w.width() * 0.7), 30)])
         elif w is self.panel.canvas:
             self._drag_the_box()
+        elif w is self.panel.check.canvas:
+            gui_flows.drag_on(w, [(40, 40), (52, 47)])
         elif name in _ASKS_FIRST:
             with gui_flows.MessageBoxDriver():
                 gui_flows.press_widget(w)
@@ -326,6 +327,7 @@ class _Walk:
                 panel.undo()
             while panel._history.steps()[0] < start["steps"][0] and panel._history.steps()[1]:
                 panel.redo()
+        panel.check.return_to(start["check"])
         panel.wells._open = set(start["open"])
         panel.select_well(start["selection"]["well"])
         for title, is_open in start["folds"].items():

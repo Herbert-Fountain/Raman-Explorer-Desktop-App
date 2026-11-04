@@ -20,7 +20,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from qtpy.QtCore import QPointF, QSignalBlocker, Qt, QTimer
+from qtpy.QtCore import QEvent, QPointF, QSignalBlocker, Qt, QTimer
 from qtpy.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from qtpy.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
                             QSizePolicy, QStyle, QStyleOptionButton, QToolButton, QVBoxLayout, QWidget)
@@ -64,7 +64,7 @@ ROOT_QSS = f"""
 QLabel {{ color: #333333; font-size: 12px; background: transparent; }}
 QLabel[muted="true"] {{ color: {_MUTED}; }}
 QLabel[amber="true"] {{ color: {_AMBER_TEXT}; font-weight: 600; }}
-QLabel#zoom_title {{ color: {_INK}; font-size: 15px; font-weight: 600; }}
+QLabel#zoom_title, QLabel#zoom_check_title {{ color: {_INK}; font-size: 15px; font-weight: 600; }}
 QLabel#zoom_wells_title, QLabel#zoom_well_label {{ color: {_INK}; font-weight: 600; }}
 QFrame#zoom_header {{ background: #F4F4F2; border-bottom: 1px solid {_HAIRLINE}; }}
 QFrame#zoom_footer {{ background: #F4F4F2; border-top: 1px solid #C9C9CF; }}
@@ -657,6 +657,44 @@ class _ActionRow(QWidget):
         self.setVisible(bool(labels))
 
 
+class _HoldButton(QPushButton):
+    """Hold To Hide (spec 7.4): the stain out of Merged for as long as a hand is on this, which is a look, so no state and no unsaved
+    mark. It lets go however the hand does: Qt says released when the pointer leaves the button, but not for a release that lands off
+    it with no move first, nor when the tab goes, nor when another window takes the mouse, and a stain left hidden would look gone."""
+
+    def __init__(self, actions, channel_id, parent=None):
+        super().__init__("Hold To Hide", parent)
+        self.setObjectName("btn_hold_to_hide")
+        self.setToolTip("Hide This Stain In Merged While This Is Held Down. Nothing Changes In The Figure")
+        self.setAutoDefault(False)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self._actions, self._channel_id, self._held = actions, channel_id, False
+        self.pressed.connect(lambda: self._hold(True))
+        self.released.connect(lambda: self._hold(False))
+
+    def _hold(self, held):
+        if held != self._held:
+            self._held = held
+            self._actions.hold_out(self._channel_id, held)
+
+    def _let_go(self):
+        self.setDown(False)
+        self._hold(False)
+
+    def mouseReleaseEvent(self, event):    # noqa: N802 (Qt naming)
+        super().mouseReleaseEvent(event)
+        self._let_go()
+
+    def hideEvent(self, event):            # noqa: N802 (Qt naming)
+        self._let_go()
+        super().hideEvent(event)
+
+    def changeEvent(self, event):          # noqa: N802 (Qt naming)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self._let_go()
+
+
 class _ChannelBlock(QWidget):
     """One channel of an opened well: its name, swatch and state, what it offers, and for the selected well its edits."""
 
@@ -678,11 +716,15 @@ class _ChannelBlock(QWidget):
         self._state.setObjectName("zoom_channel_state")
         line.addWidget(self._state)
         line.addStretch(1)
-        # Check By Eye arrives with Task 21, and until then says so rather than doing nothing.
         self._adjust = _button("Adjust", "btn_adjust", "Open Check By Eye For This Stain",
                                lambda: actions.channel_action(channel_id, "Check By Eye"), self)
         line.addWidget(self._adjust)
         column.addLayout(line)
+        holding = _row()
+        holding.addStretch(1)
+        self._hold = _HoldButton(actions, channel_id, self)
+        holding.addWidget(self._hold)
+        column.addLayout(holding)
         column.addWidget(self._build_palette())
         self._offers = _ActionRow(actions, channel_id, self)
         column.addWidget(self._offers)
@@ -760,6 +802,7 @@ class _ChannelBlock(QWidget):
         self._state.setToolTip(state["reason"] or os.path.basename(c["file"]["path"]))
         _flag(self._state, "amber", state["refuses"] or state["amber"] or bool(state["file"]))
         self._adjust.setVisible(is_stain and not is_reference)
+        self._hold.setVisible(is_stain and not is_reference)
         labels = [a for a in state["actions"] if a != "Look Again" or offers_look_again]
         self._offers.set_actions(labels)
         self._edits.setVisible(selected)

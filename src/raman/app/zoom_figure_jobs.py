@@ -21,7 +21,7 @@ import os
 from qtpy.QtCore import QTimer
 from qtpy.QtWidgets import QApplication, QLineEdit
 
-from raman.app.zoom_engine import (KIND_REFINE, KIND_REFINE_OFF, PRIORITY_OFF_SCREEN, PRIORITY_VISIBLE, DiskReader,
+from raman.app.zoom_engine import (KIND_CHECK, KIND_REFINE, KIND_REFINE_OFF, PRIORITY_OFF_SCREEN, PRIORITY_VISIBLE, DiskReader,
                                    FilesRead, ZoomEngine, channel_identity)
 from raman.app.zoom_preview import hard_to_see, hidden_steps
 from raman.core.app_logging import get_logger as _get_logger
@@ -39,7 +39,6 @@ _HIDDEN_DEBOUNCE_MS = 500
 
 _ADD, _RELINK, _ALIGN, _SCAN, _REFINE, _HIDDEN = "add", "relink", "align", "scan", "refine", "hidden"
 _READING_KEYS = (_ADD, _RELINK, _ALIGN, _SCAN)
-_CHECK_BY_EYE_LATER = "Check By Eye Arrives In The Next Build."
 
 
 def _single_shot(parent, slot) -> QTimer:
@@ -200,6 +199,7 @@ class FigureJobs:
         """New and Open: pending files vanish, no late well appears, and the sentences are about a figure that has gone."""
         self.engine.cancel_all()
         self.engine.clear_notes()
+        self._panel.check.figure_went()
         self._measuring.clear()
         self._joins_step.clear()
         self._relinking.clear()
@@ -229,6 +229,8 @@ class FigureJobs:
             self._land_relink(key, value)
         elif kind == _ALIGN:
             self._land_alignment(key, value)
+        elif kind == KIND_CHECK:
+            panel.check.take(key, value)
         elif kind == _SCAN and value is not None:
             panel.pixels.add_scan(value)
             panel.tell_sections()              # a histogram comes from a pass, so an opened project draws its first here
@@ -327,8 +329,7 @@ class WellActions:
         self._panel, self._jobs = panel, jobs
 
     def channel_action(self, channel_id, label):
-        """Each action ``figure_status`` lists on a channel, by its words: see ``zoom_model._actions``. Check By Eye is Task
-        21, and until then says so and changes nothing."""
+        """Each action ``figure_status`` lists on a channel, by its words: see ``zoom_model._actions``."""
         panel, jobs = self._panel, self._jobs
         if label.startswith("Try "):
             jobs.drop_measure(channel_id)
@@ -347,8 +348,10 @@ class WellActions:
             if path:
                 jobs.relink(channel_id, path)
         elif label == "Check By Eye":
-            panel.say(_CHECK_BY_EYE_LATER)
-            panel.sync()
+            panel.check.open(channel_id)
+
+    def hold_out(self, channel_id, held):
+        self._panel.check.hold_out(channel_id, held)
 
     def toggle_well(self, well_id):
         self._panel.wells.toggle(well_id)

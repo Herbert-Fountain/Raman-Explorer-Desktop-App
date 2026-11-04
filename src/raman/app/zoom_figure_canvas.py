@@ -350,11 +350,16 @@ class _KeyRoute(QObject):
     def _arrow_is_the_figure_s(self, event):
         """An arrow, with focus not in a control that uses the keyboard itself: the tool's ``isField``, for which a
         button, a checkbox and a color are not one (contract section 23). This asks where focus is and not who is
-        watching, since a line edit has no use for Up and lets it on to the root."""
+        watching, since a line edit has no use for Up and lets it on to the root. While Check By Eye is open it has these
+        in the figure's place, and Esc wherever focus is, since a person looking at it has nothing else to mean by that."""
+        check = self._canvas.keys_to
+        if check is not None and event.key() == Qt.Key.Key_Escape:
+            return True
         if event.key() not in _ARROWS:
             return False
         focus = QApplication.focusWidget()
-        return focus is None or focus is self._canvas or isinstance(focus, QAbstractButton)
+        return (focus is None or focus is self._canvas or isinstance(focus, QAbstractButton)
+                or (check is not None and focus is check.canvas))
 
     def _override(self, event):
         # This line beside no ``key`` line says who took a key the window claims (design section 8.5, Keys).
@@ -369,7 +374,9 @@ class _KeyRoute(QObject):
         step = _history_step(event)
         if step is not None:
             _note_key(canvas.frames, "key", event)
-            if not canvas.paused:
+            if canvas.keys_to is not None:
+                canvas.keys_to.history_key(step)
+            elif not canvas.paused:
                 canvas.undo_step.emit(step)
         elif self._arrow_is_the_figure_s(event):
             canvas.keyPressEvent(event)
@@ -416,6 +423,7 @@ class ZoomCanvas(QWidget):
         self.selected = (0, 1)                  # (row, box), as the tool starts, so arrows work at once
         self.dragging = False
         self.paused = False                     # an export is running: keys and the pointer do nothing
+        self.keys_to = None                     # Check By Eye while it is open, in this canvas's place: the keys are its
         self.drag_kind = None                   # what the frame log calls this input
         self._status = CanvasStatus()
         self._layout = None
@@ -649,8 +657,12 @@ class ZoomCanvas(QWidget):
 
     def keyPressEvent(self, event):
         """Arrows nudge the selected box and what is inside it, one undo step a press. Any other key goes on up: the
-        keys that are the figure's own were taken by the route before this."""
+        keys that are the figure's own were taken by the route before this. A box is out of sight while Check By Eye is
+        open, and a key that came here means the stain."""
         _note_key(self.frames, "key", event)
+        if self.keys_to is not None:
+            self.keys_to.keyPressEvent(event)
+            return
         direction = _ARROWS.get(event.key())
         if direction is None:
             super().keyPressEvent(event)

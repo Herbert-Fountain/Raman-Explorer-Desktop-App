@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-527 entries across 6 months, newest first — the same order as the notebook itself.
+528 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 15 entries
+### 2026-11 — 16 entries
 
+- 2026-11-04 — [Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide](#2026-11-04--check-by-eye-a-stain-lined-up-on-the-nuclei-by-hand-and-hold-to-hide)
 - 2026-11-04 — [The Zoom Figure sidebar is whole, and the footer exports](#2026-11-04--the-zoom-figure-sidebar-is-whole-and-the-footer-exports)
 - 2026-11-04 — [The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels](#2026-11-04--the-zoom-figure-tab-is-the-real-panel-the-wells-the-figures-own-document-and-real-pixels)
 - 2026-11-03 — [The trial panel's frame log no longer counts a hand at rest, and its words move during the first read](#2026-11-03--the-trial-panels-frame-log-no-longer-counts-a-hand-at-rest-and-its-words-move-during-the-first-read)
@@ -567,6 +568,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-04 — Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide
+
+### Motivation
+
+When the aligner refuses a well, P4 F1 and P4 D1 among them, the Zoom Figure tab has only offered its best guess or no offset, and the
+button for looking said it was coming. This is the one place a person moves an offset by hand, and a sign wrong here would misregister a
+figure with nothing to show for it. It is still on the branch and reaches the app Herb runs only on his word.
+
+### What was implemented
+
+`zoom_check_view.py` takes the canvas's place with up to 4 windows of the well, the gray as it is and the stain over it as a yellow outline
+with a dark edge. A drag, an arrow or the two number fields move the stain, Done is one undo step, and Cancel and Esc put it back. The offset
+being tried is the view's alone, so it reaches no export, save, recovery copy or undo step. `zoom_windows.py` picks the windows from the cell means
+of the file's pass, on a job, where the most outline would be, spread across the field as far as signal allows. **Hold To Hide** on a stain's
+line takes it out of Merged, and out of the view if it is the one there, while pressed. It is a look in the preview and no state.
+
+### Methodological decisions
+
+**Done sets a channel to Set By Hand only if the offset really changed,** so a stain moved out and back, or a look with nothing moved, marks
+nothing unsaved and leaves its state. On a refused well, Done makes the figure ready to export, and the legend, record and Export Check say
+Set By Hand with the aligner's number beside it. **A step on the screen goes to the file's frame through `to_file_rect`,** so Right on a
+flip_h + 270 view is `(0, 1)` of offset, as the plan said, and on flip_h + 90 it is `(0, -1)`. That is held against a mark moved in an array
+under spec 7.5's rule, and against the stain's own marks found on screen before and after, in the view and by the export's route, on an
+unturned view and each of the three turned views saved wells use. **1:2 here is one file pixel to two of the screen,** so a 100 device px
+drag is 50 file pixels; the approved mock's comment reads it the other way, as a reduction. The hand's moves are kept unrounded and rounded
+only for the offset, so ten drags of 5 px at 1:2 come to 25 file pixels. An arrow is 1 or 10 native pixels at either zoom, the canvas's
+constants (contract section 23). **The outline starts just above zero on a stain thresholded at export:** half of the peak drew a blob inside
+each nucleus on the real P4 F1 pair, and all of its signal drew the nucleus. A stain with a real floor is split by Otsu on the window. No
+pixel route changed: the view reads through `zoom_render._read`, the route an export draws by.
+
+### Verification
+
+Targeted tests of the windows, the view, the panel and the census pass, and 13 defects seeded at runtime, a flipped sign among them, are each
+caught. On the real pairs, hidden, on the windows platform at scale 1.5 (`s21_check_by_eye.py`): a drag in the view on P4 F1, three runs at each
+zoom, is 11.0 to 11.3 ms from input to painted at the median and 11.6 to 12.2 at p95, with none over 50 ms, and these numbers stop at the raster.
+`placement.audit` found nothing at 1366x768, 1707x1067 and 1920x1080 with the view open, and the census went in, pressed everything and came
+back. By eye, an impression only since the aligner refused both wells and there is no ground truth: at 0, 0 the outlines on P4 F1 lie beside
+the nuclei, at 41, -3 they lie round them, and P4 D1 at 63, 150 looks the same. On P5 B1, whose offset the aligner accepts at 27 of 28 regions,
+they lie round the nuclei too. How a drag feels on a real display is Herb's.
 
 ## 2026-11-04 — The Zoom Figure sidebar is whole, and the footer exports
 

@@ -85,6 +85,7 @@ class FigurePixels:
         self._drawn = {}        # (well, view, level) -> the composite key of what is in _held
         self._S = None
         self._panels = []
+        self.held_out = None    # the channel Hold To Hide has out of Merged: a look, in no figure and on no save
 
     # --- what it is told --------------------------------------------------------------------------------------------
 
@@ -94,11 +95,15 @@ class FigurePixels:
     def has_scan(self, identity) -> bool:
         return _scan_key(identity) in self.scans
 
+    def scan_of(self, channel):
+        """A channel's pass, or ``None`` before it has landed."""
+        file = channel["file"]
+        return self.scans.get((file["path"], file["size"], file["mtime_ns"]))
+
     def hists_of(self, channel) -> tuple | None:
         """``(histograms by plane, value range)`` of a channel's file, or ``None`` before its pass has landed: what
         ``zoom_ops`` works out Auto, Full Range and a pool from, since ``S`` holds no histogram."""
-        file = channel["file"]
-        scan = self.scans.get((file["path"], file["size"], file["mtime_ns"]))
+        scan = self.scan_of(channel)
         return None if scan is None else (scan.hists, scan.value_range)
 
     def keep_scans_of(self, S):
@@ -120,9 +125,11 @@ class FigurePixels:
             if p["blank"]:
                 continue
             reads = zr.panel_reads(S, p)
-            on_screen.update(reads)
+            on_screen.update(reads)        # a stain held out is still on screen, or letting go would read it again
+            look = self._as_held(S, p)
+            reads = zr.panel_reads(look, p) if look is not S else reads
             slot = (p["well"], p["view"], p["level"])
-            key = (_composite_key(S, p, reads), all(r in self._exact for r in reads))
+            key = (_composite_key(look, p, reads), all(r in self._exact for r in reads))
             if self._drawn.get(slot) != key:
                 levels.setdefault(p["level"], []).append((p, slot, key))
         if len(levels) > 1:
@@ -138,6 +145,16 @@ class FigurePixels:
                 shown[p["row"], p["column"]] = held[1]
         return shown
 
+    def _as_held(self, S, panel) -> dict:
+        """``S``, or for a Merged panel with a stain held out, a copy with no such channel in that well, which only this panel sees."""
+        if self.held_out is None or panel["view"] != zm.MERGED:
+            return S
+        well = zm._find_well(S, panel["well"])
+        if not any(c["id"] == self.held_out for c in well["channels"]):
+            return S
+        kept = {**well, "channels": [c for c in well["channels"] if c["id"] != self.held_out]}
+        return {**S, "wells": [kept if w["id"] == well["id"] else w for w in S["wells"]]}
+
     def _draw_level(self, S, work):
         for panel, slot, key in work:
             try:
@@ -149,7 +166,7 @@ class FigurePixels:
 
     def _draw_panel(self, S, panel, slot, key):
         reader = self._read_exact if key[1] else self._read_pyramid
-        rgb = zr.panel_rgb(S, panel, reader, merger=self._mergers.setdefault(slot, Merger()))
+        rgb = zr.panel_rgb(self._as_held(S, panel), panel, reader, merger=self._mergers.setdefault(slot, Merger()))
         h, w = rgb.shape[:2]
         held = self._held.get(slot)
         if held is None or held[1].shape != (h, w):

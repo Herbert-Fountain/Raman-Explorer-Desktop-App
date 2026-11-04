@@ -9,8 +9,8 @@ bundle, so a figure edit cannot mark a well unsaved, and a typed scale reaches n
 gives back stamp the figure and the clean copy alike and retake the current text, with no step (spec 7.11).
 
 Sections are in ``zoom_sections``, ``zoom_figure_sections`` and ``zoom_contrast_section``, pixels in ``zoom_preview``, jobs in
-``zoom_figure_jobs``, saving and opening in ``zoom_figure_files``, and exports in ``zoom_figure_export``. ``RAMAN_ZOOM_FRAMES``
-logs through the canvas.
+``zoom_figure_jobs``, saving and opening in ``zoom_figure_files``, exports in ``zoom_figure_export``, and Check By Eye in
+``zoom_check_view``. ``RAMAN_ZOOM_FRAMES`` logs through the canvas.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import os
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QAbstractButton, QApplication, QHBoxLayout, QScrollArea, QStyle, QVBoxLayout, QWidget
 
+from raman.app.zoom_check_view import CheckView
 from raman.app.zoom_contrast_section import ContrastSection
 from raman.app.zoom_engine import channel_identity
 from raman.app.zoom_figure_canvas import CanvasStatus, ZoomCanvas, _note_key, canvas_status
@@ -127,11 +128,13 @@ class ZoomFigurePanel(QWidget):
         right.setSpacing(0)
         right.addWidget(self.strip)
         right.addWidget(self.canvas_area, 1)
+        self.check = CheckView(self, self)
+        right.addWidget(self.check, 1)
         right.addWidget(self.status_line)
         row.addLayout(right, 1)
         #: Everything told each new view. A section added later joins this list.
         self.sections = [self.header, self.notes, self.wells, self.layout_section, self.table, *self.folds.values(), *folded,
-                         self.footer, self.strip]
+                         self.footer, self.strip, self.check]
 
     def _wire_canvas(self):
         canvas = self.canvas

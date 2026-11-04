@@ -54,6 +54,7 @@ KIND_REFINE = "refine"
 KIND_REFINE_OFF = "refine_off"
 KIND_PASS = "pass"
 KIND_ALIGN = "align"
+KIND_CHECK = "check"            # Check By Eye's reads, which go when the view does and not when a refine is asked for.
 #: What :meth:`ZoomEngine.want_only` speaks for. A drag replaces these, and must not lose a file being added.
 _REFINES = frozenset({KIND_REFINE, KIND_REFINE_OFF})
 
