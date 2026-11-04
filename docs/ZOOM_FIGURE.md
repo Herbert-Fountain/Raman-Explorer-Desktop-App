@@ -72,6 +72,9 @@ exits non-zero. `docs/GUI_HARNESS.md` says how the guards work. Every number fro
 
 | To see | Run |
 |---|---|
+| Everything for a delivery, each self-test first, on one page | `-m raman.app.zoom_eval.run_delivery 1 --out <dir>`, then read `report.md` and its pictures |
+| Would these harnesses catch the bug: seeded defects, each held to the harness that must turn red | `-m raman.app.zoom_eval.mutate --out <dir>`, then `mutations.md` |
+| The same answers on `C:\Python314`: the aligner and real panels under both, and the Qt-free tests | `docs\zoom_figure\probes\harness\s23_parity.py --out <dir>`, then `parity.json` |
 | The whole job in the real app, hidden, by label | `-m raman.app.gui_flows --flow zoom_figure` |
 | The app's own close in each state, and its exit codes | `docs\zoom_figure\probes\harness\s22_real_close.py --out <dir> --clean-runs 10` |
 | Your wells against the design's numbers, one sheet each | `-m raman.app.zoom_eval.sheets --out <dir>`, then read `index.md`, `align.csv` and each `sheet_<well>.png` |
