@@ -596,7 +596,8 @@ one offering Ok and Cancel must not read as Ok. So `== Yes`, `!= Yes` and `== Ok
 
 The rig's promise is narrowed, not met. A window that comes up by a plain `show` (any dialog, a `QProgressDialog` past its
 delay, a `QErrorMessage`) and a `QMenu`'s `exec` get past both guards, measured offscreen with `guard_saw` empty. The print
-dialogs hold their own `exec` and were deliberately not run, since on Windows they are the system's window on any Qt platform.
+dialogs hold their own `exec` and were deliberately not run, since on Windows they should be the system's own window on any
+Qt platform (recalled and not checked).
 Nothing in the app uses them. Only `show_hidden`'s look at the real screen would see a window shown this way, once it is there.
 
 ### Verification

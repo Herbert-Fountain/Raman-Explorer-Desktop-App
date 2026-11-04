@@ -11,9 +11,9 @@ static file, color, font and input picker and message box, fails a step in place
 That is what they cover, and they cover it only when it is called from Python. A window that comes up by a plain
 ``show``, as any dialog can, and as a ``QProgressDialog`` past its delay and a ``QErrorMessage`` do by themselves, gets
 past them, and so does a ``QMenu``'s ``exec`` (measured offscreen, 2026-11-03). So do the print dialogs, which hold an
-``exec`` of their own and were not run, since on Windows they are the system's window on any Qt platform (read from
-Qt's source, and nothing in the app uses them). Only :func:`show_hidden`'s look at the real screen would see a window
-shown this way, and only once it is there.
+``exec`` of their own and were deliberately not run, since on Windows they should be the system's own window on any Qt
+platform (recalled and not checked). Nothing in the app uses them. Only :func:`show_hidden`'s look at the real screen
+would see a window shown this way, and only once it is there.
 
 Check the rig itself (from the tree's root, with ``src`` on ``PYTHONPATH``, under the repo's venv), then read the PNG:
 
