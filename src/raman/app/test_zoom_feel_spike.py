@@ -85,6 +85,20 @@ def _centre_of_red_box(panel):
     return int((x + ox) / dpr), int((y + oy) / dpr)
 
 
+def _press_at(canvas, x, y):
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonPress, QPoint(x, y), Qt.MouseButton.LeftButton,
+                          Qt.MouseButton.LeftButton)
+
+
+def _move_to(canvas, x, y):
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseMove, QPoint(x, y), Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
+
+
+def _release_at(canvas, x, y):
+    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonRelease, QPoint(x, y), Qt.MouseButton.LeftButton,
+                          Qt.MouseButton.NoButton)
+
+
 def test_the_files_being_missing_is_said_in_words_and_nothing_fails(tmp_path):
     missing = str(tmp_path / "gone.tif")
     panel = _show(FeelPanel(dic_path=missing, stain_path=str(tmp_path / "also gone.tif"), offset=_OFFSET))
@@ -112,23 +126,26 @@ def test_a_stain_sits_where_its_offset_puts_it(panel):
 
 
 def test_a_box_drag_moves_every_row_and_never_drops_the_stain(panel):
-    """Mid drag, before any release: the three rows are one chain, and the Merged panel still has its stain, the same
-    block seen in the Hoechst row and on the gray."""
+    """Mid drag, before any release: the three rows are one chain, every row's pictures follow it at the box in hand and at
+    the last level, and the Merged panel still has both stains, the same block seen in the Hoechst row and on the gray.
+    The second stain is what loads the compositor, so a Merged row without it would bench fast on a lighter frame."""
     canvas, figure = panel.canvas, panel.figure
     before = dict(figure.chain[1])
+    earlier = {(row, level): _panel_pixels(panel, row, level) for row in range(3) for level in (1, 3)}
     x, y = _centre_of_red_box(panel)
-    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonPress, QPoint(x, y), Qt.MouseButton.LeftButton,
-                          Qt.MouseButton.LeftButton)
-    gui_flows._send_mouse(canvas, QEvent.Type.MouseMove, QPoint(x + 12, y + 3), Qt.MouseButton.NoButton,
-                          Qt.MouseButton.LeftButton)
+    _press_at(canvas, x, y)
+    _move_to(canvas, x + 12, y + 3)
     assert figure.chain[1]["x"] > before["x"] and figure.chain[1]["w"] == before["w"]
     assert all(row["chain"] is figure.chain for row in figure.state["rows"])
+    for (row, level), pixels in earlier.items():
+        assert not np.array_equal(_panel_pixels(panel, row, level), pixels), (row, level)
     gray, stain, merged = (_panel_pixels(panel, row, 1).astype(int) for row in range(3))
     assert not (gray[..., 2] - gray[..., 0] > 40).any()
     lit = stain[..., 2] > 40
     assert lit.any() and (merged[lit][:, 2] > gray[lit][:, 2]).mean() > 0.9
-    gui_flows._send_mouse(canvas, QEvent.Type.MouseButtonRelease, QPoint(x + 12, y + 3), Qt.MouseButton.LeftButton,
-                          Qt.MouseButton.NoButton)
+    # Screen never exceeds the sum of its two layers, and Blue has green in it, so only the second stain gets past this.
+    assert (merged[lit][:, 1] > stain[lit][:, 1] + gray[lit][:, 1]).mean() > 0.9
+    _release_at(canvas, x + 12, y + 3)
 
 
 def test_a_settled_panel_shows_exact_pixels_of_both_channels(panel, _files):
@@ -195,6 +212,49 @@ def test_the_frame_log_holds_the_real_scale_and_a_drag_s_numbers(_files, tmp_pat
     panel.deleteLater()
 
 
+def test_a_tremble_under_the_threshold_starts_no_clock(panel):
+    """A hand at rest on a box is not waiting for a frame: the drag's first paint would report the pause as latency, and
+    Herb's verdict is tied to this log."""
+    canvas = panel.canvas
+    x, y = _centre_of_red_box(panel)
+    _press_at(canvas, x, y)
+    _move_to(canvas, x + 1, y)
+    assert canvas._input_at is None
+    _move_to(canvas, x + 12, y)
+    assert canvas._input_at is not None
+    _release_at(canvas, x + 12, y)
+
+
+def test_the_words_on_the_canvas_keep_up_until_the_figure_comes(tmp_path, monkeypatch):
+    """They are the first thing Herb sees, for several seconds on a cold drive: from the press again after a missing file,
+    before the read has said anything, and at each percent the sidebar shows."""
+    panel = _show(FeelPanel(dic_path=str(tmp_path / "gone.tif"), stain_path=str(tmp_path / "also gone.tif"), offset=_OFFSET))
+    panel.entered()
+    QApplication.processEvents()
+    painted = []
+    monkeypatch.setattr(panel.canvas, "_note_frame", lambda *_: painted.append(panel.waiting_words()))
+    monkeypatch.setattr(qt_worker, "run_task", lambda *_a, **_k: None)      # a read that has not reported yet
+    panel.start_pass()
+    QApplication.processEvents()
+    assert painted and "gone.tif: 0%" in painted[-1]
+    panel._on_pass_report(("progress", "dic", 40))
+    QApplication.processEvents()
+    assert "gone.tif: 40%" in painted[-1]
+    panel.close()
+    panel.deleteLater()
+
+
+def test_a_pass_under_a_drawn_figure_asks_for_no_paint(panel, monkeypatch):
+    """The words are gone by then, so a drag during a pass pays nothing for its percentages."""
+    panel._refine_timer.stop()
+    QApplication.processEvents()
+    painted = []
+    monkeypatch.setattr(panel.canvas, "_note_frame", lambda *_: painted.append(True))
+    panel._on_pass_report(("progress", "stain", 40))
+    QApplication.processEvents()
+    assert not painted
+
+
 def test_the_pass_and_the_refine_land_through_real_threads(_files):
     """Every other test here runs inline: this one has the queued route the app really takes."""
     previous = qt_worker.set_synchronous(False)
@@ -212,14 +272,18 @@ def test_the_pass_and_the_refine_land_through_real_threads(_files):
 
 
 def test_a_drag_cancels_a_refine_so_its_late_pixels_never_land(panel):
-    """A window read for where the box was must not overwrite where the box is."""
+    """A window read for where the box was must not overwrite where the box is, with the hand still on it or after."""
     figure = panel.figure
     panel.refine_now()                                 # inline: done
     stale = (panel.refine_generation, 3, figure.raw(3))
     x, y = _centre_of_red_box(panel)
-    gui_flows.drag_on(panel.canvas, [(x, y), (x + 12, y)])
+    _press_at(panel.canvas, x, y)
+    _move_to(panel.canvas, x + 12, y)
     panel.canvas.grab()
     assert 3 not in figure.exact_levels()
+    panel.on_refine_report(stale)
+    assert 3 not in figure.exact_levels()
+    _release_at(panel.canvas, x + 12, y)
     panel.on_refine_report(stale)
     assert 3 not in figure.exact_levels()
 

@@ -382,12 +382,12 @@ class _FeelCanvas(QWidget):
             self._hover(x, y)
             return
         start = time.perf_counter()
-        if self._input_at is None:
-            self._input_at = start
         press = self._press
         threshold = _DRAG_THRESHOLD * self.devicePixelRatioF()
         if not press["moved"] and abs(x - press["at"][0]) < threshold and abs(y - press["at"][1]) < threshold:
             return
+        if self._input_at is None:              # below the threshold, since a tremble paints nothing to wait for
+            self._input_at = start
         press["moved"] = self.dragging = True
         self.drag_kind = "box"
         self.figure.set_chain(self._dragged_chain(press, x, y))
@@ -736,6 +736,8 @@ class FeelPanel(QWidget):
             parts.append(f"Cannot Find {os.path.basename(path)}. Looked In {os.path.dirname(path)}. Connect The Drive, "
                          f"Then Press Zoom Figure Again.")
         self._status.setText("\n".join(parts))
+        if self.figure.pixels is None:                  # the canvas says the same until a figure replaces its words
+            self.canvas.update()
 
     def _on_read_failed(self, exc):
         """As when the USB drive is pulled: the last image stays, and the panel says why nothing new is coming."""

@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-524 entries across 6 months, newest first — the same order as the notebook itself.
+525 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 12 entries
+### 2026-11 — 13 entries
 
+- 2026-11-03 — [The trial panel's frame log no longer counts a hand at rest, and its words move during the first read](#2026-11-03--the-trial-panels-frame-log-no-longer-counts-a-hand-at-rest-and-its-words-move-during-the-first-read)
 - 2026-11-03 — [A well save waits up to 5 s for a reader at its final replace](#2026-11-03--a-well-save-waits-up-to-5-s-for-a-reader-at-its-final-replace)
 - 2026-11-03 — [A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels](#2026-11-03--a-zoom-figure-tab-in-the-menu-bar-for-now-a-trial-panel-to-judge-by-hand-how-a-native-drag-feels)
 - 2026-11-03 — [The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout](#2026-11-03--the-tripwire-watches-the-whole-explorer-folder-and-any-rexp-and-the-tree-guard-refuses-a-worktree-run-from-the-main-checkout)
@@ -564,6 +565,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — The trial panel's frame log no longer counts a hand at rest, and its words move during the first read
+
+### Motivation
+
+Review of the Zoom Figure trial panel found two faults a hand would meet at checkpoint 1. A tremble under the 3 px drag threshold
+started the frame log's clock and painted nothing, so the drag's first frame reported the pause as latency: 427 ms against 18 ms for
+the next. Herb's verdict is tied to that log. And the words in the middle of the canvas stayed at 0% during the first read while the
+sidebar's percentage moved, which looks stuck.
+
+### What was implemented
+
+The clock starts below the threshold's check. Each change of the reading words repaints the canvas while it has no figure, which
+also covers a press again after a missing file. With a figure drawn it asks for no paint, so a drag during a pass pays nothing.
+
+### Methodological decisions
+
+The frame log is an instrument, so this changes one number it reports and no pixel. The bench has its own clock and is not affected.
+
+### Verification
+
+Hidden on the real files at scale 1.5, entered and then shown as the tab does, with the old behaviour patched back for the same run:
+the words painted 23 times in the 1.9 s before the DIC landed, on a read that was not cold, against once, at 0%. Press, a 1 px move,
+400 ms at rest, then a drag: the first frame reads 20.2 ms with 19.7 ms of paint, against 427 ms with 20.9 ms of paint. The panel's
+tests also now hold what they let through: the pictures of every row following a drag, a stale refine arriving with the hand still
+down, and the second stain in Merged. Each was seen to fail under a runtime patch removing what it holds.
 
 ## 2026-11-03 — A well save waits up to 5 s for a reader at its final replace
 
