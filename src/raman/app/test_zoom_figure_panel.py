@@ -17,9 +17,10 @@ import tifffile
 from qtpy.QtCore import QEvent, QPointF, Qt
 from qtpy.QtGui import QKeyEvent
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QWidget
+from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QMainWindow, QVBoxLayout, QWidget
 
 from raman.app import dialogs, gui_flows, zoom_engine, zoom_figure_jobs, zoom_figure_panel
+from raman.app.central_swapper import CentralWidgetSwapper
 from raman.app.zoom_eval import census, placement
 from raman.app.zoom_figure_panel import build_zoom_figure_panel
 from raman.core import qt_wait, qt_worker
@@ -1033,6 +1034,48 @@ def test_a_group_landing_otherwise_gives_the_figure_the_keys(panel_with_b1, fold
         assert QApplication.focusWidget() is panel.canvas
     finally:
         _make_active(None)
+
+
+@pytest.fixture
+def parked_under_another_tab(panel_with_b1):
+    """The panel under the app's own swapper with another tab on screen and the keys in a field of that tab, as when a reading
+    lands while Herb types elsewhere (ZOOM_FIGURE.md item 8). The window is hidden and made active from code, since only then is
+    there a real focus chain."""
+    window = QMainWindow()
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    window.resize(1400, 900)
+    window.setCentralWidget(QWidget())                         # napari's canvas, stood in for
+    other_tab = QWidget()
+    field = QLineEdit(other_tab)
+    field.setObjectName("field_of_another_tab")
+    QVBoxLayout(other_tab).addWidget(field)
+    swapper = CentralWidgetSwapper(window)
+    window.show()
+    swapper.show_override(panel_with_b1)                      # Zoom Figure pressed
+    swapper.show_override(other_tab)                           # another tab pressed: the panel is parked under the hidden holder
+    _make_active(window)
+    field.setFocus()
+    QApplication.processEvents()
+    assert not panel_with_b1.isVisible() and QApplication.focusWidget() is field
+    yield panel_with_b1, field
+    _make_active(None)
+    panel_with_b1.setParent(None)                              # make_panel's teardown closes it, so it has to outlive this window
+    window.close()
+    window.deleteLater()
+
+
+def test_a_group_landing_while_another_tab_is_on_screen_takes_no_keys_from_it(parked_under_another_tab, folder):
+    """A landing on the parked tab gave its invisible canvas the keys: letters typed on the other tab vanished, an arrow moved a
+    box of the figure unseen, as an undo step and a recovery copy, and Ctrl+Z undid the figure."""
+    panel, field = parked_under_another_tab
+    chain, steps = state(panel)["wells"][0]["chain"], panel._history.steps()[0]
+    add(panel, _gray(folder / "P5_C1_DIC.tif", seed=4))
+    assert QApplication.focusWidget() is field
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClicks(QApplication.focusWidget(), "xyz")
+    QApplication.processEvents()
+    assert field.text() == "xyz"
+    assert state(panel)["wells"][0]["chain"] == chain and panel._history.steps()[0] == steps + 1
 
 
 # --- a long sentence stays in the room it has -----------------------------------------------------------------------------------

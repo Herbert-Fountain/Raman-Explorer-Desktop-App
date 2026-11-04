@@ -273,11 +273,13 @@ class FigureJobs:
             self.measure(channel_id, joins_step=True)
 
     def _give_the_figure_the_keys(self):
-        """Unless a field under the panel is being typed in: taking focus would commit it half typed, and the rest of the keys
-        would go to the figure (``zoom_sections``: a field with focus keeps what is being typed)."""
-        focus = QApplication.focusWidget()
-        if not (isinstance(focus, QLineEdit) and self._panel.isAncestorOf(focus)):
-            self._panel.canvas.setFocus()
+        """Unless the tab is parked under another, whose keys are not the figure's to take: a landing there gave the invisible
+        canvas the focus, so letters typed on the other tab vanished and an arrow moved a box unseen. Nor when a field under the
+        panel is being typed in: taking focus would commit it half typed, and the rest of the keys would go to the figure
+        (``zoom_sections``: a field with focus keeps what is being typed)."""
+        panel, focus = self._panel, QApplication.focusWidget()
+        if panel.isVisible() and not (isinstance(focus, QLineEdit) and panel.isAncestorOf(focus)):
+            panel.canvas.setFocus()
 
     def _land_relink(self, key, files_read: FilesRead):
         """Spec 7.11. One history step, and if the figure was not unsaved the result is its clean copy, so plugging a file
