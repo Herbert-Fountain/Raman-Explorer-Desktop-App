@@ -1260,6 +1260,102 @@ def test_turning_the_overlay_off_keeps_it_out_of_the_figure(_app, tmp_path):
     assert _count_ink(QImage(out), "#00E5FF") == 0
 
 
+def test_the_summary_says_a_small_panel_was_enlarged_because_it_was(_app):
+    """The sentence used to say the opposite of the picture: "drawn at their own resolution rather than
+    enlarged", over an image ``_fit`` had just scaled up. The picture is measured first, so this test
+    cannot pass on the wording alone. If ``_fit`` ever stops enlarging, the first assert says so, and the
+    sentence has to change with it."""
+    from raman.app.well_compare_dialog import _lut
+    plan = fb.plan_export(fb.layout_board(["A1"], rows=1, cols=1), dpi=100, panel_width_in=3.0,
+                          panel_height_in=3.0)
+    held = []
+    report = fb.stream_export(plan, lambda _p: _full("A1", size=(100, 100)), held.append)
+    image = panel_module._export_panel_image(plan, held[0], "", _lut("inferno"))
+    assert (image.width(), image.height()) == (300, 300), "a 100 px well was not enlarged to its panel"
+    assert report.enlarged == ["A1"]
+    summary = FigureBoardPanel._export_summary({"report": report, "image": "figure.png", "saved": True})
+    assert "rather than enlarged" not in summary, summary
+    assert "Smaller than the panel size asked for: A1." in summary, summary
+    assert "enlarged to fill" in summary, summary
+
+
+# --- the stain under its rings, on screen -------------------------------------------------------------
+
+_CELL_XY = (300.0, 250.0)                # where the bright field has the cell, in the full frame
+_ALIGN = (100, -50)                      # dx and dy differ in size AND sign
+
+
+def _well_with_a_nucleus_away_from_its_cell(*, recorded=True):
+    """One cell, and a thumbnail whose one nucleus sits where the FILE has it, ``_ALIGN`` from the cell.
+    The thumbnail is decimated from the file's pixels, unshifted, as every saved record's is. No scale
+    and no gate, so the picture holds the label and the stain and nothing else bright."""
+    rec = _rec("A1", values=(30.0,), um_per_px=None)
+    rec["x"], rec["y"] = np.asarray([_CELL_XY[0]]), np.asarray([_CELL_XY[1]])
+    scale_y, scale_x = _THUMB_HW[0] / _FULL_HW[0], _THUMB_HW[1] / _FULL_HW[1]
+    row = int(round((_CELL_XY[1] - _ALIGN[1]) * scale_y))
+    col = int(round((_CELL_XY[0] - _ALIGN[0]) * scale_x))
+    image = (np.random.default_rng(5).random((1, *_THUMB_HW)) * 5.0).astype(np.float32)
+    # Nine across, so its pixels reach the board's upper percentile and the background stays dark. A
+    # smaller nucleus leaves the range on the noise, and then half the picture is as bright as it is.
+    image[0, row - 4:row + 5, col - 4:col + 5] = 900.0
+    rec["fl_image"] = image
+    rec["fl_offsets"] = {"0": list(_ALIGN)}
+    if recorded:
+        rec["fl_image_cids"] = np.array(["0"])
+        rec["fl_flat_cid"] = np.array("0")
+    return rec
+
+
+def _bright_centroid(image):
+    """Where the brightest place is, in the picture's pixels, below the label's corner."""
+    a = _bits(image)[..., :3].astype(float).sum(axis=2)
+    a[: image.height() // 5, :] = 0.0
+    ys, xs = np.nonzero(a >= 0.8 * a.max())
+    return float(xs.mean()), float(ys.mean())
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["colour_recorded", "schema_3_record"])
+def test_the_board_draws_the_stain_under_its_rings(_app, recorded):
+    """The picture the operator approves on screen has to be the one the export writes. A thumbnail is
+    stored unshifted, so the board moves it by the colour's offset at thumbnail scale, or the rings miss
+    the nuclei here while they hit them in the file."""
+    board = _panel(_app, {"A1": _well_with_a_nucleus_away_from_its_cell(recorded=recorded)})
+    image = board.panel_image("A1")
+    got = _bright_centroid(image)
+    want = (_CELL_XY[0] * image.width() / _FULL_HW[1], _CELL_XY[1] * image.height() / _FULL_HW[0])
+    assert abs(got[0] - want[0]) <= 5 and abs(got[1] - want[1]) <= 5, (got, want)
+
+
+def test_a_record_with_no_offset_is_drawn_where_it_is(_app):
+    """The control. A record read by anything but the experiment tab has no offsets to apply."""
+    rec = _well_with_a_nucleus_away_from_its_cell()
+    del rec["fl_offsets"]
+    image = _panel(_app, {"A1": rec}).panel_image("A1")
+    got = _bright_centroid(image)
+    want = ((_CELL_XY[0] - _ALIGN[0]) * image.width() / _FULL_HW[1],
+            (_CELL_XY[1] - _ALIGN[1]) * image.height() / _FULL_HW[0])
+    assert abs(got[0] - want[0]) <= 5 and abs(got[1] - want[1]) <= 5, (got, want)
+
+
+def test_the_experiment_tab_hands_the_board_each_wells_offsets(_app, tmp_path):
+    """Wired, not merely written. A saved record does not hold the offset, so the tab reads it out of
+    the well's bundle, and a bundle that is not there is a board with nothing to move, not a failure."""
+    import json
+    import zipfile
+    panel = _experiment_panel(tmp_path)
+    panel._board_wells()
+    ((_wid, before),) = panel._board_records(["A1"])
+    assert before["fl_offsets"] == {}
+    with zipfile.ZipFile(tmp_path / "A1.zip", "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "schema_version": 4,
+            "fluorescence_channels": [{"cid": "0", "slot": "blue", "stored_as": None, "rot": 0,
+                                       "offset": [68, 31], "collapse": "plane"}]}))
+    panel._board_wells()
+    ((_wid, record),) = panel._board_records(["A1"])
+    assert record["fl_offsets"] == {"0": [68, 31]}
+
+
 # --- one way to draw a well ------------------------------------------------------------------------------------------
 
 def test_the_board_shades_a_well_exactly_as_compare_wells_does(_app):

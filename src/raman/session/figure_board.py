@@ -62,6 +62,7 @@ import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session.well_compare import (
+    UNRECORDED_COLOUR,
     comparable_by_construction,
     fl_comparability,
     flat_colour_picture,
@@ -636,6 +637,52 @@ def gate_overlay(record, *, threshold: float, quantity: str = "fl",
                        scale_y=scale_y, scale_x=scale_x, counts=row)
 
 
+def bundle_fl_offsets(bundle_path) -> dict:
+    """``{cid: [dx, dy]}``, each colour's alignment offset, out of a well bundle's manifest.
+
+    A view record does not hold the offset, and every record already on disk was written without it,
+    so the board asks the bundle. Reads the manifest alone, never an image, because this runs per well
+    when the board fills. ``{}`` when there is no bundle it can read: a record can outlive its bundle, and
+    that is a board with nothing to move and not a failure.
+    """
+    from raman.session.view_repair import _bundle_fl_entries, _bundle_manifest
+    if not bundle_path:
+        return {}
+    try:
+        with zipfile.ZipFile(str(bundle_path)) as zf:
+            manifest = _bundle_manifest(zf)
+        return {str(e["cid"]): list(e["offset"]) for e in _bundle_fl_entries(manifest)}
+    except (OSError, ValueError, TypeError, zipfile.BadZipFile):
+        _logger.debug("could not read the offsets of %s", bundle_path, exc_info=True)
+        return {}
+
+
+def thumbnail_in_bf_frame(plane, record, colour):
+    """``plane``, a thumbnail of ``colour`` from ``record``, moved into the bright field's frame.
+
+    The rings and the numbers are in the bright field's frame and a record's thumbnail is decimated from
+    the file's pixels, unshifted, so this is the board's half of what :func:`read_full_panel` does for
+    the export: without it the picture the operator approves disagrees with the figure it writes. The
+    offset is in full frame pixels, so each axis is carried by its own thumbnail scale.
+
+    ``record["fl_offsets"]`` is :func:`bundle_fl_offsets`' answer, set by whoever read the record. With
+    no offset for this colour the plane comes back as it is. ``colour`` is the key the board files a
+    plane under (:func:`raman.session.well_compare.flat_colour_picture`), whose "unrecorded" means the
+    one channel of a record from before colours were tracked, which its bundle files under ``"0"``.
+    """
+    from raman.imaging.fl_slots import shift_plane_to_bf
+    cid = "0" if colour == UNRECORDED_COLOUR else str(colour)
+    offset = (record.get("fl_offsets") or {}).get(cid)
+    if not offset:
+        return plane
+    try:
+        scale_y, scale_x = _thumbnail_scale(record)
+    except ValueError:
+        _logger.debug("this record cannot place an offset on its thumbnail", exc_info=True)
+        return plane
+    return shift_plane_to_bf(plane, (float(offset[0]) * scale_x, float(offset[1]) * scale_y))
+
+
 def rescale_overlay(overlay: GateOverlay, scale_y: float, scale_x: float) -> GateOverlay:
     """The same overlay in a space ``scale_y`` by ``scale_x`` times the current one.
 
@@ -897,7 +944,9 @@ def plan_export(layout: BoardLayout, *, dpi: int, panel_width_in: float, panel_h
 class FullPanel:
     """One well at full resolution, as a loader hands it over. The arrays here are the big ones."""
     well_id: str
-    fluorescence: np.ndarray | None = None      # (C, H, W), channels first, as well_view stores it
+    #: (C, H, W), channels first, as well_view stores it, and in the bright field's frame: moved by the
+    #: colour's alignment offset, so it lines up with ``bright_field`` and with the cells in ``obs``.
+    fluorescence: np.ndarray | None = None
     bright_field: np.ndarray | None = None      # (H, W)
     um_per_px: float | None = None
     obs: dict | None = None                     # the per cell table, in FULL frame coordinates
@@ -1089,6 +1138,22 @@ def _full_panel_cid(zf, manifest, prior, cid=None):
     return present[0] if present else None
 
 
+def _full_panel_origin(manifest, prior) -> tuple:
+    """``(x, y)``: where a well sits in the capture its bundle holds.
+
+    The manifest's ``crop_origin`` first, because that is what opening the well cuts by
+    (``session_io._bundle_bf_window``) and it sits in the same file as the capture: a panel must show
+    the well the app would open. FLOORED, for the reason given there. The record's ``origin`` serves a
+    bundle written before the manifest carried one. With neither the bundled image is taken to be the
+    well, which :func:`raman.session.view_repair._well_roi` then checks against its recorded shape.
+    """
+    from raman.core.landmarks import crop_origin_or_none
+    crop = crop_origin_or_none((manifest or {}).get("crop_origin"))
+    if crop is not None:
+        return (math.floor(crop[0]), math.floor(crop[1]))
+    return tuple(prior.get("origin") or (0, 0))[:2] or (0, 0)
+
+
 def read_full_panel(bundle_path: str, view_path: str | None = None, *,
                     well_id: str = "", cid: str | None = None) -> FullPanel:
     """One well at full resolution, cut out of its saved bundle.
@@ -1100,27 +1165,39 @@ def read_full_panel(bundle_path: str, view_path: str | None = None, *,
     picture of six wells under one well's name. That sequence is already written down once, with the
     reasoning, and a second copy here would drift from it.
 
-    ``view_path`` supplies the things a bundle cannot know: which capture the well came from, where in
-    it, its pixel size, its per cell table, and which colour the board's thumbnail shows. Without it the
-    bundle is read whole, which is correct for a one file well and wrong for a crop, so the caller is
-    expected to pass it.
+    ``view_path`` supplies the things a bundle cannot know: its pixel size, its per cell table, and which
+    colour the board's thumbnail shows. Where the well sits in its capture comes from the bundle's own
+    ``crop_origin`` when it records one (:func:`_full_panel_origin`), so a crop well with no record is
+    still cut at its own window rather than at the capture's top left corner.
 
     ONE COLOUR, NOT EVERY COLOUR. A bundle may embed a file per colour and a panel draws one plane, so
     only the chosen colour is decoded (:func:`_full_panel_cid`) and ``fluorescence`` is that colour's
     ``(1, H, W)``, or ``None`` when the bundle has no file for it.
 
+    IN THE BRIGHT FIELD'S FRAME. The per cell table, and so every ring drawn from it, is in the bright
+    field's pixels, and each readout in it was measured at the colour's alignment offset
+    (``fl_channels.compute_cell_readouts``). The plane is therefore moved by that same offset here
+    (``fl_slots.shift_plane_to_bf``). Left where the file has it, the operator's P4 A1, offset (68, 31),
+    drew its nuclei most of a ring radius away from the rings that stand for them (measured 2026-11-03).
+    Pixels the move uncovers are 0.
+
+    A kept file (schema 5) that is missing or altered raises
+    :class:`~raman.session.shared_capture.SharedCaptureError` rather than coming back as no fluorescence:
+    a well that looks unstained is a claim about the well, and a lost file is not.
+
     A KNOWN COST: for a crop well this decodes the chosen colour's entire parent capture before cutting
     the window out, so peak residency during a load is one capture plane rather than one well. That is
     the same cost the repair pass pays, and the alternative is a second tiff reader that reads a window.
     """
-    from raman.session.view_repair import (_bundle_fl_planes, _bundle_well_frame,
+    from raman.imaging.fl_slots import shift_plane_to_bf
+    from raman.session.view_repair import (_bundle_fl_planes, _bundle_manifest, _bundle_well_frame,
                                            _capture_fit_um_per_px, _existing_provenance,
                                            _manifest_um_per_px)
     from raman.session.well_view import read_view_obs
 
     prior = _existing_provenance(view_path) if view_path and os.path.exists(view_path) else {}
-    origin = tuple(prior.get("origin") or (0, 0))[:2] or (0, 0)
     with zipfile.ZipFile(bundle_path) as zf:
+        origin = _full_panel_origin(_bundle_manifest(zf), prior)
         bf, roi, manifest, parent_hw = _bundle_well_frame(zf, origin, prior.get("full_shape"))
         if bf is None:
             raise ValueError(f"{bundle_path} has no bright field, so there is nothing to render")
@@ -1130,7 +1207,8 @@ def read_full_panel(bundle_path: str, view_path: str | None = None, *,
             bundled = _bundle_fl_planes(zf, np.asarray(bf).shape[:2], manifest,
                                         parent_hw=parent_hw, roi=roi, cids=(chosen,))
             plane = bundled["planes"].get(chosen)
-            fluorescence = None if plane is None else plane[None, ...]
+            if plane is not None:
+                fluorescence = shift_plane_to_bf(plane, bundled["offsets"][chosen])[None, ...]
     um_per_px = prior.get("um_per_px")
     if um_per_px is None:
         # This bundle's own fit, then the one measured in another well of its CAPTURE: a crop does

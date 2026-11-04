@@ -851,9 +851,9 @@ class DisplayMixin(_Base):
 
     def _on_imaging_scale_changed(self, *_a):
         """Objective (+ binning + zoom) → µm/px via the Keyence S₁₁ table, pushed into the pixel-size
-        widget (whose valueChanged refreshes the scale bar) and state['image_um_per_px'] (cell area in
-        µm², µm gating). The operator picks the objective they imaged with — no landmarks or embedded
-        file scale needed. A file that carries its own scale still overrides this on load.
+        widget and state['image_um_per_px'] (cell area in µm², µm gating, the scale bar, which
+        _show_image_scale re-decides). The operator picks the objective they imaged with — no landmarks or
+        embedded file scale needed. A file that carries its own scale still overrides this on load.
 
         It writes the MEASUREMENT scale, never ``state['um_per_px']``. Knowing which objective was on
         the turret says how big a pixel is; it says nothing about where the slide sits on the stage.
@@ -1940,9 +1940,10 @@ class DisplayMixin(_Base):
         # µm/pixel from the image's OWN metadata. WHERE it goes is the whole point of the
         # scale/registration split (see raman.imaging.image_scale):
         #
-        #   _pxsz_spin                     -> the Cellpose cell diameter + the scale bar's length
+        #   _pxsz_spin                     -> the Cellpose cell diameter's fallback, and never the scale bar
         #   state["image_um_per_px"]       -> the MEASUREMENT scale: cell area in µm², µm gating, the
-        #                                     laser-spot overlay. Read back via measurement_scale().
+        #                                     laser-spot overlay, the scale bar. Read back via
+        #                                     measurement_scale().
         #   state["um_per_px"]             -> NOT this. That field is the REGISTRATION scale.
         #
         # The metadata scale is deliberately kept OUT of um_per_px. A scale read from a file says how
