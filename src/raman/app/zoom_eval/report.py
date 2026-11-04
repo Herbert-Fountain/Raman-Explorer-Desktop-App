@@ -107,7 +107,7 @@ class Report:
         return f"Overall: {word} ({failed} failed, {not_run} not run, {passed} passed{waiting})"
 
     def exit_code(self) -> int:
-        """The verdict as a process says it, as ``gui_flows.report`` does: 1 for a failure or nothing run, 2 for something that could not run, and 0 for the rest."""
+        """The verdict as a process says it, as ``gui_flows.report`` does: 1 for a failure or nothing run, 2 for what could not run, and 0 for the rest."""
         failed, not_run, passed, _not_built = self._counts()
         return 1 if failed or not (passed or not_run) else 2 if not_run else 0
 

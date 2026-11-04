@@ -62,8 +62,6 @@ class Defect:
 def resolve(path, module=__name__):
     """The function ``module:function`` names, in this module if it has no module of its own."""
     where, _, name = path.rpartition(":")
-    if name in ("", None):
-        raise ValueError(f"{path!r} names no function")
     return getattr(importlib.import_module(where or module), name)
 
 
@@ -345,7 +343,7 @@ TABLE = (
 
 def _child_main(args) -> int:
     """The environment guard first of all, the defect if there is one, then the harness. The verdict goes in a file and the process goes
-    with ``os._exit``, since what a harness left up may not survive Python's own exit and has nothing left to say."""
+    by ``gui_env.end_now``, since what a harness left up has nothing left to say and may not survive the way out."""
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     said = {"status": CRASHED, "why": "", "numbers": {}, "pictures": [], "reached": False}
@@ -363,7 +361,9 @@ def _child_main(args) -> int:
         json.dump(said, fh, indent=1, default=str)
     sys.stdout.flush()
     sys.stderr.flush()
-    os._exit(0)
+    from raman.app import gui_env
+    gui_env.end_now(0)
+    return 0
 
 
 def run_child(harness, args, out, *, patch=None, timeout_s=_CHILD_TIMEOUT_S) -> dict:
@@ -389,7 +389,10 @@ def run_child(harness, args, out, *, patch=None, timeout_s=_CHILD_TIMEOUT_S) -> 
         return {"status": CRASHED, "why": f"It Ended With Code {code} And Left No Verdict", "numbers": {}, "pictures": [], "reached": False,
                 "seconds": seconds, "code": code}
     with open(verdict, encoding="utf-8") as fh:
-        return {**json.load(fh), "seconds": seconds, "code": code}
+        said = {**json.load(fh), "seconds": seconds, "code": code}
+    if code:                               # A verdict is on disk, and it stands. The way out still gets said.
+        said["numbers"] = {**said.get("numbers", {}), "process_ended_with": code}
+    return said
 
 
 def _why(said) -> str:

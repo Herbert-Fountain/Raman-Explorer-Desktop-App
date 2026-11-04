@@ -45,7 +45,7 @@ _SHARE_WITHIN = 0.01           # Of a hidden share. A level either side of the "
 
 def said(status, why=(), numbers=None, pictures=(), **more) -> dict:
     """A verdict. ``why`` in words, one string or many."""
-    return {"status": status, "why": [why] if isinstance(why, str) else list(why), "numbers": numbers or {}, "pictures": [os.fspath(p) for p in pictures], **more}
+    return {"status": status, "why": ([why] if why else []) if isinstance(why, str) else list(why), "numbers": numbers or {}, "pictures": [os.fspath(p) for p in pictures], **more}
 
 
 def _rig(out, platform="windows", scale=1.5):
@@ -528,7 +528,9 @@ def sheets_check(out, *wells) -> dict:
     rms = [float(row["panel_rms"]) for row in rows if row.get("panel_rms") not in (None, "")]
     numbers = {"rows": len(rows), "worst_rms": round(max(rms), 4) if rms else None,
                "verdicts": {f"{row['well']} {row.get('channel', '')}".strip(): row.get("register_verdict") for row in rows}}
-    return said(FAIL if failed else NOT_RUN if not_run else PASS, failed + not_run, numbers, sorted(glob.glob(os.path.join(out, "sheet_*.png"))))
+    herb = [f"{row['well']} {row.get('channel', '')}: The Second Opinion Says {row['register_verdict']} At The Offset Drawn, Residual {row.get('register_residual')}. Look At Its Sheet"
+            for row in rows if row.get("register_verdict") not in (None, "", "ALIGNED")]
+    return said(FAIL if failed else NOT_RUN if not_run else PASS, failed + not_run, numbers, sorted(glob.glob(os.path.join(out, "sheet_*.png"))), herb=herb)
 
 
 def flow_check(out) -> dict:

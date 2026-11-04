@@ -369,3 +369,11 @@ def test_a_folder_the_walk_cannot_read_stops_the_snapshot(monkeypatch, tmp_path)
     monkeypatch.setattr(os, "scandir", refuse_one)
     with pytest.raises(PermissionError):
         gui_env.snapshot([tmp_path])
+
+
+def test_end_now_gives_its_code_and_runs_nothing_on_the_way_out(tmp_path):
+    """A hard exit's detaches read an access violation with a QApplication alive, and a harness's verdict is on disk by then. This one has none to run."""
+    code = ("import atexit; from raman.app import gui_env; atexit.register(print, 'TEARDOWN'); print('SAID', flush=True); gui_env.end_now(7)")
+    env = {**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(raman.__file__))}
+    done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, env=env, timeout=60)
+    assert done.returncode == 7 and "SAID" in done.stdout and "TEARDOWN" not in done.stdout

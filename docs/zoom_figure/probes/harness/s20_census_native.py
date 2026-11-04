@@ -173,4 +173,5 @@ def main(argv=None):
 if __name__ == "__main__":
     code = main()
     sys.stdout.flush()
-    os._exit(code)
+    from raman.app import gui_env
+    gui_env.end_now(code)

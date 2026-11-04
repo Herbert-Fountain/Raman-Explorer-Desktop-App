@@ -39,7 +39,7 @@ _LONG_S = 2400
 _CHECKS = "raman.app.zoom_eval.checks"
 #: The bench's targets on the real panel, for GUI work and not feel (design section 10, Step 1).
 _MEDIAN_MS, _P95_MS = 20, 50
-_SVG_RMS_WITHIN = 8            # What ``s19_export chrome`` allows Chrome's rasteriser against the PNG, in levels of a whole figure shrunk.
+_SVG_RMS_WITHIN = 15           # Levels over a whole figure shrunk, against the PNG. On P5 B1 Chrome's own shrink reads 7.5, and the same picture 1 CSS px over reads 27.
 _HIDDEN_WORDS = ("**Every Number On This Page Comes From A Hidden Window And Stops At The Raster.** A hidden window presents nothing: no frame reached a "
                  "screen and no hand was on the mouse. So a time here is the GUI thread's work, a picture is what went in the buffer, and neither says how the tab "
                  "looks or feels. A clean page is where looking starts, and each line names its pictures to read.")
@@ -187,12 +187,14 @@ def judge_export(out, code, log) -> dict:
             problems.append(f"{name}: napari Came In")
         if "tiff" in name and (facts["compression"], facts["bits"], facts["samples"], facts["extra_samples"], facts["dpi"], facts["icc"], facts["description_ascii"]) != ("LZW", 8, 3, 0, 600, "sRGB", True):
             problems.append(f"{name}: {facts}")
-    if jobs.get("tiff cold", {}).get("result", {}).get("read") != "COLD":
-        problems.append(f"The First Read Was Not Cold: {jobs.get('tiff cold', {}).get('result', {}).get('read')}")
+    # MIXED is what a real first read comes to, since an export reads some tiles twice and the second comes from the cache. WARM is certain, and is no first read.
+    first = jobs.get("tiff cold", {}).get("result", {}).get("read")
+    if first == "WARM":
+        problems.append("The First Read Was Warm, So Its Time Is No Cold Read's")
     same = _said_in_log(log, "tiff against png")
     if not same or not same["same"]:
         problems.append(f"The TIFF And The PNG Are Not The Same Pixels: {same}")
-    numbers = {f"{name}, export s and peak MB": (round(job["result"]["export_s"], 1), round(job["peak_mb"])) for name, job in jobs.items()}
+    numbers = {f"{name}, export s, peak MB and read": (round(job["result"]["export_s"], 1), round(job["peak_mb"]), job["result"]["read"]) for name, job in jobs.items()}
     return checks.said(FAIL if problems else PASS, problems, numbers, [os.path.join(out, "P5_B1_to_read.png"), os.path.join(out, "label_up_close.png")])
 
 
@@ -248,7 +250,8 @@ def judge_held(out, code, log) -> dict:
         return checks.said(FAIL, f"It Left No held.json: {_tail(log)}")
     result = held.get("result", {})
     problems = [f"The Operator's Files Were Touched: {held['tripwire']}"] if held.get("tripwire") else []
-    return checks.said(FAIL if problems or code else PASS, problems, {"peak_mb": round(held.get("peak_mb", 0)), "working_set_mb": {k: v for k, v in result.items() if isinstance(v, float)}})
+    working_set = {key: value for key, value in result.items() if isinstance(value, float) and not key.endswith("_s")}
+    return checks.said(FAIL if problems or code else PASS, problems, {"peak_mb": round(held.get("peak_mb", 0)), "read_s": result.get("read_s"), "working_set_mb": working_set})
 
 
 def judge_replay(out, code, log) -> dict:

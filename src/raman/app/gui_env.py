@@ -154,6 +154,21 @@ def _files_under(folder: str) -> list[str]:
             for name in names]
 
 
+def end_now(code: int) -> None:
+    """End a harness's process here, with ``code``, and nothing run on the way out, for a process that has written what it has to say and has a window or a
+    pool left up. ``os._exit`` is not that on Windows: it still goes through every DLL's detach, and with a ``QApplication`` alive that read an access violation on
+    its way out, on 6 of 45 harness processes in one run, all 6 of them offscreen after an export, and once on the census's on the real platform. So
+    a verdict was on disk and the exit code said the process had crashed. ``TerminateProcess`` runs no detach. Flush what is to be seen first. The app itself
+    never comes here: it falls off the end of Python, 40 of 40 clean (``s22_real_close``)."""
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), code)
+    os._exit(code)
+
+
 def profile_paths() -> list[str]:
     """The operator's files a run must leave alone: every napari ``settings.yaml``, and every file under
     ``~/.raman_cell_explorer``, which holds the Open Recent list, the model cache and the Zoom Figure recovery copies.

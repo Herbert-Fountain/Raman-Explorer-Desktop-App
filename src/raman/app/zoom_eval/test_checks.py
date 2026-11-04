@@ -10,7 +10,7 @@ from raman.session import zoom_geometry as zg
 
 
 def test_said_holds_one_reason_or_many_and_a_picture_by_any_path(tmp_path):
-    assert checks.said(checks.FAIL, "one")["why"] == ["one"] and checks.said(checks.FAIL, ["a", "b"])["why"] == ["a", "b"]
+    assert checks.said(checks.FAIL, "one")["why"] == ["one"] and checks.said(checks.FAIL, ["a", "b"])["why"] == ["a", "b"] and checks.said(checks.PASS, "")["why"] == []
     assert checks.said(checks.PASS, pictures=[tmp_path / "a.png"])["pictures"] == [str(tmp_path / "a.png")]
 
 

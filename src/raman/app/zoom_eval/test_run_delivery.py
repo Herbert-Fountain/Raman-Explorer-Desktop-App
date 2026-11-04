@@ -153,6 +153,16 @@ def test_the_bench_exits_0_whatever_it_read(tmp_path):
     assert run_delivery.judge_bench(str(tmp_path), 0, "")["status"] == report.FAIL
 
 
+@pytest.mark.parametrize("read, status", [("COLD", report.PASS), ("MIXED", report.PASS), ("WARM", report.FAIL)])
+def test_an_export_audit_reads_a_first_read_that_was_warm_as_no_cold_read(tmp_path, read, status):
+    facts = {"record_id": "a", "compression": "LZW", "bits": 8, "samples": 3, "extra_samples": 0, "dpi": 600, "icc": "sRGB", "description_ascii": True}
+    job = {"peak_mb": 700, "result": {"audit": facts, "napari_imported": False, "export_s": 1.0, "read": read}}
+    (tmp_path / "jobs.json").write_text(json.dumps({"tiff cold": job}), encoding="ascii")
+    log = tmp_path / "run.log"
+    log.write_text('tiff against png: {"same": true}\n', encoding="utf-8")
+    assert run_delivery.judge_export(str(tmp_path), 0, str(log))["status"] == status
+
+
 def test_a_harness_that_left_nothing_fails_and_never_reads_clean(tmp_path):
     for judge in (run_delivery.judge_native, run_delivery.judge_bench, run_delivery.judge_export, run_delivery.judge_html, run_delivery.judge_close,
                   run_delivery.judge_held, run_delivery.judge_replay, run_delivery.judge_matrix, run_delivery.judge_parity, run_delivery.judge_chrome):
