@@ -345,3 +345,286 @@ class BoxesSection(QWidget):
         if um is not None:
             words += f" = {box['w'] * um:.6g} x {box['h'] * um:.6g} um"
         self._info.setText(words)
+
+
+# --- the scale bar --------------------------------------------------------------------------------------------------------
+
+class ScaleSection(QWidget):
+    """Spec 7.9, with Delivery 1's two sources: Typed and None. A typed value stays on its well and in this document. Use Last
+    Value offers what was typed in this panel's life and no longer, since nothing typed is stored outside the figure. Beside
+    every value is what it implies, so a wrong number can be caught at a glance."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_scale")
+        self._actions = actions
+        self._view = None
+        self._last_typed = None
+        column = _column(self, spacing=3)
+        size = _row()
+        size.addWidget(_word("Pixel Size", self))
+        self._pixel = NumberField(actions, "Pixel Size", "field_pixel_size", "This Well's Pixel Size, From Your Microscope's "
+                                  "Settings. Nothing Is Guessed, And Blank Means No Bar", self._pixel_typed, self, width=70,
+                                  blank_ok=True)
+        size.addWidget(self._pixel)
+        size.addWidget(_word("um/px", self))
+        size.addStretch(1)
+        column.addLayout(size)
+        offers = _row()
+        self._use_last = _button("Use Last Value", "btn_use_last_value", "Use The Pixel Size Typed Last. The Record Says So",
+                                 self._use_last_pressed, self)
+        offers.addWidget(self._use_last)
+        self._use_all = _button("Use For All Wells", "btn_use_for_all_wells", "Give Every Other Well This Pixel Size, Once. A "
+                                "Well Added Later Does Not Take It", self._use_all_pressed, self)
+        offers.addWidget(self._use_all)
+        offers.addStretch(1)
+        column.addLayout(offers)
+        self._state = _muted(self, "zoom_scale_state", _BODY_W)
+        column.addWidget(self._state)
+        column.addWidget(self._build_bar())
+        self._bar_words = _muted(self, "zoom_bar_words", _BODY_W)
+        column.addWidget(self._bar_words)
+
+    def _build_bar(self):
+        bar = QWidget(self)
+        bar.setObjectName("zoom_scale_bar")
+        column = _column(bar, spacing=3)
+        length = _row()
+        length.addWidget(_word("Length", bar))
+        self._mode = _combo("cmb_bar_mode", "Choose The Bar's Length Yourself, Or Take A Round Number Near A Quarter Of Its "
+                            "Panel", bar, _BAR_MODES)
+        self._mode.currentIndexChanged.connect(self._mode_chosen)
+        length.addWidget(self._mode)
+        self._length = NumberField(self._actions, "Length", "field_bar_length", "The Bar's Length In um", self._length_typed,
+                                   bar, width=56, blank_ok=True)
+        length.addWidget(self._length)
+        self._length_unit = _word("um", bar)
+        length.addWidget(self._length_unit)
+        length.addStretch(1)
+        column.addLayout(length)
+        self._blank = _muted(bar, "zoom_bar_blank", _BODY_W)
+        column.addWidget(self._blank)
+        shown = _row(spacing=4)
+        shown.addWidget(_word("Show On", bar))
+        self._panel_ticks = []
+        for i in range(_MAX_PANELS):
+            tick = _tick(str(i + 1), f"tick_bar_panel_{i}", f"Draw A Bar On Panel {i + 1}",
+                         lambda on, k=i: self._actions.apply(zo.set_bar_panel, k, on), bar)
+            shown.addWidget(tick)
+            self._panel_ticks.append(tick)
+        shown.addStretch(1)
+        column.addLayout(shown)
+        looks = _row()
+        looks.addWidget(_word("Color", bar))
+        self._color = _combo("cmb_bar_color", "The Bar And Its Text", bar, _BAR_COLORS)
+        self._color.currentIndexChanged.connect(lambda i: self._actions.apply(zo.set_style, "barColor", self._color.itemData(i)))
+        looks.addWidget(self._color)
+        self._outline = _tick("Outline", "tick_bar_outline", "An Edge Around The Bar And Its Text, So They Read On A Bright Picture",
+                              lambda on: self._actions.apply(zo.set_style, "barOutline", on), bar)
+        looks.addWidget(self._outline)
+        looks.addStretch(1)
+        column.addLayout(looks)
+        grid = _grid()
+        self._numbers = {}
+        for at, (field, word, tip) in enumerate((("barThick", "Bar %", "Bar Thickness"), ("barText", "Text %", "Text Size"),
+                                                 ("barMargin", "Margin %", "Distance From The Panel's Edge"),
+                                                 ("barGap", "Gap %", "Space Between Text And Bar"))):
+            grid.addWidget(_word(word, bar), at // 2, 2 * (at % 2))
+            self._numbers[field] = NumberField(self._actions, word.removesuffix(" %"), f"field_{field}",
+                                               f"{tip}, {_PERCENT_WORDS}", lambda value, f=field: self._actions.apply(zo.set_style, f, value),
+                                               bar, width=44)
+            grid.addWidget(self._numbers[field], at // 2, 2 * (at % 2) + 1)
+        grid.setColumnStretch(4, 1)
+        column.addLayout(grid)
+        return bar
+
+    def _pixel_typed(self, value):
+        if value is not None and value > 0:
+            self._last_typed = value
+        well_id = self._view.selected_well
+        if well_id is not None:
+            self._actions.apply(zm.set_typed_scale, well_id, value)
+
+    def _use_last_pressed(self):
+        self._actions.apply(zm.set_typed_scale, self._view.selected_well, self._last_typed, "Use Last Value")
+
+    def _use_all_pressed(self):
+        self._actions.apply(zm.use_for_all_wells, self._view.selected_well)
+
+    def _mode_chosen(self, index):
+        self._actions.apply(zo.set_bar_mode, self._mode.itemData(index), self._view.selected_well)
+
+    def _length_typed(self, value):
+        self._actions.apply(zo.set_bar_length, value)
+
+    def sync(self, view):
+        self._view = view
+        S = view.S
+        scale_style = S["style"]["scale"]
+        has_well = view.selected_well is not None
+        self._pixel.setEnabled(has_well)
+        scale = zm._find_well(S, view.selected_well)["scale"] if has_well else None
+        um = scale["um_per_px"] if scale else None
+        self._pixel.show_value("" if um is None else f"{um:g}")
+        self._use_last.setVisible(has_well and um is None and self._last_typed is not None)
+        if self._last_typed is not None:
+            self._use_last.setText(f"Use Last Value {self._last_typed:g} um/px")
+        self._use_all.setVisible(um is not None and len(S["wells"]) > 1)
+        self._sync_state(S, view, scale)
+        _set_combo(self._mode, scale_style["mode"])
+        manual = scale_style["mode"] == "manual"
+        self._length.setVisible(manual)
+        self._length_unit.setVisible(manual)
+        self._length.show_value("" if scale_style["lengthUm"] is None else f"{scale_style['lengthUm']:g}")
+        _say_on(self._blank, "The Length Is Blank, So The Automatic Length Is Used." if manual and not scale_style["lengthUm"]
+                else "")
+        for i, tick in enumerate(self._panel_ticks):
+            tick.setVisible(i < S["nPanels"])
+            _set_tick(tick, zo.bar_shown(S, i))
+        _set_combo(self._color, scale_style["color"] if scale_style["color"] == "#000000" else "#ffffff")
+        _set_tick(self._outline, zm.outline_on(S, "scale"))
+        for field, number in self._numbers.items():
+            number.show_value(f"{zo.style_value(S, field):g}")
+
+    def _sync_state(self, S, view, scale):
+        if scale is None:
+            _say_on(self._state, "")
+            _say_on(self._bar_words, "")
+            return
+        well = zm._find_well(S, view.selected_well)
+        if scale["um_per_px"] is None:
+            _say_on(self._state, f"None: {scale.get('reason', '')}".rstrip(": "), amber=True)
+        else:
+            _say_on(self._state, f"{scale['state']} {scale['um_per_px']:g} um/px, {zm._whole_image_text(well)}",
+                    amber=scale["state"] in zm._SCALE_AMBER)
+        _say_on(self._bar_words, zo.bar_words(S, well["id"]))
+
+
+# --- style ----------------------------------------------------------------------------------------------------------------
+
+class _ColorRow(QWidget):
+    """One panel's frame: the tool's palette, with the color in force ringed, and Other for any color."""
+
+    def __init__(self, actions, i, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_frame_colors")
+        self._actions, self._i, self._color = actions, i, "#000000"
+        row = _row(self, spacing=2)
+        name = QLabel(f"P{i + 1}", self)
+        name.setFixedWidth(18)
+        row.addWidget(name)
+        self._swatches = {}
+        for color in _FRAME_PALETTE:
+            swatch = QToolButton(self)
+            swatch.setObjectName(f"swatch_frame_{i}_{color[1:]}")
+            swatch.setToolTip(f"Panel {i + 1}'s Frame, And The Box That Opens Into It, In {color}")
+            swatch.setFixedSize(_SWATCH, _SWATCH)
+            swatch.clicked.connect(lambda _checked=False, chosen=color: actions.apply(zo.set_frame_color, i, chosen))
+            row.addWidget(swatch)
+            self._swatches[color] = swatch
+        row.addSpacing(4)
+        row.addWidget(_button("Other", f"btn_frame_color_{i}", f"Any Color For Panel {i + 1}'s Frame", self._other, self))
+        row.addStretch(1)
+
+    def _other(self):
+        chosen = _pick_color(self, self._color)
+        if chosen is not None:
+            self._actions.apply(zo.set_frame_color, self._i, chosen)
+
+    def set_color(self, color):
+        self._color = color
+        for name, swatch in self._swatches.items():
+            ring = "2px solid #2C6E8F" if name == color.lower() else "1px solid #8A8A90"
+            swatch.setStyleSheet(f"QToolButton {{ background: {name}; border: {ring}; border-radius: 2px; }}")
+
+
+class _ColorButton(QToolButton):
+    """A color that is one press from the app's color dialog."""
+
+    def __init__(self, actions, field, tip, name, parent=None):
+        super().__init__(parent)
+        self.setObjectName(name)
+        self.setToolTip(tip)
+        self.setFixedSize(_SWATCH + 4, _SWATCH + 4)
+        self._color = "#000000"
+        self.clicked.connect(lambda _checked=False: self._pressed(actions, field))
+
+    def _pressed(self, actions, field):
+        chosen = _pick_color(self, self._color)
+        if chosen is not None:
+            actions.apply(zo.set_style, field, chosen)
+
+    def set_color(self, color):
+        self._color = color
+        self.setStyleSheet(_swatch_style(color))
+
+
+class StyleSection(QWidget):
+    """Spec 7.6 and the tool's Style: frame colors, line sizes as percent of panel height, how rows align, the background and
+    the well label with its Outline."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_style")
+        self._actions = actions
+        column = _column(self, spacing=3)
+        self._frames = [_ColorRow(actions, i, self) for i in range(_MAX_PANELS)]
+        for row in self._frames:
+            column.addWidget(row)
+        grid = _grid()
+        self._numbers = {}
+        fields = (("frameT", "Frame"), ("boxT", "Box Line"), ("gap", "Gap"), ("margin", "Margin"), ("labelSize", "Label Size"),
+                  ("labelInset", "Label Inset"))
+        for at, (field, word) in enumerate(fields):
+            grid.addWidget(_word(word, self), at // 2, 2 * (at % 2))
+            self._numbers[field] = NumberField(actions, word, f"field_{field}", f"{word}, {_PERCENT_WORDS}",
+                                               lambda value, f=field: actions.apply(zo.set_style, f, value), self, width=44)
+            grid.addWidget(self._numbers[field], at // 2, 2 * (at % 2) + 1)
+        grid.setColumnStretch(4, 1)
+        column.addLayout(grid)
+        align = _row()
+        align.addWidget(_word("Rows Align", self))
+        self._align = _combo("cmb_row_align", "Panel 1's Width Follows Each Image's Shape, So Rows Can Differ Slightly In Width",
+                             self, _ROW_ALIGNS)
+        self._align.currentIndexChanged.connect(lambda i: actions.apply(zo.set_style, "rowAlign", self._align.itemData(i)))
+        align.addWidget(self._align)
+        align.addStretch(1)
+        column.addLayout(align)
+        corner = _row()
+        corner.addWidget(_word("Label At", self))
+        self._corner = _combo("cmb_label_corner", "Which Corner Of Its Panel The Well Label Sits In", self, _CORNERS)
+        self._corner.currentIndexChanged.connect(lambda i: actions.apply(zo.set_style, "labelCorner", self._corner.itemData(i)))
+        corner.addWidget(self._corner)
+        corner.addStretch(1)
+        column.addLayout(corner)
+        looks = _row()
+        looks.addWidget(_word("Label", self))
+        self._label_color = _ColorButton(actions, "labelColor", "The Well Label's Color", "btn_label_color", self)
+        looks.addWidget(self._label_color)
+        self._bold = _tick("Bold", "tick_label_bold", "The Well Label In Bold",
+                           lambda on: actions.apply(zo.set_style, "labelBold", on), self)
+        looks.addWidget(self._bold)
+        self._outline = _tick("Outline", "tick_label_outline", "An Edge Around The Well Label, So It Reads On A Bright Picture",
+                              lambda on: actions.apply(zo.set_style, "labelOutline", on), self)
+        looks.addWidget(self._outline)
+        looks.addSpacing(8)
+        looks.addWidget(_word("Background", self))
+        self._bg = _ColorButton(actions, "bg", "The Figure's Background, Between And Around Its Panels", "btn_background", self)
+        looks.addWidget(self._bg)
+        looks.addStretch(1)
+        column.addLayout(looks)
+
+    def sync(self, view):
+        S = view.S
+        style = S["style"]
+        for i, row in enumerate(self._frames):
+            row.setVisible(i < S["nPanels"])
+            row.set_color(style["frameColors"][i])
+        for field, number in self._numbers.items():
+            number.show_value(f"{zo.style_value(S, field):g}")
+        _set_combo(self._align, style["rowAlign"])
+        _set_combo(self._corner, style["label"]["corner"])
+        self._label_color.set_color(style["label"]["color"])
+        self._bg.set_color(style["bg"])
+        _set_tick(self._bold, style["label"]["bold"])
+        _set_tick(self._outline, zm.outline_on(S, "label"))

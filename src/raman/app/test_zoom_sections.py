@@ -661,3 +661,139 @@ def test_a_tab_with_no_pass_yet_draws_no_histogram_and_auto_says_why(panel_with_
     panel.sync()
     press(panel, "Auto")
     assert any("Still Being Read" in m for m in panel.messages())
+
+
+# --- the scale bar --------------------------------------------------------------------------------------------------------
+
+def test_a_typed_pixel_size_shows_what_it_implies_and_is_this_wells_alone(two_wells):
+    panel = two_wells
+    open_fold(panel, "Scale Bar")
+    type_number(panel, "field_pixel_size", "0.5")
+    assert well(panel)["scale"]["state"] == zm.SCALE_TYPED and well(panel, 1)["scale"]["um_per_px"] is None
+    words = named(panel, "zoom_scale_state", QLabel).text()
+    assert words.startswith("Typed 0.5 um/px") and "Whole Image 0.1 x 0.0 mm" in words
+    assert named(panel, "zoom_bar_words", QLabel).text().startswith("Panel 4: ")
+
+
+def test_blank_takes_a_scale_away_and_the_reason_shows(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Scale Bar")
+    type_number(panel, "field_pixel_size", "0.5")
+    type_number(panel, "field_pixel_size", "")
+    assert well(panel)["scale"]["state"] == zm.SCALE_NONE
+    assert named(panel, "zoom_scale_state", QLabel).text() == "None: Pixel Size Left Blank"
+
+
+def test_use_last_value_and_use_for_all_wells_are_recorded_as_such(two_wells):
+    panel = two_wells
+    open_fold(panel, "Scale Bar")
+    type_number(panel, "field_pixel_size", "0.5")
+    panel.select_well("w4")
+    press(panel, "Use Last Value 0.5 um/px")
+    assert well(panel, 1)["scale"] == {"state": zm.SCALE_TYPED, "um_per_px": 0.5, "how": "Use Last Value"}
+    type_number(panel, "field_pixel_size", "0.7")
+    press(panel, "Use For All Wells")
+    assert well(panel, 0)["scale"]["how"] == "Use For All Wells" and well(panel, 0)["scale"]["um_per_px"] == 0.7
+
+
+def test_a_well_added_later_does_not_inherit_a_typed_value(panel_with_b1, folder):
+    panel = panel_with_b1
+    open_fold(panel, "Scale Bar")
+    type_number(panel, "field_pixel_size", "0.5")
+    add(panel, _gray(folder / "P5_B2_DIC.tif", seed=4))
+    assert well(panel, 1)["scale"]["um_per_px"] is None
+    panel.select_well(well(panel, 1)["id"])
+    assert named(panel, "field_pixel_size", QLineEdit).text() == ""
+
+
+def test_entering_a_length_starts_from_the_automatic_and_a_long_one_says_it_does_not_fit(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Scale Bar")
+    type_number(panel, "field_pixel_size", "1")
+    choose(panel, "cmb_bar_mode", "Enter")
+    style = state(panel)["style"]["scale"]
+    assert style["mode"] == "manual" and style["lengthUm"]
+    assert named(panel, "field_bar_length", QLineEdit).text() == f"{style['lengthUm']:g}"
+    type_number(panel, "field_bar_length", "9999")
+    assert any("Does Not Fit" in m for m in panel.messages())
+    type_number(panel, "field_bar_length", "")
+    assert named(panel, "zoom_bar_blank", QLabel).text() == "The Length Is Blank, So The Automatic Length Is Used."
+
+
+def test_a_length_that_rounds_far_off_says_so_once(panel_with_b1):
+    """Spec 7.9. On panels 16 px tall a short bar is a pixel or two, so a whole pixel is far from its length."""
+    panel = panel_with_b1
+    open_fold(panel, "Scale Bar")
+    type_number(panel, "field_pixel_size", "10")
+    choose(panel, "cmb_bar_mode", "Enter")
+    type_number(panel, "field_bar_length", "13")
+    panel.apply(zo.set_panel_height, 16)
+    assert any("More Than 2% Off" in m for m in panel.messages())
+
+
+def test_show_on_ticks_follow_the_panels(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Scale Bar")
+    tick = named(panel, "tick_bar_panel_0")
+    tick.click()
+    assert state(panel)["style"]["scale"]["panels"] == [0, 3]
+    assert not named(panel, "tick_bar_panel_4").isVisibleTo(panel)
+
+
+def test_the_bars_look_is_the_styles(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Scale Bar")
+    choose(panel, "cmb_bar_color", "Black")
+    type_number(panel, "field_barThick", "2")
+    field = type_number(panel, "field_barText", "99")
+    style = state(panel)["style"]["scale"]
+    assert style["color"] == "#000000" and style["thick"] == 2 and style["textSize"] == 9 and field.text() == "9"
+    assert "Text Must Be Between 0.5 And 40, So It Stays At 9." in panel.messages()
+
+
+# --- style ----------------------------------------------------------------------------------------------------------------
+
+def test_a_frame_swatch_changes_the_drawing_list_and_other_asks(panel_with_b1, monkeypatch):
+    panel = panel_with_b1
+    open_fold(panel, "Style")
+    named(panel, "swatch_frame_1_00ff00").click()
+    assert state(panel)["style"]["frameColors"][1] == "#00ff00"
+    monkeypatch.setattr(dialogs, "pick_color", lambda _owner, _initial=None: QColor("#123456"))
+    named(panel, "btn_frame_color_2").click()
+    assert state(panel)["style"]["frameColors"][2] == "#123456"
+    monkeypatch.setattr(dialogs, "pick_color", lambda _owner, _initial=None: None)
+    named(panel, "btn_background").click()
+    assert state(panel)["style"]["bg"] == "#ffffff"
+
+
+def test_a_style_number_outside_its_limits_goes_back_and_says_so(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Style")
+    field = type_number(panel, "field_gap", "99")
+    assert field.text() == "0.7" and "Gap Must Be Between 0 And 30, So It Stays At 0.7." in panel.messages()
+    type_number(panel, "field_gap", "2")
+    assert state(panel)["style"]["gap"] == 2
+    assert panel.layout_rects()[1]["img"]["x"] - panel.layout_rects()[0]["img"]["x"] > panel.layout_rects()[0]["img"]["w"]
+
+
+def test_outline_is_a_tick_and_the_folds_header_says_it(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Style")
+    tick = named(panel, "tick_label_outline")
+    assert tick.isChecked()
+    tick.click()
+    S = state(panel)
+    assert S["style"]["label"]["outline"] is False and not zm.outline_on(S)
+    assert named(panel, "zoom_fold_state_style", QLabel).text() == "Outline Off"
+    assert zm.outline_on(S, "scale")
+
+
+def test_label_corner_bold_and_row_align_reach_the_drawing_list(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Style")
+    choose(panel, "cmb_label_corner", "Bottom Right")
+    named(panel, "tick_label_bold").click()
+    choose(panel, "cmb_row_align", "Panel 1 At Left")
+    S = state(panel)
+    op = next(op for op in zg.figure_ops(zm.figure_state(S), zm.figure_layout(S)) if op.get("role") == "label")
+    assert op["anchor"] == "end" and not op["bold"] and S["style"]["rowAlign"] == "left"
