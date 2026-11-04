@@ -1,9 +1,10 @@
 """scale_audit.py — can a bar appear with no basis, and can a typed number reach a well? (design section 9.2, Scale and leak audit)
 
 A row per source of a pixel size: what state it gets, whether a bar is drawn, how long, and whether the legend and the record
-name where it came from. Whether a bar was drawn is read from what an export wrote, by comparing it with the same figure at
-scale None, and never from what the model believes. Each figure here is one gray well, so a bar has no outline around it and its
-longest run of changed pixels is its length.
+name where it came from. Whether a bar was drawn is read from what an export wrote, by comparing it with the same figure with the
+bar switched off on every panel (:func:`without_a_bar`), and never from what the model believes. That baseline holds no bar on any
+row, so a row with no source is not compared with itself. A mark drawn past that switch would be on both sides and is not seen here.
+Each figure here is one gray well, so a bar has no outline around it and its longest run of changed pixels is its length.
 
 What is not built yet says NOT RUN: **Measured** and **From File** come from saved wells, which arrive with Delivery 3. Until then
 every well starts at None and only a typed value fills it, so this table is mostly the rows that must draw nothing.
@@ -66,6 +67,13 @@ def _figure(paths) -> dict:
     return S
 
 
+def without_a_bar(S) -> dict:
+    """The same figure with its bar switched off on every panel, which ``zoom_geometry._scale_bar_visible_on`` honours."""
+    S = zm._copy(S)
+    S["style"]["scale"]["panels"] = []
+    return S
+
+
 def _exported(S, path) -> np.ndarray:
     zoom_export.export_figure(zoom_export.snapshot(S), path, "png")
     with Image.open(path) as picture:
@@ -91,12 +99,12 @@ def _named_in_legend(legend, state) -> bool:
     return bool(state) and state != zm.SCALE_NONE and state in legend
 
 
-def _row(source, S, baseline, out, *, reason="") -> dict:
-    """One row, read from the file that ``S`` exports, against the same figure with no scale at all."""
+def _row(source, S, out, *, reason="") -> dict:
+    """One row, read from the file that ``S`` exports, against the same figure with no bar on any panel."""
     scale = S["wells"][0]["scale"]
     png = Path(out) / f"scale_{source}.png"
     drawn = _exported(S, png)
-    without = _exported(baseline, Path(out) / f"scale_{source}_none.png")
+    without = _exported(without_a_bar(S), Path(out) / f"scale_{source}_no_bar.png")
     bar_px = longest_run(without, drawn)
     legend = zcap.legend(S)
     bars = zcap.record(S)["bars"]
@@ -135,14 +143,14 @@ def matrix(out_dir) -> list:
     objective = _write(out, "A1 20X PL FL Bright Field.tif", 3, description="Objective: 20x, Plan Fluor, NA 0.45", resolution=(8831.38, 8831.38))
     tagged = _write(out, "tagged.tif", 4, description="pixel_size_um=1.132325", resolution=(8831.38, 8831.38))
     one, two = _figure([plain]), _figure([plain, second])
-    rows = [_row("none", one, one, out),
-            _row("objective", _figure([objective]), _figure([objective]), out),
-            _row("pixel_size_tag", _figure([tagged]), _figure([tagged]), out),
-            _row("typed", zm.set_typed_scale(one, "w1", _TYPED), one, out),
-            _row("typed_blank", zm.set_typed_scale(zm.set_typed_scale(one, "w1", _TYPED), "w1", None), one, out),
-            _row("typed_impossible", zm.set_typed_scale(one, "w1", -1), one, out),
-            _row("typed_one_of_two", zm.set_typed_scale(two, "w1", _TYPED), two, out),
-            _row("use_for_all_wells", zm.use_for_all_wells(zm.set_typed_scale(two, "w1", _TYPED), "w1"), two, out),
+    rows = [_row("none", one, out),
+            _row("objective", _figure([objective]), out),
+            _row("pixel_size_tag", _figure([tagged]), out),
+            _row("typed", zm.set_typed_scale(one, "w1", _TYPED), out),
+            _row("typed_blank", zm.set_typed_scale(zm.set_typed_scale(one, "w1", _TYPED), "w1", None), out),
+            _row("typed_impossible", zm.set_typed_scale(one, "w1", -1), out),
+            _row("typed_one_of_two", zm.set_typed_scale(two, "w1", _TYPED), out),
+            _row("use_for_all_wells", zm.use_for_all_wells(zm.set_typed_scale(two, "w1", _TYPED), "w1"), out),
             _old_project_row(), _not_built("measured"), _not_built("from_file")]
     for row in rows:
         if row["status"] == PASS and row["bar_drawn"] and not row["source_in_legend"]:

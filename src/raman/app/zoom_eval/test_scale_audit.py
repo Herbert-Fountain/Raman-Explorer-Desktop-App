@@ -1,4 +1,4 @@
-"""The scale audit reads what an export really drew, so it is held to files with and without a bar, and to its own blind spot."""
+"""The scale audit reads what an export really drew, so it is held to files with and without a bar, and to a bar with no source."""
 import json
 
 import numpy as np
@@ -6,6 +6,8 @@ import pytest
 from qtpy.QtWidgets import QApplication
 
 from raman.app.zoom_eval import scale_audit
+from raman.session import zoom_geometry as zg
+from raman.session import zoom_model as zm
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -62,6 +64,36 @@ def test_an_old_projects_pixel_size_stays_typed_and_says_where_it_came_from(rows
 def test_what_is_not_built_yet_is_not_run_and_never_a_pass(rows, source):
     row = by_source(rows, source)
     assert row["status"] == scale_audit.NOT_RUN and not row["bar_drawn"]
+
+
+@pytest.fixture(scope="module")
+def rows_with_a_bar_from_nowhere(tmp_path_factory):
+    """What the audit exists to catch: a white mark with no pixel size behind it, under a role no drawing list is searched for."""
+    real = zg._scale_bar_ops
+
+    def drawn_anyway(style, p, H):
+        ops = real(style, p, H)
+        if ops or not p["show_bar"]:
+            return ops
+        img = p["img"]
+        return [{"k": "fill", "role": "from_nowhere", "row": p["row"], "panel": p["column"], "x": img["x"] + 5, "y": img["y"] + 5,
+                 "w": 40, "h": 3, "color": "#ffffff"}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(zg, "_scale_bar_ops", drawn_anyway)
+        return scale_audit.matrix(tmp_path_factory.mktemp("from_nowhere"))
+
+
+@pytest.mark.parametrize("source", ["none", "objective", "pixel_size_tag", "typed_blank", "typed_impossible"])
+def test_a_bar_with_no_source_is_seen_in_the_pixels_and_fails_its_row(rows_with_a_bar_from_nowhere, source):
+    row = by_source(rows_with_a_bar_from_nowhere, source)
+    assert row["bar_drawn"] and row["bar_px"] == 40 and row["status"] == scale_audit.FAIL, row
+
+
+def test_a_rows_baseline_can_hold_no_bar():
+    S = zm.new_figure()
+    assert scale_audit.without_a_bar(S)["style"]["scale"]["panels"] == [] and S["style"]["scale"]["panels"] != []
+    assert not zg._scale_bar_visible_on(zm.figure_state(scale_audit.without_a_bar(S)), S["nPanels"] - 1)
 
 
 def test_the_measure_sees_a_bar_and_its_length():

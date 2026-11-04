@@ -1,11 +1,14 @@
 """sheets.py — does it look right on Herb's wells? (design section 9.2, Real-file sheets)
 
 Each row of the manifest goes through the real panel, hidden, by real Add Files. What the panel says is held against what the
-design measured, in ``align.csv``, and what it drew against a reference made here from the file alone, with ``tifffile`` and
-numpy, importing nothing of the app's reader, blend or contrast: the file's own plane, the offset the state claims, an area average
-written out as an integral, contrast, Screen. The panel and the reference disagreeing is a FAIL, and either could be the wrong one.
-``register.check`` gives its verdict on the planes the reference placed. Each row leaves a ``sheet_<well>.png`` to read: the
-figure as the canvas drew it and four windows of the file, with the offset in force and with none.
+design measured, in ``align.csv``, and what it drew against a reference made here, with ``tifffile`` and numpy: the file's own plane,
+a rectangle worked out from the state's box, offset and shapes (:func:`window_on_file`), an area average written out as an integral,
+the contrast mapping, Screen. **None of the app's reader, rectangle, mapping or blend is in that.** It does ask the app what the state
+claims, and these it cannot check: which channels a view holds and which boxes a figure has (``zoom_model``), the numbers a channel's
+contrast resolves to (``zm.resolved_contrast``), a color's name as a color (``zr._unit_color``), and whether a file of another size is
+a lower-resolution copy (``zoom_sources.canvas_fit``). The panel and the reference disagreeing is a FAIL, and either could be the wrong
+one. ``register.check`` gives its verdict on the planes the reference placed. Each row leaves a ``sheet_<well>.png`` to read: the figure
+as the canvas drew it and four windows of the file, with the offset in force and with none.
 
 **Read the sheets.** A verdict here says that the numbers agree, and whether a stain sits on its nuclei is for the eye. Every
 number from this module comes from a hidden window, so it stops at the raster. A file that is not there is NOT RUN, never a pass.
@@ -29,6 +32,7 @@ import tifffile
 from PIL import Image, ImageDraw, ImageFont
 
 from raman.app.zoom_eval import register
+from raman.imaging.zoom_sources import canvas_fit
 from raman.session import zoom_contrast as zc
 from raman.session import zoom_model as zm
 from raman.session import zoom_render as zr
@@ -40,7 +44,9 @@ _READ_TIMEOUT_S = 1200
 _SHEET_W = 1600
 _WINDOW = 400               # A window of the file on a sheet, in file pixels, at 1:1.
 _SPARSE_SHARE = 0.2         # Of a window, the most that reads as nuclei. A starting value for choosing what a sheet shows, and nothing more.
-_TOLERANCE_RMS = 1.0        # 8-bit levels. Rounding at each step costs this much at most: a 1 px shift costs tens on real cells.
+#: 8-bit levels. The clean worst of all 13 rows is 0.019. A 1 px error on the stain in the panel's route costs 2.81 on P5 B1 and 3.36 on
+#: LaminB1, but only 0.34 on P4 F1 and 0.42 on P4 D1, whose stain is sparse, and a tolerance of 1 let those two through.
+_TOLERANCE_RMS = 0.1
 _NATIVE_LEVELS = (1, -1)    # Which zoom levels are read at the file's own pixels. A whole well is 1 GB and adds nothing.
 _E = r"E:\11_2_26 Date"
 _KEYENCE = r"E:\Keyence Images\Passage 4 pHDFs"
@@ -92,7 +98,7 @@ AWKWARD = [
 ]
 
 
-# --- the reference: tifffile and numpy, and nothing of the app's --------------------------------------------------------------
+# --- the reference: tifffile and numpy, with the app asked only what the state claims ------------------------------------------
 
 def read_plane(path, plane) -> np.ndarray:
     """One plane of a file's first page, by tifffile alone."""
@@ -139,10 +145,27 @@ def _contrasted(values, lo, hi, gamma, invert) -> np.ndarray:
     return 1 - v if invert else v
 
 
+def window_on_file(well, c, box) -> tuple:
+    """``(x, y, w, h)`` of channel ``c``'s file under ``box``, written out here and never asked of ``zoom_render.file_window``, the one
+    function that applies an offset, or a sign wrong there would be wrong on both sides and read PASS. As in :func:`placed_plane`, the
+    stain's pixel ``(x, y)`` belongs on the frame's pixel ``(x + dx, y + dy)``, so the frame's ``box`` is the stain's ``box`` less the
+    offset, in that file's own pixels when it is a lower-resolution copy of the field. No well on the manifest is turned, and this does
+    not write a turn out, so a turned one falls over and is that row's FAIL."""
+    o = well["orientation"]
+    if o["flip_h"] or o["flip_v"] or int(o["rot"]) % 360:
+        raise ValueError(f"The Reference Has No Rectangle For A Turned Well: {o}")
+    reference = next(other for other in well["channels"] if other["id"] == well["reference"])
+    dx, dy = c["offset"]
+    sx, sy = 1, 1
+    if canvas_fit(reference["shape"], c["shape"], confirmed=c["same_field"]) == "resampled":
+        sx, sy = c["shape"][1] / reference["shape"][1], c["shape"][0] / reference["shape"][0]
+    return (box["x"] - dx) * sx, (box["y"] - dy) * sy, box["w"] * sx, box["h"] * sy
+
+
 def reference_panel(S, p, plane_of) -> np.ndarray:
     """Panel ``p`` of ``S``, uint8 RGB, from ``plane_of(path, plane)``: a window of each file, area averaged, contrast, Screen. Reads
-    the state and no code that draws. A panel the state's view leaves blank is ``None``, and so is one that enlarges, which is a
-    bilinear this does not write a second time: those are held by their file pixels."""
+    the state and no code that places or draws. A panel the state's view leaves blank is ``None``, and so is one that enlarges, which is
+    a bilinear this does not write a second time: those are held by their file pixels."""
     well = zm._find_well(S, p["well"])
     channels = zm.view_channels(S, well, p["view"])
     if not channels:
@@ -153,7 +176,7 @@ def reference_panel(S, p, plane_of) -> np.ndarray:
         contrast = zm.resolved_contrast(S, c)
         overlay = c["role"] == zc.ROLE_OVERLAY
         for k, plane in enumerate((0, 1, 2) if overlay else (c["file"]["plane"],)):
-            x, y, w, h = zr.file_window(well, c, p["box"])
+            x, y, w, h = window_on_file(well, c, p["box"])
             if w < img["w"] or h < img["h"]:
                 return None
             values, coverage = area_average(plane_of(c["file"]["path"], plane), x, y, w, h, img["w"], img["h"])
@@ -348,15 +371,16 @@ def _grab_canvas(panel) -> np.ndarray:
 
 
 def _native_equal(panel, S, well, plane_of) -> tuple:
-    """What the panel reads at file pixels against a slice of the file: True if every covered value is the same, with how many
-    were compared. A wrong rectangle, plane or offset cannot pass this at any contrast."""
+    """What the panel reads at file pixels against a slice of the file at :func:`window_on_file`'s rectangle: True if every covered
+    value is the same, with how many were compared. A rectangle, plane or use of the offset that the app's route gets wrong cannot pass
+    this at any contrast. An offset the state itself holds wrongly can, since this is told it, and that is ``align.csv``'s to catch."""
     compared = 0
     n = len(well["chain"])
     for level in sorted({i % n for i in _NATIVE_LEVELS}):
         native = panel.read_native(well["id"], level)
         for c in well["channels"]:
             values, coverage = native[c["id"]]
-            x, y, w, h = zr.file_window(well, c, well["chain"][level])
+            x, y, w, h = window_on_file(well, c, well["chain"][level])
             plane = plane_of(c["file"]["path"], (0 if c["role"] == zc.ROLE_OVERLAY else c["file"]["plane"]))
             x0, y0 = int(np.floor(x)), int(np.floor(y))
             if x != x0 or y != y0 or w != int(w) or h != int(h):
