@@ -665,7 +665,9 @@ its own.
   after the helpers and seen to fail under three mutations of them. One further mutation, restoring the widget inside the reader,
   told nothing: it errored at the window's build, before any test ran.
 - **The full suite** with `pytest src --ignore=src/test_gui_golden.py`, before merging `main`: 7446 passed, 24 skipped, none
-  failed, 51 minutes. No linter is installed in this venv, so none was run.
+  failed, 51 minutes. After merging `main` (`023d08a`, the scale bar fix): 7511 passed, 24 skipped, none failed, 29 minutes. On
+  that merged tree `no_scale_readers` passed 13 of 13 steps and the bar's own `scale_bar_refusal` 9 of 9. No linter is installed
+  in this venv, so none was run.
 - **The real app**, `no_scale_readers` on a scratch copy of Test of Export Quality B2, a well with no scale and 55,520 cells: 13
   of 13 steps, and both screenshots were looked at. Six cells were selected through the real click dispatcher. No grid and no
   budget were stated, and the reason was on screen in full. Picking 10x brought 15 points, the number worked out independently
