@@ -491,6 +491,7 @@ class ZoomCanvas(QWidget):
         """An input the owner took, such as a contrast tick, starts the clock of the frame that shows it."""
         self._input_at = self._input_at or time.perf_counter()
         self.drag_kind = kind
+        self.frames.note(kind="move", t=round(self._input_at, 4), drag=kind)
 
     def words(self):
         return self._status.words

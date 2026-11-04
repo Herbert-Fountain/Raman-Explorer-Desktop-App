@@ -88,6 +88,11 @@ class FigureJobs:
         the same blend the last number stands until the next lands, so the line does not blink on every drag."""
         return self._hidden if self._hidden_blend == blend else None
 
+    def take_hidden(self, shares, blend):
+        """An export's own hidden shares, which are the real thing: at export size, from the file (spec 7.7)."""
+        self._hidden, self._hidden_blend = shares, blend
+        self._panel.tell_sections()
+
     def settle(self):
         self.ask_for_exact_pixels()
         self._forget_hidden_job()
@@ -318,6 +323,9 @@ class WellActions:
 
     def rename_well(self, well_id, text):
         self._panel.apply(zo.set_well_label, well_id, text)
+
+    def move_well_up(self, well_id):
+        self._panel.apply(zo.move_well_up, well_id)
 
     def set_role(self, channel_id, role):
         self._panel.apply(zo.set_role, channel_id, role)

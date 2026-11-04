@@ -19,15 +19,16 @@ import math
 import os
 
 from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QAbstractButton, QApplication, QHBoxLayout, QLabel, QScrollArea, QStyle, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QAbstractButton, QApplication, QHBoxLayout, QScrollArea, QStyle, QVBoxLayout, QWidget
 
 from raman.app.zoom_engine import channel_identity
 from raman.app.zoom_figure_canvas import CanvasStatus, ZoomCanvas, _note_key, canvas_status
+from raman.app.zoom_figure_export import FigureExports
 from raman.app.zoom_figure_files import FigureFiles
 from raman.app.zoom_figure_jobs import FigureJobs, WellActions
 from raman.app.zoom_preview import EXACT, WAITING, FigurePixels, panels_to_judge
-from raman.app.zoom_sections import (FOLD_TITLES, ROOT_QSS, SIDEBAR_W, ExportFooter, Fold, HeaderBar, NotesSection, PanelView,
-                                     ReadingStrip, WellsSection, reading_words)
+from raman.app.zoom_sections import (FOLD_TITLES, ROOT_QSS, SIDEBAR_W, ExportFooter, Fold, HeaderBar, NotesSection, NumberField,
+                                     PanelView, ReadingStrip, StatusLine, WellsSection, reading_words)
 from raman.core.app_logging import get_logger as _get_logger
 from raman.imaging import zoom_sources
 from raman.session import zoom_geometry as zg
@@ -38,7 +39,8 @@ from raman.session import zoom_render as zr
 _logger = _get_logger("raman.app.zoom_figure_panel")
 
 _EMPTY_WORDS = "Press Add Files\nOr Drop Files Here"
-_EXPORT_LATER = "Export Arrives In The Next Build."
+#: The folds the approved mock shows open on a figure. A hand then leaves each as it likes.
+_OPEN_WITH_A_FIGURE = ("Boxes", "Contrast")
 
 
 class ZoomFigurePanel(QWidget):
@@ -57,13 +59,16 @@ class ZoomFigurePanel(QWidget):
         self._selected_kind = None
         self._said = []
         self._layout = None
+        self._view = None
         self.files = FigureFiles(self, get_experiment=get_experiment, experiment_folder=experiment_folder, owner=owner,
                                  pick_save_path=pick_save_path, pick_open_files=pick_open_files)
         self.pixels = FigurePixels()
         self.jobs = FigureJobs(self, on_status=self._on_engine_status)
+        self.exports = FigureExports(self, owner=owner, pick_save_path=pick_save_path)
         self._status = zm.figure_status(self._S)
-        self._view = self._make_view()
+        self._preview_exact = False            # Preview Size: Export Pixels. A look at the figure, so not in it
         self._build()
+        self._view = self._make_view()
         self._wire_canvas()
         self.sync()
 
@@ -90,10 +95,13 @@ class ZoomFigurePanel(QWidget):
         self.content_layout.setSpacing(6)
         self.notes = NotesSection(self, content)
         self.wells = WellsSection(WellActions(self, self.jobs), content)
-        self.folds = {title: Fold(title, content) for title in FOLD_TITLES}
+        self.folds = {title: Fold(title, content, opens_with_figure=title in _OPEN_WITH_A_FIGURE) for title in FOLD_TITLES}
         for section in (self.notes, self.wells, *self.folds.values()):
             self.content_layout.addWidget(section)
         self.content_layout.addStretch(1)
+        folded = []
+        for title, section in zip(FOLD_TITLES, folded):
+            self.folds[title].body_layout.addWidget(section)
         self.side_area.setWidget(content)
         column.addWidget(self.side_area, 1)
         self.footer = ExportFooter(self, side)
@@ -106,9 +114,7 @@ class ZoomFigurePanel(QWidget):
         self.canvas_area.setWidgetResizable(True)
         self.canvas_area.setWidget(self.canvas)
         self.canvas_area.viewport().installEventFilter(self)
-        self.status_line = QLabel("", self)
-        self.status_line.setObjectName("zoom_status_line")
-        self.status_line.setContentsMargins(12, 2, 12, 2)
+        self.status_line = StatusLine(self)
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
@@ -117,17 +123,18 @@ class ZoomFigurePanel(QWidget):
         right.addWidget(self.status_line)
         row.addLayout(right, 1)
         #: Everything told each new view. A section added later joins this list.
-        self.sections = [self.header, self.notes, self.wells, *self.folds.values(), self.footer, self.strip]
+        self.sections = [self.header, self.notes, self.wells, *self.folds.values(), *folded,
+                         self.footer, self.strip]
 
     def _wire_canvas(self):
         canvas = self.canvas
         canvas.box_changed.connect(self._on_box)
         canvas.drag_started.connect(self.jobs.on_drag_started)
         canvas.row_selected.connect(self._on_row_selected)
-        canvas.channel_selected.connect(self._on_channel_selected)
+        canvas.channel_selected.connect(self.select_kind)
         canvas.undo_step.connect(lambda step: self.undo() if step < 0 else self.redo())
         canvas.chip_pressed.connect(self.show_well)
-        canvas.hover_status.connect(self._on_hover)
+        canvas.hover_status.connect(self.status_line.hover)
         canvas.size_changed.connect(lambda _w, _h: self._fit())
         canvas.route_keys_of(self)
 
@@ -151,7 +158,7 @@ class ZoomFigurePanel(QWidget):
     def commit(self, S):
         """``S`` as the figure, one undo step if it changed anything, and a recovery copy of it (spec 7.11)."""
         self._said = []
-        self._S = S
+        self._S = S = zo.refresh_shared(S, self.pixels.hists_of)
         if self._history.commit(S):
             self.files.write_recovery(S)
         self.sync()
@@ -161,12 +168,18 @@ class ZoomFigurePanel(QWidget):
         self._S = S
         self._history.retake(S)
 
+    def live(self, S, kind):
+        """``S`` as what is drawn, with no step and nothing else told: a move of a drag. Its release commits."""
+        self._S = S
+        self.canvas.input_arrived(kind)
+        self.show_figure()
+
     def sync(self):
         """Everything from the document. The only route back from an edit."""
         self.jobs.judge(panels_to_judge(self._S))
         self.tell_sections()
-        for button in self.findChildren(QAbstractButton):
-            self.canvas.route_keys_of(button)
+        for control in (*self.findChildren(QAbstractButton), *self.findChildren(NumberField)):
+            self.canvas.route_keys_of(control)
         self.show_figure()
         if not self.canvas.dragging:
             self.jobs.settle()
@@ -183,19 +196,28 @@ class ZoomFigurePanel(QWidget):
             self._selected_well = wells[0] if wells else None
         back, forward = self._history.steps()
         return PanelView(S=self._S, status=self._status, engine=self.jobs.engine.status(), selected_well=self._selected_well,
+                         selected_box=min(self.canvas.selected[1], self._S["nPanels"] - 1), selected_kind=self._selected_kind,
                          unsaved=self.is_unsaved(), has_project=self.files.path is not None, can_undo=back > 0,
-                         can_redo=forward > 0, said=tuple(self._said), recover=self.files.offered_recovery)
+                         can_redo=forward > 0, said=tuple(self._said), recover=self.files.offered_recovery,
+                         export=self.exports.view(), preview_exact=self._preview_exact)
 
     def say(self, text):
         """One line, until the next edit."""
         if text not in self._said:
             self._said.append(text)
 
+    def flash(self, text):
+        """What needs no answer, for a moment, under the canvas (the tool's status note)."""
+        self.status_line.flash(text)
+
     # --- the canvas -------------------------------------------------------------------------------------------------------
 
     def _fit_panel_h(self, state) -> int:
         """The fit rule, from the room with a scroll bar's width always left over, whether or not there is one: a bar coming
-        must not change the answer, or a figure a bar makes narrower could fold up and send the bar away again."""
+        must not change the answer, or a figure a bar makes narrower could fold up and send the bar away again. Preview Size
+        at Export Pixels skips it: one pixel of the file's is then one of the screen's, and the canvas scrolls (spec 7.2)."""
+        if self._preview_exact:
+            return self._S["export"]["panelH"]
         area, dpr = self.canvas_area, self.canvas.devicePixelRatioF()
         bar = area.verticalScrollBar()
         ox, oy = self.canvas.figure_origin()
@@ -250,18 +272,27 @@ class ZoomFigurePanel(QWidget):
         if panel is not None:
             self.select_well(panel["well"])
 
-    def _on_channel_selected(self, kind):
+    def select_kind(self, kind):
+        """A press on a single-channel panel, or a contrast tab: the table's key, or ``None`` for a Finished Overlay."""
         self._selected_kind = kind
+        self.tell_sections()
 
-    def _on_hover(self, words):
-        self.status_line.setText(words or self._overview_word())
+    def select_box(self, i):
+        """A box's tab, on the selected well's first row. Box 0 is panel 1's crop."""
+        row = next((p["row"] for p in (self._layout.panels if self._layout else []) if p["well"] == self._selected_well), 0)
+        self.canvas.set_selection(row, i)
+        self.tell_sections()
+
+    def set_preview_exact(self, exact):
+        """Preview Size. A look at the figure and not an edit, so no step, and it is not saved."""
+        self._preview_exact = bool(exact)
+        self.tell_sections()
+        self.show_figure()
+        self.jobs.ask_for_exact_pixels()
 
     def say_quality(self):
-        self._on_hover("")
-
-    def _overview_word(self) -> str:
         """Spec 7.2: a word when a panel on screen has only overview pixels."""
-        return "Sharpening" if any(row["quality"] == WAITING for row in self.panel_quality()) else ""
+        self.status_line.quality("Sharpening" if any(row["quality"] == WAITING for row in self.panel_quality()) else "")
 
     def is_on_screen(self, panel) -> bool:
         """Whether a panel is in the scroll area's view. Hidden, nothing is, and everything is asked for all the same."""
@@ -280,6 +311,8 @@ class ZoomFigurePanel(QWidget):
         super().keyPressEvent(event)
 
     def _on_engine_status(self, status):
+        if self._view is None:             # the engine says its first word before there is a window to tell
+            return
         self._view = dataclasses.replace(self._view, engine=status)
         self.strip.sync(self._view)
         self.footer.sync(self._view)
@@ -302,6 +335,8 @@ class ZoomFigurePanel(QWidget):
             return
         self.jobs.drop_measures()
         self._said = []
+        for field in self.findChildren(NumberField):
+            field.forget_typing()              # an undo forces every field to the value in effect (contract section 22)
         self.retake(self.files.as_the_disk_says(S))
         self.sync()
         self.files.read_what_is_missing()
@@ -348,15 +383,12 @@ class ZoomFigurePanel(QWidget):
     def use_stain_on_top(self):
         self.commit(zm.set_table(self._S, blend="on_top"))
 
-    def export_pressed(self, _kind):
-        """The footer's buttons go here until the export is wired in. A refusal already says itself."""
-        self.say(zm.export_refusal(self._S) or _EXPORT_LATER)
-        self.sync()
+    def export_pressed(self, kind):
+        self.exports.press(kind)
 
     def select_well(self, well_id):
         self._selected_well = well_id
-        self._view = dataclasses.replace(self._view, selected_well=well_id)
-        self.wells.sync(self._view)
+        self.tell_sections()
 
     def show_well(self, well_id):
         """Show F1 and a chip's press: by the well's id, since a label can repeat."""
@@ -443,7 +475,8 @@ class ZoomFigurePanel(QWidget):
     def messages(self) -> list:
         """Every sentence on the page: what a control said, the engine's notes, ``figure_status``'s, and the offers."""
         offers = [offer.text for offer in zm.combine_offer(self._S)]
-        return [*self._said, *self.jobs.engine.notes, *self._status.notes, *offers]
+        flash = [self.status_line.flashed()] if self.status_line.flashed() else []
+        return [*self._said, *flash, *self.jobs.engine.notes, *self._status.notes, *offers]
 
 
 def build_zoom_figure_panel(*, get_experiment, experiment_folder, selected_well, owner, cfg, pick_save_path=None,

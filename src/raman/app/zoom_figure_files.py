@@ -51,7 +51,7 @@ class FigureFiles:
 
     # --- pickers ------------------------------------------------------------------------------------------------------
 
-    def _start_folder(self) -> str:
+    def start_folder(self) -> str:
         """Spec 7.11: the experiment's ``figures`` folder when one is open, otherwise the last folder. Only asked once the
         experiment's own folder exists, and ``get_experiment`` is not called, so a plate never saved is not built."""
         folder = self._experiment_folder()
@@ -73,7 +73,7 @@ class FigureFiles:
 
     def _suggested_path(self, S) -> str:
         labels = [well["label"] for well in S["wells"] if well["label"]][:3]
-        return os.path.join(self._start_folder(), "_".join(labels or ["figure"]) + _PROJECT_SUFFIX)
+        return os.path.join(self.start_folder(), "_".join(labels or ["figure"]) + _PROJECT_SUFFIX)
 
     def _pick_save(self, S) -> str:
         suggested = self._suggested_path(S)

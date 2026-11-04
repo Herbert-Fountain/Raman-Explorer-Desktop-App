@@ -19,10 +19,12 @@ import os
 import time
 from dataclasses import dataclass
 
-from qtpy.QtCore import QSignalBlocker, Qt
-from qtpy.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
-                            QToolButton, QVBoxLayout, QWidget)
+from qtpy.QtCore import QPointF, QSignalBlocker, Qt, QTimer
+from qtpy.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from qtpy.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
+                            QSizePolicy, QStyle, QStyleOptionButton, QToolButton, QVBoxLayout, QWidget)
 
+from raman.app import zoom_export
 from raman.app.figure_board_panel import _WrappedLabel
 from raman.core.app_logging import get_logger as _get_logger
 from raman.session import zoom_contrast as zc
@@ -40,6 +42,7 @@ _INDENT = 16
 _CHANNEL_NAME_W = 58
 _SWATCH = 14
 _GRAY_SWATCH = "#808080"
+_FLASH_MS = 7000     # The tool's status note (contract section 4).
 
 # The app's light tokens (experiment_panel), so the tab reads as one of its panels.
 _ACCENT = "#2C6E8F"
@@ -68,8 +71,21 @@ QPushButton {{ font-size: 12px; padding: 2px 8px; background: #FFFFFF; border: 1
 QPushButton:hover {{ background: #EEF3F6; }}
 QPushButton:disabled {{ background: #F4F4F6; color: #A6A6AC; }}
 QPushButton[primary="true"] {{ background: {_ACCENT}; border-color: {_ACCENT}; color: white; font-weight: 600; }}
+QPushButton[tab="true"] {{ background: transparent; border: 1px solid transparent; padding: 1px 4px; }}
+QPushButton[tab="true"]:hover {{ border-color: #C9C9CF; }}
+QPushButton[tab="true"][on="true"] {{ font-weight: 600; color: {_INK}; border-color: #C9C9CF; background: #FFFFFF; }}
+QCheckBox {{ font-size: 12px; color: #333333; background: transparent; spacing: 4px; }}
+QCheckBox::indicator {{ width: 12px; height: 12px; background: #FFFFFF; border: 1px solid #8A8A90; border-radius: 2px; }}
+QCheckBox::indicator:checked {{ background: {_ACCENT}; border-color: {_ACCENT}; }}
+QCheckBox::indicator:disabled {{ background: #F4F4F6; border-color: #C9C9CF; }}
+QCheckBox::indicator:checked:disabled {{ background: #A6A6AC; border-color: #A6A6AC; }}
+QComboBox QAbstractItemView {{ background: #FFFFFF; color: #333333; selection-background-color: {_ACCENT};
+                               selection-color: white; }}
 QToolButton {{ border: none; background: transparent; font-size: 12px; color: {_INK}; }}
 QToolButton#zoom_fold {{ font-weight: 600; }}
+QLabel#zoom_layout_state {{ background: {_ACCENT}; color: white; font-weight: 600; padding: 2px 8px; border-radius: 3px; }}
+QProgressBar {{ background: #E5E5E9; border: none; border-radius: 2px; }}
+QProgressBar::chunk {{ background: {_ACCENT}; border-radius: 2px; }}
 QScrollArea {{ border: none; background: #F4F4F2; }}
 QWidget#zoom_sidebar, QWidget#zoom_sidebar_content {{ background: #F4F4F2; }}
 """
@@ -79,26 +95,50 @@ FOLD_TITLES = ("Boxes", "Contrast", "Scale Bar", "Style", "Export Options")
 
 
 @dataclass(frozen=True)
+class ExportView:
+    """What the footer says of an export, from ``zoom_figure_export.FigureExports``.
+
+    - ``running``, ``words``, ``fraction``: one is under way, and how far it has got.
+    - ``last_time``, ``last_name``: the last that landed, or blank. ``changed``: the figure has moved on since.
+    - ``done_words``: what the Export Check said of that file, as its done message (spec 7.2).
+    """
+    running: bool = False
+    words: str = ""
+    fraction: float = 0.0
+    last_time: str = ""
+    last_name: str = ""
+    changed: bool = False
+    done_words: str = ""
+
+
+@dataclass(frozen=True)
 class PanelView:
     """All a section is told, each time anything changes.
 
     - ``S``, ``status``: the document and ``figure_status`` of it.
     - ``engine``: ``zoom_engine.EngineStatus``.
     - ``selected_well``: the well whose line shows its edits, or ``None``.
+    - ``selected_box``: the box in hand, 0 being panel 1's crop. ``selected_kind``: the table's key of the last single-channel
+      panel or contrast tab pressed, or ``None``.
     - ``unsaved``, ``has_project``, ``can_undo``, ``can_redo``: for the header.
     - ``said``: what the last control had to say, once.
     - ``recover``: the recovery copy on offer, or ``None``.
+    - ``export``: :class:`ExportView`. ``preview_exact``: Preview Size is at Export Pixels.
     """
     S: dict
     status: zm.Status
     engine: object
     selected_well: str | None
+    selected_box: int
+    selected_kind: str | None
     unsaved: bool
     has_project: bool
     can_undo: bool
     can_redo: bool
     said: tuple
     recover: str | None
+    export: ExportView
+    preview_exact: bool
 
 
 def _flag(widget, name, on):
@@ -157,11 +197,143 @@ def _set_field(field, text):
             field.setText(text)
 
 
-def _combo(name, tip, parent) -> QComboBox:
+def _combo(name, tip, parent, items=()) -> QComboBox:
+    """``items`` are ``(words, what is stored)``. Connect ``currentIndexChanged``: every write that is not a hand's goes
+    through :func:`_set_combo` or a blocker, so it is only ever a choice being made."""
     combo = QComboBox(parent)
     combo.setObjectName(name)
     combo.setToolTip(tip)
+    for words, data in items:
+        combo.addItem(words, data)
     return combo
+
+
+def _set_combo(combo, data):
+    """The item holding ``data``, or none, set with nobody told."""
+    with QSignalBlocker(combo):
+        combo.setCurrentIndex(combo.findData(data))
+
+
+class _TickBox(QCheckBox):
+    """A check box in the app's tokens, as the mock has them. Windows 11's own, under a dark scheme, is a light box on this
+    light sidebar, and an unticked one could not be seen (in the rig's pictures). The QSS draws the box and this its tick,
+    since QSS can only take a tick from an image file and the app ships none."""
+
+    def paintEvent(self, event):           # noqa: N802 (Qt naming)
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        box = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QPen(QColor("white"), 1.6))
+            x, y, w, h = box.x(), box.y(), box.width(), box.height()
+            painter.drawPolyline([QPointF(x + 0.24 * w, y + 0.52 * h), QPointF(x + 0.43 * w, y + 0.72 * h),
+                                  QPointF(x + 0.77 * w, y + 0.30 * h)])
+        finally:
+            painter.end()
+
+
+def _tick(text, name, tip, slot, parent) -> QCheckBox:
+    """A tick, which reports a hand's press only. What it shows comes back from the state through :func:`_set_tick`, so a
+    tick an operation refused goes back at once."""
+    tick = _TickBox(text, parent)
+    tick.setObjectName(name)
+    tick.setToolTip(tip)
+    tick.clicked.connect(slot)
+    return tick
+
+
+def _set_tick(tick, on):
+    with QSignalBlocker(tick):
+        tick.setChecked(bool(on))
+
+
+class NumberField(QLineEdit):
+    """A number, in a plain line edit, so that any value can be typed and what became of it reported: a spin box refuses one
+    out of range while it is typed (contract section 4). ``on_value`` hears a number, or ``None`` for a blank if ``blank_ok``,
+    and only when the text differs from what the state last showed, so a field merely passed through changes nothing, and
+    Auto does not end on one. Text that is no number says so, and the field goes back. Keys are routed by the panel's sync."""
+
+    def __init__(self, actions, word, name, tip, on_value, parent, *, width=56, blank_ok=False, on_focus=None):
+        super().__init__(parent)
+        self.setObjectName(name)
+        self.setToolTip(tip)
+        self.setFixedWidth(width)
+        self.setAcceptDrops(False)
+        self._actions, self._word, self._on_value = actions, word, on_value
+        self._blank_ok, self._on_focus = blank_ok, on_focus
+        self._shown = ""
+        self.editingFinished.connect(self._finished)
+
+    def show_value(self, text):
+        """What the state says, unless this field is in use. A field with focus keeps what is being typed (contract section
+        22), and finishing, or an undo, is what ends that: see :meth:`forget_typing`."""
+        if self.hasFocus() and self.text() != self._shown:
+            return
+        self._shown = text
+        if self.text() != text:
+            with QSignalBlocker(self):
+                self.setText(text)
+
+    def forget_typing(self):
+        self._shown = self.text()
+
+    def _finished(self):
+        typed = self.text()
+        if typed == self._shown:
+            return
+        self._shown = typed                # so the sync this is about to cause may write the value in effect, focus or not
+        value = zo.parse_number(typed)
+        if value is None and not (self._blank_ok and not typed.strip()):
+            self._actions.say(f"{self._word} Must Be A Number, So It Stays As It Was.")
+            self._actions.sync()
+            return
+        self._on_value(value)
+
+    def focusInEvent(self, event):         # noqa: N802 (Qt naming)
+        super().focusInEvent(event)
+        if self._on_focus is not None:
+            self._on_focus(True)
+
+    def focusOutEvent(self, event):        # noqa: N802 (Qt naming)
+        super().focusOutEvent(event)
+        if self._on_focus is not None:
+            self._on_focus(False)
+
+
+def _muted(parent, name, width=None) -> QLabel:
+    """A line of state: a plain label, or one that wraps at ``width``."""
+    label = QLabel("", parent) if width is None else _WrappedLabel(width, parent)
+    label.setObjectName(name)
+    _flag(label, "muted", True)
+    return label
+
+
+def _say_on(label, words, *, amber=False):
+    """Words on a line of state, which goes away with none."""
+    if label.text() != words:
+        label.setText(words)
+    label.setVisible(bool(words))
+    _flag(label, "amber", amber)
+    _flag(label, "muted", not amber)
+
+
+def _color_icon(color, side=10) -> QIcon:
+    """A square of ``color``, for a tab that is marked with one."""
+    pixmap = QPixmap(side, side)
+    pixmap.fill(QColor(color))
+    return QIcon(pixmap)
+
+
+def _tab(text, name, tip, slot, parent) -> QPushButton:
+    """A tab: a plain button, flagged ``on`` when it is the one showing."""
+    button = _button(text, name, tip, slot, parent)
+    _flag(button, "tab", True)
+    return button
 
 
 def _swatch_style(color) -> str:
@@ -173,19 +345,22 @@ def color_css(name) -> str:
     if name is None:
         return _GRAY_SWATCH
     r, g, b = zr._COLORS[str(name).casefold()]
-    return f"rgb({r}, {g}, {b})"
+    return f"#{r:02x}{g:02x}{b:02x}"
 
 
 # --- a fold ---------------------------------------------------------------------------------------------------------------
 
 class Fold(QWidget):
     """A section's header and its body. The header says the section's state, so a folded section still gives the answer
-    (spec 7.2). ``body_layout`` is where the section goes. A fold stays as a hand left it, for as long as the tab lives."""
+    (spec 7.2). ``body_layout`` is where the section goes. A fold stays as a hand left it, for as long as the tab lives, and
+    until a hand has touched it one that ``opens_with_figure`` is open while there is a figure, as in the approved mock."""
 
-    def __init__(self, title, parent=None):
+    def __init__(self, title, parent=None, *, opens_with_figure=False):
         super().__init__(parent)
         self.setObjectName(f"zoom_fold_{title.replace(' ', '_').lower()}")
         self._title = title
+        self._opens_with_figure = opens_with_figure
+        self._touched = False
         column = _column(self, spacing=0)
         header = _row(spacing=4)
         self.button = QToolButton(self)
@@ -194,7 +369,7 @@ class Fold(QWidget):
         self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.button.setFixedWidth(_FOLD_TITLE_W)
         self.button.setToolTip(f"Open Or Fold {title}")
-        self.button.clicked.connect(lambda _checked=False: self.set_open(not self.body.isVisibleTo(self)))
+        self.button.clicked.connect(lambda _checked=False: self._pressed())
         header.addWidget(self.button)
         self.state = _WrappedLabel(_INNER_W - _FOLD_TITLE_W - 4, self)
         self.state.setObjectName(f"zoom_fold_state_{title.replace(' ', '_').lower()}")
@@ -208,11 +383,17 @@ class Fold(QWidget):
         column.addWidget(self.body)
         self.set_open(False)
 
+    def _pressed(self):
+        self._touched = True
+        self.set_open(not self.body.isVisibleTo(self))
+
     def set_open(self, is_open):
         self.body.setVisible(is_open)
         self.button.setArrowType(Qt.ArrowType.DownArrow if is_open else Qt.ArrowType.RightArrow)
 
     def sync(self, view):
+        if self._opens_with_figure and not self._touched:
+            self.set_open(bool(view.S["wells"]))
         words = view.status.section_headers.get(self._title, "")
         if self.state.text() != words:
             self.state.setText(words)
@@ -421,13 +602,13 @@ class _ChannelBlock(QWidget):
         self._role = _combo("cmb_channel_role", "Whether This Channel Is Bright Field Or DIC, Or A Stain", self._edits)
         self._role.addItem("Bright Field Or DIC", zc.ROLE_GRAY)
         self._role.addItem("Stain", zc.ROLE_STAIN)
-        self._role.activated.connect(lambda i: self._actions.set_role(self._id, self._role.itemData(i)))
+        self._role.currentIndexChanged.connect(lambda i: self._actions.set_role(self._id, self._role.itemData(i)))
         names.addWidget(self._role)
         column.addLayout(names)
         moves = _row()
         self._move = _combo("cmb_move_to", "Move This Channel To Another Well Or A New One, And Measure It There",
                             self._edits)
-        self._move.activated.connect(self._moved)
+        self._move.currentIndexChanged.connect(self._moved)
         moves.addWidget(self._move, 1)
         self._align = _button("Align Again", "btn_align_again", "Measure This Stain Against Its Well's Bright Field Or DIC "
                               "Again", lambda: self._actions.align_again(self._id), self._edits)
@@ -546,6 +727,8 @@ class _WellBlock(QFrame):
         self._label_field = _text_field("field_well_label", "What This Well Is Called On Its Line And On The Figure",
                                         lambda text: self._actions.rename_well(self._id, text), edits)
         row.addWidget(self._label_field, 1)
+        row.addWidget(_button("Move Up", "btn_move_well_up", "Move This Well Up A Row. Wells Order Is Figure Order, And Says "
+                              "Which Well Comes First For Contrast", lambda: self._actions.move_well_up(self._id), edits))
         row.addWidget(_button("Remove Well", "btn_remove_well", "Remove This Well And Its Channels From The Figure",
                               lambda: self._actions.remove_well(self._id), edits))
         return edits
@@ -637,7 +820,8 @@ class WellsSection(QWidget):
 class ExportFooter(QFrame):
     """What the export will carry and the buttons that make it: pinned, never scrolled (spec 7.2). The Export Check is
     ``figure_status``'s, at most three lines. A sentence from the engine, about a file not read or a stain held back, is
-    here too, since an export-ready figure may be missing what it says."""
+    here too, since an export-ready figure may be missing what it says. ``actions`` is the panel, and an export's own come
+    through its ``exports``."""
 
     def __init__(self, actions, parent=None):
         super().__init__(parent)
@@ -662,6 +846,11 @@ class ExportFooter(QFrame):
                                  primary=True)
         help_row.addWidget(self.show_well)
         column.addLayout(help_row)
+        column.addWidget(self._build_last())
+        column.addWidget(self._build_progress())
+        self.printed = _muted(self, "zoom_printed_size", _INNER_W)
+        self.printed.setToolTip("The Figure's Size On Paper At This DPI, And Its Label And Bar Text At That Size")
+        column.addWidget(self.printed)
         buttons = _row()
         self.tiff = _button("Export TIFF", "btn_export_tiff", "Export The Figure As An 8-Bit TIFF With Its Record",
                             lambda: actions.export_pressed("tiff"), self, primary=True)
@@ -669,10 +858,47 @@ class ExportFooter(QFrame):
                            lambda: actions.export_pressed("png"), self)
         self.svg = _button("SVG", "btn_export_svg", "Export The Figure As An SVG With Its Record",
                            lambda: actions.export_pressed("svg"), self)
+        self.caption = _button("Copy Caption", "btn_copy_caption", "Copy This Figure's Legend, With What It Has To Disclose "
+                               "And Its Record Id", lambda: actions.exports.copy_caption(), self)
         for button in (self.tiff, self.png, self.svg):
             buttons.addWidget(button)
         buttons.addStretch(1)
+        buttons.addWidget(self.caption)
         column.addLayout(buttons)
+
+    def _build_last(self):
+        self.last = QWidget(self)
+        self.last.setObjectName("zoom_last_export")
+        row = _row(self.last)
+        self.last_words = QLabel("", self.last)
+        self.last_words.setObjectName("zoom_last_export_words")
+        self.last_words.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.last_words, 1)
+        row.addWidget(_button("Show In Folder", "btn_show_in_folder", "Open The Folder With This File Selected",
+                              lambda: self._actions.exports.show_in_folder(), self.last))
+        self.last.setVisible(False)
+        return self.last
+
+    def _build_progress(self):
+        self.progress = QWidget(self)
+        self.progress.setObjectName("zoom_export_progress")
+        column = _column(self.progress, spacing=2)
+        self.progress_words = _WrappedLabel(_INNER_W, self.progress)
+        self.progress_words.setObjectName("zoom_export_words")
+        column.addWidget(self.progress_words)
+        row = _row()
+        self.progress_bar = QProgressBar(self.progress)
+        self.progress_bar.setObjectName("zoom_export_bar")
+        self.progress_bar.setToolTip("How Far This Export Has Got")
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setFixedHeight(6)
+        self.progress_bar.setRange(0, 1000)
+        row.addWidget(self.progress_bar, 1)
+        row.addWidget(_button("Cancel Export", "btn_cancel_export", "Stop This Export. No File Arrives, And What Was There Stays",
+                              lambda: self._actions.exports.cancel(), self.progress))
+        column.addLayout(row)
+        self.progress.setVisible(False)
+        return self.progress
 
     def _show(self):
         if self._not_ready is not None:
@@ -691,6 +917,25 @@ class ExportFooter(QFrame):
                 label.setText(words)
             label.setVisible(bool(words))
 
+    def _sync_export(self, view):
+        export = view.export
+        self.progress.setVisible(export.running)
+        if export.running:
+            self.progress_words.setText(export.words)
+            self.progress_bar.setValue(int(export.fraction * 1000))
+        for button in (self.tiff, self.png, self.svg):
+            button.setEnabled(not export.running)
+        self.last.setVisible(bool(export.last_time) and not export.running)
+        if export.last_time:
+            changed = ", Changed Since" if export.changed else ""
+            self.last_words.setText(f"Last Export {export.last_time}{changed}")
+            self.last_words.setToolTip(f"{export.last_name}. {export.done_words}")
+        words = zoom_export.printed_size(view.S)["words"] if view.S["wells"] and view.S["layout"] == zm.LAYOUT_ZOOM else ""
+        if self.printed.text() != words:
+            self.printed.setText(words)
+        self.printed.setVisible(bool(words))
+        self.caption.setVisible(bool(view.S["wells"]))
+
     def sync(self, view):
         status = view.status
         self._sync_engine_notes(view.engine.notes)
@@ -707,6 +952,7 @@ class ExportFooter(QFrame):
             self.show_well.setText(f"Show {first[1]}")
         self.stain_on_top.setVisible(bool(status.hidden_wells))
         _flag(self.tiff, "primary", first is None)
+        self._sync_export(view)
 
 
 # --- above the canvas -----------------------------------------------------------------------------------------------------
@@ -742,3 +988,38 @@ class ReadingStrip(QFrame):
         self.setVisible(reading is not None)
         if reading is not None:
             self.words.setText(reading_words(reading))
+
+
+class StatusLine(QLabel):
+    """Under the canvas, in place of the app's status bar: what the pointer is over, what a control had to say for a moment,
+    and the one word for a panel on screen with only overview pixels (spec 7.2), in that order."""
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self.setObjectName("zoom_status_line")
+        self.setContentsMargins(12, 2, 12, 2)
+        self._hover, self._flash, self._quality = "", "", ""
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(lambda: self.flash(""))
+
+    def _show(self):
+        self.setText(self._hover or self._flash or self._quality)
+
+    def hover(self, words):
+        self._hover = words
+        self._show()
+
+    def flash(self, words):
+        """The tool's status note, for what needs no answer: Copied Box Sizes, Caption Copied."""
+        self._flash = words
+        if words:
+            self._timer.start(_FLASH_MS)
+        self._show()
+
+    def quality(self, word):
+        self._quality = word
+        self._show()
+
+    def flashed(self) -> str:
+        return self._flash
