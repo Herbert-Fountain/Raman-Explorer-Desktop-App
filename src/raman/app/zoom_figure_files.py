@@ -11,6 +11,7 @@ it is unsaved. What ``zoom_project`` leaves to its caller is here, each with its
 * **``write_recovery`` raises OSError.** It is caught here and said once: a copy that cannot be written must not stop the edit
   it protects.
 * **The Recover Figure line** is answered in its own small record, and pruning waits for that answer.
+* **An experiment's ``figures`` folder is made when a file lands,** and a press that lands none leaves the experiment as it was.
 """
 from __future__ import annotations
 

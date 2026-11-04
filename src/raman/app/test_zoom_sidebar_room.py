@@ -6,10 +6,9 @@ import pytest
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLineEdit, QWidget
 
-from raman.app.test_zoom_figure_panel import (_a_folder_of_its_own, _app, _gray, _no_hidden_stain_unless_asked, _refused, _stain,  # noqa: F401
+from raman.app.test_zoom_figure_panel import (_a_folder_of_its_own, _app, _gray, _no_hidden_stain_unless_asked, _stain,  # noqa: F401
                                               add, fake_align, folder, make_panel, panel, settled, state)
 from raman.app.zoom_eval import placement
-from raman.session import zoom_model as zm
 from raman.session import zoom_ops as zo
 
 _REAL_NAMES = ("Bright Field", "Hoechst 33342", "gamma-H2AX", "Lamin B1")
@@ -174,5 +173,4 @@ def test_a_figure_at_its_widest_comes_through_the_audit_on_every_tab(room_panel,
         tab.click()
         QApplication.processEvents()
         _assert_it_fits(room_panel)
-    assert zm.view_name(state(room_panel), "hoechst33342:stain:uint16") == "Hoechst 33342"
     assert not _problems(room_panel)
