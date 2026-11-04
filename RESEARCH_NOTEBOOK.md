@@ -603,7 +603,7 @@ pixel route changed: the view reads through `zoom_render._read`, the route an ex
 
 Targeted tests of the windows, the view, the panel and the census pass, and 13 defects seeded at runtime, a flipped sign among them, are each
 caught. On the real pairs, hidden, on the windows platform at scale 1.5 (`s21_check_by_eye.py`): a drag in the view on P4 F1, three runs at each
-zoom, is 11.0 to 11.3 ms from input to painted at the median and 11.6 to 12.2 at p95, with none over 50 ms, and these numbers stop at the raster.
+zoom, is 10.9 to 11.3 ms from input to painted at the median and 11.6 to 12.2 at p95, with none over 50 ms, and these numbers stop at the raster.
 `placement.audit` found nothing at 1366x768, 1707x1067 and 1920x1080 with the view open, and the census went in, pressed everything and came
 back. By eye, an impression only since the aligner refused both wells and there is no ground truth: at 0, 0 the outlines on P4 F1 lie beside
 the nuclei, at 41, -3 they lie round them, and P4 D1 at 63, 150 looks the same. On P5 B1, whose offset the aligner accepts at 27 of 28 regions,
