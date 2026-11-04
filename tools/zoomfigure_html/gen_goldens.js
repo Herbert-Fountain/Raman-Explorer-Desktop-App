@@ -36,6 +36,7 @@ if (coreSource.split(EXPORTS).length !== 2) throw new Error('The return list of 
 const Core = new Function(coreSource.replace(EXPORTS, 'return {parentBounds,pctPx,UserError,') + '\nreturn zoomCore();')();
 const hitSource = between(html, 'function hitPanel(pos){', 'function toNative(') + between(html, 'function hitBox(h,pos){', 'function setCursor(');
 const makeHit = new Function('ui', 'S', 'dpr', hitSource + '\nreturn {hitPanel,hitBox};');
+const toNative = new Function(between(html, 'function toNative(p,pos){', 'function hitBox(h,pos){') + '\nreturn toNative;')();
 
 // xorshift32, as in docs/zoom_figure/probes/core_probe.js. Each function has its own stream, so adding cases
 // to one leaves the others as they were.
@@ -278,6 +279,14 @@ G.hit_test = seeded('hit_test', CASES, g => {
     if (hb.kind === 'inside' && onThisBox && x1 - x0 >= 0.8 * p.w && y1 - y0 >= 0.8 * p.h) hitRules['box just under the 0.9 line']++;
   }
   return { in: [clone(st), H, x, y, d], out: { kind: hb.kind, corner: hb.corner || null, row: h ? h.rowIdx : null, panel: h ? h.panel : null } };
+});
+
+// A pointer anywhere on or off a panel: a drag runs past its panel's edge, and the pointer's position has fractions.
+G.to_native = seeded('to_native', CASES, g => {
+  const st = randomState(g), H = randomPanelH(g), L = Core.computeLayout(st, H);
+  const r = g.ri(0, st.rows.length - 1), i = g.ri(0, st.nPanels - 1), p = L.rows[r].panels[i];
+  const x = p.x + (g.rnd() * 1.5 - 0.25) * p.w, y = p.y + (g.rnd() * 1.5 - 0.25) * p.h;
+  return { in: [{ img: { x: p.x, y: p.y, w: p.w, h: p.h }, box: p.crop }, x, y], out: toNative(p, { x, y }) };
 });
 
 // The RGB branches the earlier probe lacked. Nothing in zoom_geometry uses them: they are here for the contrast

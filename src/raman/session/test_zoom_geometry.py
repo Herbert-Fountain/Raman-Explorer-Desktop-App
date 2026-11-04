@@ -22,7 +22,7 @@ GOLDENS = Path(__file__).parent / "testdata" / "zoom_goldens.json.gz"
 GOLDEN_FUNCTIONS = ["js_round", "clamp", "fit_size", "center_in_parent", "panel1_crop", "seed_child", "seed_chain",
                     "refit_descendants", "parent_bounds", "move_chain", "box_from_anchor", "resize_chain", "draw_chain",
                     "change_aspect", "pct_px", "compute_layout", "figure_ops", "nice_bar_length", "format_length",
-                    "hit_test"]
+                    "hit_test", "to_native"]
 
 _STYLE = {"frameColors": ["#000000", "#ff0000", "#ffff00", "#ffff00", "#ffff00", "#ffff00"], "frameT": 0.8, "boxT": 0.7,
           "gap": 0.7, "margin": 1, "bg": "#ffffff", "rowAlign": "right",
@@ -67,6 +67,8 @@ def call(fn, args):
     if fn == "hit_test":
         state, panel_h, x, y, dpr = args
         return dataclasses.asdict(zg.hit_test(zg.compute_layout(state, panel_h), state, x, y, dpr))
+    if fn == "to_native":
+        return dict(zip("xy", zg.to_native(*args)))
     return getattr(zg, fn)(*args)
 
 

@@ -42,6 +42,7 @@ _TINY_BOX = 12             # Under this many device-independent px a box would b
 _TINY_GRAB = 3
 _TINY_CORNER = 10
 _CORNER_MIN, _CORNER_MAX = 3, 8   # The tool's limits. 3 never binds: a box that is not tiny has a third of 12 or more.
+_PREVIEW_MIN_H, _PREVIEW_MAX_H = 24, 6000
 
 
 # --- numbers as JavaScript has them --------------------------------------------------------------------
@@ -311,6 +312,25 @@ def compute_layout(state, panel_h) -> Layout:
                   frame=pct_px(H, style["frameT"], True), box=pct_px(H, style["boxT"]), panels=panels)
 
 
+def preview_panel_height(state, available_w, available_h):
+    """The panel height a preview takes, in device pixels available: the largest from 24 to 6000 whose figure fits the
+    width, and the height too when there is one row, since several rows scroll. If not even 24 fits, 24."""
+    def fits(H):
+        w, h = compute_layout(state, H).figure
+        return w <= available_w and (len(state["rows"]) > 1 or h <= available_h)
+
+    lo, hi = _PREVIEW_MIN_H, _PREVIEW_MAX_H
+    if not fits(lo):
+        return lo
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if fits(mid):
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
 def nice_bar_length(target_um):
     """The 1, 2 or 5 times a power of ten nearest ``target_um`` on a log scale. The first of equals wins."""
     if not _positive(target_um):
@@ -443,6 +463,13 @@ def _hit_box(p, x, y, dpr) -> tuple:
             return "empty", None
         return "inside", None
     return "empty", None
+
+
+def to_native(panel, x, y) -> tuple:
+    """Device pixel ``(x, y)`` as a native pixel of the frame, through ``panel``'s crop. It has fractions, and off the
+    panel it runs on past the crop, as a drag does."""
+    crop, img = panel["box"], panel["img"]
+    return crop["x"] + (x - img["x"]) * crop["w"] / img["w"], crop["y"] + (y - img["y"]) * crop["h"] / img["h"]
 
 
 def hit_test(layout, state, x, y, dpr) -> Hit:
