@@ -21,6 +21,7 @@ import os
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QAbstractButton, QApplication, QHBoxLayout, QScrollArea, QStyle, QVBoxLayout, QWidget
 
+from raman.app.zoom_contrast_section import ContrastSection
 from raman.app.zoom_engine import channel_identity
 from raman.app.zoom_figure_canvas import CanvasStatus, ZoomCanvas, _note_key, canvas_status
 from raman.app.zoom_figure_export import FigureExports
@@ -101,7 +102,7 @@ class ZoomFigurePanel(QWidget):
         for section in (self.notes, self.wells, self.layout_section, self.table, *self.folds.values()):
             self.content_layout.addWidget(section)
         self.content_layout.addStretch(1)
-        folded = [BoxesSection(self)]
+        folded = [BoxesSection(self), ContrastSection(self)]
         for title, section in zip(FOLD_TITLES, folded):
             self.folds[title].body_layout.addWidget(section)
         self.side_area.setWidget(content)

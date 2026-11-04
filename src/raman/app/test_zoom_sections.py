@@ -471,3 +471,193 @@ def test_a_box_fields_focus_keeps_the_overlay_on(panel_with_b1):
         assert not panel.canvas._box_field_focused
     finally:
         _make_active(None)
+
+
+# --- contrast -------------------------------------------------------------------------------------------------------------
+
+def _contrast_on(panel):
+    return zm._find_channel(panel.state(), panel.findChild(QWidget, "zoom_contrast")._channel)[1]
+
+
+def test_a_field_passed_through_changes_nothing(panel_with_b1):
+    panel = panel_with_b1
+    before = steps(panel)
+    named(panel, "field_contrast_max", QLineEdit).editingFinished.emit()
+    assert steps(panel) == before and resolved(panel, "Hoechst")["auto"]
+
+
+def test_the_tab_opens_on_the_stain_and_a_panels_press_picks_its_own(panel_with_b1):
+    panel = panel_with_b1
+    assert _contrast_on(panel)["name"] == "Hoechst"
+    assert named(panel, "field_contrast_max", QLineEdit).text() == zm._number(resolved(panel, "Hoechst")["max"][0])
+    panel.canvas.channel_selected.emit(zc.ROLE_GRAY)
+    assert _contrast_on(panel)["name"] == "DIC" and panel.selection()["kind"] == zc.ROLE_GRAY
+    assert named(panel, "field_contrast_max", QLineEdit).text() == zm._number(resolved(panel, "DIC")["max"][0])
+
+
+def test_a_tab_press_says_which_kind_is_in_hand(panel_with_b1):
+    panel = panel_with_b1
+    tab = next(b for b in panel.findChildren(QAbstractButton, "btn_contrast_tab") if b.text() == "DIC")
+    tab.click()
+    assert _contrast_on(panel)["name"] == "DIC" and panel.selection()["kind"] == zc.ROLE_GRAY and tab.property("on")
+
+
+def test_a_tab_says_who_shares_it_and_how(two_wells):
+    panel = two_wells
+    words = named(panel, "zoom_contrast_who", QLabel).text()
+    assert words == "Auto, Shared By B1, B2"
+    assert named(panel, "cmb_contrast_source", QComboBox).isVisibleTo(panel)
+
+
+def test_min_and_max_typed_end_auto_and_say_when_limited(panel_with_b1):
+    panel = panel_with_b1
+    top = resolved(panel, "Hoechst")["max"][0]
+    type_number(panel, "field_contrast_min", str(int(top) + 500))
+    assert resolved(panel, "Hoechst")["min"] == [top - 1] and not resolved(panel, "Hoechst")["auto"]
+    assert any("Because Min Must Stay Below Max" in m for m in panel.messages())
+    assert named(panel, "zoom_contrast_who", QLabel).text().startswith("Fixed Values")
+
+
+def test_gamma_is_typed_limited_and_stated_on_a_stain(panel_with_b1):
+    panel = panel_with_b1
+    field = type_number(panel, "field_contrast_gamma", "9")
+    assert resolved(panel, "Hoechst")["gamma"] == 5 and field.text() == "5" and "Gamma 9 Was Limited To 5." in panel.messages()
+    assert any("Gamma 5" in line for line in amber_lines(panel))
+    assert resolved(panel, "Hoechst")["auto"]
+
+
+def test_a_histogram_drag_is_one_step_and_moves_the_picture(panel_with_b1):
+    panel = panel_with_b1
+    hist = named(panel, "zoom_histogram", QWidget)
+    gui_flows._scroll_into_view(hist)
+    QApplication.processEvents()
+    before, pixels, was = steps(panel), _figure_pixels(panel), resolved(panel, "Hoechst")["max"][0]
+    width = hist.width()
+    gui_flows.drag_on(hist, [(width - 2, 30), (width // 2, 30), (width // 3, 30)])
+    settled(panel)
+    now = resolved(panel, "Hoechst")
+    assert steps(panel) == before + 1 and now["max"][0] < was and not now["auto"]
+    assert named(panel, "field_contrast_max", QLineEdit).text() == zm._number(now["max"][0])
+    assert not np.array_equal(_figure_pixels(panel), pixels)
+    press(panel, "Undo")
+    assert resolved(panel, "Hoechst")["max"][0] == was
+
+
+def test_a_press_on_the_histogram_grabs_the_nearer_handle(panel_with_b1):
+    panel = panel_with_b1
+    hist = named(panel, "zoom_histogram", QWidget)
+    was = resolved(panel, "Hoechst")
+    gui_flows.drag_on(hist, [(hist.width() // 4, 30), (hist.width() // 4 + 1, 30)])
+    now = resolved(panel, "Hoechst")
+    assert now["max"] == was["max"] and now["min"][0] > was["min"][0]
+    gui_flows.drag_on(hist, [(hist.width() * 3 // 4, 30), (hist.width() * 3 // 4 + 1, 30)])
+    assert resolved(panel, "Hoechst")["min"] == now["min"] and resolved(panel, "Hoechst")["max"][0] < was["max"][0]
+
+
+def test_auto_and_full_range_from_the_files_own_histogram(panel_with_b1, folder):
+    panel = panel_with_b1
+    type_number(panel, "field_contrast_max", "20000")
+    press(panel, "Full Range")
+    full = resolved(panel, "Hoechst")
+    assert not full["auto"] and not full["full"]
+    hists, value_range = panel.pixels.hists_of(channel(panel, "Hoechst"))
+    assert full["max"][0] == zc.full_range_from_hist(hists[2], value_range)[1]
+    press(panel, "Auto")
+    auto = resolved(panel, "Hoechst")
+    assert auto["auto"] and auto["max"][0] == zc.auto_from_hist(hists[2], value_range)[1]
+
+
+def test_a_percentile_saved_while_fixed_says_so_and_a_bad_one_is_refused(panel_with_b1):
+    panel = panel_with_b1
+    type_number(panel, "field_contrast_max", "20000")
+    field = type_number(panel, "field_pct_high", "90")
+    assert state(panel)["autoPct"][1] == 90 and resolved(panel, "Hoechst")["max"] == [20000.0]
+    assert "Percentile Saved. Press Auto To Apply It." in panel.messages()
+    assert field.text() == "90"
+    field = type_number(panel, "field_pct_low", "95")
+    assert state(panel)["autoPct"][0] != 95 and field.text() == "0.1"
+    assert any("Percentile Is Not Valid" in m for m in panel.messages())
+
+
+def test_use_same_contrast_lets_a_channel_apart_and_back(two_wells):
+    panel = two_wells
+    S = state(panel)
+    other = S["wells"][1]["channels"][1]
+    type_number(panel, "field_contrast_max", "30000")
+    assert zm.resolved_contrast(state(panel), other)["max"] == [30000.0]
+    named(panel, "tick_same_contrast").click()
+    assert _HOECHST_KIND in state(panel)["unshared"]
+    assert zm.resolved_contrast(state(panel), other)["max"] != [30000.0]
+    assert named(panel, "zoom_contrast_who", QLabel).text().endswith("For This Channel Alone")
+    named(panel, "tick_same_contrast").click()
+    assert zm.resolved_contrast(state(panel), other)["max"] == [30000.0]
+
+
+def test_values_from_pools_and_a_well_added_later_joins_the_pool(two_wells, folder):
+    panel = two_wells
+    choose(panel, "cmb_contrast_source", "All Wells")
+    assert state(panel)["contrastSource"] == "pooled"
+    first = resolved(panel, "Hoechst")["max"][0]
+    data = np.zeros((96, 128, 3), np.uint16)
+    data[..., 2] = 65535
+    data[:5, :5, 2] = 7
+    tifffile.imwrite(folder / "P5_C1_Hoechst.tif", data, photometric="rgb")
+    add(panel, _gray(folder / "P5_C1_DIC.tif", seed=7), str(folder / "P5_C1_Hoechst.tif"))
+    assert first < 65535 == resolved(panel, "Hoechst")["max"][0]
+
+
+def test_a_hand_set_range_is_kept_when_the_source_changes(two_wells):
+    panel = two_wells
+    type_number(panel, "field_contrast_max", "30000")
+    choose(panel, "cmb_contrast_source", "All Wells")
+    assert resolved(panel, "Hoechst")["max"] == [30000.0]
+    assert any("Your Contrast Values Are Kept" in m for m in panel.messages())
+
+
+def test_drawn_at_full_color_comes_from_the_whole_histogram(panel_with_b1):
+    panel = panel_with_b1
+    hists, value_range = panel.pixels.hists_of(channel(panel, "Hoechst"))
+    share = zc.drawn_at_full_color(hists[2], resolved(panel, "Hoechst")["max"][0], value_range) * 100
+    assert named(panel, "zoom_drawn_at_full_color", QLabel).text() == f"Drawn At Full Color: {share:.0f}% Of Signal"
+    panel.canvas.channel_selected.emit(zc.ROLE_GRAY)
+    assert not named(panel, "zoom_drawn_at_full_color", QLabel).isVisibleTo(panel)
+
+
+def test_a_sparse_stain_shows_its_numbers_and_no_more(panel, folder):
+    data = np.zeros((96, 128, 3), np.uint16)
+    data[:2, :2, 2] = 65535
+    data[2, 2, 2] = 100
+    tifffile.imwrite(folder / _HOECHST, data, photometric="rgb")
+    add(panel, _gray(folder / _DIC), str(folder / _HOECHST))
+    words = named(panel, "zoom_contrast_signal", QLabel).text()
+    assert words.endswith("Of Signal At Maximum") and "Exact Zero" in words
+
+
+def test_invert_is_offered_on_gray_and_not_on_a_stain(panel_with_b1):
+    panel = panel_with_b1
+    invert = named(panel, "tick_invert")
+    assert not invert.isVisibleTo(panel)
+    panel.canvas.channel_selected.emit(zc.ROLE_GRAY)
+    assert invert.isVisibleTo(panel)
+    invert.click()
+    assert resolved(panel, "DIC")["invert"]
+
+
+def test_an_overlay_edits_a_plane_or_all_three(panel, folder):
+    add(panel, _overlay(folder / "XY01_Overlay.tif"))
+    assert named(panel, "zoom_overlay_planes", QWidget).isVisibleTo(panel)
+    assert not named(panel, "tick_invert").isVisibleTo(panel) and named(panel, "tick_link_planes").isChecked()
+    type_number(panel, "field_contrast_max", "8000")
+    assert resolved(panel, "Overlay")["max"] == [8000.0, 8000.0, 8000.0]
+    named(panel, "tick_link_planes").click()
+    press(panel, "G")
+    type_number(panel, "field_contrast_max", "7000")
+    assert resolved(panel, "Overlay")["max"] == [8000.0, 7000.0, 8000.0]
+
+
+def test_a_tab_with_no_pass_yet_draws_no_histogram_and_auto_says_why(panel_with_b1):
+    panel = panel_with_b1
+    panel.pixels.scans.clear()
+    panel.sync()
+    press(panel, "Auto")
+    assert any("Still Being Read" in m for m in panel.messages())
