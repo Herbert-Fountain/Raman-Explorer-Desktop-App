@@ -20,7 +20,6 @@ import csv
 import gc
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -396,7 +395,8 @@ def _register_on(reference, stain, offset) -> dict:
     return register.check(reference, placed_plane(stain, reference.shape, offset))
 
 
-def _row_of(entry, panel, S, well, c, plane_of, reader) -> dict:
+def _row_of(entry, S, c) -> dict:
+    """What the panel says of channel ``c``, held against what the design measured, for ``align.csv``."""
     expect = entry.get("expect", {}).get(c["name"], {})
     state = zm.figure_status(S).channel_states[c["id"]]
     aligner = c.get("aligner") or {}
@@ -406,13 +406,63 @@ def _row_of(entry, panel, S, well, c, plane_of, reader) -> dict:
            "got_best": aligner.get("offset", ""), "expected_agree": expect.get("agree", ""), "got_agree": _agree(c),
            "precision_px": aligner.get("precision_px", ""), "at_limit": aligner.get("at_limit", ""), "reason": state["reason"],
            "state_text": state["text"], "status": PASS, "why": ""}
-    problems = []
-    for key, got in (("how", c["how"]), ("offset", c["offset"]), ("best", aligner.get("offset")), ("agree", _agree(c))):
-        if key in expect and expect[key] != got:
-            problems.append(f"{key} expected {expect[key]}, got {got}")
+    problems = [f"{key} expected {expect[key]}, got {got}"
+                for key, got in (("how", c["how"]), ("offset", c["offset"]), ("best", aligner.get("offset")), ("agree", _agree(c)))
+                if key in expect and expect[key] != got]
     if problems:
         row["status"], row["why"] = FAIL, "; ".join(problems)
     return row
+
+
+def _stained_windows(S, well, gray, stains, plane_of, rows) -> tuple:
+    """A well with a stain: ``register``'s verdict on each, onto its row, and the first stain's windows as placed and with no
+    offset. Returns ``(words, rows of windows)``."""
+    reference = plane_of(gray["file"]["path"], gray["file"]["plane"])
+    words = []
+    for row, c in zip(rows, stains):
+        said = _register_on(reference, plane_of(c["file"]["path"], c["file"]["plane"]), c["offset"])
+        row.update(register_verdict=said["verdict"], register_residual=said["residual"], register_peak=said["peak"],
+                   register_judged_on=said["judged_on"])
+        words.append(f"{c['name']}: {said['verdict']} On {said['judged_on']}, Residual {said['residual']}, Peak {said['peak']}")
+    first = stains[0]
+    stain = plane_of(first["file"]["path"], first["file"]["plane"])
+    placed = placed_plane(stain, reference.shape, first["offset"])
+    at = signal_windows(placed, _midway(first, S))
+    frame = {gray["id"]: reference, first["id"]: placed}
+    dropped = {gray["id"]: reference, first["id"]: placed_plane(stain, reference.shape, (0, 0))}
+
+    def windows(planes):
+        return [_window_rgb(S, well, [gray, first], lambda c: planes[c["id"]], xy, _WINDOW) for xy in at]
+    return words, [(f"As Placed At {first['offset']}: Native Pixels, Screen, The Reference's", windows(frame)),
+                   ("The Same Windows With No Offset", windows(dropped))]
+
+
+def _file_windows(S, c, plane_of) -> list:
+    """A file alone or a Finished Overlay: four windows of it, by the state's contrast."""
+    overlay = c["role"] == zc.ROLE_OVERLAY
+    planes = [plane_of(c["file"]["path"], k) for k in ((0, 1, 2) if overlay else (c["file"]["plane"],))]
+    contrast = zm.resolved_contrast(S, c)
+    shown = []
+    for x, y in signal_windows(planes[-1], _midway(c, S, len(planes) - 1)):
+        layers = [(c, _contrasted(plane[y:y + _WINDOW, x:x + _WINDOW].astype(np.float64), contrast["min"][k], contrast["max"][k],
+                                  contrast["gamma"], contrast["invert"]),
+                   tuple(int(i == k) for i in range(3)) if overlay else (1, 1, 1)) for k, plane in enumerate(planes)]
+        shown.append(_blended(layers, False))
+    return [("Four Windows Of The File: Native Pixels, The Reference's", shown)]
+
+
+def _judge_row(row, native, panels, read_s):
+    """A row's verdict on what the panel read and drew, and the row's line on the sheet."""
+    native_ok, native_n = native
+    row.update(native_equal=f"{native_ok} ({native_n} Px)", panels_compared=panels["compared"], panel_rms=panels["rms"],
+               panel_max=panels["largest"], read_s=read_s)
+    if not native_ok:
+        row["status"], row["why"] = FAIL, (row["why"] + "; ").lstrip("; ") + "file pixels differ from the panel's read"
+    if panels["rms"] is not None and panels["rms"] > _TOLERANCE_RMS:
+        row["status"], row["why"] = FAIL, (row["why"] + "; ").lstrip("; ") + f"panel differs from the reference, rms {panels['rms']:.2f}"
+    return (f"{row['channel']}: {row['state_text']} [{row['role']}, plane {row['plane']}, {row['dtype']}, {row['shape']}] "
+            f"Expected: {row['expected_how'] or 'No Number'} {row['expected_offset']}, Best Match {row['expected_best'] or 'None'}, "
+            f"Agreeing {row['expected_agree'] or 'None'}. {row['status']} {row['why']}")
 
 
 def _one_well(entry, out, reader) -> list:
@@ -439,70 +489,32 @@ def _one_well(entry, out, reader) -> list:
         if not landed or not S["wells"]:
             return [{"well": entry["well"], "file": "; ".join(entry["files"]), "read_s": read_s, "status": FAIL,
                      "why": f"Nothing Placed. Said: {messages}"}]
-        rows, lines, register_lines = [], [], []
-        wells = S["wells"]
-        for well in wells:
-            for c in well["channels"]:
-                if c["id"] != well["reference"] or len(well["channels"]) == 1:
-                    rows.append(_row_of(entry, panel, S, well, c, plane_of, reader))
-        figure_as_found = _grab_canvas(panel)
-        panel_h = entry.get("panel_h")
-        as_found = {"native": _native_equal(panel, S, wells[0], plane_of), "panels": _compare_panels(S, plane_of, reader, panel_h)
-                    if not zm.export_refusal(S) else None}
-        windows = []
+        rows = [_row_of(entry, S, c) for well in S["wells"] for c in well["channels"]
+                if c["id"] != well["reference"] or len(well["channels"]) == 1]
+        wells_landed = len(S["wells"])
         tried = None
-        if entry.get("try"):
+        if entry.get("try"):                   # A refused well's rows hold what it said. What is drawn and compared is its best match.
             tried = _act_on(panel, "Hoechst", "Try ")
             _tick_every_view(panel)
             S = zm._copy(panel.state())
-            as_found["panels"] = _compare_panels(S, plane_of, reader, panel_h)
-            as_found["native"] = _native_equal(panel, S, S["wells"][0], plane_of)
+        figure = _grab_canvas(panel)
+        panel_h = entry.get("panel_h")
+        native = _native_equal(panel, S, S["wells"][0], plane_of)
+        panels = (_compare_panels(S, plane_of, reader, panel_h) if not zm.export_refusal(S)
+                  else {"compared": 0, "rms": None, "largest": None})
         well = S["wells"][0]
         gray = next((c for c in well["channels"] if c["role"] == zc.ROLE_GRAY), None)
         stains = [c for c in well["channels"] if c["role"] == zc.ROLE_STAIN]
-        figure = _grab_canvas(panel) if tried else figure_as_found
         if gray is not None and stains:
-            reference = plane_of(gray["file"]["path"], gray["file"]["plane"])
-            for row, c in zip(rows, stains):
-                stain = plane_of(c["file"]["path"], c["file"]["plane"])
-                said = _register_on(reference, stain, c["offset"])
-                row.update(register_verdict=said["verdict"], register_residual=said["residual"], register_peak=said["peak"],
-                           register_judged_on=said["judged_on"])
-                register_lines.append(f"{c['name']}: {said['verdict']} On {said['judged_on']}, Residual {said['residual']}, Peak {said['peak']}")
-            first = stains[0]
-            stain = plane_of(first["file"]["path"], first["file"]["plane"])
-            placed = placed_plane(stain, reference.shape, first["offset"])
-            at = signal_windows(placed, _midway(first, S))
-            frame = {gray["id"]: reference, first["id"]: placed}
-            dropped = {gray["id"]: reference, first["id"]: placed_plane(stain, reference.shape, (0, 0))}
-            windows.append((f"As Placed At {first['offset']}: Native Pixels, Screen, The Reference's", [_window_rgb(S, well, [gray, first], lambda c: frame[c["id"]], xy, _WINDOW) for xy in at]))
-            windows.append(("The Same Windows With No Offset", [_window_rgb(S, well, [gray, first], lambda c: dropped[c["id"]], xy, _WINDOW) for xy in at]))
+            register_lines, windows = _stained_windows(S, well, gray, stains, plane_of, rows)
         else:
-            c = well["channels"][0]
-            planes_here = [plane_of(c["file"]["path"], k) for k in ((0, 1, 2) if c["role"] == zc.ROLE_OVERLAY else (c["file"]["plane"],))]
-            at = signal_windows(planes_here[-1], _midway(c, S, len(planes_here) - 1))
-            shown = []
-            contrast = zm.resolved_contrast(S, c)
-            for x, y in at:
-                layers = [(c, _contrasted(plane[y:y + _WINDOW, x:x + _WINDOW].astype(np.float64), contrast["min"][k], contrast["max"][k], contrast["gamma"], contrast["invert"]),
-                           tuple(int(i == k) for i in range(3)) if len(planes_here) == 3 else (1, 1, 1)) for k, plane in enumerate(planes_here)]
-                shown.append(_blended(layers, False))
-            windows.append(("Four Windows Of The File: Native Pixels, The Reference's", shown))
-        native_ok, native_n = as_found["native"]
-        panels = as_found["panels"] or {"compared": 0, "rms": None, "largest": None}
-        for row in rows:
-            row.update(native_equal=f"{native_ok} ({native_n} Px)", panels_compared=panels["compared"], panel_rms=panels["rms"],
-                       panel_max=panels["largest"], read_s=read_s)
-            if not native_ok:
-                row["status"], row["why"] = FAIL, (row["why"] + "; ").lstrip("; ") + "file pixels differ from the panel's read"
-            if panels["rms"] is not None and panels["rms"] > _TOLERANCE_RMS:
-                row["status"], row["why"] = FAIL, (row["why"] + "; ").lstrip("; ") + f"panel differs from the reference, rms {panels['rms']:.2f}"
-            lines.append(f"{row['channel']}: {row['state_text']} [{row['role']}, plane {row['plane']}, {row['dtype']}, {row['shape']}] "
-                         f"Expected: {row['expected_how'] or 'No Number'} {row['expected_offset']}, Best Match {row['expected_best'] or 'None'}, Agreeing {row['expected_agree'] or 'None'}. {row['status']} {row['why']}")
-        if len(wells) > 1:
-            lines.append(f"Landed As {len(wells)} Wells")
+            register_lines, windows = [], _file_windows(S, well["channels"][0], plane_of)
+        lines = [_judge_row(row, native, panels, read_s) for row in rows]
+        if wells_landed > 1:
+            lines.append(f"Landed As {wells_landed} Wells")
         lines += register_lines
-        lines.append(f"Read {read_s} s Hidden. File Pixels Equal: {native_ok} On {native_n} Px. Panels Against The Reference: {panels['compared']}, Worst RMS {panels['rms']}, Largest {panels['largest']}.")
+        lines.append(f"Read {read_s} s Hidden. File Pixels Equal: {native[0]} On {native[1]} Px. Panels Against The Reference: "
+                     f"{panels['compared']}, Worst RMS {panels['rms']}, Largest {panels['largest']}.")
         if tried:
             lines.append(f"Pressed {tried}, So The Figure Below Is The Best Match.")
         if entry.get("note"):
@@ -555,9 +567,6 @@ def _write_tables(rows, out):
         lines.append(f"| {row['well']} | {row.get('channel', '')} | {row.get('state_text', '')} | {row.get('expected_how', '')} {row.get('expected_offset', '')} "
                      f"| {row.get('register_verdict', '')} {row.get('register_residual', '')} | {row.get('panel_rms', '')} | {row['status']} {row.get('why', '')} | {row.get('sheet', '')} |")
     (out / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-_TOKEN = re.compile(r"[^A-Za-z0-9_]+")
 
 
 def main(argv=None) -> int:

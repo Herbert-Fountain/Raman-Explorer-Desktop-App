@@ -462,10 +462,6 @@ def _judge(case, out, facts, code, exit_s):
     return {"checks": checks, "x_at": x["t"] if x else None}
 
 
-def _stat_in_parent(path):
-    return _stat(path)
-
-
 def _run_case(case, index, root):
     out = os.path.join(root, f"{case}_{index:02d}")
     os.makedirs(out, exist_ok=True)
