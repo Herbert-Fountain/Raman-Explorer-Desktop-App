@@ -797,3 +797,84 @@ def test_label_corner_bold_and_row_align_reach_the_drawing_list(panel_with_b1):
     S = state(panel)
     op = next(op for op in zg.figure_ops(zm.figure_state(S), zm.figure_layout(S)) if op.get("role") == "label")
     assert op["anchor"] == "end" and not op["bold"] and S["style"]["rowAlign"] == "left"
+
+
+# --- export options -------------------------------------------------------------------------------------------------------
+
+def test_figure_width_solves_for_height_and_what_it_comes_to_shows(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Export Options")
+    type_number(panel, "field_figure_width", "100")
+    S = state(panel)
+    assert S["export"]["panelH"] < 1200
+    assert named(panel, "field_panel_height", QLineEdit).text() == str(S["export"]["panelH"])
+    w, h = zm.figure_layout(S).figure
+    assert named(panel, "zoom_figure_size", QLabel).text() == f"Figure {w} x {h} Px"
+
+
+def test_dpi_changes_the_printed_size_and_no_pixel(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Export Options")
+    before = zm.figure_layout(state(panel)).figure
+    words = named(panel, "zoom_printed_size", QLabel).text()
+    type_number(panel, "field_dpi", "300")
+    assert zm.figure_layout(state(panel)).figure == before
+    assert named(panel, "zoom_printed_size", QLabel).text() != words and "Printed" in words
+
+
+def test_an_enlarged_panel_is_said_and_one_press_ends_it(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Export Options")
+    assert "Is Enlarged" in named(panel, "zoom_enlarged_words", QLabel).text()
+    assert "<b>" in named(panel, "zoom_ratio_table", QLabel).text()
+    press(panel, "Set Height So Nothing Is Enlarged")
+    assert not named(panel, "zoom_enlarged_words", QLabel).isVisibleTo(panel)
+    assert not named(panel, "btn_no_enlargement").isVisibleTo(panel)
+    assert "<b>" not in named(panel, "zoom_ratio_table", QLabel).text()
+
+
+def test_preview_size_is_no_edit(panel_with_b1):
+    panel = panel_with_b1
+    open_fold(panel, "Export Options")
+    before, text = steps(panel), panel.state_json()
+    choose(panel, "cmb_preview_size", "Export Pixels")
+    assert steps(panel) == before and panel.state_json() == text
+    assert panel.layout_rects()[0]["img"]["h"] == state(panel)["export"]["panelH"]
+    choose(panel, "cmb_preview_size", "Fit Window")
+    assert panel.layout_rects()[0]["img"]["h"] < state(panel)["export"]["panelH"]
+
+
+def test_one_panel_and_the_zip_land_with_no_dialog_per_panel(exporting_panel, export_to):
+    panel = exporting_panel
+    open_fold(panel, "Export Options")
+    export_to.answer = str(export_to.path / "one.png")
+    press(panel, "P2")
+    settled(panel)
+    assert (export_to.path / "one.png").is_file() and export_to.suggested[-1].endswith("_panel2.png")
+    export_to.answer = str(export_to.path / "all.zip")
+    press(panel, "All As Zip")
+    settled(panel)
+    with zipfile.ZipFile(export_to.path / "all.zip") as archive:
+        assert len(archive.namelist()) == 4
+
+
+def test_a_blank_panel_says_it_is_blank(make_panel, fake_align, folder, export_to):
+    panel = add(make_panel(pick_save_path=export_to), _gray(folder / _DIC), _stain(folder / _HOECHST))
+    add(panel, _gray(folder / "P5_C1_DIC.tif", seed=8))
+    named(panel, "tick_show_hoechststainuint16").click()
+    blank = next(p for p in panel.layout_rects() if p["blank"])
+    panel.exports.press_panel(blank["row"], blank["column"])
+    assert "That Panel Is Blank, So There Is Nothing To Export." in panel.messages() and not export_to.suggested
+
+
+def test_every_number_field_is_on_the_figures_key_route(panel_with_b1):
+    panel = panel_with_b1
+    type_number(panel, "field_box_x", "3")
+    fields = panel.findChildren(NumberField)
+    assert len(fields) >= 20
+    for field in fields:
+        before = steps(panel)
+        QApplication.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier))
+        assert steps(panel) == before - 1, field.objectName()
+        QApplication.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier))
+        assert steps(panel) == before, field.objectName()

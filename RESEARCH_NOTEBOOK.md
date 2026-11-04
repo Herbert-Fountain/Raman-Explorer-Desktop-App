@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-526 entries across 6 months, newest first — the same order as the notebook itself.
+527 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 14 entries
+### 2026-11 — 15 entries
 
+- 2026-11-04 — [The Zoom Figure sidebar is whole, and the footer exports](#2026-11-04--the-zoom-figure-sidebar-is-whole-and-the-footer-exports)
 - 2026-11-04 — [The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels](#2026-11-04--the-zoom-figure-tab-is-the-real-panel-the-wells-the-figures-own-document-and-real-pixels)
 - 2026-11-03 — [The trial panel's frame log no longer counts a hand at rest, and its words move during the first read](#2026-11-03--the-trial-panels-frame-log-no-longer-counts-a-hand-at-rest-and-its-words-move-during-the-first-read)
 - 2026-11-03 — [A well save waits up to 5 s for a reader at its final replace](#2026-11-03--a-well-save-waits-up-to-5-s-for-a-reader-at-its-final-replace)
@@ -566,6 +567,39 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-04 — The Zoom Figure sidebar is whole, and the footer exports
+
+### Motivation
+
+The folds of the Zoom Figure tab showed their state with nothing in them, and the export buttons said so. Herb's check of a real figure
+needs them, and a contrast drag is part of his drag check. This is still on the branch and reaches the app Herb runs only on his word.
+
+### What was implemented
+
+`zoom_figure_sections.py` holds the table, Boxes, Scale Bar, Style and Export Options, and `zoom_contrast_section.py` the Contrast fold
+with its histogram. `zoom_ops.py` gained the box fields, Copy Box Sizes, Panels, aspect, panel 1 mode, Auto, Full Range, typed limits,
+percentiles, pooling, Use Same Contrast, the style fields and the figure width. `zoom_figure_export.py` is what the footer's buttons do:
+a snapshot in the tick of the press, the engine's export job, progress, a real Cancel, Last Export with Show In Folder, and Copy Caption.
+Channels and saved wells are left out, since they arrive with Deliveries 2 and 3 and a control that crashes or does nothing is worse than
+none, so Left To Right states Zoom Levels and offers no second choice.
+
+### Methodological decisions
+
+A pool sums a file once however many wells hold it, by its hash and plane, so a file added again for a second region weighs no more in
+Auto. A float file on another value range stays out of the pool, as in the tool. Auto and Full Range read the source's histogram when
+contrast is shared, the first channel's or the pool's, while Drawn At Full Color reads the selected channel's own file. A typed Min or Max
+ends Auto only if it changes the value, so passing through a field does not. Use Last Value offers only what was typed in this panel's
+life, since nothing typed may be stored outside the figure. A typed bar length more than 2% from a whole number of pixels says so once. An
+export's own hidden shares take the place of the low-priority job's if the figure has not moved on, and the Copy Caption legend uses the
+last measured shares. An export does not mark the figure saved. All this is on screen only or in the legend and record: no pixel route
+changed.
+
+### Verification
+
+Targeted tests of `zoom_ops`, the sections and the panel pass. On the real P5 B1 pair in a hidden window (`s20_sections_drive.py`): every
+fold opened and pictured, a typed scale, a contrast drag, Auto, Preview Size at Export Pixels, and a real export of each kind, with no
+slot errors, no dialogs and the profile tripwire clean. Hidden numbers stop at the raster: how a drag feels is Herb's check in the morning.
 
 ## 2026-11-04 — The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels
 

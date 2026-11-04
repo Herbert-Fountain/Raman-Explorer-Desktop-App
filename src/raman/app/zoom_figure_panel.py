@@ -27,7 +27,8 @@ from raman.app.zoom_figure_canvas import CanvasStatus, ZoomCanvas, _note_key, ca
 from raman.app.zoom_figure_export import FigureExports
 from raman.app.zoom_figure_files import FigureFiles
 from raman.app.zoom_figure_jobs import FigureJobs, WellActions
-from raman.app.zoom_figure_sections import BoxesSection, LayoutSection, ScaleSection, StyleSection, TableSection
+from raman.app.zoom_figure_sections import (BoxesSection, ExportOptionsSection, LayoutSection, ScaleSection, StyleSection,
+                                            TableSection)
 from raman.app.zoom_preview import EXACT, WAITING, FigurePixels, panels_to_judge
 from raman.app.zoom_sections import (FOLD_TITLES, ROOT_QSS, SIDEBAR_W, ExportFooter, Fold, HeaderBar, NotesSection, NumberField,
                                      PanelView, ReadingStrip, StatusLine, WellsSection, reading_words)
@@ -102,7 +103,7 @@ class ZoomFigurePanel(QWidget):
         for section in (self.notes, self.wells, self.layout_section, self.table, *self.folds.values()):
             self.content_layout.addWidget(section)
         self.content_layout.addStretch(1)
-        folded = [BoxesSection(self), ContrastSection(self), ScaleSection(self), StyleSection(self)]
+        folded = [BoxesSection(self), ContrastSection(self), ScaleSection(self), StyleSection(self), ExportOptionsSection(self)]
         for title, section in zip(FOLD_TITLES, folded):
             self.folds[title].body_layout.addWidget(section)
         self.side_area.setWidget(content)

@@ -15,15 +15,18 @@ import pytest
 import tifffile
 from qtpy.QtCore import QEvent, QPointF, Qt
 from qtpy.QtGui import QKeyEvent
-from qtpy.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit
+from qtpy.QtTest import QTest
+from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit
 
 from raman.app import dialogs, gui_flows, zoom_engine, zoom_figure_jobs, zoom_figure_panel
 from raman.app.zoom_figure_panel import build_zoom_figure_panel
 from raman.core import qt_wait, qt_worker
+from raman.core.app_state import AppState
 from raman.imaging import zoom_sources
 from raman.imaging.zoom_align import AlignResult
 from raman.session import zoom_caption as zcap
 from raman.session import zoom_contrast as zc
+from raman.session import zoom_geometry as zg
 from raman.session import zoom_model as zm
 from raman.session import zoom_project as zp
 from raman.session import zoom_render as zr
@@ -1009,6 +1012,63 @@ def test_role_words_are_the_models(panel_with_b1):
     assert channel(panel, "DIC")["role"] == zc.ROLE_GRAY
     panel.wells._actions.set_role(channel(panel, "Hoechst")["id"], zc.ROLE_GRAY)
     assert any("Cannot Be Its Bright Field Or DIC" in m for m in panel.messages())
+
+
+# --- the plan's: scale, outline, Preview Size --------------------------------------------------------------------------------
+
+def type_scale(panel, value):
+    panel.folds["Scale Bar"].set_open(True)
+    field = panel.findChild(QLineEdit, "field_pixel_size")
+    gui_flows.type_text(field, str(value))
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    QApplication.processEvents()
+
+
+def scale_line(panel):
+    return next(w.text() for w in panel.footer.findChildren(QLabel) if w.isVisibleTo(panel) and w.text().startswith("Scale:"))
+
+
+def label_outline(panel):
+    S = state(panel)
+    op = next(op for op in zg.figure_ops(zm.figure_state(S), zm.figure_layout(S)) if op.get("role") == "label")
+    return "outline" in op
+
+
+def test_a_typed_scale_reaches_nothing_else(make_panel, fake_align, b1_pair):
+    """Spec 7.9. The app's real state, a real recovery folder and the config the panel was given: none hears of it, and the
+    figure does."""
+    app_state, cfg = AppState(), {"pixel_size_um": 0.363}
+    panel = add(make_panel(selected_well=lambda: app_state.get("active_well_id"), cfg=cfg), *b1_pair)
+    type_scale(panel, 0.58912)
+    assert state(panel)["wells"][0]["scale"]["um_per_px"] == 0.58912
+    assert "0.58912" not in repr(dict(app_state)) and cfg == {"pixel_size_um": 0.363}
+
+
+def test_outline_is_on_for_a_new_stain_figure_and_off_for_gray(panel_with_b1, make_panel, folder):
+    panel_gray = add(make_panel(), _gray(folder / "P5_C1_DIC.tif"))
+    assert label_outline(panel_with_b1) and not label_outline(panel_gray)
+
+
+def test_preview_size_export_pixels_scrolls_the_canvas(panel_with_b1):
+    panel = panel_with_b1
+    fit = panel.layout_rects()[0]["img"]["h"]
+    panel.folds["Export Options"].set_open(True)
+    gui_flows.select_combo(panel.findChild(QComboBox, "cmb_preview_size"), "Export Pixels")
+    QApplication.processEvents()
+    settled(panel)
+    export_height = state(panel)["export"]["panelH"]
+    assert fit < panel.layout_rects()[0]["img"]["h"] == export_height
+    assert panel.canvas_area.horizontalScrollBar().maximum() > 0
+    panel.canvas.grab()
+    assert panel.canvas._frame.height() >= export_height
+    gui_flows.select_combo(panel.findChild(QComboBox, "cmb_preview_size"), "Fit Window")
+    QApplication.processEvents()
+    assert panel.layout_rects()[0]["img"]["h"] == fit and panel.canvas_area.horizontalScrollBar().maximum() == 0
+
+
+def test_the_export_check_names_a_typed_scale_with_its_field_size(panel_with_b1):
+    type_scale(panel_with_b1, 0.5)
+    assert "Typed" in scale_line(panel_with_b1) and "mm" in scale_line(panel_with_b1)
 
 
 def test_no_recovery_copy_is_written_for_an_empty_figure(panel_with_b1):

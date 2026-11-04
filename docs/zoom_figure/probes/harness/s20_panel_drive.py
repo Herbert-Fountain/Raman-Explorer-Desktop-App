@@ -50,7 +50,7 @@ def main(argv=None):
     from raman.app.zoom_eval import rig
     facts = rig.start_app(platform="windows", scale=1.5, run_dir=os.path.join(out, "run"))
     from qtpy.QtCore import QEvent, QPointF, Qt
-    from qtpy.QtWidgets import QApplication
+    from qtpy.QtWidgets import QApplication, QLabel
 
     from raman.app import gui_env, gui_flows, zoom_engine
     from raman.app.zoom_figure_panel import build_zoom_figure_panel
@@ -87,7 +87,7 @@ def main(argv=None):
         S = json.loads(panel.state_json())
         result["channels"] = [{key: c[key] for key in ("name", "role", "color", "how", "offset", "aligner")}
                               for w in S["wells"] for c in w["channels"]]
-        result["footer"] = panel.footer.findChildren(type(panel.status_line))[0].text()
+        result["footer"] = [w.text() for w in panel.footer.findChildren(QLabel) if w.isVisibleTo(panel) and w.text()]
         rig.capture(panel, out, "b1")
 
         if args.bench:

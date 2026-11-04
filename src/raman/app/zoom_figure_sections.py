@@ -628,3 +628,142 @@ class StyleSection(QWidget):
         self._bg.set_color(style["bg"])
         _set_tick(self._bold, style["label"]["bold"])
         _set_tick(self._outline, zm.outline_on(S, "label"))
+
+
+# --- export options -------------------------------------------------------------------------------------------------------
+
+def _ratio_words(ratio) -> str:
+    return "" if ratio is None else f"{ratio:.1f}" if ratio >= 10 else f"{ratio:.2f}"
+
+
+def _ratio_table(rows) -> str:
+    """The tool's table of file pixels per output pixel, with an enlarged panel in bold (contract section 20)."""
+    if not rows:
+        return ""
+    head = "".join(f"<th>P{i + 1}</th>" for i in range(len(rows[0][1])))
+    body = ""
+    for name, ratios in rows:
+        cells = "".join(f"<td>{'<b>' if r is not None and r < 0.9995 else ''}{_ratio_words(r)}</td>" for r in ratios)
+        body += f"<tr><td>{html.escape(name)}&nbsp;</td>{cells}</tr>"
+    return f"<table cellspacing='3'><tr><th align='left'>File / Output</th>{head}</tr>{body}</table>"
+
+
+class ExportOptionsSection(QWidget):
+    """Spec 7.10: panel height, DPI and a Figure Width that solves for height, what the figure comes to, the enlargement
+    warning, Preview Size, and panels by themselves. The figure's own buttons are the footer's."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoom_export_options")
+        self._actions = actions
+        column = _column(self, spacing=3)
+        grid = _grid()
+        self._height = NumberField(actions, "Panel Height", "field_panel_height", "Each Panel's Height In The File, In Pixels",
+                                   lambda value: actions.apply(zo.set_panel_height, value), self, width=52)
+        self._dpi = NumberField(actions, "DPI", "field_dpi", "What The File Says Its Size On Paper Is. It Changes No Pixel",
+                                lambda value: actions.apply(zo.set_dpi, value), self, width=52)
+        self._width = NumberField(actions, "Figure Width", "field_figure_width", "The Figure's Width On Paper. The Panel "
+                                  "Height Is Solved From It", lambda value: actions.apply(zo.set_figure_width, value), self,
+                                  width=52)
+        grid.addWidget(_word("Panel Height", self), 0, 0)
+        grid.addWidget(self._height, 0, 1)
+        grid.addWidget(_word("DPI", self), 0, 2)
+        grid.addWidget(self._dpi, 0, 3)
+        grid.addWidget(_word("Figure Width", self), 1, 0)
+        grid.addWidget(self._width, 1, 1)
+        grid.addWidget(_word("mm", self), 1, 2)
+        grid.setColumnStretch(4, 1)
+        column.addLayout(grid)
+        self._size = _muted(self, "zoom_figure_size", _BODY_W)
+        column.addWidget(self._size)
+        self._table = _WrappedLabel(_BODY_W, self)
+        self._table.setObjectName("zoom_ratio_table")
+        self._table.setToolTip("File Pixels Per Output Pixel, By Row And Panel. Below 1 A Panel Is Enlarged")
+        column.addWidget(self._table)
+        self._warning = _muted(self, "zoom_enlarged_words", _BODY_W)
+        column.addWidget(self._warning)
+        self._no_enlarging = _button("Set Height So Nothing Is Enlarged", "btn_no_enlargement", "The Tallest Panel Height At "
+                                     "Which Every Panel Shows Its File's Own Pixels Or Fewer", self._no_enlarging_pressed, self)
+        column.addWidget(self._no_enlarging)
+        preview = _row()
+        preview.addWidget(_word("Preview Size", self))
+        self._preview = _combo("cmb_preview_size", "How Large The Figure Is On Screen. A Small Preview Of A Sparse Stain Is Much "
+                               "Dimmer Than Its Export, So Export Pixels Shows It As The File Will, And The Canvas Scrolls", self,
+                               _PREVIEW_SIZES)
+        self._preview.currentIndexChanged.connect(lambda i: actions.set_preview_exact(self._preview.itemData(i)))
+        preview.addWidget(self._preview)
+        preview.addStretch(1)
+        column.addLayout(preview)
+        column.addWidget(self._build_panels())
+
+    def _build_panels(self):
+        self._panels = QWidget(self)
+        self._panels.setObjectName("zoom_single_panels")
+        column = _column(self._panels, spacing=3)
+        chooser = _row()
+        chooser.addWidget(_word("One Panel Of", self._panels, "A Panel By Itself: Its Picture With No Frame, Box, Label Or Bar"))
+        self._row = _combo("cmb_export_row", "Which Row To Export A Panel Of", self._panels)
+        chooser.addWidget(self._row)
+        chooser.addStretch(1)
+        column.addLayout(chooser)
+        buttons = _row(spacing=2)
+        self._panel_buttons = []
+        for i in range(_MAX_PANELS):
+            button = _button(f"P{i + 1}", f"btn_export_panel_{i}", f"Export Panel {i + 1} Of This Row As A PNG, With No "
+                             "Annotations", lambda chosen=i: self._panel_pressed(chosen), self._panels)
+            button.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            buttons.addWidget(button)
+            self._panel_buttons.append(button)
+        buttons.addSpacing(6)
+        buttons.addWidget(_button("All As Zip", "btn_export_zip", "Export Every Filled Panel Of Every Row As A PNG, In One Zip",
+                                  lambda: self._actions.exports.press_zip(), self._panels))
+        buttons.addStretch(1)
+        column.addLayout(buttons)
+        return self._panels
+
+    def _no_enlarging_pressed(self):
+        self._actions.apply(lambda S: zo.set_panel_height(S, zo.height_with_no_enlargement(S)))
+
+    def _panel_pressed(self, i):
+        self._actions.exports.press_panel(max(0, self._row.currentIndex()), i)
+
+    def sync(self, view):
+        S = view.S
+        self._height.show_value(str(S["export"]["panelH"]))
+        self._dpi.show_value(str(S["export"]["dpi"]))
+        has_figure = bool(S["wells"]) and S["layout"] == zm.LAYOUT_ZOOM
+        self._width.setVisible(has_figure)
+        self._panels.setVisible(has_figure)
+        self._table.setVisible(has_figure)
+        _set_combo(self._preview, view.preview_exact)
+        if not has_figure:
+            _say_on(self._size, "")
+            _say_on(self._warning, "")
+            self._no_enlarging.setVisible(False)
+            return
+        printed = zoom_export.printed_size(S)
+        self._width.show_value(f"{printed['width_mm']:.0f}")
+        mpx = printed["width_px"] * printed["height_px"] / 1e6
+        large = (f". Large Figure: {mpx:.0f} Megapixels, About {mpx * 4 / 1000:.1f} GB Of Memory For The Frame Alone"
+                 if mpx >= _LARGE_MPX else "")
+        _say_on(self._size, f"Figure {printed['width_px']} x {printed['height_px']} Px{large}")
+        rows, enlarged = zo.panel_ratios(S)
+        table = _ratio_table(rows)
+        if self._table.text() != table:
+            self._table.setText(table)
+        words = (f"Past The File's Own Pixels: {'; '.join(enlarged)}. The Export Still Works, And These Panels Are Interpolated."
+                 if enlarged else "")
+        _say_on(self._warning, words)
+        self._no_enlarging.setVisible(bool(enlarged))
+        self._sync_panels(S, rows)
+
+    def _sync_panels(self, S, rows):
+        names = [name for name, _ in rows]
+        current = [self._row.itemText(i) for i in range(self._row.count())]
+        if names != current:
+            at = self._row.currentIndex()
+            self._row.clear()
+            self._row.addItems(names)
+            self._row.setCurrentIndex(min(max(at, 0), len(names) - 1))
+        for i, button in enumerate(self._panel_buttons):
+            button.setVisible(i < S["nPanels"])
