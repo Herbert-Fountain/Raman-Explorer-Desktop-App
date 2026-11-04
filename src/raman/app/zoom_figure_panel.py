@@ -26,6 +26,7 @@ from raman.app.zoom_figure_canvas import CanvasStatus, ZoomCanvas, _note_key, ca
 from raman.app.zoom_figure_export import FigureExports
 from raman.app.zoom_figure_files import FigureFiles
 from raman.app.zoom_figure_jobs import FigureJobs, WellActions
+from raman.app.zoom_figure_sections import BoxesSection, LayoutSection, TableSection
 from raman.app.zoom_preview import EXACT, WAITING, FigurePixels, panels_to_judge
 from raman.app.zoom_sections import (FOLD_TITLES, ROOT_QSS, SIDEBAR_W, ExportFooter, Fold, HeaderBar, NotesSection, NumberField,
                                      PanelView, ReadingStrip, StatusLine, WellsSection, reading_words)
@@ -95,11 +96,12 @@ class ZoomFigurePanel(QWidget):
         self.content_layout.setSpacing(6)
         self.notes = NotesSection(self, content)
         self.wells = WellsSection(WellActions(self, self.jobs), content)
+        self.layout_section, self.table = LayoutSection(content), TableSection(self, content)
         self.folds = {title: Fold(title, content, opens_with_figure=title in _OPEN_WITH_A_FIGURE) for title in FOLD_TITLES}
-        for section in (self.notes, self.wells, *self.folds.values()):
+        for section in (self.notes, self.wells, self.layout_section, self.table, *self.folds.values()):
             self.content_layout.addWidget(section)
         self.content_layout.addStretch(1)
-        folded = []
+        folded = [BoxesSection(self)]
         for title, section in zip(FOLD_TITLES, folded):
             self.folds[title].body_layout.addWidget(section)
         self.side_area.setWidget(content)
@@ -123,7 +125,7 @@ class ZoomFigurePanel(QWidget):
         right.addWidget(self.status_line)
         row.addLayout(right, 1)
         #: Everything told each new view. A section added later joins this list.
-        self.sections = [self.header, self.notes, self.wells, *self.folds.values(), *folded,
+        self.sections = [self.header, self.notes, self.wells, self.layout_section, self.table, *self.folds.values(), *folded,
                          self.footer, self.strip]
 
     def _wire_canvas(self):

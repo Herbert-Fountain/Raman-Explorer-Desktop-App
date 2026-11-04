@@ -315,3 +315,159 @@ def test_well_moved_up_is_a_row_up(panel_with_b1, folder):
     button = panel.wells.block_of(second).findChild(QAbstractButton, "btn_move_well_up")
     button.click()
     assert [w["label"] for w in state(panel)["wells"]] == ["B2", "B1"]
+
+
+# --- the table ------------------------------------------------------------------------------------------------------------
+
+def test_a_show_tick_adds_a_row_and_the_last_one_will_not_go(panel_with_b1):
+    panel = panel_with_b1
+    named(panel, "tick_show_hoechststainuint16").click()
+    assert sorted({r["view"] for r in panel.layout_rects()}) == sorted([zm.MERGED, _HOECHST_KIND])
+    named(panel, "tick_show_merged").click()
+    only = named(panel, "tick_show_hoechststainuint16")
+    only.click()
+    assert any("Last View Shown" in m for m in panel.messages())
+    assert only.isChecked() and {r["view"] for r in panel.layout_rects()} == {_HOECHST_KIND}
+
+
+def test_an_in_merged_tick_changes_the_picture_and_undoes(panel_with_b1):
+    panel = panel_with_b1
+    before = _figure_pixels(panel)
+    tick = named(panel, "tick_in_merged_hoechststainuint16")
+    tick.click()
+    settled(panel)
+    assert not state(panel)["table"]["in_merged"][_HOECHST_KIND]
+    assert not np.array_equal(_figure_pixels(panel), before)
+    press(panel, "Undo")
+    assert state(panel)["table"]["in_merged"][_HOECHST_KIND] and tick.isChecked()
+
+
+def test_a_figure_with_one_kind_has_no_merged_column(panel, folder):
+    add(panel, _gray(folder / _DIC))
+    assert not named(panel, "table_in_merged", QLabel).isVisibleTo(panel)
+    assert not named(panel, "tick_in_merged_brightfieldordic").isVisibleTo(panel)
+
+
+def test_blend_is_the_figures_and_comes_back_from_the_state(panel_with_b1):
+    panel = panel_with_b1
+    choose(panel, "cmb_blend", "Stain On Top")
+    assert state(panel)["blend"] == "on_top"
+    press(panel, "Undo")
+    assert named(panel, "cmb_blend", QComboBox).currentData() == "screen"
+
+
+def test_a_view_moved_up_is_a_row_up_in_the_figure(panel_with_b1):
+    panel = panel_with_b1
+    named(panel, "tick_show_hoechststainuint16").click()
+    assert panel.layout_rects()[0]["view"] == _HOECHST_KIND
+    table = panel.table
+    table._rows[zm.MERGED].up.click()
+    assert panel.layout_rects()[0]["view"] == zm.MERGED
+
+
+# --- boxes ----------------------------------------------------------------------------------------------------------------
+
+def test_a_typed_box_number_is_one_step_and_says_what_it_was_limited_to(panel_with_b1):
+    panel = panel_with_b1
+    before = steps(panel)
+    field = type_number(panel, "field_box_w", "99999")
+    got = well(panel)["chain"][1]["w"]
+    assert got < 99999 and field.text() == str(got) and steps(panel) == before + 1
+    assert any("Was Limited To" in line for line in amber_lines(panel))
+
+
+def test_what_is_no_number_says_so_and_the_field_goes_back(panel_with_b1):
+    panel = panel_with_b1
+    was = str(well(panel)["chain"][1]["x"])
+    field = type_number(panel, "field_box_x", "abc")
+    assert field.text() == was and "X Must Be A Number, So It Stays As It Was." in panel.messages()
+
+
+def test_a_box_tab_picks_the_canvas_selection_and_a_press_on_the_figure_moves_the_tab(panel_with_b1):
+    panel = panel_with_b1
+    press(panel, "Box 2")
+    chain = well(panel)["chain"]
+    assert panel.canvas.selected == (0, 2) and named(panel, "field_box_x", QLineEdit).text() == str(chain[2]["x"])
+    drag_box(panel)
+    assert panel.canvas.selected == (0, 1)
+    assert named(panel, "field_box_x", QLineEdit).text() == str(well(panel)["chain"][1]["x"])
+    assert named(panel, "btn_box_tab_1").property("on") and not named(panel, "btn_box_tab_2").property("on")
+
+
+def test_panels_are_limited_with_a_word_and_a_tab_follows(panel_with_b1):
+    panel = panel_with_b1
+    press(panel, "Box 3")
+    field = type_number(panel, "field_panels", "9")
+    assert state(panel)["nPanels"] == 6 and field.text() == "6"
+    assert "Panels 9 Was Limited To 6." in panel.messages()
+    assert named(panel, "btn_box_tab_5").isVisibleTo(panel)
+    type_number(panel, "field_panels", "2")
+    assert not named(panel, "btn_box_tab_2").isVisibleTo(panel)
+    assert panel.canvas.selected[1] == 1 and panel.selection()["box"] == 1
+
+
+def test_copy_box_sizes_says_why_with_one_well_and_names_them_with_two(panel_with_b1, folder):
+    panel = panel_with_b1
+    press(panel, "Copy Box Sizes")
+    assert any("No Other Well" in m for m in panel.messages())
+    add(panel, _gray(folder / "P5_B2_DIC.tif"))
+    panel.select_well("w1")
+    type_number(panel, "field_box_w", "20")
+    press(panel, "Copy Box Sizes")
+    assert "Copied Box Sizes From B1 To B2." in panel.messages()
+    assert well(panel, 1)["chain"][1]["w"] == 20
+
+
+def test_panel_one_mode_and_a_custom_aspect_field(panel_with_b1):
+    panel = panel_with_b1
+    choose(panel, "cmb_panel1_mode", "Centered")
+    assert state(panel)["panel1Mode"] == "square" and well(panel)["chain"][0]["w"] == 96
+    aspect = named(panel, "field_aspect", QLineEdit)
+    assert not aspect.isVisibleTo(panel)
+    choose(panel, "cmb_zoom_aspect", "Custom")
+    assert aspect.isVisibleTo(panel)
+    type_number(panel, "field_aspect", "9")
+    assert state(panel)["zoomAspect"] == 5 and "Aspect Ratio 9 Was Limited To 5." in panel.messages()
+
+
+def test_a_custom_panel_one_is_what_a_typed_crop_makes_and_its_tab_comes_up(panel_with_b1):
+    panel = panel_with_b1
+    choose(panel, "cmb_panel1_mode", "Custom")
+    assert panel.canvas.selected[1] == 0
+    type_number(panel, "field_box_y", "10")
+    assert well(panel)["chain"][0]["y"] == 10
+    assert named(panel, "cmb_panel1_mode", QComboBox).currentData() == "custom"
+
+
+def test_enlarging_changes_the_panels_interpolation(panel_with_b1):
+    choose(panel_with_b1, "cmb_interp", "Nearest")
+    assert state(panel_with_b1)["interp"] == "nearest"
+
+
+def test_a_number_fields_ctrl_z_is_the_figures_and_shows_the_value_in_effect(panel_with_b1):
+    """Contract section 22. A half-typed number does not survive an undo."""
+    panel = panel_with_b1
+    was = well(panel)["chain"][1]["w"]
+    type_number(panel, "field_box_w", "40")
+    field = named(panel, "field_box_w", QLineEdit)
+    _make_active(panel)
+    try:
+        field.setFocus()
+        field.setText("123")
+        QApplication.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier))
+        assert well(panel)["chain"][1]["w"] == was and field.text() == str(was)
+    finally:
+        _make_active(None)
+
+
+def test_a_box_fields_focus_keeps_the_overlay_on(panel_with_b1):
+    panel = panel_with_b1
+    field = named(panel, "field_box_x", QLineEdit)
+    _make_active(panel)
+    try:
+        field.setFocus()
+        assert panel.canvas._box_field_focused
+        panel.canvas.setFocus()
+        assert not panel.canvas._box_field_focused
+    finally:
+        _make_active(None)
