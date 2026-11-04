@@ -769,7 +769,7 @@ def test_a_saved_offset_reads_from_experiment():
 
 def test_a_refused_channel_offers_its_three_choices_in_order():
     state = figure_status(refused_f1()).channel_states[HOECHST_ID]
-    assert state["actions"] == ["Try 41, -3", "Check By Eye", "Use No Offset"] and "5 of 12" in state["reason"]
+    assert state["actions"] == ["Try 41, -3", "Check By Eye", "Use No Offset"] and "5 Of 12" in state["reason"]
 
 
 def test_try_is_not_offered_at_the_search_limit_or_with_no_offset():
@@ -1388,3 +1388,36 @@ def test_the_page_says_a_hidden_stain_once_however_many_wells_and_the_legends_li
     assert status.hidden_summary == ["B1, B2: Up To 30% Of Hoechst Reads As White In A Merged Panel"]
     assert [note for note in status.notes if "Reads As White" in note] == status.hidden_lines and len(status.hidden_lines) == 2
     assert figure_status(S, hidden={(well_ids[0], HOECHST_KEY): 0.2}).hidden_summary == []
+
+
+# --- the aligner's own words on the page ---------------------------------------------------------------
+
+def _blobs(seed, shape=(600, 600), count=60):
+    """Sparse soft spots, the least that gives the aligner something to say about each of its reasons."""
+    import cv2
+    rng = np.random.default_rng(seed)
+    picture = np.zeros(shape, np.float32)
+    picture[rng.integers(0, shape[0], count), rng.integers(0, shape[1], count)] = 1
+    picture = cv2.GaussianBlur(picture, (0, 0), 6)
+    return picture / picture.max() * 60000
+
+
+def _the_aligners_reasons() -> list:
+    """Its four reasons, from running it: a stand-in's would say nothing of how the real ones read."""
+    from raman.imaging.fl_autoalign import estimate_fl_offset as measure
+    stain = _blobs(1)
+    return [measure(np.zeros((100, 100)), np.zeros((100, 100)))["reason"],
+            measure(np.zeros((300, 300)), np.zeros((300, 300)))["reason"],
+            measure(_blobs(2), stain)["reason"],
+            measure(np.roll(stain, 66, axis=1), stain)["reason"]]
+
+
+def test_the_aligners_own_reasons_read_in_title_case():
+    reasons = _the_aligners_reasons()
+    assert [reason.split()[0] for reason in reasons] == ["the", "no", "only", "the"], reasons     # Lower case, as it writes them.
+    for reason in reasons:
+        words = zm.reason_words(reason)
+        assert not [word for word in words.split() if word.strip("(),.").lstrip("0123456789-")[:1].islower()
+                    and "x" not in word], words
+    assert "(100x100 Px)" in zm.reason_words(reasons[0])     # Its size keeps its x.
+    assert "(Need" in zm.reason_words(reasons[2]) and "Pixel Search Window" in zm.reason_words(reasons[3])

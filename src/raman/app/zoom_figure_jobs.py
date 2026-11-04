@@ -316,7 +316,7 @@ class FigureJobs:
                 dx, dy = result.offset
                 panel.say(f"{c['name']} Measured Again: The Same {dx}, {dy} Px.")
             else:
-                panel.say(f"{c['name']} Was Not Moved: {result.reason}")
+                panel.say(f"{c['name']} Was Not Moved: {zm.reason_words(result.reason).rstrip('.')}.")
             panel.sync()
 
 

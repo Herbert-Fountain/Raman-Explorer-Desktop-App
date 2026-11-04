@@ -93,6 +93,7 @@ _STAIN_WORDS = ("Hoechst", "DAPI", "Blue", "Green", "Red", "Magenta", "Cyan", "Y
                 "LaminB1", "Phalloidin", "Actin", "P21", "Ki67", "Tubulin", "Vimentin", "Calcein")
 
 _ALIGNER_FIELDS = ("ok", "inliers", "tiles", "precision_px", "at_limit", "reason")
+_WORD_START = re.compile(r"(?:(?<=\s)|^)([^\sA-Za-z0-9]*(?:\d+-)?)([a-z])")
 
 _NAME_SPLIT = re.compile(r"[\s_\-.,()\[\]]+")
 _NAME_EXTENSION = re.compile(r"\.[A-Za-z0-9]+$")
@@ -1094,9 +1095,15 @@ def _signal_text(c) -> str:
     return f"{c['zero_share'] * 100:.1f}% Exact Zero, {c['saturated_share'] * 100:.0f}% Of Signal At Maximum"
 
 
+def reason_words(reason) -> str:
+    """The aligner's reason, a lower-case clause of its own (``fl_autoalign``), as words on this page: each word's first
+    letter, past an opening bracket or a number joined on it, so ``(need`` and ``64-pixel`` rise and ``1485x1981`` stays."""
+    return _WORD_START.sub(lambda m: m[1] + m[2].upper(), reason or "")
+
+
 def _channel_state(well, c) -> dict:
     return {"text": _state_text(c), "refuses": c["how"] in _HOW_REFUSES, "amber": c["how"] in _HOW_AMBER,
-            "actions": _actions(well, c), "reason": (c["aligner"] or {}).get("reason") or "", "signal": _signal_text(c),
+            "actions": _actions(well, c), "reason": reason_words((c["aligner"] or {}).get("reason")), "signal": _signal_text(c),
             "file": c.get("file_problem") or ""}
 
 

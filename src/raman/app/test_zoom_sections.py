@@ -74,7 +74,18 @@ def test_a_refused_re_run_still_says_why(panel_with_b1, fake_align):
     fake_align.answers[_HOECHST] = _refused()
     panel.wells._actions.align_again(channel(panel, "Hoechst")["id"])
     settled(panel)
-    assert "Hoechst Was Not Moved: 5 of 12 agreed" in panel.messages()
+    assert "Hoechst Was Not Moved: 5 Of 12 Agreed." in panel.messages()
+
+
+def test_a_refused_re_run_gives_the_aligners_own_reason_in_the_pages_words(panel_with_b1, fake_align):
+    """The aligner writes a lower-case clause. A stand-in's Title Case reason hid that from the census."""
+    panel = panel_with_b1
+    fake_align.answers[_HOECHST] = {**_refused(), "reason": "only 5 of 12 matchable image regions agreed on one shift (need 8), "
+                                                            "so the match is not trustworthy"}
+    panel.wells._actions.align_again(channel(panel, "Hoechst")["id"])
+    settled(panel)
+    assert ("Hoechst Was Not Moved: Only 5 Of 12 Matchable Image Regions Agreed On One Shift (Need 8), So The Match Is Not "
+            "Trustworthy.") in panel.messages()
 
 
 def named(panel, name, cls=QAbstractButton):
