@@ -30,10 +30,10 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from raman.core import provenance
-from raman.imaging.zoom_sources import to_file_rect
 from raman.session import zoom_contrast as zc
 from raman.session import zoom_geometry as zg
 from raman.session import zoom_model as zm
+from raman.session.zoom_render import file_window
 
 TO_COMPLETE = "To Complete: Exposure, Filter Set"
 
@@ -230,29 +230,28 @@ def legend(S, panels=None, *, hidden=None) -> str:
 
 # --- the record ------------------------------------------------------------------------------------------
 
-def _resampling(S, p) -> str:
+def _resampling(S, across, down, img) -> str:
     """What the reader does on each axis of this panel (``zoom_sources._axis_weights``): an average over the covered
-    pixels when reducing, otherwise the figure's interpolation. A turn swaps both sides of each comparison."""
-    across, down = (("area average" if p["box"][side] >= p["img"][side] else S["interp"]) for side in "wh")
+    pixels when reducing, otherwise the figure's interpolation. ``across`` and ``down`` are file pixels as the panel runs,
+    so a turn swaps both sides of each comparison."""
+    across, down = (("area average" if n >= img[side] else S["interp"]) for n, side in ((across, "w"), (down, "h")))
     return across if across == down else f"{across} across, {down} down"
 
 
 def _panel_rows(S, panels) -> list:
-    """One row per channel per panel. The rectangle is as spec 7.5 has it, in the file's pixels, and may hang off the
-    file: the reader then pads. A saved crop well's origin joins it when those wells do, in Delivery 3."""
+    """One row per channel per panel. The rectangle is the very window the panel is drawn from (``zoom_render.file_window``),
+    in that file's own pixels, and may hang off the file: the reader then pads."""
     wells = {w["id"]: w for w in S["wells"]}
     rows = []
     for p in _filled(panels):
         well = wells[p["well"]]
-        o = well["orientation"]
-        H, W = next(c for c in well["channels"] if c["id"] == well["reference"])["shape"]
-        rx, ry, rw, rh = to_file_rect(p["box"], W, H, o["flip_h"], o["flip_v"], o["rot"])
         for c in zm.view_channels(S, well, p["view"]):
-            dx, dy = c["offset"]
+            x, y, w, h = file_window(well, c, p["box"])
+            across, down = (h, w) if int(well["orientation"]["rot"]) % 180 else (w, h)
             rows.append({"well": well["id"], "view": p["view"], "level": p["level"], "channel": c["id"],
                          "name": c["name"], "file": c["file"]["path"], "plane": c["file"]["plane"],
-                         "rect_in_file": [rx - dx, ry - dy, rw, rh], "output_size": [p["img"]["w"], p["img"]["h"]],
-                         "resampling": _resampling(S, p), "factor": p["box"]["w"] / p["img"]["w"]})
+                         "rect_in_file": [x, y, w, h], "output_size": [p["img"]["w"], p["img"]["h"]],
+                         "resampling": _resampling(S, across, down, p["img"]), "factor": across / p["img"]["w"]})
     return rows
 
 

@@ -1,0 +1,187 @@
+"""zoom_render.py — the one pixel path of a Zoom Figure panel: file window, raw float, contrast, orientation, blend. Qt-free.
+
+Preview and export both draw through :func:`panel_rgb`, and differ only in the ``reader`` they hand it, so they cannot
+disagree about where a stain sits. ``app/zoom_eval/truth.py`` reads panels back from their pixels to check this module, and
+imports nothing from it.
+
+Flips, then the clockwise turn, apply to values and coverage before blending (spec section 7.5), and a pixel outside a
+channel's file has coverage 0, so it adds nothing to the panel: no smear and no clamp (section 7.7).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from raman.core.channel_merge import Merger
+from raman.core.rgba_overlay import FL_COLORS
+from raman.imaging.zoom_sources import FileIdentity, canvas_fit, orient, to_file_rect
+from raman.session import zoom_contrast as zc
+from raman.session import zoom_model as zm
+
+#: Spec 7.3's colors, by lower-case name. FL_COLORS is the app's, and has no Yellow or White, and ``test_rgba_overlay`` holds
+#: its set of names, so those two are the tab's own. Yellow sits at the level of FL_COLORS's magenta and cyan.
+_COLORS = {**FL_COLORS, "yellow": (230, 230, 0), "white": (255, 255, 255)}
+_PURE = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
+#: What one plane goes through, in a single-channel panel or a Finished Overlay's three: nothing is mixed, so Blend changes
+#: nothing, and the value goes straight to 8 bits, as the tool's does.
+_UNMIXED = "brightest"
+
+#: Spec 7.7: a stain pixel counts from this value, and reads as nearly gray when its planes are under this many levels apart.
+#: Both are a reviewer's starting values, with which the design's shares were measured: (227, 234, 255) is 28 apart.
+_STAINED_V = 0.25
+_NEARLY_GRAY = 32
+
+
+@dataclass(frozen=True)
+class _Layer:
+    """One plane of a panel, read and turned, with what it is drawn with. ``color`` is from 0 to 1, or ``None`` for gray."""
+    key: str
+    channel: dict
+    raw: np.ndarray
+    coverage: np.ndarray
+    lo: float
+    hi: float
+    gamma: float
+    invert: bool
+    color: tuple | None
+
+
+def _unit_color(name) -> tuple | None:
+    """A stored color name as floats from 0 to 1, ``None`` for a channel with no color. A name nobody defined is a damaged
+    project, and drawing it in some color of our choosing would be a wrong picture, so it is an error."""
+    if name is None:
+        return None
+    rgb = _COLORS.get(str(name).casefold())
+    if rgb is None:
+        raise ValueError(f"A channel's color is {name!r}, which is not one of {sorted(_COLORS)}.")
+    return tuple(v / 255 for v in rgb)
+
+
+def _file_px_per_frame_px(reference, channel) -> tuple:
+    """``(x, y)`` file pixels to a pixel of the well's frame. 1 unless the file is a lower-resolution copy of the field,
+    which the aligner resamples to the frame before measuring, so that its offset is in frame pixels. A file on another
+    canvas is at the frame's pixel size, whatever its shape: that is what a canvas is (``fl_channels.fl_size_fit``)."""
+    fit = canvas_fit(reference["shape"], channel["shape"], confirmed=channel["same_field"])
+    if fit != "resampled":
+        return 1, 1
+    return channel["shape"][1] / reference["shape"][1], channel["shape"][0] / reference["shape"][0]
+
+
+def file_window(well, channel, box) -> tuple:
+    """The part of ``channel``'s file under an on-screen ``box``: ``(x, y, w, h)``, in that file's own pixels (spec 7.5).
+    It may hang off the file, and the reader then pads. The record states this same rectangle, so what it says and what is
+    drawn cannot part. A saved crop well's origin joins this when those wells do, in Delivery 3."""
+    reference = zm._reference(well)
+    H, W = reference["shape"]
+    o = well["orientation"]
+    rx, ry, rw, rh = to_file_rect(box, W, H, o["flip_h"], o["flip_v"], o["rot"])
+    dx, dy = channel["offset"]
+    sx, sy = _file_px_per_frame_px(reference, channel)
+    return (rx - dx) * sx, (ry - dy) * sy, rw * sx, rh * sy
+
+
+def _read(S, well, channel, plane, panel, reader) -> tuple:
+    """``(values, coverage)`` of one plane under ``panel``, as the panel shows them. A quarter turn is read at the output
+    size swapped, then turned to it."""
+    o = well["orientation"]
+    img = panel["img"]
+    out_w, out_h = (img["h"], img["w"]) if int(o["rot"]) % 180 else (img["w"], img["h"])
+    x, y, w, h = file_window(well, channel, panel["box"])
+    f = channel["file"]
+    values, coverage = reader(FileIdentity(f["path"], f["size"], f["mtime_ns"], f["sha256"]), plane, x, y, w, h,
+                              out_w=out_w, out_h=out_h, interp=S["interp"])
+    return orient(values, o["flip_h"], o["flip_v"], o["rot"]), orient(coverage, o["flip_h"], o["flip_v"], o["rot"])
+
+
+def _layers(S, well, channels, panel, reader) -> list:
+    """What ``panel`` draws, in blending order. A Finished Overlay's one channel is three layers of one pure color each."""
+    layers = []
+    for c in channels:
+        contrast = zm.resolved_contrast(S, c)
+        overlay = c["role"] == zc.ROLE_OVERLAY
+        for k, plane in enumerate((0, 1, 2) if overlay else (c["file"]["plane"],)):
+            raw, coverage = _read(S, well, c, plane, panel, reader)
+            layers.append(_Layer(f"{c['id']}:{plane}" if overlay else c["id"], c, raw, coverage, contrast["min"][k],
+                                 contrast["max"][k], contrast["gamma"], contrast["invert"],
+                                 _PURE[k] if overlay else _unit_color(c["color"])))
+    return layers
+
+
+def _compose(S, layers, merger) -> np.ndarray:
+    merger = Merger() if merger is None else merger
+    for layer in layers:
+        merger.set_channel(layer.key, layer.raw, layer.lo, layer.hi, layer.gamma, layer.color, layer.coverage,
+                           invert=layer.invert)
+    gray = [layer.key for layer in layers if layer.channel["role"] == zc.ROLE_GRAY]
+    stains = [layer.key for layer in layers if layer.channel["role"] != zc.ROLE_GRAY]
+    is_mix = len(layers) > 1 and layers[0].channel["role"] != zc.ROLE_OVERLAY
+    return merger.compose(S["blend"] if is_mix else _UNMIXED, gray[0] if gray else None, stains)
+
+
+def _blank(S, panel) -> np.ndarray:
+    """A blank cell (spec 7.6): the figure's background, so that nothing shows there whoever pastes it."""
+    bg = S["style"]["bg"].lstrip("#")
+    rgb = [int(bg[i:i + 2], 16) for i in (0, 2, 4)]
+    return np.full((panel["img"]["h"], panel["img"]["w"], 3), rgb, np.uint8)
+
+
+def panel_rgb(S, panel, reader, *, merger=None) -> np.ndarray:
+    """``panel`` of the figure ``S``, as uint8 RGB of the panel's ``img`` size: the one route for preview and export.
+
+    ``reader`` has the shape of :func:`zoom_sources.read_window`: called with a ``FileIdentity``, a plane and a window, and
+    ``out_w``, ``out_h`` and ``interp`` by keyword, it gives ``(values, coverage)``. The export hands it that, a preview a
+    reader on the pass's pyramid, and either may keep what it read: arrays handed back unchanged are what let a ``merger``,
+    the same one over a contrast drag, keep its factors. The bytes come out the same as with none.
+
+    Reads no file itself and catches nothing. A file gone, changed or cut short raises what the reader raises, which is
+    ``FileChanged``, OSError, or for a cut file a ValueError naming it or ``tifffile.TiffFileError``, and the engine (Task
+    17) keeps the panel's last image and says the file is unavailable. A blank picture here would pass for no stain."""
+    well = zm._find_well(S, panel["well"])
+    channels = zm.view_channels(S, well, panel["view"])
+    if not channels:
+        return _blank(S, panel)
+    return _compose(S, _layers(S, well, channels, panel, reader), merger)
+
+
+# --- the hidden stain ------------------------------------------------------------------------------------------
+
+def _hidden_counts(rgb, stain_v) -> tuple:
+    """``(hidden, stained)``: pixels of the stain at spec 7.7's value, and those of them reading nearly gray."""
+    stained = np.asarray(stain_v) >= _STAINED_V
+    gray = (rgb.max(axis=2) - rgb.min(axis=2)) < _NEARLY_GRAY
+    return int((stained & gray).sum()), int(stained.sum())
+
+
+def hidden_stain_share(rgb, stain_v) -> float:
+    """The share of stain pixels at ``v >= 0.25`` that read nearly gray in the composited panel ``rgb`` (spec 7.7).
+    ``stain_v`` is the stain's value after contrast, gamma and coverage. No such pixel, no share."""
+    hidden, stained = _hidden_counts(rgb, stain_v)
+    return hidden / stained if stained else 0.0
+
+
+def _reads_gray_anyway(color) -> bool:
+    return color is None or (max(color) - min(color)) * 255 < _NEARLY_GRAY
+
+
+def hidden_shares(S, panels, reader) -> dict:
+    """``{(well id, stain kind): share}``, the ``hidden`` that :func:`zoom_model.figure_status` takes, from the Merged panels
+    among ``panels``. Each stain's pixels are pooled over its well's panels, so what is said is the share of what the
+    figure shows. A White stain is left out: it reads as white because it is white, and no other blend would change that."""
+    counts = {}
+    for panel in panels:
+        well = zm._find_well(S, panel["well"])
+        channels = zm.view_channels(S, well, panel["view"]) if panel["view"] == zm.MERGED else []
+        if not channels:
+            continue
+        layers = _layers(S, well, channels, panel, reader)
+        rgb = _compose(S, layers, None)
+        for layer in layers:
+            if layer.channel["role"] == zc.ROLE_STAIN and not _reads_gray_anyway(layer.color):
+                v = zc.map_raw(layer.raw, layer.lo, layer.hi, layer.gamma, layer.invert) * layer.coverage
+                hidden, stained = _hidden_counts(rgb, v)
+                seen = counts.setdefault((panel["well"], zm._kind_of(layer.channel)), [0, 0])
+                seen[0] += hidden
+                seen[1] += stained
+    return {key: hidden / stained if stained else 0.0 for key, (hidden, stained) in counts.items()}
