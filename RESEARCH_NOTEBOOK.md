@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-518 entries across 6 months, newest first — the same order as the notebook itself.
+519 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 6 entries
+### 2026-11 — 7 entries
 
+- 2026-11-03 — [The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row](#2026-11-03--the-benchs-self-test-can-say-no-to-a-coarse-timer-a-moved-cursor-or-a-raising-handler-and-the-audit-gives-an-unnamed-control-a-row)
 - 2026-11-03 — [A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers](#2026-11-03--a-report-refuses-a-self-test-that-is-not-a-bool-the-rigs-guards-say-what-they-cover-and-a-16-bit-color-png-keeps-its-numbers)
 - 2026-11-03 — [A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach](#2026-11-03--a-bench-times-every-drag-frame-from-outside-the-widget-and-an-audit-says-which-controls-an-operator-can-reach)
 - 2026-11-03 — [The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing](#2026-11-03--the-evaluation-rig-refuses-a-setup-that-would-mislead-and-the-image-compare-cannot-read-a-difference-as-nothing)
@@ -558,6 +559,73 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row
+
+### Motivation
+
+A review of the interaction bench and the placement audit found places where each could read better than the truth. The bench's
+self-test could pass on the very timer floor it exists to catch, and read PASS while moving the real cursor or raising on every
+move. Input to painted read a whole cadence too long for a handler that paints synchronously, and Task 8 gates on that number.
+A film or overlay that could not be written was reported as written. An unnamed button could sit fully under a label with the
+audit clean. And of 13 defects seeded in memory, 12 left all the tests green.
+
+### What was implemented
+
+- **`bench.calibrate`:** `ok` also needs the heartbeat's median at most `rig.MAX_TIMER_FLOOR_MS` (5 ms), and no real cursor
+  following either of its drags. It gives back `cursor_moved` too.
+- **`bench.selftest`:** the verdict is now `_selftest_ok`, which also needs every run free of `cursor_moved` and `errors`, and the
+  printed table shows both. A run where no move paints has no paint gap, and the worker route no longer ends the self-test on
+  `2 * None`.
+- **`bench.run_drag`:** a drag the real cursor follows stops at that move and releases there, and `cursor_moved` stays true. Input
+  to painted starts the wait before the handler runs, so a `repaint()` inside the handler is timed from its own move. A film that
+  cannot be written raises `OSError`, and a drag stopped before its first frame has no sheet and `film` None.
+- **`placement.audit`:** a button, combo box, line edit or slider with no `objectName` gets a row, judged like any other, with one
+  more problem saying so. A tab bar's scroll buttons no longer get rows. `overlay` raises `OSError` if it cannot write, and the
+  sample form holds a slider, as it claims one control of each common kind.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes. The input-to-painted change alters
+only a handler that paints inside itself: one using `update()` read 0.14 ms median after it, against 0.2 in the review's probe
+before it. The bench has not yet measured the real panel, so no earlier result is affected.
+
+The floor has to be asked apart from the stall. Through a 16 ms heartbeat the seeded 150 ms stall read about 150 in 3 of 8 runs
+and 165 to 168 in the rest, by where it fell against the timer, so the docstring's "just misses" was wrong and `ok` passed 3 times
+of 8. The floor is asked in `calibrate` only. A per-run check would be wrong, since a 30 ms paint alone puts the heartbeat's
+median at 31.5 ms (measured). So a drift that begins after `calibrate` shows only in each run's own `heartbeat`, for the reader.
+
+A drag the cursor follows releases where it stopped and not at the last point, because a release away from the last move delivers
+one more move (measured: released at the far end, 4 driven moves reached the widget as 5, and the box jumped to the last point).
+
+What counts as Qt's own was measured and not assumed. Across 26 kinds of widget, the unnamed buttons, combo boxes, edits and sliders
+that Qt builds outside a dialog are a scroll bar, an editable combo's line edit, a line edit's clear button, a tab bar's close
+buttons and a tool bar's action buttons, so `QComboBox`, `QLineEdit`, `QTabBar` and `QToolBar` are the composites. This is narrower
+than "anything inside a composite control". A bare button set into a table cell gets a row, since an app put it there, and so does
+a `QDialogButtonBox`'s button when that dialog is audited itself. A bare control in a window not open gets none, since Qt's own
+dialogs hold some that no one chose, and it waits until that window is audited. A named control always keeps its row, wherever
+it sits.
+
+Beyond the review: `calibrate`'s cursor check, since the drive it uses now stops early and could otherwise pass; the worker route's
+`None`, found by running the self-test with every move raising; and the tab bar's scroll buttons, found while measuring.
+
+### Verification
+
+- Each fix's test failed first for the right reason, among them n 9 against 10 moves for `repaint`, `DID NOT RAISE` for both saves,
+  and `TypeError` on `2 * None`.
+- The review's probes rerun on the fixed code, hidden: with a 16 ms heartbeat, `ok` False in 8 of 8 (4 offscreen, 4 native) with
+  the stall reading 150.09 to 150.13 in 3 of them and the floor 15.94 to 16.14. A `repaint()` canvas reads latency median 0.12 ms, n
+  60, against 16.22 and n 58 in the review's probe. The unnamed button under a label gives one row with both problems. Whole
+  self-test with `QCursor.pos` on a spot of every run: `ok` False, each run stopped at 40 moves of 200. With every move raising: `ok`
+  False, 200 errors in each run.
+- Bench self-test, clean, hidden: PASS on `windows` at 150% (seeds 30.0 and 150.13 ms, floor 2.0 ms) and offscreen (30.0, 150.1,
+  2.0). Placement self-test: 5 of 5 caught and nothing flagged on the clean form, on both. The film and the clean overlay were read.
+- `test_bench.py` and `test_placement.py`: 96 passed offscreen in 13.4 s, 96 passed hidden on `windows`, and with `CI=true` 95
+  passed and 1 skipped. That is 17 more tests than before in no more time: 9 tests moved to `cadence_ms=0`, and three share one
+  calibration. `test_input_to_painted...` went from 56 points to 26 and `n >= 8` to `n >= 4`, and `test_a_worker_keeps_running...`
+  from 40 points to 20 with its bound unchanged. The full suite was not run in this step.
+- 42 defects seeded in memory, one process each, offscreen: the review's 13 and 29 that undo the fixes. 41 turned a test red. The
+  survivor is the clock never being detached, which the review judged benign, as the clock dies with the call, and it has no test.
 
 ## 2026-11-03 — A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers
 

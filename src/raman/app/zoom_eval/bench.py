@@ -16,7 +16,8 @@ Three rules this keeps, each from a measurement in ``docs/zoom_figure/harness_st
   real cursor and delivered nothing.
 * ``QEventLoop.exec``, never ``QTest.qWait``, which starved a worker: a 16 ms job took 8 to 11 s.
 * ``IGNORE_TIMER_RESOLUTION``, because a process with no visible window drifts to a 15.6 ms timer floor after 1.5 to
-  3 s, and a seeded 150 ms stall then reads 166.
+  3 s, and a seeded 150 ms stall then reads 166, or about 150 if it falls well against the timer. So :func:`calibrate`
+  asks about the floor itself.
 
 Run the self-test, with ``src`` on ``PYTHONPATH`` and under the repo's venv:
 
@@ -40,6 +41,7 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAbstractScrollArea, QApplication, QWidget
 
 from raman.app import gui_flows
+from raman.app.zoom_eval import rig
 
 _HEARTBEAT_MS = 2
 _SETTLE_MS = 100              # after the release, so that the last paint lands in the numbers
@@ -68,7 +70,7 @@ def _spin(ms):
 def _hold_timer_resolution():
     """Ask Windows to keep this process's timers fine with no window on screen, and return whether it agreed.
     ``timeBeginPeriod`` did not help. The drift it guards against comes and goes: on 2026-11-03 a hidden process held
-    2.0 ms for 7 s without this call too, so read ``floor_ms`` from :func:`calibrate` rather than trust it."""
+    2.0 ms for 7 s without this call too, so :func:`calibrate` reads the floor rather than trust it."""
     if sys.platform != "win32":
         return False
 
@@ -161,9 +163,9 @@ class _Clock(QObject):
         kind = event.type()
         if kind == QEvent.Type.MouseMove and watched is self.widget:
             start = time.perf_counter()
+            self._unpainted.append(start)     # before the handler, which may paint from inside it with repaint()
             self._move(watched, event)
             self.handler.append(time.perf_counter() - start)
-            self._unpainted.append(start)
             return True
         if kind == QEvent.Type.Paint and watched is self.paint_widget:
             start = time.perf_counter()
@@ -207,7 +209,8 @@ def _drive(widget, clock, points, cadence_ms, after_move=None):
     ``QEventLoop.exec``. Returns the heartbeat's stamps, each move's, and whether the real cursor followed the drag:
     stood on a spot just driven to, which is what ``QTest.mouseMove(widget)`` does. A plain before and after will not
     do, since a hand on the mouse moves it too (measured: it read as moved in five of six runs with Herb at the machine,
-    and the cursor was travelling before the first move and after the last)."""
+    and the cursor was travelling before the first move and after the last). A drag the cursor follows stops there, as
+    every further move would drag it on."""
     window = widget.window()
     handle = window.windowHandle()
     spots = [_spot_on_window(widget, point) for point in points]
@@ -230,7 +233,9 @@ def _drive(widget, clock, points, cadence_ms, after_move=None):
         next_spot[0] = at + 1
         move_times.append(time.perf_counter())
         QTest.mouseMove(handle, spots[at])    # the button is held, and this is the window's overload: no real cursor
-        followed[0] = followed[0] or QCursor.pos() == window.mapToGlobal(spots[at])
+        if QCursor.pos() == window.mapToGlobal(spots[at]):
+            followed[0] = True
+            del spots[at + 1:]                # the next tick releases, here
         if after_move is not None:
             after_move(at)
 
@@ -307,7 +312,7 @@ class _Film:
             painter.setPen(QColor(255, 255, 255))
             painter.drawText(x + 3, y + 12, f"Move {move}")
         painter.end()
-        sheet.save(path, "PNG")
+        rig._save(sheet, path)
 
 
 def run_drag(widget, points, *, cadence_ms=16, film_dir=None, paint_widget=None):
@@ -319,12 +324,14 @@ def run_drag(widget, points, *, cadence_ms=16, film_dir=None, paint_widget=None)
 
     ``handler``, ``paint``, ``sync``, ``input_to_painted`` and ``paint_gap`` each have ``n``, ``median``, ``p95``,
     ``max`` and ``over_50``, in ms. Then ``moves``, ``moves_per_s``, ``paints``, ``heartbeat`` (``n``, ``median``,
-    ``p95``, ``longest``), ``cursor_moved`` (the real cursor followed the drag, which must never be true), ``errors``
-    (a handler that raises is very fast, so this has to be read with the times) and the run's platform, scale and size.
+    ``p95``, ``longest``), ``cursor_moved`` (the real cursor followed the drag, which must never be true and ends the
+    drag there), ``errors`` (a handler that raises is very fast, so this has to be read with the times) and the run's
+    platform, scale and size.
 
     With ``film_dir`` it also writes ``film.png``, every tenth frame and the last on one sheet, and ``bench.json``,
-    this result. A grab paints the widget and stops the loop, so its paints and its time are left out of the numbers.
-    Read the film for a flash: nothing here tells one from a good frame.
+    this result. A drag the cursor stopped before its first frame has no sheet and ``film`` stays None. A sheet that
+    cannot be written raises ``OSError``. A grab paints the widget and stops the loop, so its paints and its time are
+    left out of the numbers. Read the film for a flash: nothing here tells one from a good frame.
 
     Refuses (:class:`BenchRefused`, or ``gui_flows.NotPressable``) a window that could reach the screen or is not
     shown, a widget an operator could not reach, a first point where a child would take the press, and a scroll area's
@@ -355,9 +362,10 @@ def run_drag(widget, points, *, cadence_ms=16, film_dir=None, paint_widget=None)
     }
     if film_dir:
         os.makedirs(film_dir, exist_ok=True)
-        result["film"] = os.path.join(film_dir, "film.png")
         result["film_frames"] = [move for move, _frame in film.frames]
-        film.write(result["film"])
+        if film.frames:
+            result["film"] = os.path.join(film_dir, "film.png")
+            film.write(result["film"])
         with open(os.path.join(film_dir, "bench.json"), "w", encoding="ascii") as fh:
             json.dump(result, fh, indent=1)
     return result
@@ -371,20 +379,26 @@ def calibrate(widget):
     """The bench's self-test, in ``widget``'s window: a seeded 30 ms handler and a seeded 150 ms stall, read back.
 
     ``read_30ms`` is the handler clock's median, and ``read_150ms`` the heartbeat's longest gap, which shares nothing
-    with the stall's own timing. ``ok`` requires each within 10%, which a 15.6 ms timer floor just misses for the stall
-    (it reads 166). ``floor_ms`` is the heartbeat's median, for the record. ``widget`` itself is left as it was.
+    with the stall's own timing. ``floor_ms`` is the heartbeat's median. ``ok`` requires each read within 10%, the floor
+    at most ``rig.MAX_TIMER_FLOOR_MS``, and ``cursor_moved`` False. The floor has to be asked apart from the stall:
+    through a 16 ms heartbeat the stall read about 150 in 3 of 8 runs, and 165 to 168 in the rest, by where it fell
+    against the timer (measured). ``widget`` itself is left as it was.
     """
     centre = widget.rect().center()
     points = [(centre.x() + i % 8, centre.y()) for i in range(31)]
     _refuse_unfit(widget, points[0])
     _hold_timer_resolution()
     seeded = _SeededClock(widget, handler_ms=_SEED_HANDLER_MS)
-    _drive(widget, seeded, points[:21], cadence_ms=16)
+    *_, followed_handler = _drive(widget, seeded, points[:21], cadence_ms=16)
     read_handler = _summary(seeded.handler)["median"]
-    beats, *_ = _drive(widget, _SeededClock(widget, stall_at=15, stall_ms=_SEED_STALL_MS), points, cadence_ms=16)
+    stalled = _SeededClock(widget, stall_at=15, stall_ms=_SEED_STALL_MS)
+    beats, _moves, followed_stall = _drive(widget, stalled, points, cadence_ms=16)
     beat = _heartbeat(beats)
-    return {"ok": _within(read_handler, _SEED_HANDLER_MS) and _within(beat["longest"], _SEED_STALL_MS),
-            "read_30ms": read_handler, "read_150ms": beat["longest"], "floor_ms": beat["median"]}
+    followed = followed_handler or followed_stall
+    return {"ok": (_within(read_handler, _SEED_HANDLER_MS) and _within(beat["longest"], _SEED_STALL_MS)
+                   and beat["median"] <= rig.MAX_TIMER_FLOOR_MS and not followed),
+            "read_30ms": read_handler, "read_150ms": beat["longest"], "floor_ms": beat["median"],
+            "cursor_moved": followed}
 
 
 # --- the self-test's sample ----------------------------------------------------------------------------------------
@@ -488,14 +502,22 @@ def _table_row(name, r):
             f"{r['paint']['p95']} | sync med {r['sync']['median']} | input to painted med "
             f"{r['input_to_painted']['median']} p95 {r['input_to_painted']['p95']} over 50 "
             f"{r['input_to_painted']['over_50']} | paint gap med {r['paint_gap']['median']} p95 {r['paint_gap']['p95']}"
-            f" | heartbeat med {r['heartbeat']['median']} longest {r['heartbeat']['longest']}")
+            f" | heartbeat med {r['heartbeat']['median']} longest {r['heartbeat']['longest']}"
+            f" | cursor moved {r['cursor_moved']} | errors {len(r['errors'])}")
+
+
+def _selftest_ok(calibration, routes, runs):
+    """The self-test's word. Good numbers from a run that moved the real cursor or raised are not a pass."""
+    return (calibration["ok"] and all(routes.values())
+            and not any(r["cursor_moved"] or r["errors"] for r in runs.values()))
 
 
 def selftest(out_dir):
     """Calibrate, then 200-move drags on a hidden sample canvas: plain and filmed, a slow handler and a slow paint of
     its own, one stall, a flood, and with a worker that lets the GIL go and one that holds it. Writes ``selftest.json``,
     and the filmed run's ``film.png`` and ``bench.json``. ``ok`` also needs the seeds in the widget's own code to read
-    within 10% through the real route, and the GIL-holding worker to at least double the paint gap's p95."""
+    within 10% through the real route, the GIL-holding worker to at least double the paint gap's p95, and no run to have
+    moved the real cursor or raised."""
     os.makedirs(out_dir, exist_ok=True)
     canvas = _hidden_sample()
     calibration = calibrate(canvas)
@@ -516,12 +538,13 @@ def selftest(out_dir):
         runs[name]["worker_runs"] = len(done)
         canvas.close()
         print(_table_row(name, runs[name]), f"| worker runs {len(done)}", flush=True)
+    held_gap, let_go_gap = (runs[name]["paint_gap"]["p95"] for name in ("worker holding the GIL",
+                                                                        "worker letting the GIL go"))
     routes = {"handler": _within(runs["handler 30 ms"]["handler"]["median"], 30),
               "paint": _within(runs["paint 30 ms"]["paint"]["median"], 30),
               "stall": _within(runs["stall 150 ms at move 60"]["heartbeat"]["longest"], 150),
-              "worker": (runs["worker holding the GIL"]["paint_gap"]["p95"]
-                         > 2 * runs["worker letting the GIL go"]["paint_gap"]["p95"])}
-    result = {"ok": calibration["ok"] and all(routes.values()), "calibration": calibration, "routes": routes,
+              "worker": held_gap is not None and let_go_gap is not None and held_gap > 2 * let_go_gap}
+    result = {"ok": _selftest_ok(calibration, routes, runs), "calibration": calibration, "routes": routes,
               "runs": runs, "platform": QApplication.platformName(), "dpr": runs["plain"]["dpr"]}
     with open(os.path.join(out_dir, "selftest.json"), "w", encoding="ascii") as fh:
         json.dump(result, fh, indent=1)

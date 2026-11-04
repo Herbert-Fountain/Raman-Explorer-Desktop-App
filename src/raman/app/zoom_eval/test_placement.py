@@ -11,10 +11,11 @@ import sys
 import numpy as np
 import pytest
 from PIL import Image
-from qtpy.QtCore import Qt
+from qtpy.QtCore import QPoint, Qt
 from qtpy.QtGui import QFontDatabase
-from qtpy.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QGroupBox, QLabel, QLineEdit, QListWidget,
-                            QPushButton, QRadioButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout, QWidget)
+from qtpy.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QGroupBox, QLabel, QLineEdit,
+                            QListWidget, QPushButton, QRadioButton, QScrollArea, QSlider, QSpinBox, QTabBar,
+                            QTableWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 import raman
 from raman.app.zoom_eval import placement
@@ -134,16 +135,21 @@ def test_a_row_has_every_column(seeded_form):
     json.dumps(rows)
     assert _row(rows, "btn_export")["text"] == "Export TIFF"
     assert _row(rows, "cmb_blend")["text"] == "Screen"
+    assert _row(rows, "sld_contrast")["hidden"] is False
 
 
 # ---- the fold ---------------------------------------------------------------------------------------------------
 
 def test_a_control_below_the_fold_is_reachable_by_scrolling(seeded_form):
-    rows = placement.audit(seeded_form(None))
+    form = seeded_form(None)
+    rows = placement.audit(form)
     low, high = _row(rows, "btn_last"), _row(rows, "btn_export")
     assert low["below_fold"] is True and low["scroll_needed"] > 0 and low["reachable"] is True
     assert not low["problems"], "below the fold alone is not a defect: a sidebar scrolls"
     assert high["below_fold"] is False and high["scroll_needed"] == 0 and high["reachable"] is True
+    area, button = form.findChild(QScrollArea), form.findChild(QPushButton, "btn_last")
+    area.verticalScrollBar().setValue(low["scroll_needed"])
+    assert button.mapTo(area.viewport(), QPoint(0, button.height())).y() == area.viewport().height(), "just whole"
 
 
 def test_the_fold_is_read_from_the_top_and_the_bars_are_put_back(seeded_form):
@@ -203,6 +209,7 @@ def test_a_control_past_the_window_with_no_scroll_area_is_not_reachable(shown):
     off.setGeometry(280, 280, 60, 30)
     row = _row(placement.audit(shown(root, (300, 300))), "btn_off")
     assert row["below_fold"] is True and row["reachable"] is False and row["problems"]
+    assert row["rect"] == (280, 280, 60, 30) and row["visible"] == (280, 280, 20, 20)
 
 
 # ---- text -------------------------------------------------------------------------------------------------------
@@ -307,20 +314,77 @@ def test_a_name_that_is_gone_raises_rather_than_passing(seeded_form):
         placement.audit(seeded_form(None), names=["btn_renamed"])
 
 
-def test_an_unnamed_or_internal_widget_gets_no_row(seeded_form):
-    form = seeded_form(None)
-    assert form.findChild(QComboBox).findChildren(QWidget), "the control: Qt's internals exist"
-    assert all(r["name"] and not r["name"].startswith("qt_") for r in placement.audit(form))
+def test_qts_own_internals_get_no_row(shown):
+    """A scroll bar, an editable combo's line edit, a line edit's clear button, a tab bar's scroll and close buttons, a
+    tool bar's action button and a table's corner: each measured, and none is the app's to name."""
+    combo = QComboBox(editable=True)
+    edit = QLineEdit("0.35")
+    edit.setClearButtonEnabled(True)
+    tabs = QTabBar(tabsClosable=True)
+    for i in range(20):
+        tabs.addTab(f"Tab {i}")
+    tools = QToolBar()
+    tools.addAction("Export")
+    root = QWidget()
+    layout = QVBoxLayout(root)
+    for name, w in (("cmb", combo), ("edit", edit), ("tabs", tabs), ("tools", tools), ("spin", QSpinBox()),
+                    ("table", QTableWidget(2, 2)), ("area", QScrollArea())):
+        w.setObjectName(name)
+        layout.addWidget(w)
+    rows = placement.audit(shown(root, (300, 400)))
+    assert combo.findChild(QLineEdit) and edit.findChild(QToolButton), "the control: Qt's internals exist"
+    assert tabs.findChildren(QAbstractButton) and tools.findChild(QToolButton), "the control"
+    assert sorted(r["name"] for r in rows) == ["cmb", "edit", "spin", "table"]
+
+
+def test_an_unnamed_control_gets_a_row_that_says_so(shown):
+    """Design section 9.2 asks whether every control can be reached, and with no row a button built in a loop could be
+    covered or off screen with the audit clean."""
+    root = QWidget()
+    layout = QVBoxLayout(root)
+    for control in (QPushButton("Apply"), QComboBox(), QLineEdit("0.35"), QSlider(Qt.Orientation.Horizontal)):
+        layout.addWidget(control)
+    rows = placement.audit(shown(root, (300, 200)))
+    assert [r["name"] for r in rows] == [""] * 4
+    assert [r["problems"] for r in rows] == [[f"{kind} has no objectName"] for kind in (
+        "QPushButton 'Apply'", "QComboBox ''", "QLineEdit '0.35'", "QSlider ''")]
+
+
+def test_an_unnamed_control_is_judged_like_any_other(shown):
+    """Measured before the fix: this button, fully under an opaque label, gave no rows and no problems."""
+    root = QWidget()
+    button = QPushButton("Apply", root)
+    button.setGeometry(10, 10, 120, 30)
+    cover = QLabel("A Note", root)
+    cover.setAutoFillBackground(True)
+    cover.setGeometry(10, 10, 120, 30)
+    rows = placement.audit(shown(root, (200, 60)))
+    assert len(rows) == 1 and "A Note" in rows[0]["covered_by"] and len(rows[0]["problems"]) == 2
+
+
+def test_a_named_child_of_a_composite_keeps_its_row(shown):
+    """Only what has no name is taken for Qt's: the app's own named button in a tool bar is the app's."""
+    tools = QToolBar()
+    button = QPushButton("Export")
+    button.setObjectName("btn_in_tools")
+    tools.addWidget(button)
+    root = QWidget()
+    QVBoxLayout(root).addWidget(tools)
+    assert [r["name"] for r in placement.audit(shown(root, (300, 100)))] == ["btn_in_tools"]
 
 
 def test_a_control_in_a_window_not_open_reads_hidden(seeded_form):
-    """A dialog built ahead of time holds named controls, and the walk up from one stops at the dialog."""
+    """A dialog built ahead of time holds named controls, and the walk up from one stops at the dialog. Its unnamed
+    ones wait until it is open and audited itself: a Qt-built dialog holds a few that no one here chose."""
     form = seeded_form(None)
     dialog = QDialog(form)
     _named = QPushButton("Dialog Button", dialog)
     _named.setObjectName("btn_in_dialog")
-    row = _row(placement.audit(form), "btn_in_dialog")
+    QPushButton("Unnamed Dialog Button", dialog)
+    rows = placement.audit(form)
+    row = _row(rows, "btn_in_dialog")
     assert row["hidden"] is True and row["rect"] is None
+    assert all(r["name"] for r in rows)
 
 
 def test_audit_refuses_a_window_not_shown(_app):
@@ -360,6 +424,25 @@ def test_overlay_of_a_clean_form_has_no_red(seeded_form, tmp_path):
     path = placement.overlay(form, placement.audit(form), str(tmp_path / "o.png"))
     picture = np.asarray(Image.open(path).convert("RGB"))
     assert not _is_red(picture).any() and _is_green(picture).any()
+
+
+def test_overlay_is_drawn_at_the_top_whatever_the_bars_say(seeded_form, tmp_path):
+    form = seeded_form(None)
+    rows = placement.audit(form)
+    top = placement.overlay(form, rows, str(tmp_path / "top.png"))
+    bar = form.findChild(QScrollArea).verticalScrollBar()
+    bar.setValue(bar.maximum())
+    scrolled = placement.overlay(form, rows, str(tmp_path / "scrolled.png"))
+    assert bar.value() == bar.maximum() > 0
+    assert np.array_equal(np.asarray(Image.open(top)), np.asarray(Image.open(scrolled)))
+
+
+def test_an_overlay_that_cannot_be_written_says_so(seeded_form, tmp_path):
+    """``QPixmap.save`` says False and raises nothing, so the caller would get a path to nothing."""
+    form = seeded_form(None)
+    (tmp_path / "o.png").mkdir()
+    with pytest.raises(OSError, match="o.png"):
+        placement.overlay(form, placement.audit(form), str(tmp_path / "o.png"))
 
 
 def test_overlay_cannot_hide_a_problem_it_cannot_box(seeded_form, tmp_path):

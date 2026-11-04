@@ -1,8 +1,8 @@
 """placement.py — can an operator reach every control at this window size, and is any text cut off?
 
-:func:`audit` asks the built widget tree what an operator would get, one row per named control: hidden or not, where it
-sits with the scroll bars at the top, whether scrolling brings all of it into view, whether a click at its centre
-lands on it, and how much room its text needs against what it has. :func:`overlay` draws the verdicts on a grab.
+:func:`audit` asks the built widget tree what an operator would get, one row per control: hidden or not, where it sits
+with the scroll bars at the top, whether scrolling brings all of it into view, whether a click at its centre lands on
+it, and how much room its text needs against what it has. :func:`overlay` draws the verdicts on a grab.
 
 Two limits, both measured. Fold checks are final only on the ``windows`` platform: the same control sat at y 2559
 offscreen and 2866 natively, since the style differs. And text checks need real fonts: offscreen with no font files
@@ -28,13 +28,17 @@ from qtpy.QtCore import QPoint, QRect, Qt
 from qtpy.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen, QPixmap, QTextDocument
 from qtpy.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication,
                             QCheckBox, QComboBox, QGroupBox, QLabel, QLineEdit, QPushButton, QRadioButton, QScrollArea,
-                            QStyle, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionGroupBox, QToolButton,
-                            QVBoxLayout, QWidget)
+                            QScrollBar, QSlider, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionGroupBox,
+                            QTabBar, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from raman.app import gui_flows
+from raman.app.zoom_eval import rig
 
 _CONTROLS = (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QAbstractSlider, QLabel, QGroupBox,
              QAbstractItemView)
+_NEEDS_A_NAME = (QAbstractButton, QComboBox, QLineEdit, QAbstractSlider)   # with none, it still gets a row to say so
+_BUILDS_ITS_OWN = (QComboBox, QLineEdit, QTabBar, QToolBar)                # bare buttons and edits inside (measured)
+_TAB_BAR_NAMES = ("ScrollLeftButton", "ScrollRightButton")                 # Qt's, though not called qt_ (measured)
 _EDIT_SLACK_PX = 8            # a line edit's own margin round its text
 _FONT_FILES = ("arial", "arialbd", "segoeui", "segoeuib")
 _FAKE_FONTS = "not judged: fake fonts, this Qt has no font files"
@@ -187,9 +191,15 @@ def _at_the_top(window):
             area.horizontalScrollBar().setValue(across)
 
 
-def _named_controls(root):
-    return [w for w in root.findChildren(QWidget)
-            if isinstance(w, _CONTROLS) and w.objectName() and not w.objectName().startswith("qt_")]
+def _asked_about(w, window):
+    """A named control, or one an operator would use that has no name, which must not read as clean. Left out: a scroll
+    bar and what a composite control built for itself, which have no name for Qt's reasons and not the app's, and a bare
+    control in a window not open, which waits until that window is audited itself, as a Qt-built dialog holds some."""
+    name = w.objectName()
+    if name:
+        return isinstance(w, _CONTROLS) and not name.startswith("qt_") and name not in _TAB_BAR_NAMES
+    return (isinstance(w, _NEEDS_A_NAME) and not isinstance(w, QScrollBar) and w.window() is window
+            and not any(isinstance(holder, _BUILDS_ITS_OWN) for holder in gui_flows._with_holders(w)[1:]))
 
 
 def _covered_by(w, window):
@@ -209,6 +219,8 @@ def _row(root, window, w, fonts_are_fake):
     row = {"name": w.objectName(), "text": _words(w), "hidden": True, "rect": None, "visible": None,
            "below_fold": False, "scroll_needed": 0, "reachable": False, "covered_by": None,
            "text_need": None, "text_have": None, "text_what": None, "clipped": None, "problems": []}
+    if not w.objectName():
+        row["problems"].append(f"{type(w).__name__} {row['text']!r} has no objectName")
     # A named control in another window, a dialog not open, has no place in this one. The walk stops at its window.
     if gui_flows._hidden_from_the_operator(w) or w.window() is not window:
         row["problems"].append("hidden by the app")
@@ -238,8 +250,9 @@ def _row(root, window, w, fonts_are_fake):
 
 
 def audit(root, *, names=None):
-    """One row per control under ``root``: every named control, or the ones in ``names``. A name nothing has raises,
-    so a renamed control cannot read as a clean one.
+    """One row per control under ``root``: every named control and every button, combo box, line edit or slider with no
+    name, or the ones in ``names``. A name nothing has raises, so a renamed control cannot read as a clean one. A
+    control with no name is judged like the rest, with one more problem to say so and ``name`` empty.
 
     A row has ``name`` and ``text``; ``hidden``; ``rect`` and ``visible`` (the part in view), ``(x, y, w, h)`` in
     ``root``'s coordinates with the bars at the top, or None; ``below_fold`` (not all of it shows on opening) and
@@ -256,7 +269,8 @@ def audit(root, *, names=None):
         raise AuditRefused(f"{type(window).__name__} is not shown, so nothing in it has a real position: flag it "
                            f"WA_DontShowOnScreen and show it")
     fonts_are_fake = not QFontDatabase.families()
-    widgets = _named_controls(root) if names is None else [gui_flows.named(root, QWidget, name) for name in names]
+    widgets = ([w for w in root.findChildren(QWidget) if _asked_about(w, window)] if names is None
+               else [gui_flows.named(root, QWidget, name) for name in names])
     rows = []
     with _at_the_top(window) as to_the_top:
         for w in widgets:
@@ -267,7 +281,7 @@ def audit(root, *, names=None):
 
 def overlay(root, rows, path):
     """Draw ``rows`` on a grab of ``root`` with the bars at the top, and return ``path``: a red box on the part in view
-    of a control with a problem, a green box on one with none.
+    of a control with a problem, a green box on one with none. Raises ``OSError`` if the picture cannot be written.
 
     A hidden control or one wholly below the fold has no box, and a green picture must not read as all clear, so each
     such row with a problem gets a line under the grab."""
@@ -290,11 +304,11 @@ def overlay(root, rows, path):
         painter.drawRect(QRect(*row["visible"]).adjusted(0, 0, -1, -1))
     painter.setPen(QColor(255, 120, 120))
     for i, row in enumerate(unboxed):
-        painter.drawText(4, root.height() + _LINE_PX * i + _LINE_PX - 5, f"{row['name']}: {row['problems'][0]}")
+        painter.drawText(4, root.height() + _LINE_PX * i + _LINE_PX - 5,
+                         f"{row['name'] or 'No name'}: {row['problems'][0]}")
     painter.end()
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    picture.save(path, "PNG")
-    return path
+    return rig._save(picture, path)
 
 
 # --- the self-test's sample ----------------------------------------------------------------------------------------
@@ -356,7 +370,9 @@ def sample_form(defect=None):
 
     layout.addWidget(_named(QCheckBox("Show Scale Bar"), "chk_scale"))
     group = _named(QGroupBox("Contrast"), "grp_contrast")
-    QVBoxLayout(group).addWidget(_named(QLineEdit("0.35"), "edit_low"))
+    in_group = QVBoxLayout(group)
+    in_group.addWidget(_named(QLineEdit("0.35"), "edit_low"))
+    in_group.addWidget(_named(QSlider(Qt.Orientation.Horizontal), "sld_contrast"))
     layout.addWidget(group)
     layout.addSpacing(500)                # past any window this form is shown in
     layout.addWidget(_named(QPushButton("Last Control"), "btn_last"))
