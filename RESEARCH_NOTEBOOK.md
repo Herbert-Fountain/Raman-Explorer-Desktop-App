@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-516 entries across 6 months, newest first — the same order as the notebook itself.
+517 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 4 entries
+### 2026-11 — 5 entries
 
+- 2026-11-03 — [A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach](#2026-11-03--a-bench-times-every-drag-frame-from-outside-the-widget-and-an-audit-says-which-controls-an-operator-can-reach)
 - 2026-11-03 — [The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing](#2026-11-03--the-evaluation-rig-refuses-a-setup-that-would-mislead-and-the-image-compare-cannot-read-a-difference-as-nothing)
 - 2026-11-03 — [No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks](#2026-11-03--no-qt-picker-can-reach-the-operators-screen-from-a-flow-and-press-refuses-what-a-modal-window-blocks)
 - 2026-11-03 — [The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass](#2026-11-03--the-harness-presses-a-button-the-way-a-hand-reaches-it-and-a-missing-input-is-not-run-never-a-pass)
@@ -556,6 +557,62 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach
+
+### Motivation
+
+Design section 9.2 asks two things no green test answers: what a drag frame costs on the GUI thread, and whether an operator
+can reach every control at a given window size with its text whole. Step 1 needs the first, and Delivery 1's sidebar the
+second.
+
+### What was implemented
+
+- **`zoom_eval.bench`:** `run_drag` sends a real press, moves and release through `QTest` on the window's handle inside one
+  `QEventLoop.exec`. It reports handler, paint, sync, input to painted and paint gap (median, p95, max, count over 50 ms),
+  moves per second, a 2 ms heartbeat, and with `film_dir` a sheet of every tenth frame. `calibrate` is its self-test: a
+  seeded 30 ms handler and a seeded 150 ms stall, each read back within 10%, with the widget left as it was.
+- **`zoom_eval.placement`:** `audit` gives one row per named control with the scroll bars at the top: hidden, rectangle,
+  below the fold, scroll needed, reachable, what a click at its centre lands on, and text need against have. `overlay` draws
+  red and green boxes on a grab and lists under it any problem it cannot box, so a green picture cannot hide a hidden
+  control.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes.
+
+The clock delivers each event itself from inside an event filter, so it needs no help from the widget and a plain `QSlider`
+reads too. The price is that a filter already on that widget is skipped during a drag, so a scroll area's viewport is
+refused. `run_drag` gained `paint_widget`, beyond the plan, because a contrast slider takes the drag while the canvas does
+the paint.
+
+Three measurements changed the design. A before and after of the real cursor cannot show the bench moved it: with a hand on
+the mouse it read as moved in five of six runs, and a trace showed the cursor travelling before the first move and after the
+last, on no drag point. So `cursor_moved` asks whether the cursor stood on a spot just driven to. `QTest` reads a null point
+as the middle of the window: a press at (0, 0) landed at (200, 150), so a drag touching that corner lands a pixel beside it.
+And a grab sends a real paint, so a filmed run leaves the grabs out of the counts and any gap across one.
+
+The audit's first native run flagged six of eight controls on the form meant to be clean, and it was right: one long combo
+item widened the whole sidebar past its viewport, which offscreen had not shown. Fold checks stay final only on the `windows`
+platform.
+
+The design's timer drift did not reproduce today: a hidden process held 2.0 ms for 7 s with or without
+`IGNORE_TIMER_RESOLUTION`. The call is kept, Windows accepts it, and this run does not show its effect, so `calibrate`
+reports `floor_ms` for each run to read.
+
+### Verification
+
+- `test_bench.py` and `test_placement.py`: all pass offscreen and hidden on `windows`. The one assertion within a tolerance,
+  `calibrate`, is skipped on CI. Elsewhere a test asserts counts, state, or a lower bound a seeded spin cannot miss.
+- Bench self-test, hidden, 1600x1000, 200 moves at 16 ms, on `windows` at 150%: seeds read 30.01 and 150.18 ms, floor 2.01
+  ms. A plain blit reads input to painted median 2.05, p95 2.27, paint gap median 16.00, p95 16.94, 62 moves per second. A
+  worker letting the GIL go leaves the paint gap p95 at 16.99, and one holding it takes it to 125.77. At scale 1 the same
+  blit reads 0.65 hidden and 0.63 offscreen, and through the rig at 1.5 offscreen reads 1.83 against 1.76 native, so the
+  scale is what flatters.
+- Placement self-test: 5 of 5 seeded defects caught and nothing flagged on the clean form, on `windows` (0.18 s) and
+  offscreen with fonts (0.06 s). The film and the overlays were read.
+- 50 defects seeded in memory, one at a time, offscreen: 47 turned a test red at first, and the tests added for the other 3
+  turn them red too. The full suite was not run in this step.
 
 ## 2026-11-03 — The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing
 
