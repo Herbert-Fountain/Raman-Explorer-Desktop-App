@@ -39,6 +39,25 @@ def test_a_numpy_false_is_a_failed_selftest(tmp_path):
     assert rep.add("audit", "PASS", selftest=np.True_) == "PASS"
 
 
+@pytest.mark.parametrize("selftest", [{"ok": False}, {"ok": True}, {}, "failed", "", [False], 2],
+                         ids=["dict_failed", "dict_passed", "dict_empty", "text", "no_text", "list", "number"])
+def test_a_selftest_that_is_not_a_bool_is_refused(tmp_path, selftest):
+    """``bench.calibrate`` gives a dict with ``ok``, and any dict with something in it is true, so handing it over whole
+    read PASS on a failed self-test. The caller passes ``result["ok"]``, and nothing is left on the page."""
+    rep = report.Report("step", str(tmp_path))
+    with pytest.raises(TypeError, match="selftest"):
+        rep.add("bench", "PASS", selftest=selftest)
+    assert "bench" not in _read(rep)
+
+
+def test_an_array_selftest_is_refused_too(tmp_path):
+    """Not a TypeError, since numpy raises first on the comparison, but no line and no PASS all the same."""
+    rep = report.Report("step", str(tmp_path))
+    with pytest.raises(ValueError, match="truth value"):
+        rep.add("bench", "PASS", selftest=np.array([True, False]))
+    assert "bench" not in _read(rep)
+
+
 def test_a_passed_or_absent_selftest_changes_nothing_about_the_status(tmp_path):
     rep = report.Report("step", str(tmp_path))
     rep.add("one", "PASS", selftest=True)

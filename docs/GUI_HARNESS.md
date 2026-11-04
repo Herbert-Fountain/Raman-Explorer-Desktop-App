@@ -70,13 +70,21 @@ it. A picker nobody drives is a failed step (`UndrivenModalGuard`), and in pytes
 operator pressing Cancel. In pytest `QColorDialog.getColor` and the `QInputDialog` statics raise `UnexpectedDialog`, so a
 test that means to answer one monkeypatches it.
 
-**A Qt static picker nobody answers is a failed step, not a window on the screen.** `UndrivenModalGuard` cannot see
-`QFileDialog.getOpenFileName`, `getSaveFileName`, `getOpenFileNames`, `getExistingDirectory`, `QColorDialog.getColor` or
-the five `QInputDialog` statics: Qt builds those dialogs and runs their `exec` in C++, unflagged. `RealDialogGuard` patches
-those ten. Each one fails a step naming the dialog and caption and gives Qt's answer for a cancel, so the flow runs on down
-the app's cancel path. `main()` runs every flow inside it, and anything else that drives the app enters it too (the Zoom
-Figure rig and census). The answers above nest inside it and shadow it. Not patched, because nothing in `src` calls them:
-Qt's `Url` variants of the file pickers and `saveFileContent`.
+**A Qt static dialog nobody answers is a failed step, not a window on the screen.** `UndrivenModalGuard` cannot see Qt's
+statics: Qt builds those dialogs and runs their `exec` in C++, unflagged. `RealDialogGuard` patches them all: the
+`QFileDialog` pickers with their `Url` variants and `saveFileContent`, `QColorDialog.getColor`, `QFontDialog.getFont`, the
+five `QInputDialog` statics and the six `QMessageBox` ones (`warning`, `information`, `question`, `critical`, `about`,
+`aboutQt`). Each one fails a step naming the dialog and caption and gives Qt's answer for a cancel, or Cancel for a message
+box whatever it offers, so the flow runs on down the app's cancel path. `main()` runs every flow inside it, and anything
+else that drives the app enters it too (the Zoom Figure rig and census). The answers above nest inside it and shadow it. A
+message box a flow means to answer goes through `raman.app.dialogs`, where `MessageBoxDriver` has it. In pytest the
+`QMessageBox` statics and `QFontDialog.getFont` are still real, so a test that reaches one has to monkeypatch it.
+
+**`open` on a dialog is refused as well.** It returns at once, so it cannot hang, but it brings up the real dialog, unflagged.
+`UndrivenModalGuard` patches it on `QDialog` and on the six Qt classes that hold their own, records a failed step and rejects
+the dialog, so a flow waiting on `finished` goes on. Neither guard sees a plain `show` (any dialog, a `QProgressDialog` past
+its delay, a `QErrorMessage`), a `QMenu`'s `exec` or the print dialogs. A window shown that way is `hide_in_capture`'s to
+flag, and on the rig only `show_hidden`'s look at the real screen would see it.
 
 **`press(root, label)` asks the window, not the button.** `click`, `click_named` and `click_text` only ask the
 button, and a button says yes while it is covered or scrolled away. `press` runs the event queue first, since a queued

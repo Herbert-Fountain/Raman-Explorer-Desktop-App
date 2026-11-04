@@ -19,11 +19,11 @@ import numpy as np
 import pytest
 import tifffile
 from qtpy.QtCore import QMimeData, QPointF, Qt, QTimer, QUrl
-from qtpy.QtGui import QClipboard, QColor, QCursor, QDropEvent
+from qtpy.QtGui import QClipboard, QColor, QCursor, QDropEvent, QFont
 from qtpy.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
-                            QFileDialog, QFormLayout, QFrame, QGroupBox, QInputDialog, QLabel, QLineEdit,
+                            QFileDialog, QFontDialog, QFormLayout, QFrame, QGroupBox, QInputDialog, QLabel, QLineEdit,
                             QMessageBox, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
-                            QVBoxLayout, QWidget)
+                            QVBoxLayout, QWidget, QWizard)
 
 from raman.app import gui_flows
 
@@ -1508,7 +1508,19 @@ _QT_PICKERS = [(QFileDialog, "getOpenFileName", (None, "Open One"), "Open One", 
                (QInputDialog, "getMultiLineText", (None, "Note It", "Note"), "Note It", ("", False)),
                (QInputDialog, "getItem", (None, "Pick One", "Well", ["A1"]), "Pick One", ("", False)),
                (QInputDialog, "getInt", (None, "Count It", "Count"), "Count It", (0, False)),
-               (QInputDialog, "getDouble", (None, "Size It", "Size"), "Size It", (0.0, False))]
+               (QInputDialog, "getDouble", (None, "Size It", "Size"), "Size It", (0.0, False)),
+               (QFileDialog, "getOpenFileUrl", (None, "Open A Url"), "Open A Url", (QUrl(), "")),
+               (QFileDialog, "getOpenFileUrls", (None, "Open Some Urls"), "Open Some Urls", ([], "")),
+               (QFileDialog, "getSaveFileUrl", (None, "Save A Url"), "Save A Url", (QUrl(), "")),
+               (QFileDialog, "getExistingDirectoryUrl", (None, "Pick A Folder Url"), "Pick A Folder Url", QUrl()),
+               (QFileDialog, "saveFileContent", (b"content", "figure.png"), "figure.png", None),
+               (QFontDialog, "getFont", (QFont(), None, "Figure Font"), "Figure Font", lambda: (False, QFont())),
+               (QMessageBox, "warning", (None, "Warn It", "Text"), "Warn It", QMessageBox.StandardButton.Cancel),
+               (QMessageBox, "information", (None, "Tell It", "Text"), "Tell It", QMessageBox.StandardButton.Cancel),
+               (QMessageBox, "question", (None, "Ask It", "Text"), "Ask It", QMessageBox.StandardButton.Cancel),
+               (QMessageBox, "critical", (None, "Cry It", "Text"), "Cry It", QMessageBox.StandardButton.Cancel),
+               (QMessageBox, "about", (None, "About It", "Text"), "About It", None),
+               (QMessageBox, "aboutQt", (None, "About Qt"), "About Qt", None)]
 
 
 @pytest.mark.parametrize("cls, name, args, caption, cancelled", _QT_PICKERS,
@@ -1516,7 +1528,8 @@ _QT_PICKERS = [(QFileDialog, "getOpenFileName", (None, "Open One"), "Open One", 
 def test_a_flow_that_reaches_a_real_picker_exits_one_and_never_opens_it(_app, monkeypatch, own_steps, cls, name, args,
                                                                         caption, cancelled):
     """Exit 1 alone proves nothing here: conftest's refusal raises, and ``main`` turns that into a failed step too. So
-    the static is replaced with a stand-in for Qt's own, and the flow must get a cancel and run on past it."""
+    the static is replaced with a stand-in for Qt's own, and the flow must get a cancel and run on past it. A QFont's
+    answer is built here, because one built before the application has another default to compare with."""
     opened = []
     monkeypatch.setattr(cls, name, staticmethod(lambda *a, **k: opened.append(name)))
     got = []
@@ -1524,7 +1537,7 @@ def test_a_flow_that_reaches_a_real_picker_exits_one_and_never_opens_it(_app, mo
                         lambda objs, workdir, **kw: got.append(getattr(cls, name)(*args)))
     monkeypatch.setattr(gui_flows, "boot", lambda on_ready: on_ready({}))
     assert gui_flows.main(["--flow", "fl_channels"]) == 1
-    assert opened == [] and got == [cancelled]
+    assert opened == [] and got == [cancelled() if callable(cancelled) else cancelled]
     failed = [s for s in gui_flows._STEPS if not s["ok"]]
     assert len(failed) == 1, failed
     assert f"{cls.__name__}.{name}" in failed[0]["name"] and caption in failed[0]["name"]
@@ -1535,6 +1548,73 @@ def test_the_real_dialog_guard_restores_what_each_class_held(_app, own_steps):
     with gui_flows.RealDialogGuard():
         assert not [key for key, value in held.items() if key[0].__dict__[key[1]] is value], "left unguarded"
     assert {key: key[0].__dict__[key[1]] for key in held} == held
+    assert gui_flows._STEPS == []
+
+
+@pytest.fixture
+def stand_in_boxes(monkeypatch):
+    """So a guard that lets a box past fails its test, and no real modal opens in the suite's process."""
+    for name in ("warning", "question"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
+
+
+def test_a_message_box_static_answers_cancel_whatever_buttons_it_offers(_app, own_steps, stand_in_boxes):
+    """A box asking Ok or Cancel must not read as Ok, which is what a real one closed with no press says when it offers
+    only Ok. So one answer for all of them, and the app's ``!= Yes`` and ``== Ok`` both go down the cancel path."""
+    buttons = QMessageBox.StandardButton
+    with gui_flows.RealDialogGuard():
+        assert QMessageBox.warning(None, "Sure", "Text", buttons.Ok | buttons.Cancel) == buttons.Cancel
+        assert QMessageBox.question(None, "Sure", "Text", buttons.Yes | buttons.No) == buttons.Cancel
+
+
+def test_each_refusal_says_how_to_answer_what_it_refused(_app, own_steps, stand_in_boxes):
+    """A message box has no answer class of its own, so the step has to say where one can be answered."""
+    with gui_flows.RealDialogGuard():
+        QMessageBox.warning(None, "Warn It", "Text")
+    assert "raman.app.dialogs" in gui_flows._STEPS[0]["detail"]
+    assert "MessageBoxDriver" in gui_flows._STEPS[0]["detail"]
+
+
+_OPENS = [QDialog, QColorDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox, QProgressDialog]
+
+
+@pytest.mark.parametrize("cls", _OPENS, ids=[cls.__name__ for cls in _OPENS])
+def test_open_is_refused_on_each_dialog_class_that_holds_its_own(_app, own_steps, cls):
+    """``open`` shows the dialog and returns, so it would never hang, and on the native platform it would sit on the
+    operator's screen. These classes each hold their own, so a patch on ``QDialog`` alone reaches only ``QDialog``.
+    A flow waiting on ``finished`` goes on from a reject, as it would from Esc."""
+    assert "open" in cls.__dict__
+    orig = cls.__dict__["open"]
+    dlg = cls()
+    dlg.setWindowTitle("Open Me")
+    finished = []
+    dlg.finished.connect(finished.append)
+    with gui_flows.UndrivenModalGuard() as guard:
+        dlg.open()
+        assert not dlg.isVisible() and QApplication.activeModalWidget() is None
+    assert finished == [QDialog.DialogCode.Rejected]
+    assert guard.seen == [f"{cls.__name__}('Open Me').open"]
+    assert len(gui_flows._STEPS) == 1 and not gui_flows._STEPS[0]["ok"]
+    assert "Open Me" in gui_flows._STEPS[0]["name"]
+    assert cls.__dict__["open"] is orig
+
+
+def test_open_on_a_subclass_reaches_the_guard_through_what_it_inherits(_app, own_steps):
+    class _Mine(QDialog):
+        pass
+
+    with gui_flows.UndrivenModalGuard() as guard:
+        _Mine().open()
+        QWizard().open()
+    assert guard.seen == ["_Mine('').open", "QWizard('').open"]
+
+
+def test_the_undriven_modal_guard_restores_exec_and_every_open(_app, own_steps):
+    held = [(QDialog, "exec"), (QDialog, "exec_"), *((cls, "open") for cls in _OPENS)]
+    before = {key: key[0].__dict__[key[1]] for key in held}
+    with gui_flows.UndrivenModalGuard():
+        assert not [key for key in held if key[0].__dict__[key[1]] is before[key]], "left unguarded"
+    assert {key: key[0].__dict__[key[1]] for key in held} == before
     assert gui_flows._STEPS == []
 
 

@@ -27,10 +27,13 @@ class Report:
     def add(self, name: str, status: str, numbers: dict | None = None, pictures=(), selftest=None) -> str:
         """Record one harness's result. ``selftest`` is True, False, or None if it has none. Returns what the line says.
 
-        Tested for truth, not ``is False``: a harness's own check is often a numpy bool, and ``np.False_ is False`` is
-        not true."""
+        Anything else is refused. A harness gives its self-test back as a dict with ``ok`` in it, and a dict with
+        anything in it is true whatever it says, so the caller has to pass ``result["ok"]``. Tested for truth, not
+        ``is False``: a harness's own check is often a numpy bool, and ``np.False_ is False`` is not true."""
         if status not in (PASS, FAIL, NOT_RUN):
             raise ValueError(f"a line's status is {PASS!r}, {FAIL!r} or {NOT_RUN!r}, not {status!r}")
+        if selftest not in (None, True, False):
+            raise TypeError(f"a line's selftest is True, False or None, not {selftest!r}")
         failed_selftest = selftest is not None and not selftest
         shown = _FAILED_SELFTEST if failed_selftest else status
         self._lines.append({"name": name, "shown": shown, "measured": status != NOT_RUN, "numbers": numbers or {},

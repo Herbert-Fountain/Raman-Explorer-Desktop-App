@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-517 entries across 6 months, newest first — the same order as the notebook itself.
+518 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 5 entries
+### 2026-11 — 6 entries
 
+- 2026-11-03 — [A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers](#2026-11-03--a-report-refuses-a-self-test-that-is-not-a-bool-the-rigs-guards-say-what-they-cover-and-a-16-bit-color-png-keeps-its-numbers)
 - 2026-11-03 — [A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach](#2026-11-03--a-bench-times-every-drag-frame-from-outside-the-widget-and-an-audit-says-which-controls-an-operator-can-reach)
 - 2026-11-03 — [The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing](#2026-11-03--the-evaluation-rig-refuses-a-setup-that-would-mislead-and-the-image-compare-cannot-read-a-difference-as-nothing)
 - 2026-11-03 — [No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks](#2026-11-03--no-qt-picker-can-reach-the-operators-screen-from-a-flow-and-press-refuses-what-a-modal-window-blocks)
@@ -557,6 +558,61 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers
+
+### Motivation
+
+A review of the evaluation package found three places where it could read better than the truth, and two checks that could
+be broken with every test green. Each is a harness's word on whether something works, and the next steps lean on all of them.
+
+### What was implemented
+
+- **`zoom_eval.report`:** `add` refuses a `selftest` that is not True, False or None, as it already refused an unknown
+  status. The bench gives its self-test back as a dict with `ok`, and a dict with anything in it is true, so `{"ok": False}`
+  read PASS and "self-test passed". A caller now passes `result["ok"]`.
+- **`gui_flows`:** `RealDialogGuard` also refuses the six `QMessageBox` statics, `QFontDialog.getFont`, the four `Url` file
+  pickers and `saveFileContent`. `UndrivenModalGuard` also refuses `open` and rejects the dialog, so a flow waiting on
+  `finished` goes on down the cancel path.
+- **`zoom_eval.rig`:** the docstring no longer says no real dialog can open. It says what the guards cover and what they do
+  not. The self-test's exit on a failed step, its tripwire step and `_visible_windows` each have a test now.
+- **`zoom_eval.imgdiff`:** a 16-bit PNG with color or alpha is decoded by OpenCV and not Pillow, which has no such mode and
+  cut it to 8 bits with no word said.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes. No current export is a 16-bit
+color PNG, and the compare has not yet judged one, so no earlier result is affected.
+
+Three things went past what the review listed, because a measurement asked for them. `QColorDialog`, `QFileDialog`,
+`QFontDialog`, `QInputDialog`, `QMessageBox` and `QProgressDialog` each hold their own `open`, so a patch on `QDialog` alone
+reaches none of them. Pillow cuts 16-bit gray with alpha as well as RGB and RGBA. And the `Url` pickers and `saveFileContent`
+were left out earlier because nothing in `src` calls them, but that also made the rig's claim untrue, and refusing them is
+one line each.
+
+A message box answers Cancel whatever it offers. A real one closed with no press says Ok, or No for a question (measured), and
+one offering Ok and Cancel must not read as Ok. So `== Yes`, `!= Yes` and `== Ok` take the cancel path, and only an app testing
+`== No` on its own would not. The one app caller that reads the answer tests `!= Yes`.
+
+The rig's promise is narrowed, not met. A window that comes up by a plain `show` (any dialog, a `QProgressDialog` past its
+delay, a `QErrorMessage`) and a `QMenu`'s `exec` get past both guards, measured offscreen with `guard_saw` empty. The print
+dialogs hold their own `exec` and were deliberately not run, since on Windows they are the system's window on any Qt platform.
+Nothing in the app uses them. Only `show_hidden`'s look at the real screen would see a window shown this way, once it is there.
+
+### Verification
+
+- Each fix's test failed first for the right reason: no refusal in `report`, max 0 for 1000 against 1010 in `imgdiff`, and a
+  stand-in static reached in `gui_flows`. The dialog test in `test_rig.py` closes whatever really opens, so a route the guards
+  miss fails by name in seconds and does not sit out the child's timeout. The self-test and `_visible_windows` tests pass on
+  the code as it was, so they were checked by seeding defects.
+- 33 defects seeded one at a time in a throwaway copy of the tree, among them `report(); return 0`, `touched = []` and
+  `_visible_windows` returning `[]`: all 33 turned a test red. The channel order is checked against a PNG written by hand, as
+  OpenCV writing and reading its own would cancel a swap.
+- `_visible_windows` is pinned hidden on the `windows` platform. Only `IsWindowVisible` is stubbed, and no window was shown.
+- Rig self-test hidden on `windows` at 150%: 10 of 10 steps, the operator's files untouched, and the picture was read.
+- `test_report.py`, `test_imgdiff.py`, `test_rig.py`, `test_gui_flows.py`, `test_gui_env.py`, `test_bench.py` and
+  `test_placement.py`: 341 passed, 1 skipped (it is for a machine with no `windows` platform). The full suite was not run in
+  this step.
 
 ## 2026-11-03 — A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach
 

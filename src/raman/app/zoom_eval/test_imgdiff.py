@@ -3,6 +3,10 @@
 What it must never do is read as equal when they are not, so most of this is the small differences: one pixel, one
 grey level, one pixel in the rows a shrink leaves over, a different size, a different number of channels.
 """
+import struct
+import zlib
+from pathlib import Path
+
 import numpy as np
 import pytest
 import tifffile
@@ -19,6 +23,26 @@ def _busy(height=120, width=160):
 def _png(path, array):
     Image.fromarray(array).save(path)
     return str(path)
+
+
+def _png16(path, array):
+    """``array`` as a 16-bit PNG, written by hand to the format: big-endian samples and a filter byte per row. OpenCV
+    could write one, but a channel order it swaps on the way out and back would then read as right."""
+    channels = 1 if array.ndim == 2 else array.shape[2]
+
+    def _chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    header = struct.pack(">IIBBBBB", array.shape[1], array.shape[0], 16, {1: 0, 2: 4, 3: 2, 4: 6}[channels], 0, 0, 0)
+    rows = b"".join(b"\0" + row.astype(">u2").tobytes() for row in array)
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header) + _chunk(b"IDAT", zlib.compress(rows))
+                           + _chunk(b"IEND", b""))
+    return str(path)
+
+
+def _busy16(channels):
+    """Seeded 16-bit noise, so a channel swapped or a low byte lost cannot match by chance."""
+    return np.random.default_rng(16).integers(0, 65536, (24, 32, channels), dtype=np.uint16)
 
 
 @pytest.fixture
@@ -144,12 +168,62 @@ def test_a_16_bit_tiff_keeps_its_own_numbers(tmp_path):
     assert np.asarray(Image.open(r["side_by_side"])).dtype == np.uint8
 
 
-def test_a_16_bit_png_keeps_its_own_numbers(tmp_path):
+def test_a_16_bit_gray_png_keeps_its_own_numbers(tmp_path):
     a = _busy()[..., 0].astype(np.uint16) * 200
     b = a.copy()
     b[4, 5] += 1000
     r = imgdiff.compare(_png(tmp_path / "a.png", a), _png(tmp_path / "b.png", b))
     assert r["max"] == 1000 and r["bbox"] == (5, 4, 1, 1)
+
+
+@pytest.mark.parametrize("channels", [3, 4], ids=["rgb", "rgba"])
+def test_a_small_difference_between_16_bit_color_pngs_is_not_cut_away(tmp_path, channels):
+    """Pillow has no 16-bit mode with color, so it read these in 8 bits. 1000 against 1010 is one top byte, which read
+    max 0 and no box at all: two different pictures, equal."""
+    a = np.full((20, 30, channels), 1000, np.uint16)
+    b = a.copy()
+    b[4, 5, 0] = 1010
+    r = imgdiff.compare(_png16(tmp_path / "a.png", a), _png16(tmp_path / "b.png", b))
+    assert r["max"] == 10 and r["bbox"] == (5, 4, 1, 1) and r["pct_differing"] > 0
+
+
+@pytest.mark.parametrize("channels", [3, 4], ids=["rgb", "rgba"])
+def test_a_16_bit_color_png_reads_back_as_written(tmp_path, channels):
+    """Every number and the channel order, against an array and not against OpenCV's own writer."""
+    written = _busy16(channels)
+    read = imgdiff._load(_png16(tmp_path / "a.png", written))
+    assert read.dtype == np.uint16 and np.array_equal(read, written)
+    assert imgdiff.compare(str(tmp_path / "a.png"), written)["max"] == 0
+
+
+def test_a_16_bit_gray_and_alpha_png_keeps_its_own_numbers(tmp_path):
+    """Pillow cuts this kind to 8 bits as well, reading it as RGBA."""
+    written = _busy16(2)
+    read = imgdiff._load(_png16(tmp_path / "a.png", written))
+    assert read.dtype == np.uint16
+    assert np.array_equal(read, written[..., [0, 0, 0, 1]])
+
+
+def test_a_16_bit_color_png_in_a_folder_no_console_can_spell(tmp_path):
+    folder = tmp_path / "a b & c µ α"
+    folder.mkdir()
+    written = _busy16(3)
+    r = imgdiff.compare(_png16(folder / "Hoechst α.png", written), written, out_dir=str(folder / "out α"))
+    assert r["max"] == 0 and Image.open(r["side_by_side"]).size[0] > 0
+
+
+def test_a_16_bit_color_png_that_cannot_be_read_says_so(tmp_path):
+    """OpenCV answers None and raises nothing, and an empty array here would be a crash somewhere less clear."""
+    broken = Path(_png16(tmp_path / "a.png", _busy16(3)))
+    broken.write_bytes(broken.read_bytes()[:40])
+    with pytest.raises(ValueError, match="could not read"):
+        imgdiff._load(str(broken))
+
+
+def test_a_file_too_short_to_hold_a_png_header_is_left_to_pillow(tmp_path):
+    (tmp_path / "short.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    with pytest.raises(OSError):
+        imgdiff._load(str(tmp_path / "short.png"))
 
 
 def test_a_path_with_spaces_an_ampersand_and_non_ascii(tmp_path):

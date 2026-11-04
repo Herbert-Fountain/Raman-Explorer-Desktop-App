@@ -18,7 +18,8 @@ Two things are captured that a normal test cannot see:
   / ``exec_()`` with a scripted interaction, so a flow can assert what a modal actually did;
   ``MessageBoxDriver`` answers confirmations and ``FileDialogAnswer``, ``ColorDialogAnswer`` and
   ``InputDialogAnswer`` answer Qt's static pickers, each while the app's own dialog code (owner
-  resolution, box construction) still runs. ``RealDialogGuard`` fails a picker nobody answers.
+  resolution, box construction) still runs. ``RealDialogGuard`` fails a picker or a static message
+  box nobody answers.
 
 Where a label is ambiguous — every fluorescence row and the bright-field group all say "Add Tiff File"
 and "Remove" — a flow presses the one widget with that ``objectName`` inside the right group
@@ -561,6 +562,9 @@ class MessageBoxDriver:
     owner resolution through ``dialogs.main_parent`` and the box construction all still run, so a confirm
     that could not be SHOWN still fails the flow (the lesson ``DialogRecorder`` records). A box offering
     Yes is answered Yes (or No when ``answer_yes`` is False); any other box is answered Ok.
+
+    "Every" is every box built in Python. ``QMessageBox.warning`` and the other statics build theirs in
+    C++, out of this patch's reach, so ``RealDialogGuard`` refuses those.
     """
 
     def __init__(self, answer_yes=True, three_way=None):
@@ -619,14 +623,21 @@ class UndrivenModalGuard:
     load made ``--flow slide_regions`` and ``--flow slide_wells`` hang forever inside ``gui_probe.settle``
     — no failure, no timeout, no further output. A hang READS AS PROGRESS. Both flows were the slide
     operator's own verification route, so the regression was invisible in exactly the place it mattered.
+
+    ``open`` is refused too. It returns at once, so it cannot hang, but it brings up the real dialog, visible and never
+    flagged ``WA_DontShowOnScreen`` (measured offscreen 2026-11-03), and no driver here answers it. The dialog is
+    rejected, so a flow waiting on ``finished`` goes on down the cancel path. Most Qt dialog classes hold an ``open``
+    of their own, measured the same day, so a patch on ``QDialog`` alone would reach only ``QDialog`` and what
+    inherits from it, like ``QWizard`` and a dialog written in Python.
     """
 
     def __init__(self):
         self.seen = []
-        self._saved = {}
+        self._saved = []
 
     def __enter__(self):
-        from qtpy.QtWidgets import QDialog
+        from qtpy.QtWidgets import (QColorDialog, QDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox,
+                                    QProgressDialog)
 
         def _exec(dlg, *a, **k):
             what = f"{type(dlg).__name__}({dlg.windowTitle()!r})"
@@ -636,45 +647,75 @@ class UndrivenModalGuard:
                  "ModalDriver/MessageBoxDriver, or set the module's ask-disabled flag.")
             return QDialog.DialogCode.Rejected
 
-        self._saved = _patch_class_attrs(QDialog, ("exec", "exec_"), _exec)
+        def _open(dlg, *a, **k):
+            what = f"{type(dlg).__name__}({dlg.windowTitle()!r}).open"
+            self.seen.append(what)
+            step(f"a modal dialog opened with nobody driving it: {what}", False,
+                 "it would have sat on the screen with the flow going on behind it; it was rejected instead. The "
+                 "drivers answer exec and not open, so have the app call exec, or set the module's ask-disabled flag.")
+            dlg.reject()
+
+        self._saved = [(QDialog, _patch_class_attrs(QDialog, ("exec", "exec_"), _exec))]
+        self._saved += [(cls, _patch_class_attrs(cls, ("open",), _open))
+                        for cls in (QDialog, QColorDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox,
+                                    QProgressDialog)]
         return self
 
     def __exit__(self, *exc):
-        from qtpy.QtWidgets import QDialog
-        _restore_class_attrs(QDialog, self._saved)
+        for cls, saved in self._saved:
+            _restore_class_attrs(cls, saved)
         return False
 
 
 def _qt_pickers():
-    """Qt's static pickers, each as ``(class, name, where its caption is among the arguments, the caption's keyword,
-    what makes the answer Qt gives for a cancel)``."""
-    from qtpy.QtGui import QColor
-    from qtpy.QtWidgets import QColorDialog, QFileDialog, QInputDialog
+    """Qt's static dialogs, each as ``(class, name, where its caption is among the arguments, the caption's keyword,
+    what makes the answer Qt gives for a cancel)``.
+
+    A message box answers Cancel whatever it offers. A real one closed with no press says Ok, or No for a question
+    (measured), and a box offering Ok and Cancel must not read as Ok. So ``== Yes``, ``!= Yes`` and ``== Ok`` all go
+    down the cancel path, and only an app testing for ``== No`` on its own would not."""
+    from qtpy.QtCore import QUrl
+    from qtpy.QtGui import QColor, QFont
+    from qtpy.QtWidgets import QColorDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox
     return [(QFileDialog, "getOpenFileName", 1, "caption", lambda: ("", "")),
             (QFileDialog, "getSaveFileName", 1, "caption", lambda: ("", "")),
             (QFileDialog, "getOpenFileNames", 1, "caption", lambda: ([], "")),
             (QFileDialog, "getExistingDirectory", 1, "caption", str),
+            (QFileDialog, "getOpenFileUrl", 1, "caption", lambda: (QUrl(), "")),
+            (QFileDialog, "getOpenFileUrls", 1, "caption", lambda: ([], "")),
+            (QFileDialog, "getSaveFileUrl", 1, "caption", lambda: (QUrl(), "")),
+            (QFileDialog, "getExistingDirectoryUrl", 1, "caption", QUrl),
+            (QFileDialog, "saveFileContent", 1, "fileNameHint", lambda: None),
             (QColorDialog, "getColor", 2, "title", QColor),
+            (QFontDialog, "getFont", 2, "title", lambda: (False, QFont())),
             (QInputDialog, "getText", 1, "title", lambda: ("", False)),
             (QInputDialog, "getMultiLineText", 1, "title", lambda: ("", False)),
             (QInputDialog, "getItem", 1, "title", lambda: ("", False)),
             (QInputDialog, "getInt", 1, "title", lambda: (0, False)),
-            (QInputDialog, "getDouble", 1, "title", lambda: (0.0, False))]
+            (QInputDialog, "getDouble", 1, "title", lambda: (0.0, False)),
+            (QMessageBox, "warning", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "information", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "question", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "critical", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "about", 1, "title", lambda: None),
+            (QMessageBox, "aboutQt", 1, "title", lambda: None)]
 
 
 class RealDialogGuard:
-    """Turn "a Qt static picker nobody is answering" into a failed step, before a real dialog can open.
+    """Turn "a Qt static dialog nobody is answering" into a failed step, before a real dialog can open.
 
     :class:`UndrivenModalGuard` cannot see these: they build their dialog and call its ``exec`` in C++, where a patch
     on the Python class never reaches, and that dialog is never flagged ``WA_DontShowOnScreen``. Measured offscreen
-    2026-11-03: under that guard ``getOpenFileNames``, ``getColor`` and ``getText`` each opened a real nested dialog,
-    visible, and the guard saw nothing. On the native platform that would be a picker on the operator's screen with
-    the flow stopped behind it (inferred, and deliberately not run).
+    2026-11-03: under that guard ``getOpenFileNames``, ``getColor``, ``getText``, ``getFont`` and ``QMessageBox.warning``
+    each opened a real nested dialog, visible, and the guard saw nothing. On the native platform that would be a picker
+    on the operator's screen with the flow stopped behind it (inferred, and deliberately not run).
 
-    Each static records a failed step naming the dialog and its caption, then gives Qt's own answer for a cancel, so
-    the flow goes on down the app's cancel path. :class:`FileDialogAnswer`, :class:`ColorDialogAnswer` and
-    :class:`InputDialogAnswer` nest inside this and shadow it while they are on, since ``_patch_class_attrs`` and
-    ``_restore_class_attrs`` save and put back whatever the class holds, so a picker a flow answers never gets here.
+    Each static records a failed step naming the dialog and its caption, then gives Qt's own answer for a cancel (a
+    message box's is in :func:`_qt_pickers`), so the flow goes on down the app's cancel path. :class:`FileDialogAnswer`,
+    :class:`ColorDialogAnswer` and :class:`InputDialogAnswer` nest inside this and shadow it while they are on, since
+    ``_patch_class_attrs`` and ``_restore_class_attrs`` save and put back whatever the class holds, so a picker a flow
+    answers never gets here. A message box a flow answers is one built in Python, through ``raman.app.dialogs``, so
+    :class:`MessageBoxDriver` has it and a static never reaches that driver.
     """
 
     def __init__(self):
@@ -687,8 +728,9 @@ class RealDialogGuard:
                 what = f"{cls.__name__}.{name}({a[at] if len(a) > at else k.get(keyword, '')!r})"
                 self.seen.append(what)
                 step(f"a real dialog would have opened with nobody to answer it: {what}", False,
-                     "it was cancelled instead of opening. Wrap the action in a FileDialogAnswer, ColorDialogAnswer "
-                     "or InputDialogAnswer.")
+                     "it was cancelled instead of opening. A picker takes a FileDialogAnswer, ColorDialogAnswer or "
+                     "InputDialogAnswer, and a message box goes through raman.app.dialogs, where a MessageBoxDriver "
+                     "answers it.")
                 return cancelled()
             return staticmethod(_refuse)
 

@@ -63,18 +63,54 @@ def offscreen_run(tmp_path_factory):
         except rig.RigRefused:
             refused = True
         before_dialogs = gui_flows.report()
-        from qtpy.QtWidgets import QColorDialog, QDialog, QFileDialog, QInputDialog
+        from qtpy.QtCore import QTimer
+        from qtpy.QtGui import QFont
+        from qtpy.QtWidgets import (QApplication, QColorDialog, QDialog, QFileDialog, QFontDialog, QInputDialog,
+                                    QMessageBox, QProgressDialog)
+
+        # A dialog the guards miss must fail a test by name and not sit out the child's timeout, so whatever really
+        # opens is noted and closed.
+        really_opened = []
+        def _close_what_opened():
+            modal = QApplication.activeModalWidget()
+            if modal is not None:
+                really_opened.append(f"{type(modal).__name__}({modal.windowTitle()!r})")
+                modal.close()
+        watchdog = QTimer()
+        watchdog.timeout.connect(_close_what_opened)
+        watchdog.start(100)
+
         QFileDialog.getOpenFileName(None, "Open Something")
         QFileDialog.getOpenFileNames(None, "Open Several")
+        QFileDialog.getOpenFileUrl(None, "Open A Url")
+        QFileDialog.getOpenFileUrls(None, "Open Some Urls")
+        QFileDialog.getSaveFileUrl(None, "Save A Url")
+        QFileDialog.getExistingDirectoryUrl(None, "Pick A Folder Url")
         QColorDialog.getColor(title="Pick A Color")
+        QFontDialog.getFont(QFont(), None, "Pick A Font")
         QInputDialog.getText(None, "Name It", "Name")
+        QMessageBox.warning(None, "Warn It", "Text")
+        QMessageBox.information(None, "Tell It", "Text")
+        QMessageBox.question(None, "Ask It", "Text")
+        QMessageBox.critical(None, "Cry It", "Text")
+        QMessageBox.about(None, "About It", "Text")
+        QMessageBox.aboutQt(None, "About Qt")
         QDialog().exec()
+        QMessageBox().exec()
+        QFileDialog.saveFileContent(b"content", "Save Some Content")
+        opened = [cls() for cls in (QDialog, QColorDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox,
+                                    QProgressDialog)]
+        for dialog in opened:
+            dialog.setWindowTitle("Opened")
+            dialog.open()
+        QApplication.processEvents()
         print(json.dumps({"code": code, "facts": facts, "same": facts == again, "refused": refused,
                           "napari": "napari" in sys.modules,
                           "isolated": {key: os.environ[key] for key in
                                        ("NAPARI_CONFIG", "RAMAN_RECENT_FILE", gui_env.RECOVERY_ENV)},
                           "before_dialogs": before_dialogs, "after_dialogs": gui_flows.report(),
-                          "dialogs": rig.dialogs_seen()}))
+                          "dialogs": rig.dialogs_seen(), "really_opened": really_opened,
+                          "showing": [type(w).__name__ for w in QApplication.topLevelWidgets() if w.isVisible()]}))
         """, out, QT_SCALE_FACTOR="3"))
     return {**seen, "out": out}
 
@@ -163,13 +199,100 @@ def test_a_second_start_app_is_the_first_or_a_refusal(offscreen_run):
     assert offscreen_run["same"] is True and offscreen_run["refused"] is True
 
 
-def test_every_dialog_is_refused_for_the_life_of_the_process(offscreen_run):
-    """The rig's promise: nothing driven on it can open a real dialog. A hang here is a timeout, so a failure, and on
-    the offscreen platform nothing it opened could reach the screen."""
-    joined = " ".join(offscreen_run["dialogs"])
-    for name in ("getOpenFileName(", "getOpenFileNames(", "getColor(", "getText(", "QDialog("):
-        assert name in joined
+def test_every_route_the_guards_claim_is_refused_for_the_life_of_the_process(offscreen_run):
+    """What the rig's docstring promises, route by route. On the offscreen platform nothing that got past could reach
+    the screen, and a route with its own ``open`` on a subclass is named, since one on ``QDialog`` would not reach it."""
+    seen = offscreen_run["dialogs"]
+    for name in ("QFileDialog.getOpenFileName('Open Something')", "QFileDialog.getOpenFileNames('Open Several')",
+                 "QFileDialog.getOpenFileUrl('Open A Url')", "QFileDialog.getOpenFileUrls('Open Some Urls')",
+                 "QFileDialog.getSaveFileUrl('Save A Url')", "QFileDialog.getExistingDirectoryUrl('Pick A Folder Url')",
+                 "QFileDialog.saveFileContent('Save Some Content')",
+                 "QColorDialog.getColor('Pick A Color')", "QFontDialog.getFont('Pick A Font')",
+                 "QInputDialog.getText('Name It')",
+                 "QMessageBox.warning('Warn It')", "QMessageBox.information('Tell It')",
+                 "QMessageBox.question('Ask It')", "QMessageBox.critical('Cry It')",
+                 "QMessageBox.about('About It')", "QMessageBox.aboutQt('About Qt')",
+                 "QDialog('')", "QMessageBox('')",
+                 "QDialog('Opened').open", "QColorDialog('Opened').open", "QFileDialog('Opened').open",
+                 "QFontDialog('Opened').open", "QInputDialog('Opened').open", "QMessageBox('Opened').open",
+                 "QProgressDialog('Opened').open"):
+        assert name in seen
+    assert offscreen_run["really_opened"] == [] and offscreen_run["showing"] == []
     assert offscreen_run["before_dialogs"] == 0 and offscreen_run["after_dialogs"] == 1    # each one failed a step
+
+
+def test_a_failed_step_and_a_touched_file_make_the_selftest_exit_one(tmp_path):
+    """The exit code is what a later harness trusts. A refusal raises, so it says nothing about a step that simply
+    fails: here a blank form and a run that rewrites the operator's settings, in a stand-in profile. ``FAILED:`` because
+    a step's name is printed when it passes too."""
+    profile = tmp_path / "profile"
+    settings = profile / "napari" / "x" / "settings.yaml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("seeded: 1\n", "utf-8")
+    done = _script("""\
+        import sys
+        from pathlib import Path
+        from raman.app.zoom_eval import rig
+
+        def _a_defective_form():
+            from qtpy.QtWidgets import QWidget
+            Path(sys.argv[2]).write_text("rewritten: 1\\n", "utf-8")
+            return QWidget()
+
+        rig._sample_form = _a_defective_form
+        sys.exit(rig.main(["--selftest", "--out", sys.argv[1], "--platform", "offscreen"]))
+        """, tmp_path / "out", settings, LOCALAPPDATA=str(profile), USERPROFILE=str(profile), HOME=str(profile))
+    assert done.returncode == 1, done.stdout[-2000:] + done.stderr[-2000:]
+    assert "FAILED: the picture has something on it" in done.stdout
+    assert "FAILED: the operator's files were left alone" in done.stdout
+    assert "settings.yaml" in done.stdout
+
+
+def test_a_selftest_with_nothing_wrong_leaves_the_stand_in_profile_alone_and_exits_zero(tmp_path):
+    """The other half of the one above, so that test cannot pass on a tripwire that always fires."""
+    profile = tmp_path / "profile"
+    settings = profile / "napari" / "x" / "settings.yaml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("seeded: 1\n", "utf-8")
+    done = _child(["-m", "raman.app.zoom_eval.rig", "--selftest", "--out", str(tmp_path / "out"),
+                   "--platform", "offscreen"], LOCALAPPDATA=str(profile), USERPROFILE=str(profile), HOME=str(profile))
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    assert settings.read_text("utf-8") == "seeded: 1\n"
+
+
+@pytest.mark.skipif(sys.platform != "win32" or _IN_CI, reason="needs a Windows desktop")
+def test_visible_windows_names_a_window_that_windows_calls_visible(tmp_path):
+    """The one thing behind the refusals for a window on the real screen, in ``start_app`` and in ``show_hidden``. Every
+    other test replaces it or finds it empty, so ``return []`` would pass them all. Nothing is shown: the window is
+    native and hidden, and Windows's answer about it is what is stubbed, so nothing here can reach the screen."""
+    seen = _last_json(_script("""\
+        import ctypes, json, sys
+        from raman.app.zoom_eval import rig
+        rig._timer_floor_ms = lambda: 2.0       # not what this is about, and a busy machine could refuse on it
+        rig.start_app(platform="windows", run_dir=sys.argv[1])
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import QWidget
+        hidden = QWidget()
+        hidden.setWindowTitle("Seeded Hidden Window")
+        hidden.setAttribute(Qt.WA_DontShowOnScreen, True)
+        hidden.winId()                          # a native window now, and never shown
+
+        class _CallsEveryWindowVisible:
+            def __init__(self, dll):
+                self._dll = dll
+                self.IsWindowVisible = lambda _hwnd: 1
+
+            def __getattr__(self, name):
+                return getattr(self._dll, name)
+
+        real_dll = ctypes.WinDLL
+        ctypes.WinDLL = lambda name, *a, **k: _CallsEveryWindowVisible(real_dll(name, *a, **k))
+        stubbed = rig._visible_windows()
+        ctypes.WinDLL = real_dll
+        print(json.dumps({"stubbed": stubbed, "real": rig._visible_windows(), "qt_visible": hidden.isVisible()}))
+        """, tmp_path / "run"))
+    assert "Seeded Hidden Window" in seen["stubbed"]
+    assert seen["real"] == [] and seen["qt_visible"] is False
 
 
 def test_start_app_at_one_hundred_percent(tmp_path):

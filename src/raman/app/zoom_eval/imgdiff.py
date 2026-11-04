@@ -24,10 +24,31 @@ _SEARCH = 4                 # how far a shift is looked for, in whole pixels
 _CROP = 1024                # the side of the crop it is looked for on
 _GAP = 6                    # the grey column between the panels of a side by side
 _TIFF_EXTS = {".tif", ".tiff"}
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def _is_16_bit_png_with_more_than_gray(path: str) -> bool:
+    """A PNG whose header says 16 bits, in gray with alpha, RGB or RGBA. Bytes 24 and 25 are its depth and color type."""
+    with open(path, "rb") as fh:
+        head = fh.read(26)
+    return head[:8] == _PNG_SIGNATURE and head[24:26] in (b"\x10\x04", b"\x10\x02", b"\x10\x06")
+
+
+def _load_16_bit_png(path: str) -> np.ndarray:
+    """RGB or RGBA with every bit kept, by OpenCV, whose order is BGR. Through ``fromfile``, as it cannot open a path
+    outside the system's code page. It reads gray with alpha as RGBA."""
+    import cv2
+    pixels = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
+    if pixels is None:
+        raise ValueError(f"could not read {path}")
+    return cv2.cvtColor(pixels, cv2.COLOR_BGRA2RGBA if pixels.shape[2] == 4 else cv2.COLOR_BGR2RGB)
 
 
 def _load(image) -> np.ndarray:
-    """``image`` as an array: an array as it comes, or a file opened read-only, the first page of a TIFF."""
+    """``image`` as an array: an array as it comes, or a file opened read-only, the first page of a TIFF.
+
+    Pillow keeps 16 bits only for plain gray. It has no such mode with color, so it cuts those PNGs to 8 with no word
+    said, and 1000 against 1010 read as equal (measured, Pillow 12.2.0). They go to OpenCV instead."""
     if isinstance(image, np.ndarray):
         return image
     path = os.fspath(image)
@@ -35,6 +56,8 @@ def _load(image) -> np.ndarray:
         import tifffile
         with tifffile.TiffFile(path) as tf:
             return tf.pages[0].asarray()
+    if _is_16_bit_png_with_more_than_gray(path):
+        return _load_16_bit_png(path)
     prev = Image.MAX_IMAGE_PIXELS
     Image.MAX_IMAGE_PIXELS = None           # an export at 600 dpi can be past the decompression-bomb cap
     try:
