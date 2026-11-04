@@ -300,7 +300,6 @@ def press(root, label, cls=None):
     One thing a hidden window cannot do: it is never the active window, so no widget in it has focus, and a click
     moves none (measured on both platforms). A field whose edit is committed only when it loses focus is NOT
     committed by this press, so type Return there."""
-    from qtpy.QtCore import QEvent, Qt
     from qtpy.QtWidgets import QAbstractButton, QApplication
     QApplication.processEvents()                  # a queued change, or a layout still to run, would change the answer
     cls = cls or QAbstractButton
@@ -308,7 +307,14 @@ def press(root, label, cls=None):
     if len(hits) != 1:
         raise NotPressable(f"expected exactly one {cls.__name__} reading {label!r} under {type(root).__name__}, "
                            f"found {len(hits)}")
-    w, what = hits[0], repr(label)
+    return press_widget(hits[0], repr(label))
+
+
+def press_widget(w, what=None):
+    """:func:`press`, for a widget already found: one with no words to find it by, as a swatch has, or one of several that
+    read alike. Everything else about the press is the same, and so are its refusals."""
+    from qtpy.QtCore import QEvent, Qt
+    what = what or _widget_name(w)
     _refuse_out_of_reach(w, what)
     window = w.window()
     if not window.isVisible():
@@ -990,8 +996,9 @@ class ClipboardGuard:
 
 # --- boot --------------------------------------------------------------------------------------
 
-def boot(on_ready):
-    """Start the real application headless and hand ``on_ready`` the seam objects.
+def boot(on_ready, *, run_dir=None, argv=()):
+    """Start the real application headless and hand ``on_ready`` the seam objects. ``run_dir`` is ``gui_env.isolate``'s, a new
+    folder if not given, and ``argv`` what the command line would hold.
 
     The NATIVE Qt platform is used, not ``offscreen``: napari's vispy canvas asks for a real GL
     context at construction and dies with ``GLError(invalid operation)`` without one. The window
@@ -1008,7 +1015,7 @@ def boot(on_ready):
     list and crash log, and opens no file manager (see that module).
     """
     from raman.app import gui_env
-    gui_env.isolate()
+    gui_env.isolate(run_dir=run_dir)
     os.environ.pop("QT_QPA_PLATFORM", None)
     os.environ.setdefault("QT_API", "pyside6")
     import napari
@@ -1016,7 +1023,7 @@ def boot(on_ready):
     from raman.app import napari_explorer
     napari_explorer._CAPTURE_READY = on_ready
     saved = sys.argv
-    sys.argv = [sys.argv[0]]
+    sys.argv = [sys.argv[0], *argv]
     try:
         napari_explorer.main()
     finally:

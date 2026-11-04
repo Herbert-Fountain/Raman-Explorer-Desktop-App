@@ -19,6 +19,7 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit
 
 from raman.app import dialogs, gui_flows, zoom_engine, zoom_figure_jobs, zoom_figure_panel
+from raman.app.zoom_eval import census, placement
 from raman.app.zoom_figure_panel import build_zoom_figure_panel
 from raman.core import qt_wait, qt_worker
 from raman.core.app_state import AppState
@@ -28,6 +29,7 @@ from raman.session import zoom_caption as zcap
 from raman.session import zoom_contrast as zc
 from raman.session import zoom_geometry as zg
 from raman.session import zoom_model as zm
+from raman.session import zoom_ops as zo
 from raman.session import zoom_project as zp
 from raman.session import zoom_render as zr
 from raman.session.test_zoom_caption import write_with_record
@@ -924,26 +926,13 @@ def _make_active(window):
         QApplication.setActiveWindow(window)
 
 
-def test_every_button_gives_an_arrow_to_the_figure_and_keeps_focus(panel_with_b1, fake_align):
+def test_every_button_gives_an_arrow_to_the_figure_and_keeps_focus(panel_with_b1):
     """A button takes an arrow to hand focus to its neighbour, before its parent is asked, so an unrouted one drops the nudge
-    and moves focus to where the next Space would press it (contract section 23). Walked on a well opened and selected, so
-    its swatches and its edits are there too."""
-    panel = panel_with_b1
-    panel.wells._actions.toggle_well("w1")
-    panel.canvas.set_selection(0, 1)
-    _make_active(panel)
-    try:
-        buttons = [b for b in panel.findChildren(QAbstractButton) if b.isVisibleTo(panel) and b.isEnabled()]
-        assert len(buttons) >= 10
-        for button in buttons:
-            button.setFocus()
-            assert QApplication.focusWidget() is button, button.objectName()
-            before = state(panel)["wells"][0]["chain"]
-            QApplication.sendEvent(button, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier))
-            assert state(panel)["wells"][0]["chain"] != before, button.objectName()
-            assert QApplication.focusWidget() is button, button.objectName()
-    finally:
-        _make_active(None)
+    and moves focus to where the next Space would press it (contract section 23). Walked with every fold open, on a well opened
+    and selected, so that nothing a section builds gets past it."""
+    rows = census.arrow_walk(panel_with_b1)
+    assert len(rows) >= 60
+    assert not [row["name"] for row in rows if not (row["moved"] and row["kept_focus"])]
 
 
 def test_a_name_field_keeps_its_ctrl_z_and_a_drop_passes_it(panel_with_b1):
@@ -1075,3 +1064,52 @@ def test_no_recovery_copy_is_written_for_an_empty_figure(panel_with_b1):
     before = len(zp.recovery_candidates())
     press(panel_with_b1, "New")
     assert len(zp.recovery_candidates()) == before
+
+
+# --- the plan's: the census and the fold ---------------------------------------------------------------------------------------
+
+_WALKED = {}
+
+
+@pytest.fixture
+def walked(panel_with_b1, tmp_path):
+    """One walk for the tests that read it, since it is the suite's longest thing, on panels of 48 px, since what it asks is who
+    is told what. Returns the rows, the report, and whether the figure came back as it was."""
+    if not _WALKED:
+        panel_with_b1.apply(zo.set_panel_height, 48)
+        settled(panel_with_b1)
+        before = panel_with_b1.state_json()
+        rows = census.walk(panel_with_b1, tmp_path / "census")
+        report = json.loads((tmp_path / "census" / "controls.json").read_text(encoding="utf-8"))
+        _WALKED.update(rows=rows, report=report, came_back=panel_with_b1.state_json() == before)
+    return _WALKED
+
+
+def test_every_control_does_something(walked):
+    rows = walked["rows"]
+    assert not [r for r in rows if not r["changed"] and r["name"] not in census.NO_CHANGE_ALLOWED]
+    assert not [(r["name"], r["problems"]) for r in rows if r["problems"]] and walked["came_back"]
+    assert all(where != "Nowhere" for where in walked["report"]["not_walked"].values()), walked["report"]["not_walked"]
+
+
+def test_labels_follow_house_rules(walked):
+    for r in walked["rows"]:
+        assert census.is_title_case(r["text"]) and "..." not in r["text"] and r["tooltip"]
+    assert not walked["report"]["bad_words"] and not walked["report"]["order_problems"]
+
+
+@pytest.fixture
+def panel_with_nine_wells(make_panel, fake_align, folder):
+    """At the smallest of the audit's window sizes, whose fold is the one that can be missed."""
+    panel = make_panel()
+    panel.resize(1366, 768)
+    add(panel, *[path for row in "ABC" for column in "123" for path in (_gray(folder / f"P5_{row}{column}_DIC.tif"),
+                                                                        _stain(folder / f"P5_{row}{column}_Hoechst.tif"))])
+    assert len(state(panel)["wells"]) == 9
+    return panel
+
+
+def test_nine_wells_keep_export_and_the_table_above_the_fold(panel_with_nine_wells):
+    rows = {r["name"]: r for r in placement.audit(panel_with_nine_wells)}
+    for name in ("btn_export_tiff", "table_show", "cmb_blend"):
+        assert not rows[name]["below_fold"] and rows[name]["reachable"]
