@@ -407,9 +407,9 @@ def _table_resample(src, start_x, start_y, w, h, out_w, out_h, limit_x, limit_y,
 
 
 def _read_region(out, ident, axes, plane, x0, y0, x1, y1):
-    """Fill the float32 array ``out`` with the file's rows ``y0`` to ``y1`` and columns ``x0`` to ``x1``, through tifffile's
-    zarr view. Open, read one batch, close: a whole-image panel on a cold USB drive takes seconds, and a save must be
-    able to land during it. Batches end on multiples of a power of two, so no tile row is decoded twice."""
+    """Fill ``out``, float32 or the file's own data type, with the file's rows ``y0`` to ``y1`` and columns ``x0`` to ``x1``,
+    through tifffile's zarr view. Open, read one batch, close: a whole-image panel on a cold USB drive takes seconds, and
+    a save must be able to land during it. Batches end on multiples of a power of two, so no tile row is decoded twice."""
     import tifffile
     import zarr
     top = y0
