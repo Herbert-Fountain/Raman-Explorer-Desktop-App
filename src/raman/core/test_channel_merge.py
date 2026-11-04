@@ -260,6 +260,38 @@ def test_a_tick_computes_only_the_channel_that_changed(monkeypatch, supply, blen
         assert len(weighted) == len(set(BLUE))
 
 
+@pytest.mark.parametrize("blend", cm.BLENDS)
+def test_a_kept_channel_is_computed_once_for_the_rows_of_a_panel(monkeypatch, blend):
+    """One channel drawn in two rows of a panel, as a stain's own row and Merged are. ``keep`` must save the second
+    computation and change no byte."""
+    channels, gray_key, keys = _panels("float32 averages with gamma")
+    merger = cm.Merger()
+    for key, ch in channels.items():
+        merger.set_channel(key, ch["raw"], ch["lo"], ch["hi"], ch["gamma"], ch["color"], ch["coverage"],
+                           invert=ch["invert"], keep=True)
+    contrasts = []
+    contrast = cm._contrast
+    monkeypatch.setattr(cm, "_contrast", lambda raw, lo, hi, *rest: contrasts.append(hi) or contrast(raw, lo, hi, *rest))
+    alone = merger.compose(blend, None, keys[:1])
+    merged = merger.compose(blend, gray_key, keys)
+    assert len(contrasts) == len(keys) + 1
+    monkeypatch.setattr(cm, "_contrast", contrast)
+    assert np.array_equal(alone, _set_all(cm.Merger(), channels).compose(blend, None, keys[:1]))
+    assert np.array_equal(merged, _set_all(cm.Merger(), channels).compose(blend, gray_key, keys))
+
+
+@pytest.mark.parametrize("blend", cm.BLENDS)
+@pytest.mark.parametrize("gamma", [0.1, 1.5, 5])
+def test_gamma_over_exact_zero_adds_nothing(blend, gamma):
+    """Hoechst is 99% exact zero, and those pixels go through cv2.pow lifted off zero because it is 7 times as fast. They
+    still have to read as nothing, at every gamma the tool allows and over every gray level."""
+    gray = np.repeat(np.arange(256, dtype=np.float32)[None] / 255, 40, axis=0)
+    m = cm.Merger()
+    m.set_channel("g", gray, 0, 1, 1, None, None)
+    m.set_channel("s", np.zeros_like(gray), 0, 1, gamma, (1.0, 1.0, 1.0), None)
+    assert np.array_equal(m.compose(blend, "g", ["s"]), m.compose(blend, "g", []))
+
+
 @pytest.mark.parametrize("other_view", [np.transpose, lambda a: a[:20]],
                          ids=["turned in place", "cropped at its corner"])
 def test_another_view_of_the_same_buffer_is_a_change(other_view):

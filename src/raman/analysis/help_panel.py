@@ -25,6 +25,7 @@ def build_help_widget():
         <li><b>Targeting Setup</b> &mdash; the starting point. Load your bright-field image and configuration, identify cells, and mark the corners of the Raman scan area so the scan can be aligned to the image and the measured cells identified. This is where a session begins.</li>
         <li><b>Explore</b> &mdash; browse the targeted Raman data for the loaded session. Click a measured cell (or a point on the two-band scatter) to view its preprocessed spectrum in the docked Selected-Cell Spectra panel. Entering Explore auto-loads from the current session and scan, so no manual build step is needed; it rebuilds only when the scan has changed.</li>
         <li><b>Results</b> &mdash; population-level analysis of the targeted scan. The same clustering and heatmap panel as the older Analysis view, but fed by the Explore data: a cell image on the left and <i>Clustering</i> / <i>Heatmap</i> tabs on the right (PCA, UMAP, t-SNE, K-means/HDBSCAN). Selection is two-way &mdash; clicking an embedding dot or a cell outlines it (in red), and an active cluster overlay colors the cells by cluster.</li>
+        <li><b>Zoom Figure</b> &mdash; a first trial of a figure tab, on two named P5 B1 files: drag a box or the contrast slider to judge how it feels. It is not bound to a well, works with no experiment open, and saves nothing yet.</li>
         </ul>
 
         <h3>Help</h3>

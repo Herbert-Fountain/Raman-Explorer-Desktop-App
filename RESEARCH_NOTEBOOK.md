@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-522 entries across 6 months, newest first — the same order as the notebook itself.
+523 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 10 entries
+### 2026-11 — 11 entries
 
+- 2026-11-03 — [A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels](#2026-11-03--a-zoom-figure-tab-in-the-menu-bar-for-now-a-trial-panel-to-judge-by-hand-how-a-native-drag-feels)
 - 2026-11-03 — [The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout](#2026-11-03--the-tripwire-watches-the-whole-explorer-folder-and-any-rexp-and-the-tree-guard-refuses-a-worktree-run-from-the-main-checkout)
 - 2026-11-03 — [The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row](#2026-11-03--the-benchs-self-test-can-say-no-to-a-coarse-timer-a-moved-cursor-or-a-raising-handler-and-the-audit-gives-an-unnamed-control-a-row)
 - 2026-11-03 — [A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers](#2026-11-03--a-report-refuses-a-self-test-that-is-not-a-bool-the-rigs-guards-say-what-they-cover-and-a-16-bit-color-png-keeps-its-numbers)
@@ -562,6 +563,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels
+
+### Motivation
+
+Herb asked for the ZoomFigure tool as a tab of the app, and how it feels is a requirement. Whether a native panel can match the
+page is the design's real risk, so Step 1 puts a throwaway panel in the real window before anything is built on it. Herb's hands
+decide at checkpoint 1, and if it feels worse than the HTML the plan stops and comes back to embedding.
+
+### What was implemented
+
+- **The tab.** `Zoom Figure`, right of Machine Learning, not bound to a well: pressing it swaps nothing, asks nothing and works with
+  no experiment. It is built once and re-shown. A build that fails says so through `dialogs.error`. `main()` paid with 8 blank lines.
+- **`zoom_feel_spike.FeelPanel`,** deleted when the real tab comes. Three rows of four panels sharing boxes on the P5 B1 files, read
+  only from E: on a worker: DIC, Hoechst, and Merged by Screen over the DIC with gamma 1.5 on the stains and a second stain, the same
+  Hoechst in green, only to load the compositor. Box drag, a contrast slider, a streaming pass and pyramid, exact pixels on release.
+  With the files missing it says so in words. `RAMAN_ZOOM_FRAMES=<path>` logs each frame's numbers and the real scale to JSONL.
+- **`channel_merge`.** `set_channel(..., keep=True)` keeps a channel's values from its first compose, for the rows of one panel.
+  Gamma lifts exact zero off zero before `cv2.pow`, which took 1.75 ms against 0.24 ms at 0.25 Mpx with 92% exact zero.
+- **`tools/zoomfigure_html/run_checkpoint.cmd`** starts a second copy from the worktree with its settings, Open Recent list, recovery
+  folder and frame log in a temp folder. The bench and the hidden boot are in `docs/zoom_figure/probes/harness/s8_*.py`.
+
+### Methodological decisions
+
+A figure's preview only: nothing here measures a stain or writes to a well. The offset (29, 23) is this pair's measured one, in
+`shift_plane_to_bf`'s convention. The lift off zero comes out at most 2.6e-8 at the tool's highest gamma, which `1 - v` rounds away
+and no 8-bit level can see, and a test checks that at gamma 0.1, 1.5 and 5 over every gray level. Gamma 1.5 is there to load the
+compositor and does brighten the stain on screen. The reduced-size composite during a drag was not needed and is not in.
+
+### Verification
+
+Bench on the real files, hidden, `windows` platform at scale 1.5, calibrate reading 30.0 and 150.1 ms, 4 runs of each scenario at
+1 to 7% CPU, 200 moves each and all 200 composed: input to painted median and p95 of 18.0 to 18.3 and 19.8 to 21.9 ms for a box drag,
+11.2 to 11.4 and 13.3 to 14.3 ms for a contrast drag, and 18.6 to 18.8 and 23.7 to 24.8 ms for a box drag during a cold read, with
+the disk's own counter showing 208 to 224 MB read from E: during each drag. Target: median under 20 ms, p95 under 50 ms. The first
+build read 42 and 45 ms for a box drag and 30 and 32 ms for contrast. The film shows every row filled in every frame, with no flash.
+**These numbers stop at the raster.** A hidden window presents nothing, so they say what the GUI thread spends and not how a drag
+looks on a real display. Hidden real boot through the capture seam: the tab appears, the router and the bullet move, no well swap,
+no dialog, no experiment, the picture is right by eye, and the tripwire's list of changes is empty.
 
 ## 2026-11-03 — The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout
 

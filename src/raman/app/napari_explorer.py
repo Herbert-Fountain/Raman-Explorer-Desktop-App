@@ -2858,6 +2858,38 @@ def _make_ml_controller(*, show_central_override, set_active_mode_style, explore
     return SimpleNamespace(switch=switch, build_widget=build_widget)
 
 
+def _make_zoom_figure_controller(*, show_central_override, set_active_mode_style, get_experiment,
+                                 experiment_folder, owner, cfg):
+    """Assemble the Zoom Figure mode controller: a full-window mode to the right of Machine Learning, not bound
+    to a well (design section 7.1), so clicking it never swaps wells or asks anything.
+
+    Help's lifetime, not Machine Learning's: built on the first visit and re-shown after that, because a figure
+    holds loaded images and hand-placed boxes. The import is lazy so the panel stays out of the boot path. A
+    build that fails says so through ``dialogs.error``, since ``_safe_switch_mode`` only logs, and raises on, so
+    the router does not record a tab that never appeared.
+
+    For now the panel is the throwaway feel check of Step 1, which reads two named files and neither asks for an
+    experiment nor looks at ``cfg``. ``get_experiment`` is to be called only when ``experiment_folder()`` is not
+    None: with no folder it builds a plate that was never saved."""
+    from types import SimpleNamespace
+    held = {"widget": None}
+
+    def switch():
+        if held["widget"] is None:
+            try:
+                from raman.app.zoom_feel_spike import FeelPanel
+                held["widget"] = FeelPanel()
+            except Exception as exc:
+                from raman.app import dialogs
+                dialogs.error(owner, f"The Zoom Figure Tab Could Not Be Built: {exc}")
+                raise
+        held["widget"].entered()
+        show_central_override(held["widget"])
+        set_active_mode_style("Zoom Figure")
+
+    return SimpleNamespace(switch=switch, held=held)
+
+
 def _quiesce_background_work():
     """Stop and WAIT for in-flight background tasks, after the event loop has returned.
 
@@ -3144,10 +3176,6 @@ def main():
 
     from raman.app.scatter_selection import apply_selection_to_scatter as _apply_selection_to_scatter   # Track B/B2.3
 
-
-
-
-
     # ----- Embedding cache (UMAP/t-SNE coords saved to disk) -------------
     # Background embedding precompute + the shared embedding-cache accessors,
     # lifted to embedding_runner.EmbeddingPrecompute (D5 — keeps main() under the
@@ -3171,18 +3199,14 @@ def main():
         (127, 127, 127, 200),   # grey
     ]
 
-
-
-
     def _build_help_widget():
         from raman.analysis import help_panel as _panel   # extracted (roadmap E13-B); thin delegator
         return _panel.build_help_widget()
 
-
     def _set_active_mode_style(active):
         """Thin delegator to ModeStyler (roadmap E14). setFont(bold) is unreliable on QMenuBar, so the
         active mode is marked by prefixing a ● bullet to its label (the ``&`` preserves the Alt
-        accelerator). The styler is built once the six mode actions exist (just below); this closure
+        accelerator). The styler is built once the seven mode actions exist (just below); this closure
         resolves it at call time."""
         return _mode_styler.set_active(active)
 
@@ -3246,6 +3270,7 @@ def main():
         ModeSpec("Explore", "&Explore", lambda: _safe_switch_mode(_mode_router, "Explore")),
         ModeSpec("Results", "&Results", lambda: _safe_switch_mode(_mode_router, "Results")),
         ModeSpec("Machine Learning", "&Machine Learning", lambda: _safe_switch_mode(_mode_router, "Machine Learning")),
+        ModeSpec("Zoom Figure", "&Zoom Figure", lambda: _safe_switch_mode(_mode_router, "Zoom Figure")),
     ], after_action=_after_file_action)
     _targeting_setup_action = _mode_handle.actions["Targeting Setup"]
     _explore_action = _mode_handle.actions["Explore"]
@@ -3256,7 +3281,7 @@ def main():
     _help_action = QAction("&Help", _menubar)
 
     # E14: the active-mode menubar styling is now ModeStyler (src/app_shell.py); the
-    # _set_active_mode_style closure above delegates to it. Built here, once the six mode actions exist.
+    # _set_active_mode_style closure above delegates to it. Built here, once the seven mode actions exist.
     from raman.app import app_shell as _ash
     _mode_styler = _ash.ModeStyler([
         ("Experiment", _mode_handle.actions["Experiment"], "&Experiment"),
@@ -3264,6 +3289,7 @@ def main():
         ("Explore", _explore_action, "&Explore"),
         ("Results", _results_action, "&Results"),
         ("Machine Learning", _mode_handle.actions["Machine Learning"], "&Machine Learning"),
+        ("Zoom Figure", _mode_handle.actions["Zoom Figure"], "&Zoom Figure"),
         ("Help", _help_action, "&Help"),
     ])
 
@@ -3609,6 +3635,11 @@ def main():
         show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style,
         explore_source=_explore_source, targeting_bridge=_targeting_bridge, cfg=cfg, label_css=_label_css)
     _mode_router.register("Machine Learning", _ml_controller.switch, kind="central")
+    # Zoom Figure mode (right of Machine Learning), not bound to a well; see _make_zoom_figure_controller.
+    _zoom_figure_controller = _make_zoom_figure_controller(
+        show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, get_experiment=_experiment_controller.get_experiment,
+        experiment_folder=_experiment_controller.experiment_folder, owner=_targeting_window_obj, cfg=cfg)
+    _mode_router.register("Zoom Figure", _zoom_figure_controller.switch, kind="central")
 
     # Hide napari's built-in Layer List + Layer Controls docks at startup
     # so the segmentation panel takes the full left height. The user can

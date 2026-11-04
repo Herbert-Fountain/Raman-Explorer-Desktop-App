@@ -1,0 +1,36 @@
+@echo off
+rem Checkpoint 1 of the Zoom Figure tab: double-click this, press Zoom Figure, and drag a box and the contrast slider,
+rem beside the HTML tool on the same files.
+rem
+rem It starts a second copy of the app from this worktree, with its own window. Herb's running app is not touched: the
+rem napari settings, the Open Recent list and the recovery folder all point at a temp folder before Python starts. The
+rem frame log lands there too, as frames.jsonl.
+rem
+rem The paths hold spaces and an ampersand, so every use of one is inside quotes, and each set quotes its whole assignment.
+setlocal
+for %%I in ("%~dp0..\..") do set "TREE=%%~fI"
+for %%I in ("%TREE%\..\..\..") do set "MAIN=%%~fI"
+set "PY=%MAIN%\.venv\Scripts\python.exe"
+set "RUN=%TEMP%\raman_zoom_eval\checkpoint1"
+
+if not exist "%PY%" goto no_python
+if not exist "%RUN%" mkdir "%RUN%"
+
+set "PYTHONPATH=%TREE%\src"
+set "NAPARI_CONFIG=%RUN%\settings.yaml"
+set "RAMAN_RECENT_FILE=%RUN%\recent.json"
+set "RAMAN_ZOOM_RECOVERY_DIR=%RUN%\recovery"
+set "RAMAN_ZOOM_FRAMES=%RUN%\frames.jsonl"
+
+rem The temp copy of the settings this Python would use. Only ever read from: napari rewrites NAPARI_CONFIG, not this.
+for /d %%D in ("%LOCALAPPDATA%\napari\.venv_*") do if exist "%%~fD\settings.yaml" copy /y "%%~fD\settings.yaml" "%NAPARI_CONFIG%" >nul
+
+cd /d "%TREE%"
+"%PY%" -B -m raman.app.napari_explorer --config "configs\config.yaml"
+if errorlevel 1 pause
+exit /b
+
+:no_python
+echo Cannot find the Python this runs under: "%PY%"
+pause
+exit /b 1

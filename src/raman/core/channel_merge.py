@@ -25,6 +25,10 @@ BLENDS = tuple(_FORMULAS)
 
 _WHITE = (1.0, 1.0, 1.0)
 
+#: What exact zero goes through cv2.pow as: the smallest normal float32. At the tool's highest gamma, 5, it comes out as
+#: 2.6e-8, which 1 - v rounds away and no 8-bit level can see.
+_POW_FLOOR = float(np.finfo(np.float32).tiny)
+
 #: One thread per color plane. Shared, so a frame does not pay to start threads. Only cv2 arithmetic runs on it, and
 #: nothing on it submits to it, so one Merger on the GUI thread and another in an export can share it.
 _POOL = ThreadPoolExecutor(3, thread_name_prefix="channel-merge")
@@ -77,8 +81,9 @@ def _contrast(raw, lo, hi, gamma, invert, coverage):
     # fmax and fmin, because clip keeps a NaN: it would pass on through the product and take the gray with it.
     np.fmin(np.fmax(t, 0.0, out=t), 1.0, out=t)
     if gamma != 1:
-        # By rows, on the pool: at 2 Mpx cv2.pow takes 12 ms over exact zero against 2.7 ms over values, and Hoechst
-        # is 99% exact zero.
+        # Off zero first: at 0.25 Mpx cv2.pow takes 1.75 ms with 92% exact zero against 0.24 ms lifted off it (measured),
+        # and Hoechst is 99% exact zero. By rows, on the pool, for a large panel.
+        np.maximum(t, _POW_FLOOR, out=t)
         rows = [part for part in np.array_split(t, 3) if part.size]
         list(_POOL.map(lambda part: cv2.pow(part, 1 / gamma, dst=part), rows))
     if invert:
@@ -125,16 +130,17 @@ def _same_buffer(a, b):
 class _Channel:
     """One channel's inputs, and what it has kept for a drag.
 
-    It keeps nothing until a compose finds it unchanged since the last one. So the channel under the pointer and an
-    export, which composes once, hold no more than their inputs, and a drag still finds the other channels ready.
+    It keeps nothing until a compose finds it unchanged since the last one, unless told to from the start. So the
+    channel under the pointer and an export, which composes once, hold no more than their inputs, and a drag still finds
+    the other channels ready.
     """
 
-    def __init__(self, raw, levels, color, coverage):
+    def __init__(self, raw, levels, color, coverage, keep=False):
         self.raw = raw
         self.levels = levels                     # lo, hi, gamma, invert
         self.color = color
         self.coverage = coverage
-        self.composed = False
+        self.composed = keep
         self._values = None
         self._factors = {}
 
@@ -180,17 +186,18 @@ class Merger:
     def __init__(self):
         self._channels = {}
 
-    def set_channel(self, key, raw, lo, hi, gamma, color, coverage, *, invert=False):
+    def set_channel(self, key, raw, lo, hi, gamma, color, coverage, *, invert=False, keep=False):
         """Give ``key`` its raw plane, levels in raw units, gamma, color from 0 to 1 (``None`` for a gray channel) and
         coverage from 0 to 1 (``None`` for all covered). Setting what it already has, as the same arrays or as new views
-        of the same memory in the same layout, keeps what it has kept."""
+        of the same memory in the same layout, keeps what it has kept. ``keep`` keeps its values from its first compose,
+        for a channel drawn more than once before it changes, as the rows of one panel are."""
         raw = np.asarray(raw)
         coverage = None if coverage is None else np.asarray(coverage)
         if raw.ndim != 2:
             raise ValueError(f"Channel {key!r} needs one plane, not an array of shape {raw.shape}")
         if gamma <= 0:
             raise ValueError(f"Channel {key!r} has a gamma of {gamma}: it must be above 0")
-        channel = _Channel(raw, (float(lo), float(hi), float(gamma), bool(invert)), _unit_color(color), coverage)
+        channel = _Channel(raw, (float(lo), float(hi), float(gamma), bool(invert)), _unit_color(color), coverage, keep)
         if not channel.same_as(self._channels.get(key)):
             self._channels[key] = channel
 

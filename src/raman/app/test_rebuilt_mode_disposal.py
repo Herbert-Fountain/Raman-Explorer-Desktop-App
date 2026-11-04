@@ -151,3 +151,10 @@ def test_the_persistent_modes_are_left_alone():
         if fn is None:
             continue                       # defined inside main() in some builds
         assert "_show_and_dispose" not in inspect.getsource(fn)
+
+
+def test_zoom_figure_factory_does_not_rebuild():
+    """A figure holds loaded images and hand-placed boxes, so visiting another tab must not cost it them."""
+    import inspect
+    from raman.app import napari_explorer as ne
+    assert "_show_and_dispose" not in inspect.getsource(ne._make_zoom_figure_controller)

@@ -621,6 +621,66 @@ def test_experiment_mode_is_wired_first_into_the_menubar():
     assert '("Experiment", _mode_handle.actions["Experiment"], "&Experiment")' in src
 
 
+def test_zoom_figure_is_right_of_machine_learning_and_registered():
+    import inspect
+    src = inspect.getsource(ne.main)
+    assert src.index('ModeSpec("Machine Learning"') < src.index('ModeSpec("Zoom Figure"')
+    assert '_mode_router.register("Zoom Figure"' in src
+    assert '("Zoom Figure", _mode_handle.actions["Zoom Figure"], "&Zoom Figure")' in src
+
+
+def test_zoom_figure_is_not_well_bound():
+    assert "Zoom Figure" not in ne._WELL_BOUND_MODES
+
+
+def _zoom_figure_controller(owner="owner"):
+    shown, styled = [], []
+    controller = ne._make_zoom_figure_controller(
+        show_central_override=shown.append, set_active_mode_style=styled.append,
+        get_experiment=lambda: pytest.fail("the tab asks for an experiment only when one is open"),
+        experiment_folder=lambda: None, owner=owner, cfg={})
+    return controller, shown, styled
+
+
+def test_zoom_figure_builds_once_and_keeps_its_panel(monkeypatch):
+    """The figure survives leaving the tab: this is Help's lifetime, not Machine Learning's rebuild."""
+    from raman.app import zoom_feel_spike
+    built = []
+
+    class _Panel:
+        def __init__(self):
+            built.append(self)
+            self.entered_times = 0
+
+        def entered(self):
+            self.entered_times += 1
+
+    monkeypatch.setattr(zoom_feel_spike, "FeelPanel", _Panel)
+    controller, shown, styled = _zoom_figure_controller()
+    controller.switch()
+    controller.switch()
+    assert len(built) == 1 and shown == [built[0], built[0]] and built[0].entered_times == 2
+    assert styled == ["Zoom Figure", "Zoom Figure"] and controller.held["widget"] is built[0]
+
+
+def test_zoom_figure_shows_a_build_failure_and_stays_where_it_was(monkeypatch):
+    """A builder that raises must not be a click into the void: ``_safe_switch_mode`` only logs. It raises on after
+    saying so, so the router does not record a tab that never appeared."""
+    from raman.app import dialogs, zoom_feel_spike
+    said = []
+
+    def _no_panel():
+        raise OSError("no panel today")
+
+    monkeypatch.setattr(zoom_feel_spike, "FeelPanel", _no_panel)
+    monkeypatch.setattr(dialogs, "error", lambda owner, text: said.append((owner, text)))
+    controller, shown, styled = _zoom_figure_controller(owner="the owner")
+    with pytest.raises(OSError):
+        controller.switch()
+    assert said and said[0][0] == "the owner" and "no panel today" in said[0][1]
+    assert not shown and not styled and controller.held["widget"] is None
+
+
 class TestExperimentFolderName:
     """``_experiment_folder_name`` — the operator names an experiment and that name becomes a
     DIRECTORY, so it is sanitised rather than handed to the filesystem verbatim."""
