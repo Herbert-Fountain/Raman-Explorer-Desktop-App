@@ -21,6 +21,7 @@ PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow fl_chan
 PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow loose_sessions     # a save IS an experiment; File ▸ open
 PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow open_recent        # File ▸ Open Recent, one click each
 PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow file_new_experiment  # File ▸ New Experiment: save, close, name
+PYTHONPATH=src .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow zoom_figure         # the Zoom Figure tab, whole job, on the real P5 B1 pair
 PYTHONPATH=src .venv/Scripts/python.exe -B scripts/fl_channels_real_size.py                 # the same flow at whole-slide size
 ```
 
@@ -102,6 +103,8 @@ target or one behind a modal. Never `QTest.mouseMove(widget)` with no button hel
 thread, since `click` and `press` return normally when a slot raises, and a step fails on its `.errors`. `LogGuard`
 keeps the `raman` logger's records, and `ClipboardGuard` records copies instead of writing the real clipboard.
 `step_not_run(name, reason)` marks a step whose input is absent: the run exits 2 if no step failed, and 1 if one did.
+
+**The `zoom_figure` flow** is the first to run its whole route under the guards with the tripwire on as well: `main` snapshots the operator's files before the boot and fails a step on any change. It also shows what a hidden window cannot try: it fires Ctrl+S's `QShortcut` by its own signal, since a window that is never active gets no key routing. Its pictures, trees and state land in the run's folder under `zoom_figure_flow`. `docs/zoom_figure/probes/harness/s22_real_close.py` takes a boot the rest of the way, through the real `napari.run` to the process's own exit code, which no capture boot reaches.
 
 **Add a flow** as `flow_x(objs, workdir, **options)` and register it in `gui_flows.FLOWS`. `main()` passes
 every flow the same options — `slide`, `bf`, `fl` (`{"blue", "green", "red"}` paths), `save_wells`, `shot`,
