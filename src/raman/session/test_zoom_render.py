@@ -547,15 +547,26 @@ def test_only_a_merged_panel_can_hide_a_stain(bright_dic_figure):
     assert zoom_render.hidden_shares(S, panels(S), reader) == {}
 
 
-def test_hidden_shares_pool_the_pixels_of_a_wells_merged_panels(bright_dic_figure):
-    S = zm._copy(bright_dic_figure)
+def test_hidden_shares_pool_the_pixels_of_a_wells_merged_panels(tmp_path):
+    """A DIC dark on its left half and bright on its right, under a stain across both. The whole image hides 400 of 800 stain
+    pixels and a box on the right half all 400 of its own, so what the figure shows is 800 of 1200."""
+    dic = np.zeros((40, 60), np.uint16)
+    dic[:, 30:] = 60000
+    stain = np.zeros((40, 60, 3), np.uint16)
+    stain[10:30, 10:50, 2] = 60000
+    tifffile.imwrite(tmp_path / "dic.tif", dic)
+    tifffile.imwrite(tmp_path / "stain.tif", stain, photometric="rgb")
+    files = (_placed(str(tmp_path / "dic.tif"), "dic", "gray", 0, (40, 60), name="DIC"),
+             _placed(str(tmp_path / "stain.tif"), "s", "stain", 2, (40, 60), name="Hoechst"))
+    S = place_group(new_figure(), PlacedGroup(files, {("s", "dic"): _ok((0, 0))}))
     S["nPanels"] = 2
-    S["wells"][0]["chain"] = [{"x": 0, "y": 0, "w": 60, "h": 40}, {"x": 20, "y": 0, "w": 20, "h": 10}]
-    S["shared"]["hoechst:stain:uint16"]["max"] = [60000]
-    first, second = panels(S)
-    assert second["img"]["w"] > 0
-    both = zoom_render.hidden_shares(S, [first, second], reader)
-    assert both == {("w1", "hoechst:stain:uint16"): pytest.approx(1)}
+    S["wells"][0]["chain"] = [{"x": 0, "y": 0, "w": 60, "h": 40}, {"x": 30, "y": 0, "w": 30, "h": 40}]
+    _levels(S, GRAY_KEY, 0, 60000)
+    _levels(S, "hoechst:stain:uint16", 0, 60000)
+    both = panels(S, 40)
+    assert [(p["img"]["w"], p["img"]["h"]) for p in both] == [(60, 40), (30, 40)]
+    assert zoom_render.hidden_shares(S, both, reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(800 / 1200)}
+    assert zoom_render.hidden_shares(S, both[:1], reader) == {("w1", "hoechst:stain:uint16"): pytest.approx(0.5)}
 
 
 # --- what it lets through, and what it leaves alone -----------------------------------------------------------------
