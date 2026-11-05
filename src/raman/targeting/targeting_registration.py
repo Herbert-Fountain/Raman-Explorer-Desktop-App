@@ -445,6 +445,12 @@ class RegistrationMixin(_Base):
                 _summary()
             except Exception:
                 _logger.debug("slide-wells summary refresh after a scale change skipped", exc_info=True)
+        _sensor = getattr(self, "_refresh_sensor_after_scale_change", None)
+        if callable(_sensor):
+            try:
+                _sensor()
+            except Exception:
+                _logger.debug("sensor-placement refresh after a scale change skipped", exc_info=True)
 
     def _update_corner_ui(self):
         from raman.core import landmarks as _lmk

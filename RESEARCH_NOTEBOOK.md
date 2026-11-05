@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-515 entries across 6 months, newest first — the same order as the notebook itself.
+516 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 2 entries
+### 2026-11 — 3 entries
 
+- 2026-11-03 — [The sensor grid states nothing without a scale, and what 0.363 did to the per-point FL experiment](#2026-11-03--the-sensor-grid-states-nothing-without-a-scale-and-what-0363-did-to-the-per-point-fl-experiment)
 - 2026-11-03 — [The Targeting Setup scale bar refuses without a named scale, and the 0.346 µm/px in the A2 figure turns out to be the 0.363 placeholder](#2026-11-03--the-targeting-setup-scale-bar-refuses-without-a-named-scale-and-the-0346-µmpx-in-the-a2-figure-turns-out-to-be-the-0363-placeholder)
 - 2026-11-03 — [The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window](#2026-11-03--the-figure-board-draws-the-stain-under-its-rings-the-saved-well-reader-keeps-a-wells-offset-canvas-kept-files-and-window)
 
@@ -555,6 +556,137 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-03 — The sensor grid states nothing without a scale, and what 0.363 did to the per-point FL experiment
+
+### Motivation
+
+The scale bar entry of this date lists two more live readers of the hidden pixel-size widget, which holds
+`PIXEL_SIZE_DEFAULT_UM` = 0.363 on any image with no scale, and one experiment that reads the same number out of a
+manifest. This entry fixes the sensor grid and reports on the experiment without changing it. It also records what the
+cell diameter does, and leaves that reader alone: the ways of fixing it differ in what segmentation runs on, and Herb has
+not chosen among them yet.
+
+### What was measured
+
+**The sensor grid**, in the real `TargetingWindow`, with six cells selected at the default 3 µm spacing:
+
+| Scale in force | The reader returned | Spectra stated | Budget at 1 s/spot |
+|---|---|---|---|
+| None | 0.363 | 47 | 47 s |
+| A 1.37 µm/px fit with no paired landmarks (a reopened committed well) | 0.363 | 47 | 47 s |
+| A 1.37 µm/px fit from a sibling well of the capture | 0.363 | 47 | 47 s |
+| The same 1.37 µm/px fit with its landmarks paired | 1.37 | 1,015 | 16 min 55 s |
+| The 10x objective, 0.754884 µm/px | 0.755 | 289 | 4 min 49 s |
+
+The second and third rows go beyond the list that prompted this work. The reader did not only invent a scale where none
+existed. It also set aside a measurement in force, by a factor of 21.6 in the number of spectra an operator plans a run
+around. The export was never affected, because it refuses without three complete landmarks and regenerates the grid at the
+fitted scale. So no stage coordinate was at risk. The hint "calibrate landmarks to resolve µm→px" could show, but only from
+the window's build, before the widget exists, until the first refresh.
+
+**The cell diameter**, on an image with no scale, not changed by this entry:
+
+| The operator does | The panel shows | Cellpose would get |
+|---|---|---|
+| Types 20 µm | 20.0 µm and 55 px | 55 px |
+| Types 30 px | 10.9 µm and 30 px | 30 px, and the 10.9 µm is 30 × 0.363 |
+| Types 30 px, then picks 10x | 10.9 µm and 14 px | 14 px |
+| 20 µm on a 10x image (26 px), then a new image with no scale | 20.0 µm and 55 px | 55 px |
+
+None of these writes a line to the log. The third row is the one nobody had listed: a pixel diameter the operator typed moves
+by itself, because the false µm readout becomes the anchor when a real scale arrives. Saved data are not affected. Of the 107
+saved bundles scanned for the scale bar entry, the 56 with no scale all recorded a diameter of auto or none.
+
+### What was implemented
+
+- **`image_scale.named_scale(state)`** is `measurement_scale` provided that scale can name its origin, and otherwise None.
+  **`no_named_scale_reason(state)`** says why in a clause, and `GIVE_A_SCALE_WORDS` says what to do about it.
+- **`_sensor_scale_um_per_px`** uses the live landmark fit, which is the scale the export's transform will use, then
+  `named_scale`, then None. The widget is no longer an input at any value.
+- **With no scale the panel draws no grid and states no count, budget, precision or warning.** The line where the count
+  belongs prints the reason in orange, before any cell is selected as well as after.
+- **The grid arrives by itself.** `_restate_scale_in_force`, the funnel both a fit and an image scale pass through, now calls
+  `_refresh_sensor_after_scale_change`. Only a saved experiment redraws. A session open clears the saved block but not the
+  runtime selection, so an unconditional redraw would paint the last well's cell ids on this well's cells of the same number.
+- **The `no_scale_readers` flow** in `raman.app.gui_flows` drives all of this in the real app.
+
+### Methodological decisions
+
+- **No saved number changes.** The earlier scan found no saved bundle holding a sensor block. A block committed with no scale
+  now records the spacing in µm and the selection, with `spacing_px` and `margin_px` as None rather than values converted at
+  the placeholder. The frozen `exported` snapshot that acquired spectra join to is carried separately and is untouched.
+- **A block saved at the placeholder loses its preview grid on reopen.** A placeholder grid was never a plan, so this is the
+  intended result, and a reopened well with a fit or an image scale regenerates its grid as before.
+- **A number that cannot name its origin is refused**, by the rule `debris_filter.scale_provenance` and the scale bar apply,
+  because it cannot be told from the placeholder. The refusal names the number, so it reads differently from having none.
+- **The objective's table value may size a preview**, though it is not a measured scale and cannot convert the well-slide
+  default. A preview is named and revisable and the export does not use it, which is the same line the scale bar draws. A named
+  scale can still be wrong.
+
+### The per-point FL experiment, reported and not changed
+
+`experiments/pointfl_colocalization_experiment.py:197` reads `manifest["pixel_size_um"]` as `um_per_px` for the spot radius.
+On its default session that is the 0.363 placeholder, where the session's own 40 landmarks fit 0.7566 µm/px at RMS 2.21 µm
+(`manifest_fit_detail`, origin "recovered"). Both arms ran in full on a scratch copy, 5 folds × 3 repeats, differing only in
+this number:
+
+| | 0.363 | 0.7566 |
+|---|---|---|
+| Spot radius | 1.625 px | 0.780 px |
+| Pixels in the disk | 9 | 1 |
+| Local − global at T_local_raw, ridge | +0.206 [+0.185, +0.227] | +0.205 [+0.184, +0.226] |
+| ...PLS | +0.197 [+0.177, +0.218] | +0.196 [+0.176, +0.217] |
+| ...random forest | +0.173 [+0.149, +0.198] | +0.172 [+0.149, +0.196] |
+| Within-cell gain, random forest | +0.362 [+0.333, +0.393] | +0.359 [+0.331, +0.389] |
+| Weighted − flat, random forest | −0.000 [−0.002, +0.001] | exactly 0 |
+
+**The conclusion that local labels beat global ones does not depend on this number.** The largest change in any paired
+local-versus-global comparison is 0.003. Three statements do depend on it. The "laser-spot footprint" is a single-pixel
+lookup at this scale. "Beam-profile weighting makes no difference" cannot be tested there, because weighting one pixel changes
+nothing. And `docs/figures/briefs/06_ML.md` draws "laser spot ≈ 3.25 px across" and "≈ 500× more area averaged than sampled",
+which become about 1.56 px and about 2,200× by the spot's area, or about 4,200× by the pixels actually sampled. The 0.7566 is
+this session's own fit, and it was not checked any other way.
+
+**Three problems turned up that are not about the scale, and they matter more.** As shipped, the script raises
+`KeyError: 'Live/Dead'` on its own default session, because that session was re-saved on 2026-07-19 under the stable channel id
+`"0"`; these runs set the channel in a scratch harness and did not edit the file. The negative control does not collapse: the
+random forest on shuffled labels scores ρ = −0.166 at 0.363 and −0.150 at 0.7566, where the 2026-07-14 entry reports about 0.04
+and −0.03, and the script prints "must be ~0" without stopping. And the published numbers do not reproduce: +0.216 and within-cell
++0.311 on 5,239 points then, against the figures above on the 5,330 points the session now holds. None of this was traced here,
+so **the 2026-07-14 numbers should not be reused until the negative control is explained.** That work is proposed as a task of
+its own.
+
+### Verification
+
+- **Tests first, through the real window.** `test_sensor_grid_needs_a_scale.py` began with 13 tests: 12 failed on the unfixed
+  reader, and the 13th is the control that paired landmarks win, which passes either way. Two more were added after the fix and
+  seen to fail by mutation: with the hook removed, both tests that the grid arrives by itself fail; with the hook made
+  unconditional, the test that a stale selection is not painted fails. The pure tests in `test_image_scale.py` were also written
+  after the helpers and seen to fail under three mutations of them. One further mutation, restoring the widget inside the reader,
+  told nothing: it errored at the window's build, before any test ran.
+- **The full suite** with `pytest src --ignore=src/test_gui_golden.py`, before merging `main`: 7446 passed, 24 skipped, none
+  failed, 51 minutes. After merging `main` (`023d08a`, the scale bar fix): 7511 passed, 24 skipped, none failed, 29 minutes. On
+  that merged tree `no_scale_readers` passed 13 of 13 steps and the bar's own `scale_bar_refusal` 9 of 9. No linter is installed
+  in this venv, so none was run.
+- **The real app**, `no_scale_readers` on a scratch copy of Test of Export Quality B2, a well with no scale and 55,520 cells: 13
+  of 13 steps, and both screenshots were looked at. Six cells were selected through the real click dispatcher. No grid and no
+  budget were stated, and the reason was on screen in full. Picking 10x brought 15 points, the number worked out independently
+  at that scale, with the refusal gone.
+- **A check that proved nothing, caught by looking.** The flow's first version passed its "not clipped" step against Qt's unset
+  640x480, because a flow's window is never shown and that part of the column is not laid out until a grab. The screenshot showed
+  the panel had not even scrolled. The flow now forces the layout first, and tests that the label's height lies in its viewport.
+- **napari settings unchanged**: `.venv` `00B85B0F...` and `Python314` `EF604AC2...`, the latter still written 2026-11-02 16:01:03.
+- **Not checked**: a real screen, since the flow's window is flagged not to show; and the running app, which needs a restart after
+  any merge to pick this up.
+
+### Not done
+
+`_seg_pixel_size_um` still falls back to the widget, and its docstring and `test_with_no_scale_at_all_the_diameter_conversion_falls_back_to_the_widget`
+still defend that. It waits on Herb's choice of what the operator should see, which is written up with the options as
+`cell-diameter-no-scale-options.md` in this group's shared notes.
+
+---
 
 ## 2026-11-03 — The Targeting Setup scale bar refuses without a named scale, and the 0.346 µm/px in the A2 figure turns out to be the 0.363 placeholder
 

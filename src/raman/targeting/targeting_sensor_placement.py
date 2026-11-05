@@ -260,9 +260,17 @@ class SensorPlacementMixin(_Base):
     def _sensor_scale_um_per_px(self):
         """The µm-per-px scale for the grid, from the LANDMARK FIT when available (the
         same scale the export transform uses — NOT ``state['um_per_px']``, which is None
-        on a reopened committed well). Falls back to the operator's pixel-size for a
-        rough live preview before calibration."""
+        on a reopened committed well), else the scale in force, else None.
+
+        It fell back to the hidden pixel-size widget until 2026-11-03, and never asked
+        ``measurement_scale``. So with no scale at all the preview and the time budget were
+        stated at the widget's 0.363 placeholder, and a fit standing without paired landmarks
+        (a reopened committed well, or one measured in a sibling of the capture) lost to that
+        placeholder: measured in the real window, 47 spectra where the same fit paired gives
+        1,015. No preview is better than one nobody measured, and the export has always
+        refused without three complete landmarks."""
         import numpy as _np
+        from raman.imaging.image_scale import named_scale
         try:
             if self._corner_count() >= 3:
                 pairs = self._read_stage_pairs()
@@ -275,12 +283,20 @@ class SensorPlacementMixin(_Base):
                                source_size=self._state["bf_img"].shape, auto_flip=True)
                     return abs(cal.transform.a)
         except Exception:
-            _logger.debug("sensor-placement: landmark-fit scale unavailable; using pixel-size", exc_info=True)
-        # getattr-guarded: this section builds BEFORE the pixel-size section in open(), so the
-        # initial label refresh must not assume _pxsz_spin exists yet.
-        spin = getattr(self, "_pxsz_spin", None)
-        px = float(spin.value()) if (spin is not None and spin.value() > 0) else 0.0
-        return px or None
+            _logger.debug("sensor-placement: landmark-fit scale unavailable; using the scale in force",
+                          exc_info=True)
+        return named_scale(self._state)
+
+    def _refresh_sensor_after_scale_change(self):
+        """The scale in force just changed, so the grid and the counts it gives did too.
+
+        Called from ``_restate_scale_in_force``, so the grid refused on an image with no scale arrives by
+        itself once there is one. Only a saved experiment redraws: a session open clears that block but not
+        the runtime selection, and redrawing over it would paint the last well's cell ids on this one's."""
+        if self._state.get("sensor_placement"):
+            self._refresh_grid_preview()
+        else:
+            self._refresh_sensor_labels()
 
     def _sensor_config(self):
         """Read the grid config from the panel + resolve px via the landmark-fit scale.
@@ -434,10 +450,15 @@ class SensorPlacementMixin(_Base):
         st = _sp.count_stats(self._sensor_grids)
         if cfg is None:
             cfg, scale = self._sensor_config()
-        if not st["total"]:
-            self._lbl_sensor_counts.setText(
-                "No grid points yet — select cells and set a spacing "
-                + ("(calibrate landmarks to resolve µm→px)." if not scale else "."))
+        self._lbl_sensor_counts.setStyleSheet("font-size: 11px; color: %s;" % ("#333" if scale else "#aa4400"))
+        if not scale or not st["total"]:
+            if scale:
+                said = "No grid points yet — select cells and set a spacing."
+            else:
+                from raman.imaging.image_scale import GIVE_A_SCALE_WORDS, no_named_scale_reason
+                said = (f"No grid and no time budget: {no_named_scale_reason(self._state)}, so a spacing in µm "
+                        f"cannot be turned into points on the image. {GIVE_A_SCALE_WORDS}")
+            self._lbl_sensor_counts.setText(said)
             self._lbl_sensor_budget.setText("")
             if getattr(self, "_lbl_sensor_power", None):
                 self._lbl_sensor_power.setText("")
