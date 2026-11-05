@@ -1,5 +1,9 @@
 """Step 1's bench: the feel panel on the real P5 B1 files, hidden, on the windows platform at scale 1.5.
 
+**A record, and no longer a bench that runs.** The feel check it drove, ``raman.app.zoom_feel_spike``, went when Task 20's real panel
+replaced it (commit 7dce253), so ``main()`` says so and exits 2 before it boots anything: run it from 27efe9c or before. Its three
+scenarios live on in ``s18_canvas_bench.py`` and ``s20_panel_bench.py``, and the helpers they took from here are in ``bench_common.py``.
+
 Three scenarios, each repeated with the CPU load read before every run, every run reported: a box drag, a contrast drag,
 and a box drag during a cold read. Hidden numbers stop at the raster: a hidden window presents nothing, so these say
 what the GUI thread spends and nothing about how a drag looks on a real display. That is Herb's to judge.
@@ -14,64 +18,18 @@ the repo:
     .venv\\Scripts\\python.exe -B docs\\zoom_figure\\probes\\harness\\s8_feel_bench.py --out %TEMP%\\raman_zoom_eval\\task8\\bench
 """
 import argparse
-import ctypes
 import json
 import math
 import os
 import sys
 import time
-from ctypes import wintypes
 
 import psutil
 
-_DRAG_MOVES = 200
+from bench_common import _DRAG_MOVES, _device_read_mb, _evict, _load, _physical_drive, _row, _slider_points, _table
 
-
-def _physical_drive(letter):
-    """``PhysicalDriveN`` holding the volume, by name, from a handle opened with no access at all."""
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateFileW.restype = wintypes.HANDLE
-    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-                                   wintypes.DWORD, wintypes.HANDLE]
-    kernel.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-                                       ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel.CreateFileW(rf"\\.\{letter}:", 0, 3, None, 3, 0, None)
-    if handle == wintypes.HANDLE(-1).value:
-        return None
-
-    class _Extents(ctypes.Structure):
-        _fields_ = [("count", wintypes.DWORD), ("pad", wintypes.DWORD), ("disk", wintypes.DWORD),
-                    ("pad2", wintypes.DWORD), ("start", ctypes.c_longlong), ("length", ctypes.c_longlong)]
-
-    extents, got = _Extents(), wintypes.DWORD()
-    try:
-        ok = kernel.DeviceIoControl(handle, 0x00560000, None, 0, ctypes.byref(extents), ctypes.sizeof(extents),
-                                    ctypes.byref(got), None)
-    finally:
-        kernel.CloseHandle(handle)
-    return f"PhysicalDrive{extents.disk}" if ok else None
-
-
-def _device_read_mb(drive):
-    if drive is None:
-        return None
-    return psutil.disk_io_counters(perdisk=True)[drive].read_bytes / 2**20
-
-
-def _evict(path):
-    """Open and close with FILE_FLAG_NO_BUFFERING, read-only: Windows drops this one file from its cache (probe s6b:
-    every read after it went to the device). No bytes are read and nothing is written."""
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateFileW.restype = wintypes.HANDLE
-    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-                                   wintypes.DWORD, wintypes.HANDLE]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    generic_read, share_all, open_existing, no_buffering = 0x80000000, 7, 3, 0x20000000
-    handle = kernel.CreateFileW(path, generic_read, share_all, None, open_existing, no_buffering, None)
-    if handle == wintypes.HANDLE(-1).value:
-        raise OSError(f"cannot open {path}: {ctypes.get_last_error()}")
-    kernel.CloseHandle(handle)
+#: The commit this bench last ran at, with the feel check still in the tree.
+_LAST_RAN_AT = "27efe9c"
 
 
 def _box_points(panel, moves=_DRAG_MOVES):
@@ -83,29 +41,6 @@ def _box_points(panel, moves=_DRAG_MOVES):
     x = (img["x"] + (box["x"] + box["w"] / 2 - crop["x"]) * img["w"] / crop["w"] + ox) / dpr
     y = (img["y"] + (box["y"] + box["h"] / 2 - crop["y"]) * img["h"] / crop["h"] + oy) / dpr
     return [(int(x + 90 * math.sin(i / 11)), int(y + 60 * math.sin(i / 7))) for i in range(moves + 1)]
-
-
-def _handle_centre(slider):
-    from qtpy.QtWidgets import QStyle, QStyleOptionSlider
-    option = QStyleOptionSlider()
-    slider.initStyleOption(option)
-    rect = slider.style().subControlRect(QStyle.ComplexControl.CC_Slider, option,
-                                         QStyle.SubControl.SC_SliderHandle, slider)
-    return rect.center().x(), rect.center().y()
-
-
-def _slider_points(panel, moves=_DRAG_MOVES):
-    """The handle, pressed, then back and forth along the groove, two pixels a move, so every move changes the value and
-    a frame is due every time."""
-    slider = panel._slider
-    x, y = _handle_centre(slider)
-    points, low, high = [(x, y)], 15, slider.width() - 15
-    at, step = x, -2
-    for _ in range(moves):
-        step = 2 if at + step < low else -2 if at + step > high else step
-        at += step
-        points.append((at, y))
-    return points
 
 
 def _wait_idle(panel, timeout_s=180):
@@ -137,20 +72,6 @@ def _settle(panel):
     panel.canvas.repaint()
 
 
-def _load():
-    """The machine's CPU over one second, before a run: other agents share it."""
-    return psutil.cpu_percent(interval=1.0)
-
-
-def _row(r):
-    def fmt(k):
-        v = r[k]
-        return f"{v['median']}/{v['p95']}/{v['max']}/{v['over_50']}"
-    return {"handler": fmt("handler"), "paint": fmt("paint"), "input_to_painted": fmt("input_to_painted"),
-            "paint_gap": fmt("paint_gap"), "heartbeat_longest": r["heartbeat"]["longest"], "paints": r["paints"],
-            "composed": r["composed"], "moves_per_s": r["moves_per_s"]}
-
-
 def _run(bench, name, panel, points, widget, out_dir, film=False, paint_widget=None, drive=None):
     load = _load()
     psutil.cpu_percent()
@@ -177,19 +98,6 @@ def _run(bench, name, panel, points, widget, out_dir, film=False, paint_widget=N
     return result
 
 
-def _table(runs):
-    lines = ["| Run | CPU before % | CPU during % | Handler med/p95/max/>50 | Paint med/p95/max/>50 | Input to painted "
-             "med/p95/max/>50 | Paint gap med/p95/max/>50 | Heartbeat longest | Paints | Composed | Moves/s | Disk MB | Pass alive |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
-    for r in runs:
-        row = _row(r)
-        lines.append(f"| {r['scenario']} | {r['cpu_before']} | {r['cpu_during']} | {row['handler']} | {row['paint']} | "
-                     f"{row['input_to_painted']} | {row['paint_gap']} | {row['heartbeat_longest']} | {row['paints']} | "
-                     f"{row['composed']} | {row['moves_per_s']} | {r.get('disk_read_mb')} | "
-                     f"{r.get('pass_alive_after', '')} |")
-    return "\n".join(lines)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True)
@@ -198,6 +106,14 @@ def main(argv=None):
     parser.add_argument("--label", default="")
     parser.add_argument("--film", action="store_true", help="add one filmed run of each scenario, kept out of the numbers")
     args = parser.parse_args(argv)
+    # Said before anything boots: a rig brought up for a module that is gone would die after the boot, with the reason below it.
+    print(f"NOT RUN: Step 1's feel check (raman.app.zoom_feel_spike) went when Task 20's panel replaced it. Run this from {_LAST_RAN_AT} "
+          f"or before; its scenarios run today in s18_canvas_bench.py and s20_panel_bench.py.", flush=True)
+    return 2
+
+
+def _step_1(args):
+    """What ran at 27efe9c, kept as the record of how Step 1's numbers were taken. Not reached: see ``main``."""
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
 
@@ -205,7 +121,6 @@ def main(argv=None):
     facts = rig.start_app(platform="windows", scale=1.5, run_dir=os.path.join(out, "run"))
     from raman.app import gui_env
     from raman.app.zoom_eval import bench, report
-    # Step 1's record. The feel check it benches went when Task 20 replaced it: run this from 27efe9c or before.
     from raman.app.zoom_feel_spike import DIC_PATH, FeelPanel, STAIN_PATH
     if not (os.path.isfile(DIC_PATH) and os.path.isfile(STAIN_PATH)):
         rep = report.Report("Step 1, the feel bench", out)

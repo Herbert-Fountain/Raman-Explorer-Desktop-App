@@ -22,7 +22,7 @@ import time
 
 import psutil
 
-from s8_feel_bench import _device_read_mb, _evict, _load, _physical_drive, _row, _table
+from bench_common import _device_read_mb, _evict, _load, _physical_drive, _row, _table
 
 DIC_PATH = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_Positive_Control.tif"
 STAIN_PATH = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_PC_Hoechst.tif"
