@@ -68,6 +68,8 @@ dependencies = [
     "umap-learn==0.5.12",
     "hdbscan==0.8.43",
     "joblib==1.5.3",
+    # The machine and this process
+    "psutil==7.2.2",  # the Zoom Figure harness's memory, CPU and disk counters (raman/app/zoom_eval/mem.py, gui_flows.py)
 ]
 
 [project.optional-dependencies]
