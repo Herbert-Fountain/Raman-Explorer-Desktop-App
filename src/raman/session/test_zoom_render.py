@@ -593,11 +593,40 @@ def test_the_hidden_share_of_a_panel_reaches_the_export_check(bright_dic_figure)
     assert status.check_lines[2] == line and line in status.notes and status.hidden_wells == ["w1"]
 
 
-def test_stain_on_top_hides_nothing_and_says_nothing(bright_dic_figure):
-    S = dict(bright_dic_figure, blend="on_top")
-    shares = zoom_render.hidden_shares(S, panels(S), reader)
-    assert shares == {("w1", "hoechst:stain:uint16"): 0}
-    assert figure_status(S, hidden=shares).hidden_wells == []
+@pytest.fixture(scope="module")
+def three_stains_on_bright_dic(tmp_path_factory):
+    """Three stains of one structure on a bright DIC, as LaminB1's Blue, Green and Red are, with values that Stain On Top
+    paints to gray: Red whole, then Green at half over it, then Blue at a third over both."""
+    folder = tmp_path_factory.mktemp("three")
+    dic = np.full((40, 60), 60000, np.uint16)
+    tifffile.imwrite(folder / "dic.tif", dic)
+    files, results = [_placed(str(folder / "dic.tif"), "dic", "gray", 0, dic.shape, name="DIC")], {}
+    for plane, (name, value) in enumerate((("Red", 60000), ("Green", 30000), ("Blue", 20000))):
+        stain = np.zeros((40, 60, 3), np.uint16)
+        stain[10:30, 10:50, plane] = value
+        tifffile.imwrite(folder / f"{name}.tif", stain, photometric="rgb")
+        files.append(_placed(str(folder / f"{name}.tif"), name, "stain", plane, dic.shape, name=name))
+        results[(name, "dic")] = _ok((0, 0))
+    S = place_group(new_figure(), PlacedGroup(tuple(files), results))
+    _boxes(S, (False, False, 0), n_panels=1)
+    S["export"]["panelH"] = 40
+    _levels(S, GRAY_KEY, 0, 60000)
+    for name in ("red", "green", "blue"):
+        _levels(S, f"{name}:stain:uint16", 0, 60000)
+    return S
+
+
+def test_stain_on_top_hides_nothing_and_says_nothing(bright_dic_figure, three_stains_on_bright_dic):
+    """Not even where stains cover each other. Real LaminB1's three co-located stains each read 0 alone under Stain On Top and
+    78 to 82% nearly gray together (measured 2026-11-04 on the real files, against 96 to 100% under Screen): that is one stain
+    painted over another, which no blend offered would change and which Reads As White would misname, so under this blend
+    there is no share and no line, and the figure's In Merged ticks are what says which stain is seen."""
+    for figure in (bright_dic_figure, three_stains_on_bright_dic):
+        S = dict(figure, blend="on_top")
+        shares = zoom_render.hidden_shares(S, panels(S), reader)
+        assert shares == {} and figure_status(S, hidden=shares).hidden_wells == []
+    under_screen = zoom_render.hidden_shares(three_stains_on_bright_dic, panels(three_stains_on_bright_dic), reader)
+    assert len(under_screen) == 3 and min(under_screen.values()) > 0.9
 
 
 def test_a_white_stain_reads_white_because_it_is_white_and_that_hides_nothing(bright_dic_figure):

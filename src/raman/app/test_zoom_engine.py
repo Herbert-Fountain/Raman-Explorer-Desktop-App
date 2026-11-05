@@ -4,10 +4,12 @@ would see: pending files vanish quietly, a late result does not land, and a file
 says so. The aligner answers at once here, except where a test says it runs the real one, and a gate holds a job part
 way wherever a test needs to press something while it runs. Real files and timings are the evaluation's."""
 import dataclasses
+import gc
 import hashlib
 import os
 import struct
 import threading
+import weakref
 from unittest import mock
 
 import numpy as np
@@ -343,6 +345,45 @@ def test_a_drag_does_not_lose_a_file_being_added(tab_model, engine, reader, b1_p
     gate.open.set()
     wait_idle(engine)
     assert [c["name"] for c in tab_model.S["wells"][0]["channels"]] == ["DIC", "Hoechst"]
+
+
+def test_a_generator_job_cancelled_between_its_steps_lets_go_of_its_worker_by_refcount(engine, delivered):
+    """Check By Eye's reads and the hidden-stain job are generators. One cancelled after a yield left the cycle job, steps,
+    frame, job, which pinned the worker's Task and its signal carrier until the collector ran, on whatever thread that was."""
+    gate, refs = _Gate(), {}
+
+    def steps(job):
+        refs["job"], refs["task"] = weakref.ref(job), weakref.ref(job.task)
+        yield "first"
+        gate()
+        yield "second"
+    gc.disable()
+    try:
+        engine.request("g", "check", steps, 0)
+        _wait(lambda: delivered == ["g"] and gate.reached.is_set())
+        engine.cancel("g")
+        gate.open.set()
+        wait_idle(engine)
+        assert qt_wait.wait_for(lambda: refs["job"]() is None and refs["task"]() is None, timeout_s=5), "held in a cycle"
+    finally:
+        gc.enable()
+
+
+def test_a_generator_job_dropped_while_it_waits_its_turn_lets_go_of_its_worker_by_refcount(inline):
+    """The same cycle, for a job suspended at a yield on the list when its key goes."""
+    refs = {}
+
+    def steps(job):
+        refs["job"] = weakref.ref(job)
+        inline.request("first", "refine", lambda: inline.cancel("g"), 0)     # runs next, and drops this one as it waits
+        yield "a step"
+        yield "never reached"
+    gc.disable()
+    try:
+        inline.request("g", "check", steps, 1)
+        assert refs["job"]() is None, "held in a cycle"
+    finally:
+        gc.enable()
 
 
 def test_a_key_asked_for_again_after_a_cancel_is_a_new_job(tab_model, engine):

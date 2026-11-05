@@ -235,6 +235,19 @@ _DAMAGE_THAT_PARSES = {
     "a file's field": lambda S: _renamed(channel(S, HOECHST_ID)["file"], "sha256"),
     "a box's field": lambda S: _renamed(S["wells"][0]["chain"][1], "x"),
     "a contrast's field": lambda S: _renamed(S["shared"][HOECHST_KEY], "auto"),
+    # A wrong type opened with no word, and Add Files then raised, or the footer read a false scale.
+    "a next id that is a word": lambda S: S.update(nextId="x"),
+    "a next id that is a fraction": lambda S: S.update(nextId=2.5),
+    "an auto percent with one number": lambda S: S.update(autoPct="x"),
+    "a panel count that is a word": lambda S: S.update(nPanels="4"),
+    "a background that is a number": lambda S: S["style"].update(bg=0),
+    "a flip that is a word": lambda S: S["wells"][0]["orientation"].update(flip_h="yes"),
+    "a label that is a number": lambda S: S["wells"][0].update(label=7),
+    "a typed scale below zero": lambda S: S["wells"][0].update(scale={"state": zm.SCALE_TYPED, "um_per_px": -1, "how": "Typed"}),
+    "a typed scale of zero": lambda S: S["wells"][0].update(scale={"state": zm.SCALE_TYPED, "um_per_px": 0, "how": "Typed"}),
+    "a typed scale with no number": lambda S: S["wells"][0].update(scale={"state": zm.SCALE_TYPED, "um_per_px": None}),
+    "a box with no width": lambda S: S["wells"][0]["chain"][1].update(w=0),
+    "a box whose x is a word": lambda S: S["wells"][0]["chain"][0].update(x="12"),
 }
 
 

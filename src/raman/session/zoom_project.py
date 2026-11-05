@@ -176,29 +176,67 @@ def _require(part, fields):
         raise KeyError(f"no {sorted(missing)}")
 
 
+def _is_a(value, model) -> bool:
+    """Whether ``value`` is of the blank's kind: a number for a number, as JSON has them, an int or a float and never a bool."""
+    if isinstance(model, bool):
+        return isinstance(value, bool)
+    if isinstance(model, (int, float)):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, type(model))
+
+
+def _check_kinds(part, blank, where=""):
+    """Raises unless each field of ``part`` that the blank gives a value is of the blank's kind, at each level. A blank of
+    ``None`` says nothing of its field, and a field the blank has that ``part`` lacks is a later field, filled afterwards."""
+    for key, model in blank.items():
+        if model is None or key not in part:
+            continue
+        if not _is_a(part[key], model):
+            raise TypeError(f"{where}{key} is {type(part[key]).__name__}, not {type(model).__name__}")
+        if isinstance(model, dict):
+            _check_kinds(part[key], model, f"{where}{key}.")
+
+
+def _a_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _check_document(S):
-    """Raises unless ``S`` holds every field of version 2 and only the words the model knows for how a channel is drawn
-    and whether it may be exported. Damage inside a name still parses, and would otherwise be a KeyError at whichever
-    click first read that field, or a refused channel read as a fine one."""
+    """Raises unless ``S`` holds every field of version 2, of the kind the blanks give it, and only the words the model knows
+    for how a channel is drawn and whether it may be exported. Damage inside a name or a type still parses, and would
+    otherwise be a KeyError or a TypeError at whichever click first read that field, a refused channel read as a fine one, or
+    a footer stating a scale of -1 um/px."""
     _require(S, _FIGURE_FIELDS)
     for part, fields in ((S["style"], _STYLE_FIELDS), (S["style"]["label"], _LABEL_FIELDS),
                          (S["style"]["scale"], _BAR_FIELDS), (S["export"], _EXPORT_FIELDS),
                          (S["table"], _TABLE_FIELDS), (S["table"]["show"], _SHOW_FIELDS)):
         _require(part, fields)
+    blank = zm.new_figure()
+    blank["style"]["scale"]["panels"] = None       # "last", or a list of the panels with a bar: zoom_geometry reads either
+    _check_kinds(S, blank)
+    if not isinstance(S["nextId"], int) or len(S["autoPct"]) != 2 or not all(map(_a_number, S["autoPct"])):
+        raise ValueError(f"nextId {S['nextId']!r}, autoPct {S['autoPct']!r}")
     for contrast in S["shared"].values():
         _require(contrast, _CONTRAST_FIELDS)
     if S["layout"] not in (zm.LAYOUT_ZOOM, zm.LAYOUT_CHANNELS) or S["blend"] not in zcap.BLEND_LABELS:
         raise ValueError(f"layout {S['layout']!r}, blend {S['blend']!r}")
+    blank_well = zm._new_well({"nextId": 1}, "")
     for well in S["wells"]:
         _require(well, _WELL_FIELDS)
         _require(well["orientation"], _ORIENTATION_FIELDS)
         _require(well["source"], _SOURCE_FIELDS)
         _require(well["scale"], _SCALE_FIELDS)
+        _check_kinds(well, blank_well, "well.")
         if well["orientation"]["rot"] % 90:
             raise ValueError(f"turned {well['orientation']['rot']!r}")
+        scale = well["scale"]
+        if scale["state"] != zm.SCALE_NONE and not (_a_number(scale["um_per_px"]) and scale["um_per_px"] > 0):
+            raise ValueError(f"scale {scale!r}")
         zm._reference(well)
         for box in well["chain"]:
             _require(box, _BOX_FIELDS)
+            if not all(_a_number(box[k]) for k in _BOX_FIELDS) or box["w"] < 1 or box["h"] < 1:
+                raise ValueError(f"box {box!r}")
         for c in well["channels"]:
             _require(c, _CHANNEL_FIELDS)
             _require(c["file"], _FILE_FIELDS)

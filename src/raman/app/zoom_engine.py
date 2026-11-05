@@ -22,7 +22,9 @@ codec's own error, ValueError or struct.error. It is caught at the job's edge, w
 tell that from a bug in what the job does after a good read, so the log carries the traceback. A job that fails before
 it names a file has read nothing, so that is a bug and goes only to the log: no sentence blames a file it never touched.
 What is there and plainly no TIFF, a folder or the WITec PNGs beside the TIFFs, says so instead, since Not Available reads
-as trouble with the drive. A file that begins as a TIFF and fails later stays Not Available.
+as trouble with the drive, and when it was picked for Add Files its sentence goes with its group, to be said once: such a
+file never reads again to take a note back, so a filed one held a line of the footer until New. A file that begins as a
+TIFF and fails later stays Not Available.
 
 **Nothing is placed until its pass and its alignment have both ended** (spec section 7.3), so
 :meth:`ZoomEngine.add_files` delivers a group whole, and a Merged panel is never half right. A stain's partner depends
@@ -108,9 +110,11 @@ class FilesRead:
     """One group of an Add Files press, once every pass and alignment in it has ended. ``group`` goes to
     ``zoom_model.place_group`` and ``placement_notes``, as one history step. ``scans`` is ``{path: zoom_sources.Scan}``,
     which a drag frame draws from. A file that could not be read is in neither, nor is a stain held back because of it,
-    and :attr:`ZoomEngine.notes` says so of both. A group with nothing left still comes, and makes no history step."""
+    and :attr:`ZoomEngine.notes` says so of both. ``notes`` are the group's sentences that no later read takes back: a file
+    of it that is no TIFF. A group with nothing left still comes, and makes no history step."""
     group: PlacedGroup
     scans: dict
+    notes: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -328,10 +332,16 @@ class ZoomEngine:
     # --- no longer wanting -----------------------------------------------------------------------------------
 
     def _drop(self, keys):
+        """A job suspended at a yield on the list holds its generator, whose frame holds the job: a cycle that pinned the
+        worker's Task and its signal carrier until the collector found them, on whatever thread that was. Letting the
+        generator go here breaks it, and the job then goes by refcount. One running does the same at its next step."""
         with self._lock:
             for key in keys:
                 self._wanted.pop(key, None)
-            self._pending = [job for job in self._pending if self._wanted.get(job.key) is job]
+            waiting, self._pending = self._pending, [job for job in self._pending if self._wanted.get(job.key) is job]
+            for job in waiting:
+                if job not in self._pending:
+                    job.steps = None
         self._say()
 
     def want_only(self, keys):
@@ -457,19 +467,26 @@ class ZoomEngine:
             with self._lock:
                 if self._wanted.get(job.key) is job:
                     self._pending.append(job)
+                else:
+                    job.steps = None           # see _drop: the generator is suspended here, on this thread
         except Exception as exc:
             self._not_available(job, exc, job.consequence)
             job.report(_ENDED)
 
-    def _not_available(self, job, exc, consequence):
+    def _not_available(self, job, exc, consequence, *, filed=True) -> str | None:
+        """The sentence, filed under its file until that file reads again, or with ``filed`` False only handed back, for
+        a caller that says it once. None when the job had named no file, which is a bug and goes only to the log."""
         path = _path_of(job, exc)
         if path is None:
             _logger.error("a Zoom Figure job failed before it named a file: %r", job.key, exc_info=exc)
-            return
+            return None
         job.files_read.discard(_file_key(path))
         _logger.warning("Zoom Figure: %s is not available: %r", path, exc, exc_info=exc)
         words = "Is Not A TIFF" if _is_no_tiff(path, exc) else "Is Not Available"
-        job.report(_NOTE, (_file_key(path), f"{os.path.basename(path)} {words}, {consequence}."))
+        sentence = f"{os.path.basename(path)} {words}, {consequence}."
+        if filed:
+            job.report(_NOTE, (_file_key(path), sentence))
+        return sentence
 
     def _on_report(self, report):
         """On the main thread. ``qt_worker`` logs a slot that raises at debug level, which nobody would ever read."""
@@ -515,10 +532,10 @@ class ZoomEngine:
         groups = group_files(paths)
         files, number = sum(map(len, groups)), 0
         for group in groups:
-            placed, scans, failed = [], {}, []
+            placed, scans, failed, notes = [], {}, [], []
             for path in group:
                 number += 1
-                read = self._read_file(job, path, number, files)
+                read = self._read_file(job, path, number, files, notes)
                 if job.cancelled:
                     return
                 if read is None:
@@ -537,15 +554,20 @@ class ZoomEngine:
                 if result is not None:
                     alignments[(stain.sha256, dic.sha256)] = result
                 yield
-            yield FilesRead(PlacedGroup(tuple(placed), alignments), scans)
+            yield FilesRead(PlacedGroup(tuple(placed), alignments), scans, tuple(notes))
 
-    def _read_file(self, job, path, number, files):
+    def _read_file(self, job, path, number, files, notes):
+        """``(PlacedFile, Scan)``, None for a file that could not be read, whose note is filed, or ``_NO_TIFF`` for one
+        that is plainly no TIFF, whose sentence goes in ``notes`` with its group instead (the module's docstring)."""
         job.on_file(path)
         try:
             return self._pass_and_hash(job, path, number, files)
         except Exception as exc:
-            self._not_available(job, exc, _NOT_ADDED)
-            return _NO_TIFF if _is_no_tiff(job.file_path, exc) else None
+            no_tiff = _is_no_tiff(job.file_path, exc)
+            sentence = self._not_available(job, exc, _NOT_ADDED, filed=not no_tiff)
+            if no_tiff and sentence:
+                notes.append(sentence)
+            return _NO_TIFF if no_tiff else None
 
     def _pass_and_hash(self, job, path, number, files):
         """``(PlacedFile, Scan)``, or None once cancelled. A pass does not hash and a late alignment is matched by hash,

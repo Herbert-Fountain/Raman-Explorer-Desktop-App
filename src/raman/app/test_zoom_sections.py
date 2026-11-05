@@ -178,6 +178,23 @@ def test_export_tiff_lands_says_when_and_a_later_edit_says_changed(exporting_pan
     assert words.text().endswith(", Changed Since")
 
 
+def test_new_and_open_forget_the_last_export_since_its_figure_has_gone(exporting_panel, export_to, tmp_path):
+    """After New the footer read Last Export 13:46, Changed Since over an empty figure, and after Open it read Last Export of a
+    figure the session had only opened, with Show In Folder beside it."""
+    panel = exporting_panel
+    export_to.answer = str(export_to.path / "figure.tif")
+    press(panel, "Export TIFF")
+    settled(panel)
+    assert panel.footer.last.isVisibleTo(panel)
+    panel.files._pick_save_path = lambda _suggested: str(tmp_path / "a.zoomfigure.json")
+    assert panel.save_project()
+    press(panel, "New")
+    assert not panel.footer.last.isVisibleTo(panel) and panel.exports.view().last_time == ""
+    assert panel.open_path(tmp_path / "a.zoomfigure.json")
+    settled(panel)
+    assert not panel.footer.last.isVisibleTo(panel) and "Show In Folder" not in visible_buttons(panel)
+
+
 @pytest.mark.parametrize("label, name", [("PNG", "figure.png"), ("SVG", "figure.svg")])
 def test_png_and_svg_land_with_their_records(exporting_panel, export_to, label, name):
     export_to.answer = str(export_to.path / name)
@@ -398,6 +415,14 @@ def test_an_export_carries_the_figure_as_it_was_at_the_press(hidden_job, make_pa
     finally:
         go_on.set()
         qt_worker.set_synchronous(was)
+
+
+def test_use_stain_on_top_is_not_offered_when_blend_is_already_stain_on_top(panel_with_b1):
+    """The button looked only at the hidden line and not at the blend in force, so the press changed nothing."""
+    panel = panel_with_b1
+    panel.commit(zm.set_table(state(panel), blend="on_top"))
+    panel.jobs.take_hidden({(well(panel)["id"], _HOECHST_KIND): 0.82}, "on_top")
+    assert panel._status.hidden_wells and "Use Stain On Top" not in visible_buttons(panel)
 
 
 def test_a_hidden_stain_on_several_wells_is_one_line_on_the_page(panel_with_b1, folder):

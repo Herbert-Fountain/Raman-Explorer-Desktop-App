@@ -355,6 +355,7 @@ class ZoomFigurePanel(QWidget):
         """Starts over, as one undo step (spec 5). Pending files vanish, and no late well appears. The project's name goes too, or
         the next Save would write this figure over it, and an undo then goes to Save As, which is safe."""
         self.jobs.drop_everything()
+        self.exports.forget()
         self.files.path, self.files.clean = None, None
         self.commit(zm.new_figure())
         self.pixels.keep_scans_of(self._S)
@@ -362,6 +363,7 @@ class ZoomFigurePanel(QWidget):
     def replace_figure(self, S):
         """A figure from a file, which starts its own history (contract section 22)."""
         self.jobs.drop_everything()
+        self.exports.forget()
         self._S, self._history = S, zm.History(S)
         self._said, self._selected_well = [], None
         self.pixels.keep_scans_of(S)
@@ -407,9 +409,11 @@ class ZoomFigurePanel(QWidget):
         self.wells.open_well(well_id)
         self.select_well(well_id)
         self.side_area.ensureWidgetVisible(self.wells.block_of(well_id))
-        row = next((p["row"] for p in self._layout.panels if p["well"] == well_id), None)
-        if row is not None:
-            self.canvas.set_selection(row, 1)
+        p = next((p for p in self._layout.panels if p["well"] == well_id), None)
+        if p is not None:
+            self.canvas.set_selection(p["row"], 1)
+            rect = self.canvas.panel_rect(p)       # and its first panel on screen, whole where it fits: the button says Show
+            self.canvas_area.ensureVisible(rect.center().x(), rect.center().y(), rect.width() // 2 + 8, rect.height() // 2 + 8)
 
     # --- from the app -----------------------------------------------------------------------------------------------------
 

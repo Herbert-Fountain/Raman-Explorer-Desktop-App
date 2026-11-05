@@ -63,6 +63,11 @@ class FigureExports:
         self._folder = ""
         self._snapshot = None
 
+    def forget(self):
+        """New and Open: the last export is of a figure that has gone, so its line and Show In Folder would be about another
+        figure's file, and after New read Changed Since over an empty one."""
+        self._last = None
+
     def view(self) -> ExportView:
         if self._last is None:
             return ExportView(self._running, self._words, self._fraction)

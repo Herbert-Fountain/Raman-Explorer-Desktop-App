@@ -24,7 +24,8 @@ it says how it was built. The HTML tool it follows is `tools/zoomfigure_html`, a
 7. **Save** writes a `.zoomfigure.json` project, which holds no pixels. On this tab the floppy, Ctrl+S and Ctrl+Shift+S are the figure's
    and never the well's, and the floppy's tooltip says so. On any other tab they are the well's and never the figure's. A save takes what
    is on the screen: a number still being typed goes in, and a stain moved in Check By Eye is Done first.
-8. Leaving the tab keeps everything, including an export or a reading under way.
+8. Leaving the tab keeps everything, including an export or a reading under way, and a reading that lands while you are on another tab
+   takes no keys from it.
 9. **The X** asks about an unsaved figure first, then about a well, and Cancel at either keeps the app. A number still being typed counts,
    and so does a stain moved in Check By Eye and not Done, whose Save presses Done first. An export running refuses the close by name. A
    reading running does not hold it, since it has placed nothing yet. The window goes at once, and while the aligner is running, which
@@ -62,6 +63,9 @@ panel, outside `AppState` and the well's bundle.
 
 **The one pixel path:** file window, raw values area averaged at final size, contrast, blend, drawing list, output. Preview and export
 share it, and only where the raw values come from differs.
+
+**What is held in memory:** every file the figure has named since the last New or Open, 22 to 132 MB each, Remove Well's too for undo.
+There is no cap (design 8.4, amended 2026-11-04 for Herb), so after many wells New or Open is what lightens it.
 
 **Three invariants.** A figure reaches no well. A bar never appears without a named source. Nothing not aligned exports beside anything else
 of its well unless you chose so.

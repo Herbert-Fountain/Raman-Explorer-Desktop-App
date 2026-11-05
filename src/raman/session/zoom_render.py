@@ -210,8 +210,15 @@ def hidden_shares(S, panels, reader) -> dict:
 
     Give it the panels at their export size: reducing averages a stain into its surroundings, so the share falls with a
     panel's size, on P9 A2's whole frame 23.5% at native and 19.8% at the default 1200 px. A White stain is left out: it reads
-    as white because it is white, and no other blend would change that."""
+    as white because it is white, and no other blend would change that.
+
+    Under Stain On Top there is no share: that blend hides nothing, since each stain is painted over the gray at its own value.
+    Three stains of one structure painted over each other do read nearly gray there, 78 to 82% on real LaminB1 against 96 to
+    100% under Screen and 0 for each stain alone (measured 2026-11-04), but that is one stain covering another, which no blend
+    on offer would change and which Reads As White would misname: the In Merged ticks say which stain is seen."""
     shares = {}
+    if S["blend"] == "on_top":
+        return shares
     for panel in panels:
         well = zm._find_well(S, panel["well"])
         channels = zm.view_channels(S, well, panel["view"]) if panel["view"] == zm.MERGED else []

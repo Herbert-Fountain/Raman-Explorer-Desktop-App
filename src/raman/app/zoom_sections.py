@@ -1211,7 +1211,7 @@ class ExportFooter(QFrame):
             fits = self.show_well.fontMetrics().horizontalAdvance(words) <= _SHOW_WELL_W
             self.show_well.setText(words if fits else "Show This Well")
             self.show_well.setToolTip(f"Open The Well That Stops This Export: {first[1]}")
-        self.stain_on_top.setVisible(bool(status.hidden_wells))
+        self.stain_on_top.setVisible(bool(status.hidden_wells) and view.S["blend"] != "on_top")    # offered, never in force
         _flag(self.tiff, "primary", first is None)
         self._sync_export(view)
 

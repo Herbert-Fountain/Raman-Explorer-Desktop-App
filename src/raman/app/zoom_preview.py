@@ -301,8 +301,9 @@ def hard_to_see(S, layout, images) -> tuple:
 
 def panels_to_judge(S) -> list:
     """The Merged panels at export size whose stain nothing else in the figure shows (spec 7.7), with every file there.
-    ``zoom_render.hidden_shares`` wants that size, since reducing averages a stain into its surroundings."""
-    if S["layout"] != zm.LAYOUT_ZOOM or not S["wells"]:
+    ``zoom_render.hidden_shares`` wants that size, since reducing averages a stain into its surroundings, and under Stain On
+    Top has no share to give, so the longest read there is would be spent on nothing."""
+    if S["layout"] != zm.LAYOUT_ZOOM or not S["wells"] or S["blend"] == "on_top":
         return []
     judged = []
     for p in zm.panels(S):

@@ -59,6 +59,7 @@ class FigureJobs:
         self._joins_step = {}              # a measure's key -> the document text it may land on with no step of its own
         self._relinking = {}               # a relink's key -> the channel it was pressed on
         self._dropped_on = {}              # a press's key -> the well whose line its files were dropped on
+        self._press_notes = {}             # a press's key -> what its groups so far had to say, said again as each lands
         self.faint = ()                    # what zoom_preview.hard_to_see last said
         self._hidden, self._hidden_blend, self._hidden_key = {}, None, None
         self._hidden_memory = {}
@@ -204,6 +205,7 @@ class FigureJobs:
         self._joins_step.clear()
         self._relinking.clear()
         self._dropped_on.clear()
+        self._press_notes.clear()
         self._hidden, self._hidden_key = {}, None
 
     def cancel_reading(self):
@@ -224,7 +226,7 @@ class FigureJobs:
         elif kind == _HIDDEN:
             self._land_hidden(key, value)
         elif kind == _ADD:
-            self._land_files(value, self._dropped_on.get(key))
+            self._land_files(key, value, self._dropped_on.get(key))
         elif kind == _RELINK:
             self._land_relink(key, value)
         elif kind == _ALIGN:
@@ -241,13 +243,18 @@ class FigureJobs:
         for scan in files_read.scans.values():
             self._panel.pixels.add_scan(scan)
 
-    def _land_files(self, files_read: FilesRead, into=None):
+    def _land_files(self, key, files_read: FilesRead, into=None):
         """One group of a press, as one history step. A group that lost all its files says so through the engine, and is
         no edit. A file that is exactly what a gone channel lost fills it, and adds no well (spec 7.3). A drop on a well's line
-        joins that well if it is still there, and each of its channels is then measured, in the same step."""
+        joins that well if it is still there, and each of its channels is then measured, in the same step. What the press's
+        groups have had to say is kept by its key and said again after each commit, which starts the page's sentences afresh:
+        an all-zero file of the first group went unsaid once the second landed."""
         panel, group = self._panel, files_read.group
         self._keep_scans(files_read)
+        notes = self._press_notes.setdefault(key, [])
+        notes.extend(files_read.notes)
         if not group.files:
+            self._say_again(notes)
             return
         S, added = panel.state(), []
         for placed in group.files:
@@ -265,12 +272,18 @@ class FigureJobs:
         panel.commit(S)
         if refused:
             panel.pixels.keep_scans_of(S)      # up to 132 MB each, for files the figure does not name
-        for note in [*zm.placement_notes(group), *refused]:
-            panel.say(note)
-        panel.sync()
+        notes.extend([*zm.placement_notes(group), *refused])
+        self._say_again(notes)
         self._give_the_figure_the_keys()
         for channel_id in to_measure:
             self.measure(channel_id, joins_step=True)
+
+    def _say_again(self, notes):
+        """A press's sentences so far, on the page a commit has just cleared. With none there is nothing to tell."""
+        if notes:
+            for note in notes:
+                self._panel.say(note)
+            self._panel.sync()
 
     def _give_the_figure_the_keys(self):
         """Unless the tab is parked under another, whose keys are not the figure's to take: a landing there gave the invisible

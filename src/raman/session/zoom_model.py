@@ -214,8 +214,13 @@ def _reference(well) -> dict:
 
 
 def _well_name(S, well) -> str:
-    """How a sentence names a well. A blank label beats a wrong one, but a sentence still has to say which."""
-    return well["label"] or f"Well {S['wells'].index(well) + 1}"
+    """How a sentence names a well. A blank label beats a wrong one, but a sentence still has to say which, and so it must
+    of two wells with one label, as the tool's rowName does: a DIC and its stain added in two presses are both B1 until
+    Combine, and the offer has to say which B1."""
+    label, number = well["label"], S["wells"].index(well) + 1
+    if not label:
+        return f"Well {number}"
+    return f"{label} (Well {number})" if sum(w["label"] == label for w in S["wells"]) > 1 else label
 
 
 # --- which files make which wells ------------------------------------------------------------------------
@@ -840,6 +845,14 @@ def view_channels(S, well, view) -> list:
     return [c for c in channels if _kind_of(c) == view][:1]
 
 
+def well_view_name(S, well, view) -> str:
+    """A view as this well's row names it: its own channel of that kind, as Herb or the file spelled it, so a well whose gray
+    file is called BF is not labelled DIC after the figure's first. A blank cell has none of its own, and Merged is Merged,
+    so those read as :func:`view_name` does."""
+    channels = view_channels(S, well, view)
+    return channels[0]["name"] if channels and view != MERGED else view_name(S, view)
+
+
 def _row_label(S, well, view, several_views) -> str:
     """Spec 7.6. One well: the view name when it has several rows, otherwise the well id. Several wells: well id plus
     view name when a well has several rows, otherwise the well id. An edited label never changes by itself."""
@@ -848,7 +861,7 @@ def _row_label(S, well, view, several_views) -> str:
         return edited
     if not several_views:
         return well["label"]
-    name = view_name(S, view)
+    name = well_view_name(S, well, view)
     return name if len(S["wells"]) == 1 else f"{well['label']} {name}".strip()
 
 

@@ -508,7 +508,7 @@ def test_removing_a_reference_refuses_while_others_remain():
 def test_two_presses_make_one_offer_and_combine_is_one_step_that_still_needs_its_result():
     S = stain_only_and_dic()
     offers = combine_offer(S)
-    assert [o.text for o in offers] == ["Hoechst Belongs With B1 DIC?"]
+    assert [o.text for o in offers] == ["Hoechst Belongs With B1 (Well 1) DIC?"]
     combined = combine(S, offers[0].stain_well, offers[0].dic_well)
     assert [w["id"] for w in combined["wells"]] == ["w1"] and channel(combined, "c4")["how"] == zm.HOW_NOT_CHECKED
     assert "B1" in export_refusal(combined)
@@ -713,6 +713,30 @@ def test_an_edited_label_never_changes_by_itself():
     S = zm.set_row_label(placed_b1(), "w1", MERGED, "Mine")
     S = set_table(pair(S, "B2"), show={HOECHST_KEY: True})
     assert [p["label"] for p in panels(S) if p["level"] == 0][:2] == ["B1 Hoechst", "Mine"]
+
+
+def test_a_rows_label_names_this_wells_own_channel_and_not_the_figures_first_of_its_kind():
+    """A well whose gray file is called BF read DIC on the figure, and in every sentence that used the row's name, once a DIC
+    well was in the same figure: a wrong word over an exported panel. A blank cell has no channel of its own to name."""
+    bf = _file("Lamin_B2_BF", "dic-B2", "gray", 0, hists=[EVEN])
+    S = set_table(place(placed_b1(), [bf, hoechst("B2")], {("stain-B2", "dic-B2"): ok_result()}), show={GRAY: True})
+    assert [p["label"] for p in panels(S) if p["level"] == 0] == ["B1 DIC", "B1 Merged", "B2 BF", "B2 Merged"]
+    b1, b2 = S["wells"]
+    assert zm.well_view_name(S, b2, GRAY) == "BF" and zm.well_view_name(S, b1, GRAY) == "DIC"
+    assert zm.well_view_name(S, place(S, [hoechst("C1")])["wells"][2], GRAY) == "DIC"      # a blank cell, named as the view is
+    assert zm.well_view_name(S, b2, MERGED) == MERGED
+
+
+def test_two_wells_with_one_label_are_told_apart_in_every_sentence():
+    """A DIC and its stain added in two presses, or one file placed twice, made two B1s that every sentence, offer and Show
+    button named alike, as the HTML tool's rowName does not: it adds the row."""
+    S = stain_only_and_dic()
+    assert [zm._well_name(S, w) for w in S["wells"]] == ["B1 (Well 1)", "B1 (Well 2)"]
+    assert [o.text for o in combine_offer(S)] == ["Hoechst Belongs With B1 (Well 1) DIC?"]
+    S = pair(refused_f1(), "F1", refused_result())
+    assert [name for _, name, _ in figure_status(S).not_ready] == ["F1 (Well 1)", "F1 (Well 2)"]
+    S = pair(placed_b1(), "B2")
+    assert [zm._well_name(S, w) for w in S["wells"]] == ["B1", "B2"]
 
 
 def test_outline_is_on_for_a_new_stain_figure_off_for_gray_and_an_old_choice_stays():
@@ -963,7 +987,7 @@ def test_a_refusal_names_every_well_and_a_well_at_fault_alone():
 
 
 def test_not_ready_says_which_of_two_wells_with_one_label_to_open():
-    assert figure_status(pair(refused_f1(), "F1")).not_ready == [("w1", "F1", "Alignment")]
+    assert figure_status(pair(refused_f1(), "F1")).not_ready == [("w1", "F1 (Well 1)", "Alignment")]
 
 
 def test_targets_ask_about_what_is_being_exported():

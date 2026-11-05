@@ -248,7 +248,7 @@ def test_add_files_places_b1_as_one_merged_well(panel, b1_pair):
 def test_two_presses_offer_combine(panel, b1_pair):
     add(panel, b1_pair[0])
     add(panel, b1_pair[1])
-    assert "Hoechst Belongs With B1 DIC?" in panel.messages()
+    assert "Hoechst Belongs With B1 (Well 1) DIC?" in panel.messages()      # two wells read B1, so the offer says which
     assert "Combine" in visible_buttons(panel)
 
 
@@ -289,6 +289,21 @@ def test_a_group_with_nothing_left_is_no_edit(panel, folder, b1_pair):
     """The engine delivers an empty group when every file failed, and that must not read as unsaved."""
     add(panel, str(folder / "not_there.tif"))
     assert not panel.is_unsaved() and panel.jobs.engine.notes and panel._history.steps() == (0, 0)
+
+
+def _zero(path):
+    tifffile.imwrite(path, np.zeros((_H, _W), np.uint16))
+    return str(path)
+
+
+def test_a_note_of_an_earlier_group_outlives_the_later_groups_of_its_press(panel, folder):
+    """Each group lands as its own step, and a commit starts the page's sentences afresh, so what the first group said of an
+    all-zero file was gone once the second group landed (spec 7.3's table: Empty, said in a sentence)."""
+    zero, other = _zero(folder / "all_zero_u16.tif"), _gray(folder / "Other_C3_DIC.tif", seed=5)
+    assert len(zm.group_files([zero, other])) == 2
+    add(panel, zero, other)
+    assert [w["label"] for w in state(panel)["wells"]] == ["C3"]
+    assert "all_zero_u16.tif Is All Zero, So It Was Not Added." in panel.messages()
 
 
 def test_a_refused_well_opens_itself_with_its_three_choices(panel, fake_align, b1_pair):
@@ -359,7 +374,8 @@ def test_show_f1_opens_the_well_at_fault_when_two_share_its_label(panel, fake_al
     fault = figure_status(S).not_ready[0][0]
     assert [w["label"] for w in S["wells"]].count("F1") == 3 and S["wells"][0]["id"] != fault
     panel.select_well(S["wells"][0]["id"])
-    press(panel, "Show F1")
+    assert "F1 (Well 4)" in panel.footer.show_well.toolTip()             # the button says which F1, as every sentence does
+    press(panel, panel.footer.show_well.text())
     assert panel.selection()["well"] == fault
 
 
@@ -368,6 +384,20 @@ def test_a_chip_goes_to_its_well_by_id(panel, fake_align, b1_pair):
     add(panel, *b1_pair)
     panel.canvas.chip_pressed.emit("w1")
     assert panel.selection()["well"] == "w1"
+
+
+def test_show_a_well_scrolls_the_canvas_to_its_row(panel, folder):
+    """Show F1 and a chip's press selected the well and scrolled the sidebar, and left the canvas where it was, so a button
+    named Show left the well's panels off screen."""
+    add(panel, *[_gray(folder / f"X_{row}1_DIC.tif", seed=10 + i) for i, row in enumerate("ABCDEFGHIJ")])
+    QApplication.processEvents()
+    last = state(panel)["wells"][-1]["id"]
+    bar = panel.canvas_area.verticalScrollBar()
+    assert bar.maximum() > 0 and not any(panel.is_on_screen(p) for p in panel._layout.panels if p["well"] == last)
+    panel.show_well(last)
+    QApplication.processEvents()
+    assert all(panel.is_on_screen(p) for p in panel._layout.panels if p["well"] == last)
+    assert panel.selection()["well"] == last and bar.value() > 0
 
 
 # --- moving and combining ------------------------------------------------------------------------------------------------
@@ -1189,14 +1219,26 @@ def test_what_is_there_and_no_tiff_says_so_and_not_that_it_is_gone(panel, folder
     else:
         path.mkdir()
     add(panel, str(path))
-    assert panel.jobs.engine.notes == [f"{path.name} Is Not A TIFF, So It Was Not Added."] and not state(panel)["wells"]
+    assert f"{path.name} Is Not A TIFF, So It Was Not Added." in panel.messages() and not state(panel)["wells"]
+    assert panel.jobs.engine.notes == []
 
 
 def test_a_png_beside_a_stain_does_not_hold_the_stain_back(panel, folder):
     """It cannot be the gray file the stain belongs with, so there is nothing for the stain to wait for."""
     (folder / "P5_B1_Picture.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(64))
     add(panel, str(folder / "P5_B1_Picture.png"), _stain(folder / _HOECHST))
-    assert channel(panel, "Hoechst") and panel.jobs.engine.notes == ["P5_B1_Picture.png Is Not A TIFF, So It Was Not Added."]
+    assert channel(panel, "Hoechst") and "P5_B1_Picture.png Is Not A TIFF, So It Was Not Added." in panel.messages()
+
+
+def test_a_file_that_is_no_tiff_is_said_once_since_it_never_reads_again(panel, folder, b1_pair):
+    """A stray PNG's sentence was filed under its file until that file read again, which for a PNG is never, so one pick
+    held a line of the pinned footer through every later add, undo and export until New."""
+    png = folder / "01 P5_C2_5x_lyophilized.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(64))
+    add(panel, str(png))
+    assert any("Is Not A TIFF" in m for m in panel.messages())
+    add(panel, *b1_pair)
+    assert not any("Is Not A TIFF" in m for m in panel.messages()) and panel.jobs.engine.notes == []
 
 
 # --- pixels --------------------------------------------------------------------------------------------------------------
@@ -1356,6 +1398,14 @@ def test_a_stain_with_its_own_panel_is_not_judged(hidden_job, panel_with_b1):
     panel = panel_with_b1
     assert zoom_figure_panel.panels_to_judge(panel.state())
     panel.apply(lambda S: zm.set_table(S, show={"hoechst:stain:uint16": True}))
+    assert not zoom_figure_panel.panels_to_judge(panel.state())
+
+
+def test_nothing_is_judged_under_stain_on_top(hidden_job, panel_with_b1):
+    """That blend hides no stain (``zoom_render.hidden_shares``), so the export-size read would be spent on a number the line
+    would misname."""
+    panel = panel_with_b1
+    panel.apply(lambda S: zm.set_table(S, blend="on_top"))
     assert not zoom_figure_panel.panels_to_judge(panel.state())
 
 

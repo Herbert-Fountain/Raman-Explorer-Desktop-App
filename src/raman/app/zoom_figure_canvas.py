@@ -269,8 +269,8 @@ def canvas_status(S, status, layout, words="") -> CanvasStatus:
         reference = next(c for c in well["channels"] if c["id"] == well["reference"])
         row["height"], row["width"] = reference["shape"]
         # The tool's hover falls back on the file's name. A well with several rows has several files: its view says
-        # which.
-        row["name"] = (zm.view_name(S, row["view"]) if len(zm.views_for(S, well)) > 1
+        # which, by this well's own channel of that kind.
+        row["name"] = (zm.well_view_name(S, well, row["view"]) if len(zm.views_for(S, well)) > 1
                        else ntpath.basename(reference["file"]["path"]))
     return CanvasStatus(state={**state, "panel1Mode": S["panel1Mode"]}, chips=tuple(chips), words=words)
 
@@ -509,6 +509,11 @@ class ZoomCanvas(QWidget):
         its panels change width."""
         padding = round(_PADDING * self.devicePixelRatioF())
         return padding, padding
+
+    def panel_rect(self, panel) -> QRect:
+        """Where a layout panel's picture is, in this widget's own pixels, for a scroll area to bring it into view."""
+        dpr, (ox, oy), img = self.devicePixelRatioF(), self.figure_origin(), panel["img"]
+        return QRect(round((img["x"] + ox) / dpr), round((img["y"] + oy) / dpr), round(img["w"] / dpr), round(img["h"] / dpr))
 
     def available_size(self):
         """What a figure may fit into, in device pixels, for ``zoom_geometry.preview_panel_height``."""
