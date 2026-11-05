@@ -84,7 +84,7 @@ exits non-zero. `docs/GUI_HARNESS.md` says how the guards work. Every number fro
 | The whole job in the real app, hidden, by label | `-m raman.app.gui_flows --flow zoom_figure` |
 | The app's own close in each state, and its exit codes | `docs\zoom_figure\probes\harness\s22_real_close.py --out <dir> --clean-runs 10` |
 | Your wells against the design's numbers, one sheet each | `-m raman.app.zoom_eval.sheets --out <dir>`, then read `index.md`, `align.csv` and each `sheet_<well>.png` |
-| Can a bar appear with no basis | `-m raman.app.zoom_eval.scale_audit --out <dir>` |
+| Can a bar appear with no basis, or at another length than its number says | `-m raman.app.zoom_eval.scale_audit --out <dir>` |
 | What a figure holds on another tab | `docs\zoom_figure\probes\harness\s22_held_on_another_tab.py --out <dir>` |
 | The tab's picture in the app | `-m raman.app.gui_capture --scenario zoom_figure --out <dir>` |
 | The panel alone, its pictures and trees | `-m raman.app.zoom_eval.rig --selftest --out <dir>`, and `docs\zoom_figure\probes\harness\s20_panel_drive.py` |
@@ -95,4 +95,5 @@ exits non-zero. `docs/GUI_HARNESS.md` says how the guards work. Every number fro
 panel showing what the state claims), `register` (a second opinion on the aligner), `imgdiff`, `audit`, `mem` and `replay`. `report` writes a step's
 page, and `Report.real_recovery_left` is the check before a merge: it lists anything in the real `~/.raman_cell_explorer/zoom_recovery`. The tests
 beside each module are the fast ones. To try the tab with your own hand, double-click `tools\zoomfigure_html\run_checkpoint.cmd`, which starts a second
-copy from a worktree and leaves your running app alone.
+copy from the checkout or worktree it sits in, under that checkout's `.venv` (a worktree under `.claude\worktrees` borrows the main checkout's), and
+leaves your running app alone.
