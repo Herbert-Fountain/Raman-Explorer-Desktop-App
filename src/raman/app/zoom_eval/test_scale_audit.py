@@ -20,17 +20,14 @@ def rows(tmp_path_factory):
     return scale_audit.matrix(tmp_path_factory.mktemp("matrix"))
 
 
-def test_scale_matrix_has_no_bar_without_a_named_source(tmp_path):
-    rows = scale_audit.matrix(tmp_path)
-    row_for = lambda name: next(row for row in rows if row["source"] == name)  # noqa: E731
-
-    for row in rows:
-        assert (row["bar_drawn"] and row["source_in_legend"]) or not row["bar_drawn"]
-    assert not row_for("objective")["bar_drawn"]
-
-
 def by_source(rows, name):
     return next(row for row in rows if row["source"] == name)
+
+
+def test_scale_matrix_has_no_bar_without_a_named_source(rows):
+    for row in rows:
+        assert (row["bar_drawn"] and row["source_in_legend"]) or not row["bar_drawn"]
+    assert not by_source(rows, "objective")["bar_drawn"]
 
 
 @pytest.mark.parametrize("source", ["none", "objective", "pixel_size_tag", "typed_blank", "typed_impossible"])
@@ -40,10 +37,12 @@ def test_what_is_no_named_source_is_none_and_draws_nothing(rows, source):
 
 
 @pytest.mark.parametrize("source", ["typed", "use_for_all_wells", "typed_one_of_two"])
-def test_a_typed_scale_draws_a_bar_of_the_length_its_record_states(rows, source):
+def test_a_typed_scale_draws_a_bar_of_the_length_its_number_says(rows, source):
+    """The record's length comes from the same drawing list that drew the pixels, so the two cannot part; ``expected_px`` is worked out
+    from the typed number, the tool's nice length and the panel's reduction, with nothing from that list."""
     row = by_source(rows, source)
     assert row["state"] == "Typed" and row["bar_drawn"] and row["source_in_legend"] and row["source_in_metadata"]
-    assert row["bar_px"] == row["record_px"] > 0
+    assert row["bar_px"] == row["record_px"] == row["expected_px"] > 0 and row["status"] == scale_audit.PASS
 
 
 def test_a_typed_scale_stays_on_its_own_well(rows):
@@ -87,7 +86,28 @@ def rows_with_a_bar_from_nowhere(tmp_path_factory):
 @pytest.mark.parametrize("source", ["none", "objective", "pixel_size_tag", "typed_blank", "typed_impossible"])
 def test_a_bar_with_no_source_is_seen_in_the_pixels_and_fails_its_row(rows_with_a_bar_from_nowhere, source):
     row = by_source(rows_with_a_bar_from_nowhere, source)
-    assert row["bar_drawn"] and row["bar_px"] == 40 and row["status"] == scale_audit.FAIL, row
+    assert row["bar_drawn"] and row["bar_px"] == 40 and row["status"] == scale_audit.FAIL and "A Bar With No Source" in row["reason"], row
+
+
+@pytest.fixture(scope="module")
+def rows_with_a_doubled_bar(tmp_path_factory):
+    """A bar drawn at twice the length its number says, grown leftwards so that it stays whole on its panel. The record reads the same op,
+    so it says twice too, and the pixels agree with it."""
+    real = zg._scale_bar_ops
+
+    def twice_as_long(style, p, H):
+        return [{**op, "x": op["x"] - op["w"], "w": 2 * op["w"]} if op.get("role") == "scalebar" else op for op in real(style, p, H)]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(zg, "_scale_bar_ops", twice_as_long)
+        return scale_audit.matrix(tmp_path_factory.mktemp("doubled"))
+
+
+@pytest.mark.parametrize("source", ["typed", "use_for_all_wells", "typed_one_of_two"])
+def test_a_bar_of_another_length_than_its_number_says_fails_its_row_though_its_record_agrees(rows_with_a_doubled_bar, source):
+    row = by_source(rows_with_a_doubled_bar, source)
+    assert row["bar_px"] == row["record_px"] == 2 * row["expected_px"] > 0
+    assert row["status"] == scale_audit.FAIL and "Where Its Number Says" in row["reason"], row
 
 
 def test_a_rows_baseline_can_hold_no_bar():
@@ -110,8 +130,12 @@ def test_a_sentinel_is_found_wherever_it_lies_and_not_where_it_does_not():
     assert found == ["a[0].b", "c"]
 
 
-def test_a_typed_value_reaches_nothing_of_a_wells_save(tmp_path):
-    report = scale_audit.leak_report(tmp_path)
-    assert report["sentinel_in_state"] and not report["found_outside_the_figure"]
+def test_the_leak_report_finds_the_sentinel_in_the_figure_and_only_where_it_was_handed_in(tmp_path):
+    """With nothing handed in there is nothing to search and the report cannot fail: the flow's step hands in the app's state, a manifest
+    and an index (``gui_flows._zoom_typed_scale_reaches_no_well``), and this holds that what is handed in is really searched."""
+    clean, leaked = {"pixel_size_um": 0.363, "wells": [{"scale": None}]}, {"wells": [{"zoom_typed_um_per_px": scale_audit.SENTINEL}]}
+    report = scale_audit.leak_report(tmp_path, app_state=clean, manifest=leaked)
+    assert report["sentinel_in_state"] and report["searched"] == ["app_state", "manifest"]
+    assert report["found_outside_the_figure"] == {"manifest": ["wells[0].zoom_typed_um_per_px"]}
     written = json.loads((tmp_path / "leak_report.json").read_text(encoding="ascii"))
     assert written == report

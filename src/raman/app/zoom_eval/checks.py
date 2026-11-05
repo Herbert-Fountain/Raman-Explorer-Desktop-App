@@ -496,18 +496,19 @@ def placement_check(out) -> dict:
 # --- the scale audit ----------------------------------------------------------------------------------------------------------------
 
 def scale_audit_check(out) -> dict:
-    """A bar with no source, read from exported pixels against the same figure with no bar on any panel. Measured and From File are Delivery 3's, and
-    come back as ``not_built``, in words, not as a pass."""
+    """A bar with no source, or one of another length than its number says, read from exported pixels against the same figure with no bar on any
+    panel. Measured and From File are Delivery 3's, and come back as ``not_built``, in words, not as a pass. Whether a typed number reaches a well is
+    the flow's step (``gui_flows._zoom_typed_scale_reaches_no_well``), which has the app's state, a manifest and an index to search: a leak report
+    with nothing handed in to search could never fail, so none is taken here."""
     from raman.app.zoom_eval import scale_audit
     _rig(out, "offscreen", 1.0)
     rows = scale_audit.matrix(out)
-    report = scale_audit.leak_report(os.path.join(out, "leak"))
-    problems = [f"{row['source']}: A Bar With No Source, {row['bar_px']} px In The Pixels, State {row['state']}" for row in rows if row["status"] == scale_audit.FAIL]
-    if report["found_outside_the_figure"] or not report["sentinel_in_state"]:
-        problems.append(f"The Typed Sentinel Went Astray: {report}")
+    problems = [f"{row['source']}: {row['reason']}" for row in rows if row["status"] == scale_audit.FAIL]
     not_built = [{"source": row["source"], "reason": row["reason"]} for row in rows if row["status"] == scale_audit.NOT_RUN]
-    return said(FAIL if problems else PASS, problems, {"rows": len(rows), "bars_drawn": [row["source"] for row in rows if row["bar_drawn"]]},
-                [Path(out) / "scale_typed.png", Path(out) / "scale_none.png"], not_built=not_built)
+    numbers = {"rows": len(rows), "bars_drawn": [row["source"] for row in rows if row["bar_drawn"]],
+               "bar_px_against_its_number": {row["source"]: f"{row['bar_px']} Of {row['expected_px']}" for row in rows if row["bar_drawn"] and row["expected_px"]},
+               "the_leak": "The Flow's Step, A Typed Pixel Size Stays In The Figure, With The App's State, A Manifest And An Index To Search"}
+    return said(FAIL if problems else PASS, problems, numbers, [Path(out) / "scale_typed.png", Path(out) / "scale_none.png"], not_built=not_built)
 
 
 # --- what real files take: the sheets, the flow and the close --------------------------------------------------------------------
@@ -555,7 +556,10 @@ def _close_probe():
 
 def close_check(out, case) -> dict:
     """One state of the real close, through ``s22_real_close``'s own case and judge, in this process so that a seed reaches it. Its parent runs
-    every state in a child with its exit code, and the runner runs that."""
+    every state in a child with its exit code, and the runner runs that. The judge asks ``recovery_offer`` what the next launch would offer, and
+    the copies the case wrote carry this process's id and a time after this run began, which that function reads as this run's own and never
+    offers: so it is asked as the next launch would ask, with the run's start moved past them, and put back after."""
+    from raman.session import zoom_project as zp
     probe = _close_probe()
     if not all(os.path.isfile(path) for path in (probe.DIC_PATH, probe.STAIN_PATH)):
         return said(NOT_RUN, f"{probe.DIC_PATH} Is Not There. Is E: Connected?")
@@ -564,7 +568,11 @@ def close_check(out, case) -> dict:
     facts = probe._read_facts(out)
     x, returned = (probe._of(facts, "x_pressed") or [None])[-1], probe._first(facts, "main_returned")
     exit_s = round(returned["t"] - x["t"], 2) if x and returned else None
-    checks = probe._judge(case, out, facts, code, exit_s)["checks"]
+    this_run, zp._RUN_STARTED_NS = zp._RUN_STARTED_NS, time.time_ns() + 1
+    try:
+        checks = probe._judge(case, out, facts, code, exit_s)["checks"]
+    finally:
+        zp._RUN_STARTED_NS = this_run
     failed = sorted(what for what, ok in checks.items() if not ok)
     return said(FAIL if failed else PASS, failed, {"case": case, "boxes": [box["text"][:90] for box in probe._of(facts, "box")], "x_to_main_returned_s": exit_s,
                                                    "seconds": round(time.perf_counter() - started, 1)})

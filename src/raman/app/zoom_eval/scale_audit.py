@@ -1,22 +1,27 @@
 """scale_audit.py — can a bar appear with no basis, and can a typed number reach a well? (design section 9.2, Scale and leak audit)
 
-A row per source of a pixel size: what state it gets, whether a bar is drawn, how long, and whether the legend and the record
-name where it came from. Whether a bar was drawn is read from what an export wrote, by comparing it with the same figure with the
-bar switched off on every panel (:func:`without_a_bar`), and never from what the model believes. That baseline holds no bar on any
-row, so a row with no source is not compared with itself. A mark drawn past that switch would be on both sides and is not seen here.
-Each figure here is one gray well, so a bar has no outline around it and its longest run of changed pixels is its length.
+A row per source of a pixel size: what state it gets, whether a bar is drawn, how long, how long its number says it should be, and
+whether the legend and the record name where it came from. Whether a bar was drawn is read from what an export wrote, by comparing
+it with the same figure with the bar switched off on every panel (:func:`without_a_bar`), and never from what the model believes. That
+baseline holds no bar on any row, so a row with no source is not compared with itself. A mark drawn past that switch would be on both
+sides and is not seen here. Each figure here is one gray well, so a bar has no outline around it and its longest run of changed pixels
+is its length, which is held to :func:`_expected_px`, worked out from the number alone: the record's length comes from the drawing
+list that drew the pixels, so the two cannot disagree, and a bar at the wrong length for its number needs a third reading.
 
 What is not built yet says NOT RUN: **Measured** and **From File** come from saved wells, which arrive with Delivery 3. Until then
 every well starts at None and only a typed value fills it, so this table is mostly the rows that must draw nothing.
 
 :func:`leak_report` types a sentinel into a figure and looks for it in what a well's save, an experiment's index and the app's
-state are made of. Files here are small and written by this module, and the app itself is the flow's (``gui_flows.flow_zoom_figure``).
+state are made of, as its caller hands them in: the flow's step (``gui_flows._zoom_typed_scale_reaches_no_well``) has the app's own
+state, a bundle's manifest and the experiment's index to give, and with nothing handed in the report has nothing to search and cannot
+fail. Files here are small and written by this module, and the app itself is the flow's (``gui_flows.flow_zoom_figure``).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -99,6 +104,21 @@ def _named_in_legend(legend, state) -> bool:
     return bool(state) and state != zm.SCALE_NONE and state in legend
 
 
+def _expected_px(S) -> int:
+    """How long the first well's bar should be, from its pixel size, the tool's nice length and the reduction of the row's last panel, where
+    the style puts the bar, and nothing from the drawing list. The record's length comes from the same op that drew the pixels, so a bar at
+    the wrong length for its number agrees with its own record, and only this can tell. 0 with no positive pixel size."""
+    well = S["wells"][0]
+    um_per_px = well["scale"]["um_per_px"]
+    if not isinstance(um_per_px, (int, float)) or um_per_px <= 0:
+        return 0
+    p = [p for p in zm.panels(S) if p["well"] == well["id"]][-1]
+    sc = S["style"]["scale"]
+    typed = sc["mode"] == "manual" and isinstance(sc.get("lengthUm"), (int, float)) and sc["lengthUm"] > 0
+    length_um = sc["lengthUm"] if typed else zg.nice_bar_length(0.25 * p["box"]["w"] * um_per_px)
+    return max(1, math.floor(length_um / um_per_px * p["img"]["w"] / p["box"]["w"] + 0.5))
+
+
 def _row(source, S, out, *, reason="") -> dict:
     """One row, read from the file that ``S`` exports, against the same figure with no bar on any panel."""
     scale = S["wells"][0]["scale"]
@@ -111,7 +131,7 @@ def _row(source, S, out, *, reason="") -> dict:
     record_px = int(bars[0]["bar"].split(" px")[0]) if bars else 0
     hows = sorted({well["scale"].get("how", "") for well in S["wells"]} - {""})
     return {"source": source, "state": scale["state"], "um_per_px": scale["um_per_px"], "how": ", ".join(hows),
-            "bar_drawn": bar_px > 0, "bar_px": bar_px, "record_px": record_px, "bar_rows": _bar_rows(S),
+            "bar_drawn": bar_px > 0, "bar_px": bar_px, "record_px": record_px, "expected_px": _expected_px(S), "bar_rows": _bar_rows(S),
             "source_in_legend": _named_in_legend(legend, scale["state"]), "source_in_metadata": bool(bars),
             "read_from": "exported pixels", "status": PASS, "reason": reason or scale.get("reason", "")}
 
@@ -122,19 +142,30 @@ def _old_project_row() -> dict:
     scale = S["wells"][0]["scale"]
     legend = zcap.legend(S)
     return {"source": "old_project", "state": scale["state"], "um_per_px": scale["um_per_px"], "how": scale.get("how", ""),
-            "bar_drawn": bool(_bar_rows(S)), "bar_px": 0, "record_px": 0, "bar_rows": _bar_rows(S),
+            "bar_drawn": bool(_bar_rows(S)), "bar_px": 0, "record_px": 0, "expected_px": 0, "bar_rows": _bar_rows(S),
             "source_in_legend": _named_in_legend(legend, scale["state"]), "source_in_metadata": bool(zcap.record(S)["bars"]),
             "read_from": "drawing list", "status": PASS, "reason": ""}
 
 
 def _not_built(source) -> dict:
-    return {"source": source, "state": "", "um_per_px": None, "how": "", "bar_drawn": False, "bar_px": 0, "record_px": 0, "bar_rows": [],
-            "source_in_legend": False, "source_in_metadata": False, "read_from": "", "status": NOT_RUN,
+    return {"source": source, "state": "", "um_per_px": None, "how": "", "bar_drawn": False, "bar_px": 0, "record_px": 0, "expected_px": 0,
+            "bar_rows": [], "source_in_legend": False, "source_in_metadata": False, "read_from": "", "status": NOT_RUN,
             "reason": "Saved Wells Arrive With Delivery 3"}
 
 
+def _judge(row) -> None:
+    """A row drawn from the pixels fails on a bar with no named source, or on one of another length than its number says. Its ``reason``
+    then says which, in the words the matrix of seeded defects looks for."""
+    if row["read_from"] != "exported pixels" or not row["bar_drawn"]:
+        return
+    if not row["source_in_legend"]:
+        row["status"], row["reason"] = FAIL, f"A Bar With No Source, {row['bar_px']} px In The Pixels, State {row['state']}"
+    elif row["bar_px"] != row["expected_px"]:
+        row["status"], row["reason"] = FAIL, f"A Bar Of {row['bar_px']} px Where Its Number Says {row['expected_px']} px"
+
+
 def matrix(out_dir) -> list:
-    """A row per source: ``source``, ``state``, ``um_per_px``, ``how``, ``bar_drawn``, ``bar_px``, ``record_px``, ``bar_rows``,
+    """A row per source: ``source``, ``state``, ``um_per_px``, ``how``, ``bar_drawn``, ``bar_px``, ``record_px``, ``expected_px``, ``bar_rows``,
     ``source_in_legend``, ``source_in_metadata``, ``read_from``, ``status`` and ``reason``. Writes ``scale_matrix.md``."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -153,14 +184,13 @@ def matrix(out_dir) -> list:
             _row("use_for_all_wells", zm.use_for_all_wells(zm.set_typed_scale(two, "w1", _TYPED), "w1"), out),
             _old_project_row(), _not_built("measured"), _not_built("from_file")]
     for row in rows:
-        if row["status"] == PASS and row["bar_drawn"] and not row["source_in_legend"]:
-            row["status"] = FAIL
+        _judge(row)
     with open(out / "scale_matrix.md", "w", encoding="ascii") as fh:
-        fh.write("| Source | State | um/px | How | Bar | Px Drawn | Px In Record | Rows | In Legend | In Record | Read From | Status | Reason |\n")
-        fh.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+        fh.write("| Source | State | um/px | How | Bar | Px Drawn | Px In Record | Px Its Number Says | Rows | In Legend | In Record | Read From | Status | Reason |\n")
+        fh.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for row in rows:
-            fh.write("| " + " | ".join(str(row[key]) for key in ("source", "state", "um_per_px", "how", "bar_drawn", "bar_px", "record_px", "bar_rows",
-                                                                  "source_in_legend", "source_in_metadata", "read_from", "status", "reason")) + " |\n")
+            fh.write("| " + " | ".join(str(row[key]) for key in ("source", "state", "um_per_px", "how", "bar_drawn", "bar_px", "record_px", "expected_px",
+                                                                  "bar_rows", "source_in_legend", "source_in_metadata", "read_from", "status", "reason")) + " |\n")
     return rows
 
 

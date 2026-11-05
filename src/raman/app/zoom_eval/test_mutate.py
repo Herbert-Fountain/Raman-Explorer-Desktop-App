@@ -193,5 +193,6 @@ def test_the_table_holds_the_plans_rows_and_what_reviews_showed_a_harness_could_
     names = {defect.name for defect in mutate.TABLE}
     assert {"Drop The Offset", "Flip The Offset's Sign", "Use round()", "Export From The Overview", "Disconnect One Control", "Swap The Flip Order",
             "Hide A Group", "Raise In A Slot", "Write A Typed Scale To State", "Let Could Not Align Export",
-            "Pool The Hidden Share", "Flip A Nudge's Sign In Check By Eye", "Draw A Scale Bar With No Source",
-            "Do Not Ask About A Stain Moved And Not Done", "Leave A Number Being Typed Out Of A Save", "Flip The Sheets' file_window"} == names
+            "Pool The Hidden Share", "Flip A Nudge's Sign In Check By Eye", "Draw A Scale Bar With No Source", "Draw A Scale Bar Twice Its Length",
+            "Do Not Ask About A Stain Moved And Not Done", "Leave A Number Being Typed Out Of A Save", "Write No Recovery Copy",
+            "Flip The Sheets' file_window"} == names

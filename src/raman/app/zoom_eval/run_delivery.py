@@ -345,7 +345,7 @@ STAGES = (
     Stage("Check By Eye: A Step Goes The Way It Looks", "check_by_eye", check="check_by_eye_check", seeded=("check_by_eye_check",)),
     Stage("Control Census And Placement Audit On Real P5 B1", "census", command=_probe("s20_census_native.py"), judge=judge_native,
           needs=("Placement Audit, Seeded Defects",), seeded=("census_check", "placement_check")),
-    Stage("Scale And Leak Audit", "scale", check="scale_audit_check", seeded=("scale_audit_check",)),
+    Stage("Scale Audit: The Leak Is The Flow's Step", "scale", check="scale_audit_check", seeded=("scale_audit_check",)),
     Stage("Real-File Sheets: Section 6 And The Awkward Files", "sheets", check="sheets_check", needs=("Registration, A Seeded 5 Px Misalignment",), seeded=("sheets_check",)),
     Stage("Export Audit On Real P5 B1, Cold Then Warm", "export_b1", command=_probe("s19_export.py", "b1"), judge=judge_export, needs=("Image Compare, A 1 Px Shift",)),
     Stage("The SVG In Headless Chrome Against The PNG", "export_b1", command=_probe("s19_export.py", "chrome"), judge=judge_chrome, needs=("Image Compare, A 1 Px Shift",)),

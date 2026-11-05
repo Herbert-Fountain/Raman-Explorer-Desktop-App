@@ -7,6 +7,8 @@ import pytest
 from raman.app import gui_flows
 from raman.app.zoom_eval import checks
 from raman.session import zoom_geometry as zg
+from raman.session import zoom_model as zm
+from raman.session import zoom_project as zp
 
 
 def test_said_holds_one_reason_or_many_and_a_picture_by_any_path(tmp_path):
@@ -42,3 +44,29 @@ def test_the_close_on_a_missing_pair_is_not_run(tmp_path, monkeypatch):
 def test_the_close_probe_is_where_the_check_looks():
     probe = checks._close_probe()
     assert {"check_moved_dont_save", "typed_then_floppy"} <= set(probe._CASES)
+
+
+def test_the_close_judges_its_copies_as_the_next_launch_would(tmp_path, monkeypatch):
+    """The check boots the app in this process, so its recovery copies carry this pid and a time after this run began, and ``recovery_offer`` takes
+    them for this run's own. The judge has to read them as the next launch does, or Close Without Saving reads as never offered on a clean run,
+    and a defect that writes no copy reads the same as a clean one. The probe's own parent judges after each child's exit, and is not in this."""
+    monkeypatch.setenv(zp.RECOVERY_ENV, str(tmp_path / "recovery"))
+    monkeypatch.setattr(zp, "_RUN_STARTED_NS", zp._RUN_STARTED_NS)
+    here = tmp_path / "here.tif"
+    here.write_bytes(b"")
+    offered = []
+
+    def child(_case, _out):
+        zp.write_recovery(zm.new_figure())
+        return 0
+
+    def judge(_case, _out, _facts, _code, _exit_s):
+        offered.append(zp.recovery_offer())
+        return {"checks": {"offered next launch": offered[-1] is not None}}
+
+    probe = SimpleNamespace(DIC_PATH=str(here), STAIN_PATH=str(here), _child=child, _read_facts=lambda _out: [], _of=lambda _facts, _kind: [],
+                            _first=lambda _facts, _kind: None, _judge=judge)
+    monkeypatch.setattr(checks, "_close_probe", lambda: probe)
+    found = checks.close_check(str(tmp_path), "answered_dont_save")
+    assert found["status"] == checks.PASS and offered[0] and offered[0].startswith(str(tmp_path / "recovery")), found
+    assert zp.recovery_offer() is None          # and this run's copies are its own again once the judge is done

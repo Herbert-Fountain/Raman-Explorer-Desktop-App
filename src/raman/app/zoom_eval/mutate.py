@@ -294,6 +294,36 @@ def draw_a_bar_with_no_source():
     swap(zg, "_scale_bar_ops", make)
 
 
+def double_the_bar():
+    """A bar drawn at twice the length its number says, grown leftwards so that it stays whole on its panel. The record reads the same op, so
+    it agrees with the pixels, and only a length worked out from the number can tell."""
+    from raman.session import zoom_geometry as zg
+
+    def make(real):
+        def _scale_bar_ops(style, p, H):
+            ops = real(style, p, H)
+            for op in ops:
+                if op.get("role") == "scalebar":
+                    reached()
+                    op["x"] -= op["w"]
+                    op["w"] *= 2
+            return ops
+        return _scale_bar_ops
+    swap(zg, "_scale_bar_ops", make)
+
+
+def write_no_recovery_copy():
+    """A step that leaves no copy behind, so Close Without Saving loses the work the Recover Figure line exists to bring back."""
+    from raman.session import zoom_project as zp
+
+    def make(_real):
+        def write_recovery(_S):
+            reached()
+            return ""
+        return write_recovery
+    swap(zp, "write_recovery", make)
+
+
 def do_not_ask_about_a_move():
     from raman.app.zoom_figure_files import FigureFiles
 
@@ -331,10 +361,12 @@ TABLE = (
     Defect("Pool The Hidden Share", f"{_CHECKS}:hidden_share_check", "pool_the_hidden_share", "Not The Largest Panel's"),
     Defect("Flip A Nudge's Sign In Check By Eye", f"{_CHECKS}:check_by_eye_check", "flip_a_nudges_sign", "On The Screen"),
     Defect("Draw A Scale Bar With No Source", f"{_CHECKS}:scale_audit_check", "draw_a_bar_with_no_source", "A Bar With No Source"),
+    Defect("Draw A Scale Bar Twice Its Length", f"{_CHECKS}:scale_audit_check", "double_the_bar", "Where Its Number Says"),
     Defect("Do Not Ask About A Stain Moved And Not Done", f"{_CHECKS}:close_check", "do_not_ask_about_a_move", "one question",
            ("check_moved_dont_save",)),
     Defect("Leave A Number Being Typed Out Of A Save", f"{_CHECKS}:close_check", "leave_a_typed_number_out", "the floppy landed the number",
            ("typed_then_floppy",)),
+    Defect("Write No Recovery Copy", f"{_CHECKS}:close_check", "write_no_recovery_copy", "offered next launch", ("answered_dont_save",)),
     Defect("Flip The Sheets' file_window", f"{_CHECKS}:sheets_check", "flip_the_offset", "file pixels differ", ("P5_B1",)),
 )
 
