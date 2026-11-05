@@ -19,7 +19,7 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-515 entries across 6 months, newest first — the same order as the notebook itself.
+516 entries across 6 months, newest first — the same order as the notebook itself.
 
 ### 2026-11 — 3 entries
 
