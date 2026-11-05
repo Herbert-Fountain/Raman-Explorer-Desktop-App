@@ -55,6 +55,11 @@ jobs:
     # — still unexplained (a non-daemon thread or a live Qt object outliving the report), but bounded and
     # well inside the limit — so the job finishes and reports for itself again, and the advisory flag is
     # gone: a Windows failure must be able to turn this run red.
+    # Explained 2026-10-29: by 2026-10-29 every job lingered 8-15 min after its summary. At the summary
+    # 51,008 leaked top-level Qt widgets and 5.3 M objects are alive; PySide6's exit hook deletes them
+    # (3 min locally), then finalization (1.5 min). On CI, src/conftest.py's pytest_unconfigure now ends
+    # the process with pytest's own exit status as soon as the summary is printed (TerminateProcess on
+    # Windows, where os._exit still runs the DLLs' shutdown code and crashed; os._exit on Linux).
     # 40 was not enough from 2026-10-01: the suite grew from 4,298 tests to 6,800 and every job was
     # CANCELLED at the limit, which reads as a test failure and hid three real ones for ten days. Measured
     # on 2026-10-11 with coverage dropped: ubuntu 3.12 finished in 27m49s, ubuntu 3.14 in 48m22s, and

@@ -19,15 +19,16 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-514 entries across 6 months, newest first — the same order as the notebook itself.
+515 entries across 6 months, newest first — the same order as the notebook itself.
 
 ### 2026-11 — 2 entries
 
 - 2026-11-03 — [The Targeting Setup scale bar refuses without a named scale, and the 0.346 µm/px in the A2 figure turns out to be the 0.363 placeholder](#2026-11-03--the-targeting-setup-scale-bar-refuses-without-a-named-scale-and-the-0346-µmpx-in-the-a2-figure-turns-out-to-be-the-0363-placeholder)
 - 2026-11-03 — [The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window](#2026-11-03--the-figure-board-draws-the-stain-under-its-rings-the-saved-well-reader-keeps-a-wells-offset-canvas-kept-files-and-window)
 
-### 2026-10 — 32 entries
+### 2026-10 — 33 entries
 
+- 2026-10-29 — [Why every CI job sat 8-15 minutes after its summary, and the fast exit on CI](#2026-10-29--why-every-ci-job-sat-8-15-minutes-after-its-summary-and-the-fast-exit-on-ci)
 - 2026-10-27 — [Display Layers: cells can no longer be drawn by hand, and the panel's labels are spelled out](#2026-10-27--display-layers-cells-can-no-longer-be-drawn-by-hand-and-the-panels-labels-are-spelled-out)
 - 2026-10-22 — [Segment Cells hands off to its worker at once: no copy of the image is made before the run starts](#2026-10-22--segment-cells-hands-off-to-its-worker-at-once-no-copy-of-the-image-is-made-before-the-run-starts)
 - 2026-10-22 — [Segment Cells never freezes the window: the finishing work moves to the worker, and the dialog names each step](#2026-10-22--segment-cells-never-freezes-the-window-the-finishing-work-moves-to-the-worker-and-the-dialog-names-each-step)
@@ -800,6 +801,92 @@ one the operator's app uses, under `C:\Python314`, still has its write time of 2
 Not checked: the running application, since that would start napari, so the on-screen board was exercised as a widget
 under the offscreen platform and not looked at on a real screen; Green and Red with a real offset, because no saved well
 has a second colour; the kept files' fingerprints; and the Z: share for old exports.
+
+## 2026-10-29 — Why every CI job sat 8-15 minutes after its summary, and the fast exit on CI
+
+### Motivation
+
+After the Display Layers push every GitHub job printed its pytest summary and then sat silent before the step ended:
+ubuntu 3.12 15 min, ubuntu 3.14 8 min, Windows 9 min. The silence is inside the test step (the post-job steps start
+seconds after it ends), so it is the Python process taking minutes to exit. The Windows job took 67 of its 75 minutes,
+so a few hundred more tests would have pushed it into the limit, where a cancelled job reads as a failure (this hid
+three real failures for ten days from 2026-10-01). `ci.yml` had called the delay "still unexplained" since 2026-10-11.
+
+### What was measured
+
+The full suite was run locally with CI's own command (`pytest src -q --ignore=src/test_gui_golden.py --timeout=120
+--timeout-method=thread`, pytest-timeout from a scratch folder) and a throw-away probe plugin. The probe logged the
+time of each exit stage, the live threads, the object counts and the QApplication's top-level widgets, and dumped
+every thread's stack every 20 s after the summary.
+
+| Stage after the summary | Time | What the dumps show |
+|---|---|---|
+| pytest's own cleanup (unraisable-exception `gc.collect` passes) | 7 s | — |
+| threading shutdown (non-daemon thread joins) | < 1 s | only daemon threads alive (tqdm_monitor, zarr_io, asyncio_0) |
+| atexit callbacks | 3 min 0 s | main thread in C code with no Python frame in all 9 dumps |
+| interpreter finalization | 1 min 31 s | main thread in C code |
+| **summary → process exit** | **4 min 39 s** | |
+
+At the summary **51,008 top-level Qt widgets** and **5.3 million Python objects** were still alive; a run of one test
+file has about 200,000 objects and no QApplication. The atexit stage with no Python frame is PySide6's own C-level exit
+hook, which deletes every live Qt object and then the QApplication. A Python atexit hook (the session-scratch cleanup,
+pytest's temp-folder lock) would have shown its Python frame. The objects are alive because tests build windows
+(`TargetingWindow`, `ExploreWindow`, dialogs) and never close them. These windows are plain Python classes owning
+parentless widget trees whose signals hold lambdas that capture `self`. Qt keeps those lambdas in C++, where Python's
+garbage collector cannot see the cycle, and `deleteLater` outside an event loop is never delivered. No shared fixture
+closes windows between tests.
+
+Ruled out: leftover threads (the app's are daemon or run inline under `RAMAN_SYNC_COMPUTE`; pytest-timeout cancels and
+joins its timer each test), child processes (none alive), and the scratch rmtree (cheap).
+
+The mechanism reproduces outside the app. A 40-line script built 20,000 parentless widget trees whose signals hold
+self-capturing lambdas, as the windows do, then exited. Building took about 7 s.
+
+| Exit | Exit code | Wall time |
+|---|---|---|
+| normal interpreter exit | 0 | 5 min 14 s |
+| `os._exit` | 0 | 8.3 s |
+| `TerminateProcess` | 0 | 7.0 s |
+
+### What was implemented
+
+- `src/conftest.py`: `pytest_sessionfinish` keeps the session. A `trylast` `pytest_unconfigure` then, **on CI only**
+  (`CI=true`, the convention already used in `test_targeting_surface.py`), flushes stdout/stderr and ends the process
+  with `session.exitstatus` (`_end_process_now`). That skips pytest's cleanup, the atexit stage and finalization. The
+  status is read at that moment, so a failing suite still fails the job. Local runs keep the normal exit, so the
+  session-scratch and pytest temp-folder atexit cleanups still run on the bench machine.
+- **Windows needs `TerminateProcess`, not `os._exit`.** The first version used `os._exit` everywhere. On the full suite
+  with `CI=true` it crashed 11.6 s after the summary, after 7,437 tests had passed (Git Bash: "Segmentation fault", exit
+  139). On Windows the C runtime's `_exit` calls `ExitProcess`, which still runs every loaded DLL's shutdown code (Qt,
+  PySide6, torch static destructors) over the live widgets; on Linux `_exit` is a bare system call. On a green Windows
+  job that crash would have been a red one. `_end_process_now` calls `TerminateProcess` on Windows, which runs no DLL
+  code, and `os._exit` elsewhere. The 20,000-tree script does not crash with either exit; the crash needs the app's real
+  objects (napari, vispy/OpenGL, pyqtgraph).
+- `src/test_ci_fast_exit.py` (9 tests): the status passes through (0, 1, 5, and a status changed after
+  sessionfinish); nothing happens off CI or without a finished session; the hook is `trylast`; and two real child
+  pytest runs through the real exit of the OS: with `CI=true` the run reports, exits 5 and an atexit hook in that
+  process does not run; without it the hook runs.
+- `ci.yml`: the 2026-10-11 comment now records the explanation.
+
+### Methodological decisions
+
+This shortens the CI wait; it does not fix the leak. 51,000 leaked windows also make the suite's memory grow
+throughout the run, which may be behind the earlier exit-143 kills and the 2026-10-29 runner stop at 98%. That is a
+guess, not measured. The root fix (close and delete every window a test builds) changes test isolation across about a
+hundred files and is a separate task. Skipping finalization on CI also avoids a known hazard: `test_ml_panel.py` notes
+that plot widgets finalized at interpreter shutdown corrupt the heap on Windows/offscreen.
+
+### Verification
+
+- `test_ci_fast_exit.py` plus the source-scanning tests (`test_no_dangling_globals`, `test_self_attrs_exist`,
+  `test_no_bare_prints`) pass.
+- With and without `CI=true`, a window-building subset (`test_targeting_docks.py`, `test_cell_edit_lock.py`) prints
+  its summary and exits 0 in both modes.
+- Full suite with `CI=true` and CI's command, `os._exit` version: 7,437 passed, then the crash above.
+  `TerminateProcess` version: 7,437 passed, 14 skipped, exit 0, the process gone 17 ms after the summary line (4 min
+  39 s before the change), no crash. No built-in pytest `unconfigure` hook is `trylast` and pytest-timeout has none, so
+  the fast exit runs after all of them and skips none.
+- The effect on the GitHub jobs is checked on the next push; expected: each job ends within seconds of its summary.
 
 ## 2026-10-27 — Display Layers: cells can no longer be drawn by hand, and the panel's labels are spelled out
 
