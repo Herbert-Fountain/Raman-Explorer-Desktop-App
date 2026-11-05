@@ -3,6 +3,7 @@ and the export's footer, pressed and typed into in a hidden window. A control is
 it owes. What each operation does is ``test_zoom_ops``'s, so what is checked here is that a hand gets there and comes back."""
 import time
 import zipfile
+from contextlib import contextmanager
 from threading import Event
 
 import numpy as np
@@ -44,35 +45,55 @@ def choose(panel, name, words):
     QApplication.processEvents()
 
 
+@contextmanager
+def under_the_apps_theme(panel, qss):
+    """``qss`` in force over the panel from above it, as napari's theme is in the real window: on a window the panel is put inside, and
+    not on the application. Qt merges a window's stylesheet into its descendants' by the one cascade, and the panel's own sheet wins a
+    conflict over either, so what this holds is what the app's theme would show. The difference is the cost: the application's sheet
+    re-polishes every widget alive in the process, which in the full suite is whatever thousands earlier modules left behind, and each of
+    these two tests sat in that for over 400 s, where a window's sheet reaches this panel's few hundred and takes the same time anywhere."""
+    window = QWidget()
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    window.setStyleSheet(qss)
+    window.resize(panel.size())
+    size = panel.size()
+    panel.setParent(window)
+    panel.setGeometry(0, 0, size.width(), size.height())
+    window.show()
+    panel.show()
+    QApplication.processEvents()
+    try:
+        yield
+    finally:
+        panel.setParent(None)                    # a top-level window again, hidden, as make_panel made it and will end it
+        panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        panel.resize(size)
+        panel.show()
+        window.deleteLater()
+        QApplication.processEvents()
+
+
 def test_the_apps_theme_puts_no_tint_behind_the_sidebar(panel_with_b1):
     """napari's light theme gives every plain QWidget and QFrame a background, which read as bands across the sidebar in the real
-    window, and the approved mock has one color there. The same rule, at the same level, with nothing of napari's."""
-    panel, app = panel_with_b1, QApplication.instance()
+    window, and the approved mock has one color there. The same rule, from above the panel, with nothing of napari's."""
+    panel = panel_with_b1
     for fold in panel.folds.values():
         fold.set_open(True)
     panel.wells._actions.toggle_well("w1")
-    tint, was = QColor("#EFEBE9"), app.styleSheet()
-    app.setStyleSheet(f"QWidget {{ background-color: {tint.name()}; }}")
-    try:
-        QApplication.processEvents()
+    tint = QColor("#EFEBE9")
+    with under_the_apps_theme(panel, f"QWidget {{ background-color: {tint.name()}; }}"):
         picture = panel.side_area.widget().grab().toImage()
-    finally:
-        app.setStyleSheet(was)
     assert not [(x, y) for y in range(0, picture.height(), 3) for x in range(0, picture.width(), 3) if picture.pixelColor(x, y) == tint]
 
 
 def test_a_wells_label_is_whole_on_its_line_under_the_apps_theme(panel_with_b1):
     """Seen in the real window's picture: B1 read B', because napari's theme gives a label a margin that its cap did not count."""
-    panel, app = panel_with_b1, QApplication.instance()
-    was = app.styleSheet()
-    app.setStyleSheet("QLabel { margin: 1px; }")
-    try:
+    panel = panel_with_b1
+    with under_the_apps_theme(panel, "QLabel { margin: 1px; }"):
         panel.sync()
         QApplication.processEvents()
         label = panel.findChild(QLabel, "zoom_well_label")
         assert label.contentsRect().width() >= label.fontMetrics().horizontalAdvance(label.text()) > 0
-    finally:
-        app.setStyleSheet(was)
 
 
 def test_align_again_with_the_same_answer_says_what_it_found(panel_with_b1):

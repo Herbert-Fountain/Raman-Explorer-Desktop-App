@@ -134,24 +134,21 @@ def b1_pair(folder):
     return [_gray(folder / _DIC), _stain(folder / _HOECHST)]
 
 
-@pytest.fixture
-def make_panel(request):
-    """A panel, hidden, as many as a test asks for, each stopped at its end. A file picker is whatever the test hands in."""
-    made = []
+def _build(**kw):
+    """A panel, hidden, at the tab's size. A file picker is whatever the test hands in."""
+    given = {"get_experiment": lambda: pytest.fail("no experiment is open"), "experiment_folder": lambda: None,
+             "selected_well": lambda: None, "owner": None, "cfg": {}, **kw}
+    panel = build_zoom_figure_panel(**given)
+    panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    panel.resize(1200, 800)
+    panel.show()
+    QApplication.processEvents()
+    return panel
 
-    def make(**kw):
-        given = {"get_experiment": lambda: pytest.fail("no experiment is open"), "experiment_folder": lambda: None,
-                 "selected_well": lambda: None, "owner": None, "cfg": {}, **kw}
-        panel = build_zoom_figure_panel(**given)
-        panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-        panel.resize(1200, 800)
-        panel.show()
-        QApplication.processEvents()
-        made.append(panel)
-        return panel
 
-    yield make
-    for panel in made:
+def _end(panels):
+    """Each stopped, closed and gone, before the next test: a panel left alive is a few hundred widgets the one QApplication keeps."""
+    for panel in panels:
         panel.dispose()
         qt_wait.wait_for(panel.jobs.engine.idle, timeout_s=30)
         panel.close()
@@ -163,6 +160,45 @@ def make_panel(request):
     # And what is left in a cycle goes here too: with only the delivery above, this list still hung three runs of three, and with
     # this it did not (the review of Task 20, measured, though with no native stack to prove the cause).
     gc.collect()
+
+
+@pytest.fixture
+def make_panel(request):
+    """A panel, hidden, as many as a test asks for, each stopped at its end."""
+    made = []
+
+    def make(**kw):
+        made.append(_build(**kw))
+        return made[-1]
+
+    yield make
+    _end(made)
+
+
+@pytest.fixture(scope="module")
+def _shared_b1(tmp_path_factory):
+    """One B1 panel for the tests that only read it, since a panel's build and end is most of such a test's time (the branch review's
+    count). Its aligner, its recovery folder, its debounces and its hidden stain are its own, as the fixtures above are each test's and
+    none is up when a module's fixture is built; they are in force for the build alone, since a module's patch left up would sit under
+    every later test of the module. ``read_only_b1`` is the way in."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(zp.RECOVERY_ENV, str(tmp_path_factory.mktemp("recovery")))
+        patch.setattr(zoom_figure_jobs, "_REFINE_DEBOUNCE_MS", 0)
+        patch.setattr(zoom_figure_jobs, "_HIDDEN_DEBOUNCE_MS", 0)
+        patch.setattr(zoom_engine.zoom_align, "measure", _FakeAlign())
+        patch.setattr(zoom_figure_panel, "panels_to_judge", lambda _S: [])
+        folder = tmp_path_factory.mktemp("shared")
+        panel = add(_build(), _gray(folder / _DIC), _stain(folder / _HOECHST))
+    yield panel
+    _end([panel])
+
+
+@pytest.fixture
+def read_only_b1(_shared_b1):
+    """The shared B1 panel, held to being left as it was found: a test that edits the figure belongs on ``panel_with_b1``."""
+    found = _shared_b1.state_json(), _shared_b1._history.steps()
+    yield _shared_b1
+    assert (_shared_b1.state_json(), _shared_b1._history.steps()) == found, "A Test On The Shared Panel Changed Its Figure. Give It panel_with_b1."
 
 
 @pytest.fixture
@@ -1113,9 +1149,9 @@ def test_a_group_landing_while_another_tab_is_on_screen_takes_no_keys_from_it(pa
 _LONG = "Exported P5_10_27_26_B1_Actin_Positive_Control_Merged_With_Hoechst_For_The_Committee_Meeting.png. " * 2
 
 
-def test_a_long_done_message_leaves_the_panels_width_and_is_whole_in_its_tooltip(panel_with_b1):
+def test_a_long_done_message_leaves_the_panels_width_and_is_whole_in_its_tooltip(read_only_b1):
     """A label's width is its words, so 200 characters held a 1366 window at 1507 and redid the figure's height and pixels."""
-    panel = panel_with_b1
+    panel = read_only_b1
     QApplication.processEvents()
     width = panel.minimumSizeHint().width()
     panel.flash(_LONG)
@@ -1453,9 +1489,9 @@ def test_every_button_gives_an_arrow_to_the_figure_and_keeps_focus(panel_with_b1
     assert not [row["name"] for row in rows if not (row["moved"] and row["kept_focus"])]
 
 
-def test_a_name_field_keeps_its_ctrl_z_and_a_drop_passes_it(panel_with_b1):
+def test_a_name_field_keeps_its_ctrl_z_and_a_drop_passes_it(read_only_b1):
     """Text fields are not on the route (contract section 22), and a line edit would swallow a dropped path."""
-    panel = panel_with_b1
+    panel = read_only_b1
     panel.wells._actions.toggle_well("w1")
     field = panel.findChild(QLineEdit, "field_channel_name")
     assert not field.acceptDrops()
@@ -1551,9 +1587,9 @@ def test_a_typed_scale_reaches_nothing_else(make_panel, fake_align, b1_pair):
     assert "0.58912" not in repr(dict(app_state)) and cfg == {"pixel_size_um": 0.363}
 
 
-def test_outline_is_on_for_a_new_stain_figure_and_off_for_gray(panel_with_b1, make_panel, folder):
+def test_outline_is_on_for_a_new_stain_figure_and_off_for_gray(read_only_b1, make_panel, fake_align, folder):
     panel_gray = add(make_panel(), _gray(folder / "P5_C1_DIC.tif"))
-    assert label_outline(panel_with_b1) and not label_outline(panel_gray)
+    assert label_outline(read_only_b1) and not label_outline(panel_gray)
 
 
 def test_preview_size_export_pixels_scrolls_the_canvas(panel_with_b1):
