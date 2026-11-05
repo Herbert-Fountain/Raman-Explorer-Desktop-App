@@ -586,6 +586,17 @@ stands against a reference made with tifffile and numpy. `zoom_eval/run_delivery
 `docs/zoom_figure/probes/harness/s23_parity.py` compares the two interpreters. `gui_env.end_now` ends a harness's process with no DLL detach, because `os._exit` read an access
 violation over a verdict already on disk: on 6 of 45 processes in one run, all 6 offscreen after an export, and once on the census on the real platform.
 
+**What a review of the harnesses found, and what holds it now (2026-11-05).** The matrix holds 18 rows, not 16. `Draw A Scale Bar Twice Its Length` is a bar drawn at twice the
+length its number says, and the audit could not see it, since the record's length comes from the same drawing-list op that drew the pixels, so the two cannot disagree: `scale_audit._expected_px`
+now works the length out from the typed number, the tool's nice length and the panel's reduction, with nothing from that list, and a row whose pixels differ from it fails. `Write No Recovery Copy`
+is a step that leaves no copy behind, and `checks.close_check` could not see it, since it boots the app and judges in one process, so the copies carried its own pid and a time after its start and
+`recovery_offer` took them for this run's own, never offered: the judge now asks as the next launch would, with `zp._RUN_STARTED_NS` moved past the copies around it and put back after. The audit's
+leak half handed `leak_report` nothing to search and so could never fail; it is gone from the stage, now `Scale Audit: The Leak Is The Flow's Step`, since the flow's step hands in the app's
+state, a manifest and an index. `psutil`, which `zoom_eval/mem.py` and `gui_flows.py` import, is named in `requirements.txt` and `pyproject.toml` at the venv's 7.2.2 instead of arriving with napari.
+`tools\zoomfigure_html\run_checkpoint.cmd` looks for a `.venv` in the tree it sits in before borrowing the main checkout's three folders up, and names both places when it finds neither
+(`test_checkpoint_cmd.py`, through `cmd.exe` on a planted tree). `s8_feel_bench.py` says NOT RUN and exits 2 before it boots anything, since the feel check it drove went with Task 20, and the
+helpers s18 and s20 took from it are in `bench_common.py`.
+
 ### Methodological decisions
 
 **Nothing here changes what the tab draws or what a figure states.** These are harnesses.
@@ -623,6 +634,28 @@ this tab states can see. It is listed in `parity.json` with each pixel named, an
 **A finding that is no part of this branch.** In one full run a boot of the real app died with an access violation before any window: `crash.log` has thread `_prewarm_analysis_imports` "Garbage-collecting" during
 `import sklearn`, while the GUI thread built the Experiment panel's plot. So the collector ran off the GUI thread during a boot, which is how a Qt object comes to die on the wrong thread. That thread predates this branch and the tab was not yet built.
 It is 1 boot in about 100 across this task's runs. No work can be lost at that moment, and it is not fixed here: it is app-wide and Herb's to weigh. Hence the runner's line for any process that crashes.
+
+**The full suite stalled on two theme tests, and why (2026-11-05).** The first full run of the suite on this branch sat past the 400 s faulthandler timeout twice, both times in
+`test_zoom_sections.py`, in the two tests that put napari's theme over the panel. Each set the stylesheet on the application, and Qt re-polishes every widget alive in the process for that. A
+census over the ten widget-heavy modules collected before them shows `test_experiment_panel.py` alone leaving 83,116 widgets behind (6,750 top-level), at which one `app.setStyleSheet` took
+52.7 s and its restore 57.1 s, and 120,002 widgets alive after 1,150 tests of ten modules. The five Zoom Figure modules leave a net zero (119,946 before and after `test_zoom_figure_panel.py` and
+`test_zoom_sections.py`), so `make_panel`'s end holds; the leftovers are earlier modules' and are not changed here. A synthetic run shows the application's sheet linear in the widgets alive
+(32,365 plain labels: 1.74 s) while a window's sheet over one panel-sized tree stays at about 0.01 s whatever else is alive. So the two tests now put the qss on a hidden window the panel is
+reparented into (`under_the_apps_theme`), which Qt merges into the panel's descendants by the one cascade, and the cost is the panel's few hundred widgets anywhere in the suite. The catch is
+kept: stripping the panel's transparent-background rule turns the tint test red, and a label cap of the words alone turns the label test red with `assert 22 >= 24`, both seeded in memory and
+both green clean.
+
+**The fast suite's time against the design: missed.** The design's 9.3 says the feature adds under 60 s to the fast suite, and the plan 30 s more for its harness. The three widget modules
+(`test_zoom_figure_panel.py`, `test_zoom_sections.py`, `test_zoom_check_view.py`) take 102 s for 294 tests (109 s before the shared panel below), and the 35 test modules this branch added
+take 204 s for 2,205 tests, 1 skipped and the 2 that need the native platform left out, each measured offscreen on this machine while another full run of the suite was on it, so the real numbers
+are somewhat less and the budget is missed either way. Setup and teardown are two thirds of the three modules' time, a panel built and ended for each test, but almost every test edits its figure, so
+only three read-only tests share one module-scoped B1 panel (`read_only_b1`, which asserts at its teardown that the figure and its history are as it found them), and the saving is about a
+second. What would bring the time under the budget is a cheaper panel build, not a shared one.
+
+**Of the two new rows, one has run.** `Draw A Scale Bar Twice Its Length` was KILLED through `mutate --only`, offscreen as its harness runs: PASS on the clean case, and with the defect in
+every typed row read `A Bar Of 80 px Where Its Number Says 40 px`, with the defect reached, in 4.3 s. `Write No Recovery Copy` boots the real app on the native platform through the close check,
+which does not run while Herb is at the machine; it is listed to run when they are away, and until then its harness is held only by `test_the_close_judges_its_copies_as_the_next_launch_would`,
+which hands the check a stand-in probe that writes one copy and asks the judge for the offer.
 
 ## 2026-11-04 — Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye
 
@@ -716,7 +749,7 @@ Each sheet was read, by a reader who is not Herb, in a hidden window's pixels. *
 
 **What a whole-branch review found of the tab for a person, and what holds it now (2026-11-04, for Herb to see).** Five reviewers, each finding then re-run by a skeptic on synthetic files, and these are the ones about what the tab does for a person; each has a test that was red first. A reading that landed while another tab was on screen gave the parked, invisible canvas the focus, so letters typed on the other tab vanished and an arrow moved a box unseen: a landing on a parked tab now takes no keys. When one Add Files press held files of two groups, what the first group said of an all-zero or no-TIFF file was wiped as the second landed, since each group is its own commit: a press's sentences are now kept by its key and said again after each. A stray PNG's `Is Not A TIFF` note was filed under its file until that file read again, which is never, so it held a line of the footer until New: it now goes with its group and is said once. **Show F1** and a chip's press scrolled the sidebar and not the canvas, so the well's panels stayed off screen: the canvas now scrolls to the row's first panel. A row's label named its kind by the figure's first channel of that kind, so a well whose gray file was called BF read DIC once a DIC well was in the figure, a wrong word over an exported panel: the row now names this well's own channel (`zm.well_view_name`). Two wells with one label read alike in every sentence, offer and Show button: a repeated label now reads `B1 (Well 2)`, as the tool's `rowName` adds the row, so the Combine offer of a DIC and its stain added in two presses reads `Hoechst Belongs With B1 (Well 1) DIC?`. **Last Export** and Show In Folder outlived their figure through New and Open: both forget it. **Use Stain On Top** was offered under Stain On Top, and the measure under it is above (**Under Stain On Top**). A hand-edited project with a wrong type in a field (`nextId` a word, `autoPct` one number, a typed scale of -1 or 0, a box of no width) opened with no word and raised at the next click or stated a false scale: `_check_document` now holds each field to its blank's kind and refuses with the damage sentence. A generator job cancelled between its steps (Check By Eye's reads, the hidden-stain job) held the cycle job, steps, frame, job, which pinned the worker's Task and its signal carrier until the collector found them on whatever thread it ran: the engine lets the generator go when a job is dropped, and the job then goes by refcount. The design's 8.4 named a cache cap that was never built; the code is as it was (no eviction until a measured number hurts) and the design and `docs/ZOOM_FIGURE.md` now say what is held.
 
-**Tests.** 2330 targeted tests pass in 170 s and 1 is skipped, which asks for a machine without the Windows platform, with the repo's lint-like tests, the notebook's table of contents among them. The full suite and Python parity are Task 23's, and were not run.
+**Tests.** 2330 targeted tests pass in 170 s and 1 is skipped, which asks for a machine without the Windows platform, with the repo's lint-like tests, the notebook's table of contents among them. Against the design's budget the time is missed (9.3: the feature adds under 60 s to the fast suite, and the plan 30 s more for its harness): the three widget modules alone take 102 s for 294 tests, and the 35 test modules this branch added 204 s for 2,205 tests, offscreen, on a machine with another full run of the suite on it (2026-11-05; the evaluation entry above has the numbers and what was done about them). The full suite and Python parity are Task 23's, and were not run.
 
 ## 2026-11-04 — Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide
 
