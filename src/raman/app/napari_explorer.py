@@ -3352,7 +3352,7 @@ def main():
     # switch to Analysis / Results froze mid-build and flashed a stray window. A daemon thread never blocks
     # shutdown, and failures are harmless (the builders still import lazily). Not a qt_worker.run_task: pure
     # fire-and-forget, with no result, progress, cancel or callback. On CPython 3.14.0-3.14.4 the collector
-    # stays off while it imports, since a collection on that thread while the plate was being built and painted
+    # stays off while it imports, since a collection on that thread while the window was being built and shown
     # crashed the boot (python314.dll+0xf9f99, 3 of 812 hidden boots; see raman.core.collector_hold).
     from raman.core import collector_hold as _collector_hold
 

@@ -1,13 +1,12 @@
 """Tests for :mod:`raman.core.collector_hold`, the guard against the boot crash at python314.dll+0xf9f99.
 
 On CPython 3.14.0-3.14.4 an automatic collection run on the scikit-learn pre-warm thread, while the GUI thread
-was building the plate's plot widgets, read a dead pointer out of the GUI thread's frame and killed the boot.
-These pin what the guard promises: which interpreters get it, that the collector is off for the whole life of
-the import thread there, that it comes back on the GUI thread and only once the thread has finished, and that
-everywhere else nothing changes.
+was building the window and handling its first events, read a dead pointer out of the GUI thread's frame and
+killed the boot. These pin what the guard promises: which interpreters get it, that the collector is off for the
+whole life of the import thread there, that it comes back on the GUI thread and only once the thread has
+finished, and that everywhere else nothing changes.
 """
 import gc
-import inspect
 import sys
 import sysconfig
 import threading
@@ -38,6 +37,44 @@ def _collector_restored():
         gc.disable()
 
 
+class _FakeTimer:
+    """Stands in for QTimer inside start_import_thread: notes its parent and interval, and lets the test deliver
+    timeouts, so no real timer outlives its test."""
+    made = []
+
+    def __init__(self, parent=None):
+        self.parent = parent
+        self.interval = None
+        self.slots = []
+        self.timeout = self             # so timer.timeout.connect(fn) lands in connect below
+        _FakeTimer.made.append(self)
+
+    def connect(self, fn):
+        self.slots.append(fn)
+
+    def setInterval(self, ms):
+        self.interval = ms
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def deleteLater(self):
+        pass
+
+    def fire(self):
+        for fn in list(self.slots):
+            fn()
+
+
+class _NoApplication:
+    @staticmethod
+    def instance():
+        return None
+
+
 # ------------------------------------------------------------------ which interpreters
 
 @pytest.mark.parametrize("version, impl, gil_disabled, expected", [
@@ -57,9 +94,11 @@ def test_only_cpython_3_14_0_to_3_14_4_with_the_gil_needs_the_hold(version, impl
 
 @pytest.mark.parametrize("version, impl, gil, expected", [
     ((3, 14, 3, "final", 0), "cpython", 0, True),
+    ((3, 14, 4, "final", 0), "cpython", 0, True),
     ((3, 14, 3, "final", 0), "cpython", 1, False),
     ((3, 14, 3, "final", 0), "pypy", 0, False),
     ((3, 14, 5, "final", 0), "cpython", 0, False),
+    ((3, 14, 10, "final", 0), "cpython", 0, False),
 ])
 def test_with_no_arguments_it_reads_the_running_interpreter(monkeypatch, version, impl, gil, expected):
     # main() passes nothing, so on Herb's machine these defaults ARE the guard.
@@ -74,10 +113,11 @@ def test_with_no_arguments_it_describes_this_interpreter():
         tuple(sys.version_info[:3]), sys.implementation.name, gil_disabled)
 
 
-def test_the_default_cap_leaves_a_wide_margin_over_the_prewarm_import():
-    # The pre-warm import takes 1.3-1.6 s; a cap near that would hand the collector back while it still allocates.
+def test_the_defaults_leave_a_wide_margin():
+    # The pre-warm import takes about 1.2-2 s: a cap near that would hand the collector back while it still
+    # allocates. The poll is how long the collector can stay off after the import has ended.
     assert ch.MAX_HOLD_S >= 60.0
-    assert inspect.signature(ch.start_import_thread).parameters["max_hold_s"].default == ch.MAX_HOLD_S
+    assert ch.POLL_MS <= 1000
 
 
 # ------------------------------------------------------------------ the counted hold
@@ -262,14 +302,10 @@ def test_off_the_gui_thread_a_target_that_raises_still_turns_it_back_on(_app, mo
     assert gc.isenabled() and not hold.held
 
 
-class _NoApplication:
-    @staticmethod
-    def instance():
-        return None
-
-
 def test_with_no_application_the_thread_turns_it_back_on_itself(monkeypatch):
     monkeypatch.setattr(QtCore, "QCoreApplication", _NoApplication)
+    monkeypatch.setattr(QtCore, "QTimer", _FakeTimer)
+    _FakeTimer.made.clear()
     gc.enable()
     hold = ch.CollectorHold()
     seen = {}
@@ -278,7 +314,26 @@ def test_with_no_application_the_thread_turns_it_back_on_itself(monkeypatch):
     thread.join(10)
     assert seen["enabled_inside"] is False
     # No event loop is pumped here: with no application there is no GUI thread to run a timer, so the thread
-    # itself has ended the hold by the time it is joined.
+    # itself has ended the hold by the time it is joined, and no timer was made.
+    assert gc.isenabled() and not hold.held
+    assert _FakeTimer.made == []
+
+
+def test_with_no_application_a_target_that_raises_still_turns_it_back_on(monkeypatch):
+    monkeypatch.setattr(QtCore, "QCoreApplication", _NoApplication)
+    monkeypatch.setattr(QtCore, "QTimer", _FakeTimer)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)     # the raise is the point; keep it quiet
+    gc.enable()
+    hold = ch.CollectorHold()
+    seen = {}
+
+    def boom():
+        seen["enabled_inside"] = gc.isenabled()
+        raise RuntimeError("an import that fails")
+
+    thread = ch.start_import_thread(boom, name="t-no-app-raises", affected=True, hold=hold)
+    thread.join(10)
+    assert seen["enabled_inside"] is False
     assert gc.isenabled() and not hold.held
 
 
@@ -303,46 +358,17 @@ def test_the_collector_is_already_off_when_the_thread_is_started(_app, monkeypat
 
 # ------------------------------------------------------------------ the poll timer
 
-class _FakeTimer:
-    """Stands in for QTimer inside start_import_thread: notes its parent and lets the test deliver timeouts."""
-    made = []
-
-    def __init__(self, parent=None):
-        self.parent = parent
-        self.slots = []
-        self.timeout = self             # so timer.timeout.connect(fn) lands in connect below
-        _FakeTimer.made.append(self)
-
-    def connect(self, fn):
-        self.slots.append(fn)
-
-    def setInterval(self, ms):
-        self.interval = ms
-
-    def start(self):
-        pass
-
-    def stop(self):
-        pass
-
-    def deleteLater(self):
-        pass
-
-    def fire(self):
-        for fn in list(self.slots):
-            fn()
-
-
-def test_the_poll_timer_belongs_to_the_application(_app, monkeypatch):
+def test_the_poll_timer_belongs_to_the_application_and_looks_every_poll_ms(_app, monkeypatch):
     monkeypatch.setattr(QtCore, "QTimer", _FakeTimer)
     _FakeTimer.made.clear()
     gc.enable()
     go = threading.Event()
     hold = ch.CollectorHold()
-    thread = ch.start_import_thread(lambda: go.wait(10), name="t-parent", affected=True, hold=hold, poll_ms=10)
+    thread = ch.start_import_thread(lambda: go.wait(10), name="t-parent", affected=True, hold=hold)
     try:
         (timer,) = _FakeTimer.made
         assert isinstance(timer.parent, QtCore.QCoreApplication)
+        assert timer.interval == ch.POLL_MS
     finally:
         go.set()
         thread.join(10)
@@ -366,3 +392,28 @@ def test_a_timeout_delivered_after_the_release_releases_nothing_more(_app, monke
     assert hold.held and not gc.isenabled()
     hold.release()
     assert gc.isenabled() and not hold.held
+
+
+def test_by_default_the_cap_in_force_is_max_hold_s(_app, monkeypatch):
+    # The module's clock and timer are stand-ins, so this takes no wall time: the cap that _look applies, not
+    # just the number written in the signature, is MAX_HOLD_S.
+    monkeypatch.setattr(QtCore, "QTimer", _FakeTimer)
+    _FakeTimer.made.clear()
+    now = [1000.0]
+    monkeypatch.setattr(ch, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    gc.enable()
+    go = threading.Event()
+    hold = ch.CollectorHold()
+    thread = ch.start_import_thread(lambda: go.wait(30), name="t-clock", affected=True, hold=hold)
+    (timer,) = _FakeTimer.made
+    try:
+        now[0] = 1000.0 + 59.0              # inside any cap the margin test allows; the import still runs
+        timer.fire()
+        assert hold.held and not gc.isenabled()
+        now[0] = 1000.0 + ch.MAX_HOLD_S + 1.0
+        timer.fire()                        # past the cap: back on, though the import still runs
+        assert not hold.held and gc.isenabled()
+    finally:
+        go.set()
+        thread.join(10)
+        timer.fire()
