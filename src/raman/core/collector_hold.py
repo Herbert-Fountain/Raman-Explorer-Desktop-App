@@ -6,18 +6,29 @@ and reads each frame's value stack. 3.14.5 (2026-05-10, gh-142516) went back to 
 and ``mark_stacks`` went with the rest.
 
 Raman Explorer's boot pre-warms scikit-learn on a daemon thread while the GUI thread builds the plate and
-Targeting Setup panels (pyqtgraph plot widgets). On 3.14.3 an increment run on the importing thread at that
-moment read a dead object pointer out of the GUI thread's frame, and the process died with an access violation at
-python314.dll+0xf9f99, inside ``mark_stacks``: 3 of 812 hidden boots in the record. A stand-alone reproduction,
-with the collector made to run often, crashed 116 of 310 runs; it crashed 0 of 310 with automatic collection held
-off around the imports, 0 of 310 with the imports on the main thread before Qt, and never without pyqtgraph
-widgets being built beside the import (RESEARCH_NOTEBOOK.md, 2026-11-06).
+Targeting Setup panels (pyqtgraph plot widgets) and paints them for the first time. On 3.14.3 an increment run on
+the importing thread at that moment read a dead object pointer out of the GUI thread's frame, and the process died
+with an access violation at python314.dll+0xf9f99, inside ``mark_stacks``: 3 of 812 hidden boots in the record. A
+stand-alone reproduction, with the collector made to run often, crashed 116 of 310 runs; it crashed 0 of 310 with
+automatic collection held off around the imports, 0 of 310 with the imports on the main thread before Qt, and
+never without pyqtgraph widgets being built beside the import. The real app, with the collector made to run as
+often, crashed 20 of 248 boots without this guard and 0 of 247 with it, every crash during the first paints after
+the window was ready (RESEARCH_NOTEBOOK.md, 2026-11-06).
 
 So on an affected interpreter :func:`start_import_thread` turns automatic collection off just before it starts the
 thread, and the GUI thread turns it back on once it sees the thread has finished. A collection the GUI thread runs
 itself is safe, since its own frames are at a safe point when it collects, so the collector only has to stay off
 while another thread allocates. On 3.14.5 and later, and on any other interpreter, the thread is a plain daemon
 thread and nothing else changes.
+
+What it does not cover. The hold is for the one boot thread that uses it. On an affected interpreter any other
+worker thread that allocates while the GUI thread builds or paints plots is exposed in the same way, the embedding
+pre-compute that a session load starts beside its panel warm-up first among them; only an interpreter of 3.14.5 or
+later removes the hazard everywhere. The cap cuts the other way: an import still running after ``MAX_HOLD_S`` gets
+the collector back while it allocates, so the cap sits far above the 1.3-1.6 s the pre-warm takes, only to bound
+an import that hangs. And a hold the GUI thread never gets to release (no event loop runs after the start, or the
+application goes first) stays on until the process ends, which costs nothing at exit: shutdown's collections are
+full ones, and a full collection walks no thread's frames.
 """
 from __future__ import annotations
 
@@ -131,7 +142,7 @@ def start_import_thread(target, *, name, affected=None, hold=None, poll_ms=POLL_
         timer.stop()
         timer.deleteLater()
         if thread.is_alive():
-            _logger.warning("[gc] %s is still running after %.0f s; automatic collection is back on", name,
+            _logger.warning("[gc] %s is still running after %g s; automatic collection is back on", name,
                             max_hold_s)
         hold.release()
 
