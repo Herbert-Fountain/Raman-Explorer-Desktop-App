@@ -45,7 +45,16 @@ _HOECHST = "P5_B1_Hoechst.tif"
 
 @pytest.fixture(scope="module", autouse=True)
 def _app():
-    return QApplication.instance() or QApplication([])
+    """The one application, and what earlier modules left alive frozen out of the collector for this module's span. ``_end``
+    collects after every test, and a collection walks every object tracked, so inside the full suite each test paid for the
+    120,000 widgets ten earlier modules leave behind (the notebook's census): ``test_zoom_sections.py`` alone took 30.2 s clean
+    and 36.6 s with 100,000 stray labels alive, 8.6 against 12.3 s of it teardown. Frozen, they are a generation the collector
+    does not visit, and the module's own panels are still collected on this thread; unfrozen at the end, they are as they were."""
+    app = QApplication.instance() or QApplication([])
+    gc.collect()
+    gc.freeze()
+    yield app
+    gc.unfreeze()
 
 
 _REAL_SCAN = zoom_sources.scan
@@ -1275,6 +1284,19 @@ def test_a_file_that_is_no_tiff_is_said_once_since_it_never_reads_again(panel, f
     assert any("Is Not A TIFF" in m for m in panel.messages())
     add(panel, *b1_pair)
     assert not any("Is Not A TIFF" in m for m in panel.messages()) and panel.jobs.engine.notes == []
+
+
+def test_a_relink_to_a_file_that_is_no_tiff_says_so_and_keeps_the_channel(panel_with_b1, folder):
+    """A PNG's sentence is its group's and is filed under nothing (the test above), so a relink's landing has to say it: with no
+    file to place it returned in silence, and a person who picked a picture for Relink saw no word and no change."""
+    panel = panel_with_b1
+    png = folder / "P5_B1_Hoechst_picture.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(64))
+    before = channel(panel, "Hoechst")["file"]["path"]
+    panel.jobs.relink(channel(panel, "Hoechst")["id"], png)
+    settled(panel)
+    assert f"{png.name} Is Not A TIFF, So It Was Not Added." in panel.messages()
+    assert channel(panel, "Hoechst")["file"]["path"] == before and panel.jobs.engine.notes == []
 
 
 # --- pixels --------------------------------------------------------------------------------------------------------------

@@ -279,7 +279,8 @@ class FigureJobs:
             self.measure(channel_id, joins_step=True)
 
     def _say_again(self, notes):
-        """A press's sentences so far, on the page a commit has just cleared. With none there is nothing to tell."""
+        """A press's sentences so far, on the page a commit has just cleared, or a relink's on the page as it stands. With none
+        there is nothing to tell."""
         if notes:
             for note in notes:
                 self._panel.say(note)
@@ -296,9 +297,12 @@ class FigureJobs:
 
     def _land_relink(self, key, files_read: FilesRead):
         """Spec 7.11. One history step, and if the figure was not unsaved the result is its clean copy, so plugging a file
-        back in never raises the close question. The aligner's answer on a different file is an edit of its own."""
+        back in never raises the close question. The aligner's answer on a different file is an edit of its own. A file that is
+        plainly no TIFF is the group's sentence and nobody else's (``_land_files``), so it is said here before the group's
+        emptiness ends the landing: a person who picked a picture saw no word and no change."""
         panel, channel_id = self._panel, self._relinking.pop(key, None)
         channels = {c["id"] for well in panel.state()["wells"] for c in well["channels"]}
+        self._say_again(files_read.notes)
         if not files_read.group.files or channel_id not in channels:
             return
         was_unsaved = panel.is_unsaved()
