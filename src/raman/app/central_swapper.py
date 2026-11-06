@@ -3,7 +3,7 @@
 `CentralWidgetSwapper` is a verbatim lift of `napari_explorer.main()`'s `_stash` /
 `_show_central_override` / `_restore_napari_central` closures + the `_central_swap` state dict + the
 hidden `_swap_holder` (~lines 5002-5055 of the monolith). It owns ONLY the central-widget swap: putting a
-full-window override (Targeting Setup / Explore / Results / Help) into the `QMainWindow`'s central area
+full-window override (Targeting Setup / Explore / Results / Help / Zoom Figure) into the `QMainWindow`'s central area
 and restoring napari's own canvas — without ever leaving a swapped-out widget as a parentless top-level
 (the root cause of the ghosted/doubled-pixel repaint on Windows when the window is occluded and
 re-exposed).

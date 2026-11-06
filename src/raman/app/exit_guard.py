@@ -33,6 +33,12 @@ question is asked a moment later, from the event loop, not from inside the close
 large well to land, and that wait should not run nested inside Windows' WM_CLOSE. Once everything is settled the
 guard closes the window itself, by code, which passes the filter.
 
+**The Zoom Figure has its own unsaved flag,** outside ``AppState`` and the well's bundle, so ``classify`` cannot see it. It is
+asked about first, in its own question, and a Cancel there or at the well's keeps the window. ``_make_zoom_figure_controller``
+puts ``zoom_figure_unsaved`` and ``zoom_figure_save`` on the controller, and a controller with neither has no figure. A stain moved
+in Check By Eye and not yet Done counts as unsaved, since it is the only hand route for a refused well, and it has its own words
+(``zoom_figure_moves_not_done``), since Save there presses Done first.
+
 **Windows ending the session** never reaches ``closeEvent``: Qt 6 emits ``commitDataRequest`` and then
 ``aboutToQuit``, and the process ends. So the guard also answers ``commitDataRequest``: with unsaved work or a
 job running it cancels the end of the session — Windows then shows Raman Cell Explorer as the app preventing
@@ -54,6 +60,11 @@ _logger = _get_logger("raman.app.exit_guard")
 
 #: The close question's buttons, in Herb's words (2026-10-21). Cancel is the third, and the default.
 SAVE, CLOSE_WITHOUT_SAVING = "Save", "Close Without Saving"
+
+#: The Zoom Figure's question, and the one when a stain has been moved by hand and nothing has put that in the figure yet.
+_FIGURE_QUESTION = "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"
+_FIGURE_MOVES_QUESTION = ("The Zoom Figure Has A Stain Moved In Check By Eye And Not Yet Done. Save Presses Done And Saves The Figure, "
+                          "And Close Without Saving Drops The Move. Save Before Closing?")
 
 #: Background jobs that refuse a close, by the ``name`` they run under (``qt_worker.run_task``), with the
 #: operator's name for each. Each one leaves something behind if the process ends while it runs: a file written
@@ -79,6 +90,7 @@ JOB_NAMES = {
     "perp-gif-export": "Exporting a t-SNE animation",
     "cell-figure-export": "Exporting the cell spectra figure",
     "figure-board-export": "Exporting the figure board",
+    "zoom-figure-export": "Exporting the zoom figure",
 }
 
 #: Background jobs that leave nothing behind, so they do not hold the window open. Their results are only drawn
@@ -87,13 +99,15 @@ JOB_NAMES = {
 #: comparison, the cell field map, a t-SNE perplexity sweep — or only read (Open's network-drive check). The
 #: UMAP / t-SNE precompute writes a CACHE, refitted when it cannot be read; it starts by itself after every band
 #: load and fits for 5-30 s per method, so refusing on it would refuse most closes made soon after opening a well,
-#: while the exit already waits up to 20 s for it to finish its write.
+#: while the exit already waits up to 20 s for it to finish its write. Zoom Figure's reads and alignment only read,
+#: and a file joins the figure only once they have ended, so one cut off has placed nothing.
 #: ``test_ask_before_closing.test_every_background_job_is_named_or_known_to_lose_nothing`` fails on a job that is
 #: in neither list, so a new one has to be decided; one that slips through anyway is refused under its own name.
 LEAVES_NOTHING = frozenset({
     "ask-compare", "ask-correlate", "ask-nuc-cyt", "ask-nuc-cyt-equiv", "ask-equiv",
     "group-stats", "shape_clusters", "cell-field-map", "perp-sweep", "well-comparison",
     "cell-figure-preview", "figure-board-read", "trends-records", "open-reachability", "embed-precompute",
+    "zoom-figure-read",
 })
 
 
@@ -177,15 +191,35 @@ def _index_settled(controller, owner, state) -> bool:
     return False
 
 
-def settle_before_closing(window, controller, owner) -> bool:
+def _figure_unsaved(controller) -> bool:
+    """The Zoom Figure holds work no save of a well would keep. A controller with no figure has nothing to say."""
+    unsaved = getattr(controller, "zoom_figure_unsaved", None)
+    return callable(unsaved) and bool(unsaved())
+
+
+def _figure_settled(controller, owner, ask) -> bool:
+    """The figure's question: True to go on. Save waits for nothing, since a project is written on the spot, and one that did not
+    land or whose picker was cancelled keeps the window, where the controller's save has said anything worth saying."""
+    if not _figure_unsaved(controller):
+        return True
+    moves = getattr(controller, "zoom_figure_moves_not_done", None)
+    answer = ask(owner, _FIGURE_MOVES_QUESTION if callable(moves) and moves() else _FIGURE_QUESTION, save_label=SAVE,
+                 discard_label=CLOSE_WITHOUT_SAVING)
+    if answer == "discard":
+        return True
+    return answer == "save" and bool(controller.zoom_figure_save())
+
+
+def settle_before_closing(window, controller, owner=None, *, ask=None) -> bool:
     """Everything the close asks, in order. True = close now; False = the window stays, and anything worth
-    saying has been said (a Cancel says nothing).
+    saying has been said (a Cancel says nothing). ``ask`` answers the figure's question in place of a box.
 
     1. a job still running refuses the close, by name;
-    2. an index that failed to write is written again, or asked about;
-    3. never-named work: Save / Close Without Saving / Cancel, where Save names it as an experiment through the
+    2. an unsaved Zoom Figure: Save / Close Without Saving / Cancel;
+    3. an index that failed to write is written again, or asked about;
+    4. never-named work: Save / Close Without Saving / Cancel, where Save names it as an experiment through the
        route New Experiment uses (folder, then which well the image is) and waits for it to land;
-    4. modified work: Save / Close Without Saving / Cancel, where Save presses the floppy and waits, with no
+    5. modified work: Save / Close Without Saving / Cancel, where Save presses the floppy and waits, with no
        time limit and a Cancel, until the save has landed.
     """
     from raman.app import dialogs
@@ -195,6 +229,8 @@ def settle_before_closing(window, controller, owner) -> bool:
     job = running_job(window, getattr(controller, "explore_window", None))
     if job:
         dialogs.warn(owner, _wos.refusal(job, _wos.CLOSING))
+        return False
+    if not _figure_settled(controller, owner, ask or dialogs.save_discard_cancel):
         return False
     if not _index_settled(controller, owner, state):
         return False
@@ -280,6 +316,8 @@ class CloseGuard(QObject):
 
     def _unsaved(self) -> bool:
         from raman.app import work_on_screen as _wos
+        if _figure_unsaved(self._controller):
+            return True
         window = self._window()
         if window is None:
             return False

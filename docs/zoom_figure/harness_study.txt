@@ -1,0 +1,557 @@
+===== inventory
+PLAIN ANSWERS. Marked [M] measured, [R] read, [I] inferred. I did not start the app, import napari, or run gui_flows or gui_capture. My probes and their output are in C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\existing_h\ (p1, p2, p3, p7, p8, p9, and out\). Another agent is running drag probes in the parent folder; I only read its s1b_*.json.
+
+CORRECTION TO THE DESIGN. Herb's app does not run on .venv. The running process (pid 37660) is `python -m raman.app.napari_explorer`, from C:\Python314 with user-site packages [M]. Its settings file is %LOCALAPPDATA%\napari\Python314_1991f868...\settings.yaml, because the folder is named from sha1(sys.prefix) (napari/utils/_appdirs.py:30), and I checked that hash [M]. The file the spike rewrote at 13:31:43 is .venv_a14f...\settings.yaml, the dev interpreter's. Herb's real file was last written 2026-11-02 16:01:03 and is intact [M]. Design line 611, critic.md:104 and large_image_spike.md:18 are wrong about which file was hit. Also, the two Pythons differ: OpenCV 5.0.0.93 in .venv against 4.13.0.92 in Herb's app, imagecodecs 2026.6.26 against 2026.5.10, npe2 0.8.3 against 0.8.2 [M]. The design's speed numbers and its section 8.4 pins are for .venv only.
+
+DOES BOOTING REWRITE THE PROFILE? Yes, which file depends on the interpreter. napari saves on change (settings/_base.py:336-342). A dock add calls _update_default_dock_area, which calls settings._maybe_save (qt_viewer_dock_widget.py:163,178-185) [R]. Evidence for a write at boot: Herb's file was written 19 s after his process started, and the process has not closed since [M]. Any closeEvent also writes window geometry (qt_main_window.py:447-468,584-624) [R]. The two close_* flows do that (gui_flows.py:5434,5461). GUI_HARNESS.md says plain `python`, which from a normal shell is the system Python, so following the doc hits Herb's real file. The override is NAPARI_CONFIG, read once at import (settings/_napari_settings.py:22,72-74); an empty value gives config_path None and no writes [R]. Nothing sets it today: not boot(), not run_capture(), not conftest [M grep]. Recents: boot() overrides RAMAN_RECENT_FILE (gui_flows.py:515), run_capture does not. Herb's recent.json is clean [M]. The theme SVG cache is rewritten by napari with no override (resources/_icons.py:154-176) and its folder also follows sys.prefix; the .venv one moved three times during this study while settings.yaml did not [M].
+
+WORKTREE WITH .venv WHILE THE APP IS OPEN? Yes by reading, and the notebook records it done (RESEARCH_NOTEBOOK.md:1720). Use cwd = worktree root (configs resolve from cwd, napari_explorer.py:2971), PYTHONPATH=<worktree>\src, .venv\Scripts\python.exe -B. There is no socket, QLocalServer, QLockFile, QSharedMemory or file lock in src/raman [M grep]. Scratch folders are per pid, and only dead pids are swept (session_io.py:120-180). crash.log goes to the worktree (crash_logging.py:175). Real collisions: (1) reading a real .rexp wells/*.zip holds a handle, and session_incremental.py:228 is a bare os.replace, so Herb's save could fail with WinError 5 (design section 8.4). Copy the well first; files on E: are safe. (2) Real windows: getOpenFileNames (Add Files), QColorDialog and QInputDialog are not answered or guarded in a flow. (3) The native clipboard, for Copy Caption. (4) Possibly the real cursor (could not confirm).
+
+HOW FLOWS WORK [R]. Finding controls: find_widgets is a substring match, first hit; click_text and group are exact and require one match; named uses objectName; form_field uses the words beside a field; menu_switch triggers the QAction. Modals: DialogRecorder and MessageBoxDriver run the real dialogs code but never exec; ModalDriver patches exec on a class; FileDialogAnswer patches two Qt statics; UndrivenModalGuard turns an undriven Python-level exec into a failed step. Waiting: qt_wait.wait_for (real deadline, sleeps so the worker gets the GIL) and stall_diagnosis; gui_probe.settle is a fixed QTest.qWait. Flows use real threads; pytest runs jobs inline.
+
+FASTEST CODE-TO-PICTURE. Build the panel alone with no napari, offscreen, Arial loaded, and grab it. Process start to PNG plus text tree: 0.52 s for a 80-control test panel, 0.77 s native, 0.75 s for the REAL Figure Board panel, which came out fully legible when I read the PNG [M]. A full boot is at least about 19 s [M, one real start] and about 50 s with a session (test_gui_golden.py:15) [R]. Fold positions differ by platform (same control at y 2559 offscreen, 2866 native) [M], so fold checks must be final on native. The primary display scale is 1.5, 1707x1067 logical [M]; design section 8.5 calls it unknown.
+
+IF ONLY A FEW GET BUILT, build these in order: environment guard, helper upgrades, panel rig, control census, picture truth check, real-app flow. The rest catch specific failures and can be folded in. No new image goldens: a golden blesses a wrong picture.
+
+EXISTING
+
+* gui_flows.py (operator flows)
+  DOES: Boots the real app through the _CAPTURE_READY seam, runs one of 16 registered flows, finds widgets by visible label and presses them. No window shows (WA_DontShowOnScreen).
+  RUN: From the root with src on PYTHONPATH: .venv/Scripts/python.exe -B -m raman.app.gui_flows --flow <name> [--keep] [--shot x.png] [--workdir d] [--session, --bf, --fl-*, --slide, --rss-*]. Native platform; needs the desktop session.
+  OBSERVE: Stdout only: '[PASS]/[FAIL] step - detail', a summary, non-zero exit on failure. Details carry the dialog texts the recorders saw. --shot writes one PNG in only 4 of 16 flows (lines 954, 1636, 2160, 2620). --keep keeps the temp experiment and exports. Slot tracebacks and native stderr go to <root>/logs/crash.log, not to a step. No JSON, no tree, no per-step picture.
+  LIMITS: click() takes the first substring match and does not check hidden (the documented trap). FileDialogAnswer patches only getOpenFileName and getSaveFileName, not getOpenFileNames, which dialogs.get_open_files uses and Add Files will need; a flow would open a real picker [R + I]. QColorDialog.getColor and QInputDialog statics are not driven either, and UndrivenModalGuard only catches Python-level exec. A slot that raises does not fail a step: click() returned normally and only sys.excepthook saw the TypeError [M, p3]. No app.exec, so timers run only inside settle or wait_for. No NOT RUN state. Sets no NAPARI_CONFIG. Real-data defaults come from the repo root and Downloads, so a worktree must pass paths. Leaves one raman_flow_recent_* folder per run: 62 on disk [M].
+  EVID: src/raman/app/gui_flows.py:98-110, 137-152, 222-273, 300-338, 341-391, 394-430, 433-481, 486-527, 604-608, 4176-4178, 4270-4283, 5568-5577, 5625-5648; napari_explorer.py:3687-3708; app/dialogs.py:326-329, 362-366; crash_logging.py:174-190
+
+* gui_capture.py (contact sheet and scenarios)
+  DOES: Boots the real app, loads a session bundle, then grabs each mode's central widget, or runs one of 16 named scenarios that drive the app and pin a fingerprint.
+  RUN: .venv/Scripts/python.exe -B -m raman.app.gui_capture --session <zip> --out <dir> [--scenario name] [--settle-ms n]
+  OBSERVE: <out>/<mode>.png, <mode>.tree.txt, report.md (table with OK or ERROR per target), scenario JSON fingerprints, OK/ERR lines on stdout. This is the only existing route that always leaves pictures and text together.
+  LIMITS: --session is required, so there is no empty-app capture, and the tab must work with no experiment. Exit code is 0 even when a capture errored; read report.md. Grabs centralWidget only, so no menubar. Scenarios replace dialogs wholesale (dialogs.confirm = lambda) or inject _pick_save_path, so dialogs are not tested. Finds controls by current value or placeholder, not by label. Sets neither NAPARI_CONFIG nor RAMAN_RECENT_FILE.
+  EVID: src/raman/app/gui_capture.py:22, 25-33, 131, 201, 1329, 1375-1392, 1396-1402, 1410-1417, 1479-1498, 1501-1515; test_gui_capture_scenarios.py:12-37
+
+* gui_probe.py (render and drive helpers)
+  DOES: save_grab, save_canvas, tree, state, find, click, set_value, set_checked, set_combo, set_text, press_enter, click_at_pixel, click_view, settle.
+  RUN: Import it. It needs only qtpy, so it works with no napari [M, p1 and p2, with napari blocked in sys.modules].
+  OBSERVE: PNG of any widget, a text tree (class#objectName [WxH] (hidden) = value), a flat dict of input values. Tree of the Figure Board: 92 lines, 44 state keys [M].
+  LIMITS: tree stops silently at max_depth=8, shows no enabled flag and no position. Its format is pinned by the text goldens, so add a new function rather than change it. A QScrollArea viewport grab shows only what is above the fold. settle is QTest.qWait and starves workers, so use it only for a short paint settle. set_text fires textChanged, not textEdited. find returns the first match.
+  EVID: src/raman/app/gui_probe.py:31-33, 46-57, 79-97, 100-125, 128-143, 152-172, 229-235; memory feedback_qtest_qwait_starves_workers
+
+* raman.core.qt_wait
+  DOES: wait_for(pred, timeout_s) has a real deadline and sleeps between pumps so the worker gets the GIL. stall_diagnosis says never finished, finished but undelivered, or delivered and still wrong.
+  RUN: Import it. A static test pins scenarios to it instead of qWait.
+  OBSERVE: A True or False result and one sentence naming the stall type, for an assertion message.
+  LIMITS: Waits on a condition someone must supply. The tab needs its own when_idle condition (jobs idle and every panel exact), like the tool's ZoomFigure.whenIdle.
+  EVID: src/raman/core/qt_wait.py:60-75, 100-119; test_gui_capture_scenarios.py:70-95
+
+* Fast pins: test_gui_flows.py, test_gui_probe.py, test_gui_capture_scenarios.py
+  DOES: Offscreen unit tests of the helpers a flow relies on (51, 8 and 7 test functions [M count]), the exact FLOWS set, and the scenario registry.
+  RUN: pytest on those files. They run in CI on Ubuntu 3.14, Windows 3.14 and Ubuntu 3.12.
+  OBSERVE: pytest results only.
+  LIMITS: Never boot the app and never press through a real flow. Any new flow must update the exact set at test_gui_flows.py:387-392, and any new scenario needs a registered test. CI limits: --timeout=120 per test, about an hour per job.
+  EVID: src/raman/app/test_gui_flows.py:1-8, 386-395; .github/workflows/ci.yml; design_research/tab_integration.md:230-231, 251
+
+* test_gui_golden.py and src/gui_golden (23 files)
+  DOES: Runs gui_capture in a clean subprocess and compares PNGs, widget trees and JSON fingerprints to committed goldens.
+  RUN: RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py. RAMAN_GUI_BLESS=1 regenerates. RAMAN_GUI_SESSION=<zip> overrides the session.
+  OBSERVE: A pytest failure with a unified tree diff or changed JSON fields. On image drift: %TEMP%/raman_gui_golden_diffs/<name>.actual.png and <name>.diff.png.
+  LIMITS: Skipped unless enabled and excluded from CI. Needs a 1.6 GB session that a worktree does not have. A missing golden silently blesses itself into the repo. targeting_setup.tree.txt was last committed 2026-07-18 [M], so the set is probably stale. Herb asked for fewer goldens. An image golden pins whatever was drawn, so a wrong picture passes after blessing. Do not use it for this tab.
+  EVID: src/test_gui_golden.py:15-18, 30, 41-45, 48-77, 153, 183, 203; memory feedback_golden_discipline; tab_integration.md:19, 232
+
+* src/conftest.py (test-suite guards)
+  DOES: Offscreen Qt, RAMAN_SYNC_COMPUTE=1, a per-test RAMAN_RECENT_FILE, no file manager, no image-layout or experiment question, QFileDialog statics and the Open picker raise UnexpectedFileDialog, fast exit on CI.
+  RUN: Automatic under pytest.
+  OBSERVE: A named failure instead of a hang.
+  LIMITS: No NAPARI_CONFIG. QColorDialog and QInputDialog are not refused, so a color pick in a test can hang (no timeout locally). Jobs run inline, so late results and races are invisible unless a test sets set_synchronous(False). Has uncommitted edits on main, which the design says to leave alone until merge.
+  EVID: src/conftest.py:29-36, 41-62, 65-97, 100-107, 114-151, 158-206; design section 9
+
+* scripts/fl_channels_real_size.py
+  DOES: Writes whole-slide-sized synthetic colors, derives memory budgets in writing, then runs the fl_channels flow against them.
+  RUN: PYTHONPATH=src python scripts/fl_channels_real_size.py [--workdir d] [--keep]. About 10 minutes and 16 GB of disk, by its docstring.
+  OBSERVE: Flow step lines including memory PASS/FAIL against budgets, built from gui_flows.rss_mb, peak_rss_mb and budget_verdict.
+  LIMITS: Manual. Specific to that flow. It is the pattern for a memory budget, not a harness for this tab.
+  EVID: scripts/fl_channels_real_size.py:1-30; gui_flows.py:746-774
+
+* Tool's own harness: tests/test_zoomfigure.py
+  DOES: 155 cases against the real HTML in real Chrome through Playwright: real file inputs, real mouse, real downloads, with references computed independently in numpy and scipy (T162-223).
+  RUN: python -m pytest tests/test_zoomfigure.py -v, with the system Python (playwright is only in the user site [M]). Importing the module writes tests/out/synthetic on E:, so I did not import or run it.
+  OBSERVE: tests/out/perf_761mb.json (open, export, private memory, longest main-thread gap from a 16 ms heartbeat), rgb_opened.png, rgb_export_small.png. Every test also fails on any page console error. Its power comes from a public seam, window.ZoomFigure: getState, setState, whenIdle, layout, selection, panelQuality, readNative, export*, stats, noUpsampleHeight [M, listed by p9].
+  LIMITS: Browser only, and depends on real TIFFs on E:. Split per contract section 28: PX 72, QT 64, CH 9, BR 10. 19 QT functions use the mouse on the figure. 15 controls are never named by any test (contract section 27), including Redo and every label and scale-bar style control. tests/out is empty today [M].
+  EVID: E:/11_2_26 Date/Zoom_Figure_Tool/tests/test_zoomfigure.py:34-46, 61-142, 162-223, 562-569, 1174-1231, 1677-1695; design_research/zoomfigure_contract.md:0, sections 27, 28, 31; ZoomFigure.html:2983-3004
+
+* Design probes: core_probe.js and port_check.py
+  DOES: core_probe.js runs the real zoomCore() from the HTML under Node and dumps seeded geometry cases and pixel goldens. port_check.py runs a throwaway numpy port against them with floor(x+0.5) and with round().
+  RUN: node core_probe.js <out> (Node 24 present [M]), then python -B port_check.py <out>. Both read E:. Writes only to <out>.
+  OBSERVE: probe_out.json, port_report.json (floor(x+0.5) 2000/2000 on every function; round() 375/2000 on seedChain; pixels 0 mismatches), diff_cases.json, pct_table.json, *.f32, *.u8.
+  LIMITS: Tests a throwaway port, not the app's code. Gray only; no RGB branch and no pointer. Only probe_out.json and port_report.json were kept in probes/; the cases themselves were not, so design 8.7's wording needs a regenerate step [M, ls]. Regenerating the geometry takes 0.5 s [M, p8].
+  EVID: design_research/probes/core_probe.js:176-213; probes/port_check.py:249-268, 386-410; probes/port_report.json; design section 8.7
+
+* Other probes: orient_check.py, s15_native_multichannel.py, simplify_checks.py, doxo_align.py
+  DOES: One-off checks: orientation against real pyqtgraph, a native multichannel frame timing, alignment on Doxo crop wells.
+  RUN: python -B <script>, read-only, on real files. orient_check builds pyqtgraph with no napari.
+  OBSERVE: Printed tables and JSON records.
+  LIMITS: Throwaway. orient_check used the same calls in a test widget, not the running canvas, which the design also says.
+  EVID: design_research/probes/orient_check.py:1-5, 40-65; probes/s15_native_multichannel.py; design section 6
+
+PROPOSED
+
+* 1. Environment and profile guard (gui_env.isolate) [cost small; step Before step 1, as its own commit. conftest edit needs care: main has uncommitted changes there.; CI The pure logic and the wrong-tree refusal yes. The before and after on real paths local only.]
+  Q: Which code and which Python did this run use, and did it touch Herb's profile or data?
+  HOW: One function called first in boot(), run_capture(), the rig and conftest. Before any napari import it copies the real settings file to a temp path and sets NAPARI_CONFIG there; sets RAMAN_RECENT_FILE and the new recovery override; points crash_logging._LOG_DIR_OVERRIDE at the run folder; sets REVEAL_DISABLED and silences os.startfile. Prints sys.prefix, raman.__file__ and git HEAD, and refuses to run if raman.__file__ is not under the cwd. Records size, mtime and sha256 of both napari settings files, recent.json, ~/.raman_cell_explorer, main's logs/crash.log and any .rexp it was given, before and after; any change is a failed step. Ends with conftest's _end_process_now after flushing, so a shutdown crash leaves no dump and cannot change the exit code.
+  ON: gui_flows.boot, gui_capture.run_capture, conftest env block and _end_process_now, crash_logging._LOG_DIR_OVERRIDE, recent_experiments.ENV_VAR.
+  OUT: run_header.txt (interpreter, tree, HEAD, env), profile_guard.json (before and after for each path).
+  CATCHES: The harness damaging Herb's setup, a green run on the wrong tree, the recovery file reaching his real folder, a saved well changed by a figure.
+  FEAS: [R] NAPARI_CONFIG read at settings/_napari_settings.py:22. [M] two settings files exist and sha1(C:/Python314) matches the folder name. [M] repeated mtime and git status checks stayed unchanged across my probes, so the snapshot method works. appdirs prefers pywin32, which ignores env vars, so NAPARI_CONFIG, not LOCALAPPDATA, is the reliable switch [R, appdirs.py:479-480, 560-561].
+
+* 2. Operator helper upgrades in gui_flows [cost small; step Before step 3. Extend as each step needs.; CI Yes, helper tests offscreen in test_gui_flows.py.]
+  Q: Could an operator really reach and press this, and did pressing it raise anywhere?
+  HOW: press(root, label): exactly one exact-text match, no hidden ancestor below the window, enabled, scrolled into view with ensureWidgetVisible, visibleRegion not empty, window.childAt(centre) is that widget, then a mouse press via sendEvent. drag_on(widget, points) via sendEvent. drop_files(widget, paths) sending DragEnter then Drop. FileDialogAnswer gains open_many for getOpenFileNames; new answers for QColorDialog.getColor and QInputDialog. SlotErrorGuard wraps sys.excepthook and threading.excepthook so any exception in a slot or worker is a failed step. LogGuard attaches a handler to the 'raman' logger (caplog sees nothing here). ClipboardGuard records instead of writing on native. step() gains NOT RUN, and exit code 2, so a missing file never reads as a pass. conftest also refuses QColorDialog and QInputDialog.
+  ON: find_widgets, click_text, _hidden_from_the_operator, _why_not_pressable, FileDialogAnswer, UndrivenModalGuard, test_gui_flows.py.
+  OUT: Clearer FAIL lines naming the covering widget, the hidden ancestor, the disabled tooltip or the slot traceback.
+  CATCHES: A feature he cannot reach, a control below the fold or covered by another, a button that raises and does nothing, a real picker opening on his screen, or a harness pressing a hidden control (trap of 2026-10-16).
+  FEAS: [M, p1, both platforms under WA_DontShowOnScreen] visibleRegion empty below the fold, non-empty after ensureWidgetVisible. childAt found a covering widget while isVisible and isEnabled stayed True. sendEvent press reached the slot. [M, p2] a Drop with no prior DragEnter does not arrive; DragEnter then Drop delivers the paths. [M, p3] the raising slot left click() normal and only the hook saw it. [M, p1] offscreen clipboard reads back and the Windows clipboard sequence number stayed 1736.
+
+* 3. Panel rig (zoom_figure_rig) and a read-only test seam [cost small; step Step 1 for the throwaway, then step 3 onward. The default loop for every later step.; CI Yes offscreen, using synthetic files. Text assertions skip where Arial is missing, per design 8.6.]
+  Q: What does the tab look like right now, after this code change?
+  HOW: Builds ZoomFigurePanel alone with no napari, offscreen with Arial loaded by default, or --native with the app's QSS at Herb's real size and scale. Takes files or a fixture and a small list of actions, runs them on real threads, waits on panel.when_idle via wait_for, then writes pictures and text. The panel exposes the same read-only seam the tool has: state_json, when_idle, layout_rects, selection, panel_quality, read_native, job_states, messages. Pictures are capped near 1500 px, with native crops beside them, because a 16 MB export is no use to read whole. Runs at QT_SCALE_FACTOR 1 and 1.5.
+  ON: gui_probe.tree and state, qt_wait.wait_for, design 8.6 font loading, test_figure_board_panel.py's way of building a panel alone.
+  OUT: window.png, figure.png, sidebar_fold.png, sidebar_full.png, tree.txt (depth over 8, with enabled and y position), state.json, ops.json, messages.txt.
+  CATCHES: Wrong layout, a panel drawn blank, a label cut off, a control below the fold, a build error, before any boot.
+  FEAS: [M] process start to PNG plus tree: 0.52 s offscreen and 0.77 s native on an 80-control test panel, RSS 88 and 114 MB. [M, p2] the real Figure Board panel, built alone: 0.75 s, and the PNG is fully readable with real text. napari was blocked in sys.modules and never needed. [M] same control at y 2559 offscreen and 2866 native, and the unstyled native palette is dark, so fold checks and final looks must use native with QSS.
+
+* 4. Port differential from the real JS, committed [cost small; step Step 2.; CI Yes. Generation is local only since the HTML is not in the repo; the data file is committed.]
+  Q: Does the Python core give the same numbers as the HTML, case for case?
+  HOW: A small script generates seeded cases from the real zoomCore() under Node and writes one gzip file into the repo as test data. A pytest replays each case through src/raman/session/zoom_figure.py. Adds small pixel goldens on a synthetic TIFF so CI needs no E:. Includes a test that no built-in round() appears in the core.
+  ON: core_probe.js, port_check.py, port_report.json.
+  OUT: pytest failures naming function, case and both values; a per-function count table on demand.
+  CATCHES: Saved projects' boxes moving, layouts drifting by a pixel, a truncating 8-bit cast.
+  FEAS: [M, p8] 2000 cases per function: 0.5 s in Node, 8.3 MB JSON, 1.47 MB gzip. 200 cases: 0.81 MB, 147 KB gzip. Layout and ops take most of it, so they can be thinned. [R] the design's report: floor(x+0.5) 2000/2000, round() 375/2000.
+
+* 5. Pointer replay from the real tool [cost medium; step Step 3.; CI Replay yes, from a committed JSON. Generation local only.]
+  Q: Does the same drag on the same picture end with the same boxes and selection as the HTML?
+  HOW: Once, locally: headless Chrome runs the real HTML on a synthetic TIFF, performs seeded gestures with a real mouse, and records panel-relative pixels plus selection and chain after each. In tests: replay those through sendEvent on the Qt canvas, with the panel forced to the same pixel rectangle, and compare exactly. Add hit-tolerance corners and resize handles on purpose.
+  ON: The tool's drag() and rects() helpers, ZoomFigure.selection and getState, helper 2's drag_on.
+  OUT: pointer_replay.json listing each gesture that differed, with both chains.
+  CATCHES: Drags that behave differently: a corner not grabbed, a clamp off by one, selection jumping. It covers the logic of feel, not the feel itself. Design 8.1 says pointer behaviour was not covered by the port check.
+  FEAS: [M, p9] real ZoomFigure.html in headless Chrome, system Python: 60 gestures at 0.314 s each, 59 changed a box, no console problems, 15 KB of JSON. Opened with a fresh temporary profile, and I did not import test_zoomfigure.py, which writes to E:.
+
+* 6. Control census [cost medium; step Step 3, then rerun at every later step as controls arrive.; CI Yes offscreen on synthetic files. The fold column is only trusted from a native run.]
+  Q: Does every control do something, and where is it?
+  HOW: With a figure open, walks every visible enabled control. For each: scroll to it, operate it the way an operator would, and compare before and after on model state, drawing list, figure pixel hash and messages. No change and no message is a failure unless the control is on an explicit list with a reason. Undo back after each. Also checks Title Case, no ellipsis, a tooltip, and the section order from design 7.2.
+  ON: gui_probe.state, helper 2's press, the panel seam, design 7.2, contract section 27.
+  OUT: controls.md (label, section, y px, above the fold or not, what changed), controls.json, sidebar_full.png.
+  CATCHES: A control that exists but does nothing, the known untested ones (Redo, label bold, color, corner, inset and size, scale margin, gap, thick and text, row alignment, low percentile), a feature below the fold or out of order.
+  FEAS: [M] gui_probe.state listed 44 keyed inputs on the real Figure Board. [M, p1] visibleRegion and childAt work on hidden windows. [R] contract section 27 names 15 controls no test touches.
+
+* 7. Picture truth check with coordinate files [cost medium; step Step 5, extended in 6 and 7.; CI Yes. Small synthetic files, written with session_io's real writer when a saved well is needed.]
+  Q: Is this panel really showing the box, channel, offset and orientation the state claims?
+  HOW: Fixture files whose pixel value is their own x or y coordinate, each a different channel. Fit a plane to the drawn 8-bit panel with no knowledge of the code that drew it, and read back the file rectangle, mirror, turn and channel. A stain's rectangle shows its offset directly. Outside-the-file areas show coverage. Run at preview and at export, in both arrangements, including a non-square crop well.
+  ON: Design 7.3 and 7.4 tables, the panel seam, numpy only.
+  OUT: truth.json per panel: wanted rectangle, decoded rectangle, orientation, error in source px. Failing panels saved as PNG.
+  CATCHES: Wrong picture over right data, stain beside the nuclei, offset sign flipped or dropped, swapped H and W on a non-square well, a wrong mirror, the wrong channel in a row.
+  FEAS: [M, p7] 80 cases over all 16 orientations: worst 2.03 source px at a median 2.8 source px per panel px, under one panel pixel. It separated exactly 8 orientation groups, matching the design's 8 distinct pictures. On the P4 orientation with offset (29, 23): correct within 1 px, sign flipped off by 57 and 45 px, offset ignored off by 28 and 22 px. These files are never shown to Herb; they test geometry only.
+
+* 8. Real-file sheets [cost medium; step Step 5, extended at 6, 7, 8.; CI No. Local on real files; E: is a USB drive and may be absent.]
+  Q: Does it look right, and give the expected numbers, on Herb's real wells?
+  HOW: A manifest of the design's section 6 cases: P5 B1, P5 B2, P4 A1, Well A1 40x, P4 F1, P4 D1, LaminB1, plus 24 Oct wells. Runs real Add Files through the rig or flow, compares the state line to the table, and draws one sheet per well: DIC, stain, Merged at no offset and at the found offset, and a native crop on nuclei. Also compares every panel to an independent numpy and tifffile reference (the tool's T162-223). A missing file is NOT RUN. Saved wells are read from a copy, never the live .rexp.
+  ON: Rig, tool's reference maths, fl_autoalign, make_sheets.py style, overlays_on_disk.md section 11.
+  OUT: sheet_<well>.png near 1500 px, crops at native, align.csv (expected against got), index.md.
+  CATCHES: Misaligned channels on real data, wrong picture, dim or washed-out defaults, a refused pair not refusing. Same sheets go to Herb at checkpoints.
+  FEAS: [R] Herb's standard, memory feedback_simple_tests_real_data and test_on_the_real_file. [R] design section 6 gives expected values. [M] one P4 well is 756 MB and the experiment 7.6 GB, so copy only the wells used. [R] Figure 8.4's WinError 5 is why a live bundle must not be held open.
+
+* 9. Preview against export and export file audit [cost medium; step Step 3 for PNG and SVG, step 9 for TIFF and caption.; CI Yes on synthetic. Same audit locally on one real figure.]
+  Q: Does the file on disk match the preview, and is it what the design promises?
+  HOW: After refine, compare each panel at export size to the export, and bound the unrefined Merged case. Compare drawing lists exactly. Rasterise the SVG with QtSvg and compare to the PNG. Read each file back: TIFF by tifffile (8-bit RGB, no alpha, LZW, 600 dpi, ASCII ImageDescription, non-ASCII stain name survives), PNG by Pillow (RGB, dpi, text chunk). Check the Panel 1 box equals the crop of the next level's export. Temp file gone after cancel and after a full disk.
+  ON: Tool tests T477, T542, T1454, design 7.10, 8.7.
+  OUT: export_audit.json, diff_<panel>.png (x8), side_by_side_<panel>.png.
+  CATCHES: Preview differing from export, an alpha channel, wrong dpi, a caption missing, TIFF metadata raising, a blank panel exported.
+  FEAS: [R] test_zoomfigure.py shows the pattern. [R] QtSvg in the venv per contract section 28. [R] tifffile raises on non-ASCII ImageDescription, design 7.10.
+
+* 10. Zoom sharpness check [cost small; step Step 3, then step 4 with the pyramid.; CI Yes on synthetic at both scales. Real crop local.]
+  Q: Once settled, does each panel show real pixels at this zoom, on Herb's 150% display?
+  HOW: Reads panel_quality for every panel (must be exact after idle). On a fine-detail synthetic file and a real crop, compares high-frequency energy of the drawn panel to the reference, and looks for runs of equal pixels at the upscale factor. Runs at scale 1 and 1.5 and checks the buffer is in device pixels, so a logical-size image is not stretched.
+  ON: Rig, tool's panelQuality test T1677-1695, reference maths.
+  OUT: zoom_crops.png (preview, reference, difference), sharpness.json per panel with native px per output px.
+  CATCHES: Pixelated zoom, stuck on overview, blurry at 150%, a panel never refined.
+  FEAS: [M] primary display scale is 1.5, 1707x1067 logical (p1). [R] Herb's own words in history_and_preferences.md:207. Whether QT_SCALE_FACTOR behaves the same offscreen was not run; the test must confirm it first.
+
+* 11. Interaction bench [cost medium; step Step 1, because checkpoint 1 depends on it. Again at steps 4 and 5.; CI Blank-frame and quality logic yes. Timing thresholds local only.]
+  Q: How long does each drag frame take, does anything stall, and does any panel flash?
+  HOW: 200 moves at a 16 ms cadence inside a local QEventLoop, since flows have no app.exec. Records input-to-painted per move, paint count, longest gap from a 2 ms heartbeat, plus the tool's quality flags. Saves every 10th frame and flags any panel that goes blank. Separate rows for box drag and contrast drag on real files. Memory from peak_rss_mb against a budget. A seeded 150 ms stall must show up, or the bench is blind.
+  ON: The other agent's harness_study/s1b_drag.py, tool's heartbeat T1189, gui_flows.budget_verdict.
+  OUT: bench.json, film.png.
+  CATCHES: Slow or glitchy interaction, a GIL stall from a worker, a flash of an old image, the float Screen route missing its target.
+  FEAS: [M, s1b_*.json, other agent] plain blit 0.65 to 2.2 ms input to painted. A seeded 30 ms handler shows 30.7 ms. A seeded 150 ms stall shows max 150.87. Screen with 3 stains at 2 Mpx in float shows 170 ms, matching the design's 176 to 184 ms. Limit: this stops at the raster. An off-desktop real window got 0 paints, so real screen presentation stays Herb's to judge.
+
+* 12. Scale basis and leak audit [cost small; step Step 4 for handles, step 9 for scale, step 10 for recovery.; CI Yes on synthetic.]
+  Q: Can a bar appear with no stated basis, and can a figure reach a well?
+  HOW: A table over every source: landmark_fit, capture_landmark_fit, well_geometry, image_metadata, BioTek, MakerNote, objective, unrecorded, none, typed, Use Last Value, Use For All Images, version 1 project. For each: state label, bar in the drawing list or not, bar length measured from exported pixels, source present in caption and metadata. A sentinel typed value is searched for in AppState, manifests, captures and the experiment index. An AST guard forbids the banned names in the new modules. Also: well dirty flag and bundle bytes unchanged after figure edits; psutil.open_files shows no handle on a shown file; os.replace onto it succeeds; a save during a read succeeds.
+  ON: Design 7.9, 8.4, 8.7, memory project_pixel_size_is_a_default, test_no_* static guard style.
+  OUT: scale_matrix.md, leak_report.json.
+  CATCHES: A scale bar with no basis, a typed number reaching cell areas, a figure marking a well unsaved, an open image blocking a save.
+  FEAS: [R] psutil is in both Pythons. [R] design pins the rules. [R] memory feedback_verify_guards_by_mutation for the mutation step.
+
+* 13. Real-app flow and capture scenario with a step bundle [cost medium; step Skeleton at step 3, one leg per step, full run at step 12 before checkpoint 4.; CI No. Native platform and GL. Registration tests in test_gui_flows.py and test_gui_capture_scenarios.py run in CI.]
+  Q: Can an operator do the whole job in the real app, clicking by label?
+  HOW: flow_zoom_figure uses menu_switch and asserts the router really changed, since _safe_switch_mode swallows a build error. Early legs: no well swap, no dialog, no veto, no experiment needed, work survives leaving and returning. Later: Add Files on the B1 pair, alignment, Merged, single channel, Channels Left To Right, export, Save Project, reopen, close asks. After each step it writes a picture, tree and state. Plus _scenario_zoom_figure and adding the tab to CENTRAL_MODES. gui_capture needs --session made optional and a non-zero exit on errors. Run with .venv from the worktree.
+  ON: gui_flows, gui_capture, guards 1 and 2, tab_integration.md section 9 steps 16 and 17.
+  OUT: steps.jsonl, index.md, NN_<step>.png, NN_<step>.tree.txt, NN_<step>.state.json, the run's crash.log copy, plus flow stdout.
+  CATCHES: A feature he cannot reach, wiring only a boot can reveal, a tab click that swaps wells or asks, a late aligner result on real threads, a wrong path in main().
+  FEAS: [R] notebook 2026-10-20: gui_flows ran from a worktree on real data, 27/27 and 6/6, with no recent.json leak (RESEARCH_NOTEBOOK.md:1720). [R] tab_integration.md:49, 255, 287-288. Boot itself not run by me.
+
+* 14. Python parity check [cost small; step Step 4, again at step 12.; CI No. CI installs from requirements. Local only.]
+  Q: Will it work in the Python Herb actually runs?
+  HOW: Runs the Qt-free zoom tests (model, reader, blend) under C:/Python314/python.exe -B as well as .venv. No napari is imported, so no profile is touched. Prints a version table and compares cv2.resize INTER_AREA on uint16 and float32 against the reference in both. At checkpoint 4, one real flow under the system Python with NAPARI_CONFIG set. Name the new dependencies at versions that work in both, or upgrade Herb's Python with his approval.
+  ON: Guard 1, truth check 7, real sheets 8.
+  OUT: parity.json with versions and differences.
+  CATCHES: Green in .venv, broken or slightly different in the app he opens. A faster route measured only under OpenCV 5.0.
+  FEAS: [M] .venv OpenCV 5.0.0.93 and imagecodecs 2026.6.26 against user site 4.13.0.92 and 2026.5.10; napari, PySide6, numpy and tifffile match. requirements.txt names neither cv2 nor imagecodecs [M grep].
+
+* 15. HTML side-by-side difference [cost small; step Step 3.; CI No. Files are on E:. A small synthetic version-1 project test can run in CI.]
+  Q: Does the tab reproduce Herb's approved A2, B2, C2 figure?
+  HOW: Opens examples/P5_wells_A2_B2_C2_example.zoomfigure.json through the real Open Project path, exports, and compares to examples/P5_wells_A2_B2_C2_example.png and the .svg. Reports max difference and percent of pixels differing, by panel.
+  ON: Rig, audit 9, the tool's examples folder.
+  OUT: side_by_side.png, difference.png (amplified), parity_numbers.json.
+  CATCHES: A changed look, a moved box or label, a contrast or scale bar difference on old projects. Prepares checkpoint 2.
+  FEAS: [M] the example PNG, SVG and JSON exist. [R] design 8.1: within 1 of 255 on 0.1% of pixels for the prototype.
+
+* 16. Mutation matrix [cost medium; step With each harness. Full table at step 12.; CI A small synthetic subset yes, within the 120 s per-test limit. The rest local.]
+  Q: Would these harnesses actually catch the bug, and can they ever pass?
+  HOW: Seeded defects applied by monkeypatch in a subprocess, never edited into source: drop the offset, flip its sign, use round(), export from the overview, disconnect one control, swap flip order, hide a group, raise in a slot, write a typed scale to state. Each must turn its harness red. Each harness must also pass on a clean case built end to end from data.
+  ON: Memory feedback_verify_guards_by_mutation and feedback_verify_the_diagnostic_itself, the design's 'mutation-check the guards'.
+  OUT: mutations.md: defect, harness, red or green.
+  CATCHES: Green tests over an unusable feature, which is the failure that started all this.
+  FEAS: [M, p7] flipped and dropped offsets are visibly detected. [M, s1b] seeded stalls appear in the bench. Patching at runtime avoids the note's four accidents with git checkout on uncommitted work.
+
+SAFETY:
+ - Use .venv/Scripts/python.exe -B for all harness work. Never plain python for anything that imports napari: from a normal shell that is C:/Python314, Herb's real interpreter, so the docs' command rewrites his settings file.
+ - Set NAPARI_CONFIG to a temp path before the first napari import, in every entry point. A temp copy of the settings file, not an empty string, since an empty value is dropped on Windows for child processes [I from CRT behaviour, not tested].
+ - Never close a viewer or run close_with_unsaved_work or close_a_clean_session without that override. Never name a QWebEngineProfile.
+ - Run from the worktree root with PYTHONPATH=<worktree>/src, and print raman.__file__. Confirm HEAD holds the change being tested (memory feedback_worktree_may_be_stale).
+ - Never keep a handle on a real .rexp wells/*.zip that Herb might save. Copy the wells used to a temp experiment first. Files on E: are not replaced by a save. A flow that saves always uses its own temp experiment.
+ - Verify real data untouched by size, mtime and hash before and after. Do not assume.
+ - Answer every dialog. Before any flow: FileDialogAnswer with open_many, a color answer, and an input answer, so no real picker can open on his screen or hang. Keep UndrivenModalGuard around every flow.
+ - Copy Caption only under a clipboard guard on native, or offscreen, where the Windows clipboard stayed untouched [M].
+ - Drive pointers by sendEvent on native, or run offscreen. Do not use QTest.mouseMove on native until the real-cursor question is settled.
+ - Wait on conditions with qt_wait.wait_for and put stall_diagnosis in the message. No polling with QTest.qWait.
+ - No new image goldens and no blessing. test_gui_golden silently writes a missing golden into the repo. Assert against an independent reference instead.
+ - A missing input is NOT RUN with a non-zero exit, never a pass.
+ - Do not use caplog for raman logs (propagate is False). Attach a handler to the 'raman' logger.
+ - Keep run output outside the repo. Do not touch main's uncommitted ci.yml, RESEARCH_NOTEBOOK.md, conftest.py or test_ci_fast_exit.py. Never git add -A.
+ - Workflow build agents run targeted tests only, not pytest src. The orchestrator runs the full suite once.
+ - End harness processes through conftest's _end_process_now after flushing, so a shutdown crash leaves no dump in CrashDumps and cannot change the result. Call the scratch cleanup first, since this skips atexit.
+HERB ONLY:
+ - How dragging feels on a real display against the HTML tool (checkpoint 1). The bench stops at the raster: an off-desktop real window got 0 paints, so screen presentation cannot be measured headless.
+ - Whether the tab looks like the tool he loves on A2, B2, C2, beyond the numbers.
+ - Whether he can find things: the bench reports where a control is, not whether he would look there.
+ - Saved orientation on P4 and P9 wells against what he expects, and Square against the 24 Oct crop.
+ - Whether the Hoechst defaults on P4 A1 and P9 A2 are too dim, and whether Screen over bright DIC hides the stain enough to matter.
+ - Whether a hand-aligned stain on a refused well (P4 F1, P4 D1) really sits on the nuclei.
+ - The true Keyence pixel size on the lyophilized wells. The tab ships no number.
+ - A real file drag from Explorer: harness drops are synthesised events, not an OLE drag.
+ - Whether he wants new dependencies pinned to his installed versions, or his Python upgraded to match .venv (OpenCV 4.13 against 5.0).
+NOTCHECKED:
+ - I did not boot the app, per the rules. That a boot writes settings.yaml rests on reading the code plus one natural experiment (Herb's file written 19 s after his process started). That addDockWidget emits dockLocationChanged is from my memory of Qt's C++ source, which is not in the venv; the keys 'console', 'layer controls', 'layer list' in both files support it.
+ - Current full boot time: one real start gives at least about 19 s, the golden's docstring says about 50 s with a session, and a June note says 5.5 to 8.4 s. Not measured on today's code.
+ - Whether a flow's process crashes at exit and leaves a dump. conftest records a crash at exit for the full suite, and the spike left one dump; flows themselves were not run.
+ - Whether QTest.mouseMove moves the real cursor on native. The other agent's rows are mixed (cursor_moved True and False on the windows platform, all False offscreen) and could include Herb's own mouse. I did not repeat it, to leave his cursor alone.
+ - The native clipboard being overwritten is expected, not tested, on purpose.
+ - Which process rewrote the .venv theme cache at 17:18:30, 17:19:46 and 17:27:37. Not mine and not the other agent's s1b_drag.py, which imports no napari. Other sessions are the likely source. I did not investigate them.
+ - Whether the real picker opening from an unanswered getOpenFileNames, and the color dialog, escape UndrivenModalGuard is read and inferred, not run.
+ - The 155 tool tests were not run, because importing them writes to E:. Contract section 0 says the same. p9 used a synthetic TIFF, not a real file.
+ - Whether the existing goldens still pass: not run. tab_integration.md says likely stale.
+ - QT_SCALE_FACTOR=1.5 under the offscreen platform: not run.
+ - Time to the first picture of a real file through a real panel: the panel does not exist yet. The design's warm pass times (0.4 to 2.4 s) would add to the 0.75 s.
+ - Scratch and processed-folder behaviour when Results opens in a worktree: read only, not run.
+
+===== feasibility
+BOTTOM LINE. All seven techniques work on a plain PySide6 widget with no napari. Three traps need rules, and one design line is out of date (line 580, the display scale). Harnesses can cover cost, placement, pictures, alignment, memory, handles, cold reads and test strength. They cannot judge feel or what reaches the screen. Everything below was measured on this machine unless marked read, with Herb's real app (PID 37660, 1381 MB) and other sessions running, so timings are not from an idle machine. No real panel exists yet, so all of this ran on sample widgets.
+
+1. DRAGS, FRAMES, HEARTBEAT
+Routes: QTest on widget.windowHandle() reached the hidden widget on both platforms, left button held on moves, real cursor unmoved. sendEvent(QMouseEvent) also works.
+TRAP 1: QTest.mouseMove(widget) with no button held moved Herb's real cursor, from win32 (1785,1502) to (1787,1502), and delivered 0 events to the hidden widget. With a button held it stays safe and delivers. Hover tests must use the QWindow route, which delivered 5 of 5 hover moves with no cursor change.
+Hidden window: IsWindowVisible 0 and isExposed False, yet update() gave 50 paints of 50.
+Are paint timestamps honest? Yes for GUI-thread work, no for what reaches the screen.
+- A 30 ms handler spin read 30.03 ms.
+- A 30 ms paint spin read 30.4 ms at 100% scale and 31.5 to 31.8 ms at 150% (the spin plus the real blit).
+- A single 150 ms stall read 150.16 ms on the heartbeat and 152.41 ms on input-to-painted.
+- Paint cost scales with pixels: 3.6 Mpx 1.5 ms, 18.7 Mpx 7.9 to 9.2 ms.
+- With WA_OpaquePaintEvent, the UpdateRequest ends 0.02 ms after paint, so a hidden window presents nothing. A real window placed off the desktop painted 0 frames, so no hidden route measures presentation.
+- Without that attribute the erase costs 0.5 to 0.6 ms at 1600x1000 and 4.2 to 4.4 ms at 3840x2160, both at 150%. Worth setting in the real widget.
+- Offscreen flatters: 0.34 ms against 1.53 ms for the same logical size, because it runs at scale 1. Take budgets from the windows platform at 1.5.
+- The driver lives on the GUI thread, so it slows down with the GUI. With a 30 ms handler, asking for 125 moves per second got 26, with 101 moves and 101 paints. Read moves per second and paint gap, not latency alone. Flood mode gave 413 moves per second with a 2.11 ms paint gap.
+- Screen over DIC with 3 stains at 2 Mpx in float cost 141 to 173 ms a frame, 61 of 61 frames over 50 ms. That agrees with design line 509 (176 to 184 ms, read).
+What the harness reports: handler, paint, sync (paint plus flush), input-to-painted and paint gap, each as median, p95, max and count over 50 ms, plus moves per second and the heartbeat's median, p95 and longest gap.
+Heartbeat: works. Calibration: 200 ms read 200.77, 750 ms read 750.47.
+- Worker, heartbeat longest: cv2 resize 2.84 ms, numpy float 3.31 ms, pure Python 16.12 ms (median 5.5), one C call holding the GIL 277.43 ms against a 277 ms job.
+- Drag with a worker, paint gap p95: none 16.83, cv2 17.28, numpy 17.20, real read warm 17.30, real read cold 16.78, QImage.scaled loop 20.97, pure Python 31.01, GIL hog 140.72 with 25 frames over 50 ms. So it separates harmless workers from harmful ones.
+TRAP 2: a process with no visible window loses timer resolution. The 2 ms QTimer read 2.0 ms for 1.5 to 3 s, then 15.6 ms. timeBeginPeriod(1) did not help. SetProcessInformation with IGNORE_TIMER_RESOLUTION held it at 2.0 ms in all 4 windows, and a seeded 150 ms stall read 150.58 instead of 165.99. A Python thread plus a queued signal stays at 2.5 ms either way. The cause is inferred from Windows 11 behaviour as I remember it. The fix is measured. A harness must measure its own floor at the start.
+TRAP 3: QTest.qWait starves workers even on an unloaded machine. A 16 ms job took 8.1 to 11.0 s under a QTest.qWait(25) loop, against 0.016 to 0.020 s under sleep-then-pump and under QEventLoop.exec. That is 5 fresh processes each, on both platforms. Use qt_wait.wait_for in tests (qt_wait.py:60, read) and QEventLoop.exec with timers inside a drag run. gui_probe.settle is a QTest.qWait (gui_probe.py:33, read) and gui_capture scenarios use it (gui_capture.py:49, read). gui_flows uses wait_for (gui_flows.py:781, read).
+Design line 559: QImage.scaled does hold the GIL. A 225 Mpx job took 36 ms with a 27.67 ms longest gap, against cv2 at 30 ms and 3.96 ms. True, but small on this 24-thread machine. Smooth drawImage on a worker was not tested.
+
+2. RENDERING
+grab() and render(QImage) both work on both platforms with WA_DontShowOnScreen, and were identical (0 pixels differ).
+Fonts: contract section 26 is right. Offscreen has 0 families. 'Add Saved Wells' measures 180 wide, height 12, against 88 and 16 natively. In the picture every letter is an empty box, so docs/GUI_HARNESS.md:86, which says blank, is slightly off.
+RECIPE for a true picture: QT_QPA_PLATFORM=windows, WA_DontShowOnScreen, resize, show, processEvents, then grab. It gave real Segoe UI, and I read the PNG and could read every label: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s2_windows_sidebar.png
+Offscreen recipe, for CI: addApplicationFont on arial, arialbd, segoeui and segoeuib, then app.setFont(QFont('Segoe UI', 9)). Text was real and close: Segoe 87 against 88, Arial 93 against 91. Loading alone gives Arial on widgets. The fake version, for comparison: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s2_offscreen_sidebar.png
+Also measured:
+- The style is windows11 natively and fusion offscreen, so geometry differs.
+- Herb's Windows is in Dark. styleHints().setColorScheme pins it.
+- The display is 2560x1600 at 150%, 1707x1067 logical, one screen. Design line 580 says the scale is unknown.
+- To emulate 100%, use QT_ENABLE_HIGHDPI_SCALING=0 plus QT_FONT_DPI=96. Without the font setting, fonts come out at 18 px.
+- Read shows images at about 2000 px on the long side, so details need crops.
+
+3. PLACEMENT
+A 38-control sample sidebar gives visible, rectangle, inside or below the viewport, reachable by scrolling, click-at-centre hit test, and text need against have.
+The 5 seeded defects were all caught on all 3 setups. Too-long button: needs 241, has 128. Also a hidden control, a covered control, a clipped label (302 against 180) and a clipped combo (264 against 119). Removing the width limit cleared the button flag.
+Clean form flags: native 1, a true one (list 3 px too wide, its scroll bar is visible in the picture). Offscreen with fonts 0. Offscreen without fonts 18 false alarms of 38.
+Viewport at 1366x768 is 731 px high. Export TIFF is at (11,538,306,30), inside. Controls below the fold: 14 at 1366x768, 5 at 1707x1067. The whole run takes 0.57 s.
+My first version used ensureWidgetVisible and gave 12 false alarms, because on a QLineEdit it only brings the cursor into view. Compute the scroll position instead.
+
+4. IMAGE COMPARISON AND REGISTRATION
+On the 3640x4880 RGBA example, about 2.2 s per compare:
+- Against itself: all 0.
+- Shifted 1 px in x: max 255, mean 2.75349, 72.99% differing, measured shift (1,0) with mean absolute difference 0.0 at best against 3.95 at zero.
+- Shifted 1 px in y: max 255, mean 2.84744, 72.77%, measured (0,1).
+- +1 on 0.1% of pixels: max 1, 0.1002%.
+- A 5x5 spot: bbox exactly (3000,2000,5,5).
+- A single changed pixel: n=1, and it stays visible because the difference image shrinks by max.
+I read the side-by-side and it shows these differences.
+Registration on B1 with offset (29,23), crop of 2048 px with 368 nuclei, score is normalised correlation of smoothed DIC gradient with smoothed stain:
+- ALIGNED 0.615, residual (0,-1), 295 of 295 nuclei confident, 90% agree.
+- UNALIGNED 0.068, residual (29,22).
+Across a well, 1024 px crops:
+- B1, 36 crops: aligned median 0.569, unaligned median 0.088, max 0.167.
+- B2 with offset (51,49), 35 crops: 0.561 against 0.021, max 0.158.
+- Median residual (0,0) on both. Single crops scatter up to 3 px on B1 and 5 px on B2.
+Seeded shifts of 1 to 34 px were tracked to the pixel, with the crop's constant -1 in y. The score alone is too blunt: a 5 px error only moves it from 0.615 to 0.585, so judge on the residual.
+Negative controls say CANNOT TELL: wrong well peak 0.013, agree 3%; flipped stain peak 0.026, agree 0.6%. A sparse crop with 18 nuclei also says CANNOT TELL.
+It survives reduction: at 8x, (0,0) and (32,24) in reference pixels.
+The picture shows it plainly: nuclei sit in their rings when aligned, and lie beside them when not: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s4c_aligned_vs_unaligned.png
+
+5. MEMORY AND HANDLES
+psutil peak_wset works per job in a fresh child: 1 GiB job 1056 MB. It never falls inside one process (832 stayed 832 after a smaller job), so use a child. On a 150 MB, 30 ms spike the OS peak read 182, a 5 ms sampler 170, a 50 ms sampler missed it at 32. Real files, warm: stream pass 46 MB against whole read 759 MB on the DIC, and 47 MB against 1269 MB on the Hoechst. peak_pagefile starts near 790 MB from imports, so do not budget on it.
+Handles, on temp copies: os.replace gave WinError 5 while open(rb), TiffFile, np.memmap, lazy PIL.Image.open, aszarr or QImageReader held the file, and succeeded after release and after tifffile.imread, cv2.imread, QImage(path) and PIL load(). A read-only DELETE-access open predicted os.replace in 20 of 20 states (error 32 against 0), so a harness need not replace anything to check.
+While a read runs: a holding reader gave 0 of 145 replaces. A reader that re-opens per batch gave 11 of 72, first success at 0.084 s, and hit PermissionError on open twice. So re-opening alone does not make a bare os.replace safe (session_incremental.py:228, read in the design). The save-running check in design line 550 is what matters, and it needs its own test.
+
+6. COLD READS
+A harness can force them, per file, with no admin rights. Opening the file with FILE_FLAG_NO_BUFFERING read-only and closing it evicted it from the Windows cache on E: (exFAT), 3 of 3 cycles.
+- 253 MB file: warm 0.075 s, device 0 MB. After eviction 2.7 to 4.5 s, device 253.8 MB. Next read warm again.
+- Real 3000x3000 window: cold 0.32 to 0.49 s, device 43 to 44 MB. Warm 0.011 s.
+- A NO_BUFFERING read itself ran at 85 to 90 MB/s.
+- On NTFS C: one try: device 254 MB after eviction, then 0.
+psutil.disk_io_counters(perdisk=True), mapped by IOCTL, certifies each read as COLD or WARM. This eviction is observed behaviour, not something I found documented. The USB drive's own cache cannot be flushed this way. No purge of the standby list was tried, since that is system-wide.
+
+7. MUTATION
+Practical. On the throwaway module, 8 named one-line mutants: 7 killed by the expected test, 1 survived on purpose (no test covers it), 18.9 s. 36 automatic AST mutants: 32 killed, the 4 survivors all on the untested line 46, 83.5 s. Each costs about 2.3 s, mostly start-up. An overlay route loads the mutated file under the real dotted name without copying the tree (src is 55 MB, 532 .py files), and it failed the right test. Guards that scan source text need a real copy. Not tried on the real suite.
+
+COMPUTER USE: A JUDGEMENT, NOT ATTEMPTED
+Yes, Claude could drive the real window: this session lists computer-use tools for screenshot, drag, mouse down and up, and keys, each app needing Herb's approval. It would add the things a hidden window cannot reach: the real menu bar and napari's window together, key routing (Alt+Z, Ctrl+Z against napari's actions), real OS file pickers, dragging from Explorer, and real display compositing at 150%. Paired with the recorder below, it could give frame numbers on the real path without Herb's hand. It would not judge feel: a screenshot round trip is far slower than a frame, and it sees stills. It also shares Herb's one mouse and desktop, so it cannot run while he works, and a wrong click lands in a real app. My call: use it narrowly, for a smoke pass at step 12 against a second instance from the worktree, never his running copy, and only when he says so. Keep the hidden route as the everyday harness.
+
+SIDE EFFECTS, PLAINLY
+- I moved the real cursor twice by about 2 physical px and restored it. An earlier attempt miscalculated its target, about 600 px away. It did not warp, because a button was held.
+- For several seconds I placed a real window far off the desktop, with no focus. It was not in the brief.
+- I evicted the B1 DIC file from the Windows cache several times. That only slows its next read.
+- Temp copies were removed. Nothing on E: or in the repo was written, and the mtimes I checked are unchanged. I did not start the app or import napari.
+- The folder C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\existing_h is not mine. I left it alone.
+
+Scripts and pictures: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study
+
+EXISTING
+
+* gui_probe
+  DOES: Shows a widget hidden, saves a grab, dumps the widget tree, finds widgets by kind, text or name, and drives them through real signals.
+  RUN: Imported inside a capture callback, as in docs/GUI_HARNESS.md:119-131. Not a command by itself.
+  OBSERVE: PNG files I can read, a text tree with input values, and widget state.
+  LIMITS: settle() is QTest.qWait, which measured 8 to 11 s against 0.02 s for a worker job, so it must not be used while a worker runs. Importing it is free of napari, but what it drives usually is not. Needs a desktop session for real fonts.
+  EVID: Read only, not run: src/raman/app/gui_probe.py:33, :36-43, :46-57, :100, :189-252; docs/GUI_HARNESS.md:113-138.
+
+* gui_capture
+  DOES: Boots the real app hidden, tours each mode through the real ModeRouter, and saves PNG, tree and report for each. Also has named interaction scenarios.
+  RUN: PYTHONPATH=src python -m raman.app.gui_capture --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip --out out/gui, or --scenario name. Not run here, by rule.
+  OBSERVE: A contact sheet of the real app, including the real napari styling, which my sample could not include.
+  LIMITS: Boots napari. CENTRAL_MODES lacks Zoom Figure until added. Scenarios use gp.settle, so qWait. Slow compared with a panel-only rig. The earlier settings.yaml rewrite came from closing a viewer in a scratch script, per design line 611.
+  EVID: Read only: gui_capture.py:1-12, :22, :49, :1396, :1424; docs/GUI_HARNESS.md:92-111.
+
+* gui_flows
+  DOES: Drives the real app as an operator, finding widgets by visible label and clicking them, recording dialogs, printing PASS or FAIL per step, and exiting non-zero on failure.
+  RUN: PYTHONPATH=src python -m raman.app.gui_flows --flow name. New flows register in FLOWS. Not run here, by rule.
+  OBSERVE: Per-step verdicts, recorded dialogs, shots, and optional memory budgets.
+  LIMITS: Boots the real app, so it needs a desktop. boot() isolates os.startfile, the reveal and the recent list, but a search found nothing there about napari's settings. It uses wait_for, which is the right wait. Design line 606 already requires a flow here.
+  EVID: Read only: gui_flows.py:98-145, :486-527, :781, :3069-3083, :4270, :5568; docs/GUI_HARNESS.md:7-82.
+
+* test_gui_golden
+  DOES: Pins image and text goldens of the static tour and scenarios, and writes an amplified difference on drift.
+  RUN: RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py. Not run here, by rule.
+  OBSERVE: Pass or fail, plus a difference heatmap in %TEMP%/raman_gui_golden_diffs.
+  LIMITS: Skipped unless enabled, and excluded from CI. Images are downscaled to 1000 px, so small figure errors could hide. Design line 609 says no golden re-bless.
+  EVID: Read only: docs/GUI_HARNESS.md:140-164; .github/workflows/ci.yml:3, :105.
+
+* qt_wait
+  DOES: wait_for sleeps with the GIL released, then pumps, against a real clock. stall_diagnosis says whether the compute never finished, finished but was not delivered, or was delivered and wrong.
+  RUN: from raman.core.qt_wait import wait_for, stall_diagnosis, in a test.
+  OBSERVE: True or False, and a sentence naming which kind of stall it was.
+  LIMITS: Pumps every 20 ms, so it is not a frame clock and should not run inside a drag measurement. The diagnosis covers qt_worker tasks only. Its docstring ties starvation to an oversubscribed machine. I measured it on an unloaded one too.
+  EVID: Read: src/raman/core/qt_wait.py:13-25, :60-75, :100-119. Measured with a copy of its loop shape in C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s1d_wait.py
+
+* Fast suite and CI
+  DOES: Runs pytest src under offscreen on ubuntu-latest and windows-latest. Tests already press real input through QTest, for example a real paint stroke.
+  RUN: pytest src --ignore=src/test_gui_golden.py. Not run here, by rule.
+  OBSERVE: Pass or fail on Qt-free logic and on signal wiring.
+  LIMITS: Offscreen has fake fonts and fusion style, so text and placement assertions lie unless fonts are loaded. CI has no image data, per design line 609. Timing assertions would be noise.
+  EVID: Read: src/conftest.py:29; .github/workflows/ci.yml:46, :103-105; src/raman/app/test_experiment_panel.py:2255-2260.
+
+* HTML tool tests and port probes
+  DOES: The HTML tool's test file, plus goldens for the core port: 2000 of 2000 cases on every geometry function, and 0 mismatched pixels on 5 gray crops, per the design.
+  RUN: The design's probes folder has port_check.py against probe_out.json and port_report.json. Not run here.
+  OBSERVE: Case-by-case equality with the HTML tool's functions.
+  LIMITS: Per design line 507, this does not cover the RGB branch or pointer feel, and the 155 tests were not run. The contract's test split predates the channel rules (design line 592).
+  EVID: Listed, not run: E:\11_2_26 Date\Zoom_Figure_Tool\design_research\probes\port_check.py, E:\11_2_26 Date\Zoom_Figure_Tool\tests\test_zoomfigure.py. Read: design lines 507, 592.
+
+PROPOSED
+
+* Panel rig [cost small; step Step 1, then used in every step.; CI Offscreen mode only. The native mode needs a desktop.]
+  Q: Can the real panel come up hidden, fast, with a known setup, and does that setup tell the truth?
+  HOW: Builds the Zoom Figure panel in a plain QApplication on the windows platform with WA_DontShowOnScreen. Sets IGNORE_TIMER_RESOLUTION, pins the color scheme, sets the recovery, recent-file and reveal overrides, and refuses to continue if the heartbeat floor is over 5 ms or IsWindowVisible is not 0. Prints a facts line: platform, style, scale, font families, floor. An offscreen mode loads fonts and calls setFont. This adds one design requirement: the panel takes its getters at construction and does not import napari at module level, and every control has an objectName.
+  ON: gui_probe.show_offscreen and tree; the getter rule in design line 573; the isolation in gui_flows.py:507-516.
+  OUT: One facts line and a JSON header on every other tool's output.
+  CATCHES: False results from fake fonts, a 15.6 ms timer floor, or the wrong display scale.
+  FEAS: Measured: hidden window IsWindowVisible 0; timer floor 2.0 ms held with the setting, 15.6 ms without. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s1f_floor.py and C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s2_render.py
+
+* Drag frames [cost medium; step Step 1, before checkpoint 1, then re-run at steps 3, 5 and 6.; CI Not as pass or fail on time. CI may assert counts only: paints equal moves, no exception, correct final box position.]
+  Q: How much GUI-thread time does a box drag or contrast drag cost, and does a worker hurt it?
+  HOW: Drives QTest on windowHandle at a 16 ms cadence, or in flood mode, inside QEventLoop.exec. Records handler, paint, sync, input-to-painted and paint gap, plus moves per second and a 2 ms heartbeat. Runs its own self-test first (a seeded 30 ms handler and a seeded 150 ms stall) and refuses to report if those read wrong. Runs at 150% and at 100%, and optionally while a real read, cold or warm, runs on a worker. Compares against the design's target of median under 20 ms and p95 under 50 ms, labelled as GUI work, not feel.
+  ON: Design section 9 step 1 target; qt_worker jobs; the rig above.
+  OUT: A JSON file and one table row per run.
+  CATCHES: A slow composite in a drag handler, an expensive paint, background erase, a worker holding the GIL, and frame cost growing as features land.
+  FEAS: Measured: seeds read 30.03 ms and 150.16 ms; Screen with 3 stains at 2 Mpx read 141 to 173 ms; a GIL hog gave p95 140.72 ms against 17.3 ms for a real read. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s1b_drag.py and C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s1g_drag_with_worker.py
+
+* Frame recorder for Herb's real drags [cost small; step Step 1, used at checkpoints 1 and 4.; CI No.]
+  Q: With Herb's real hand on a real display, what do the same numbers read, and do the hidden numbers predict them?
+  HOW: An environment flag in the checkpoint build logs the same paint, sync, paint gap and heartbeat numbers to a JSONL file while Herb drags in the visible window. Off by default, and it adds only perf_counter calls. Claude reads the log after Herb says how it felt, so a number can be tied to his verdict.
+  ON: Drag frames code; design checkpoint 1 at line 617.
+  OUT: JSONL, summarised to the same table as Drag frames.
+  CATCHES: A hidden-route number that misleads, real pointer cadence the driver did not imitate, and real flush cost.
+  FEAS: Partly. The timers are measured working, but only on hidden windows. A visible run was not allowed here, and a window placed off the desktop painted 0 frames, so this is the only route to that data.
+
+* Picture tool [cost small; step Step 3.; CI Offscreen with fonts may save pictures as artifacts. Not asserted on.]
+  Q: What does the panel actually look like at this size and scale?
+  HOW: Grabs the sidebar, canvas and whole window for a named scenario at each size, and writes 1:1 crops as well, since Read shows about 2000 px on the long side. Saves the tree text beside each picture. Never uses settle; waits with wait_for.
+  ON: gui_probe.save_grab and tree; gui_capture's output shape.
+  OUT: PNG files I can open and read, plus a text tree.
+  CATCHES: Wrong wording, missing sections, ugly wrapping, a blank canvas, dark-theme contrast problems.
+  FEAS: Measured: grab and render identical, 0 pixels differ; real text read by me in the PNG. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s2_windows_sidebar.png
+
+* Placement audit [cost small; step Step 3, extended at steps 5, 6 and 9 as controls land.; CI windows-latest offscreen with fonts, after confirming the fonts exist there. ubuntu-latest without text checks.]
+  Q: Can an operator reach every named control at these window sizes, is anything covered, is any text clipped, and is the sidebar order the one design section 7.2 fixes?
+  HOW: Walks the built tree by objectName, per arrangement, since some controls are meant to hide. Computes hidden, rectangle, inside or below the viewport, scroll needed, reachability, hit test at the centre, and text need against have from QFontMetrics and the style's content rectangle. Runs at 1366x768, 1707x1067 and 1920x1080, at 100% and 150%. Draws a verdict overlay on a grab. Skips text checks when the font facts look fake, and says so.
+  ON: Design line 605 and failure line 93; rig; gui_flows._hidden_from_the_operator's idea of walking up to the window.
+  OUT: A table with one row per control, and a PNG with red and green boxes.
+  CATCHES: A control that exists but cannot be found or reached, a clipped label, a note covering a button, and a list that scrolls sideways.
+  FEAS: Measured: 5 of 5 seeded defects caught on 3 setups; clean form flagged 1 true finding natively, 18 false alarms with fake fonts; whole run 0.57 s. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\zf_placement.py and C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s3_windows_verdicts_1366.png
+
+* Image compare [cost small; step Step 2 for goldens, step 3 for checkpoint 2.; CI Yes on synthetic images. Real files locally.]
+  Q: Do two PNGs or TIFFs match, by how much, where, and did one shift?
+  HOW: Returns max, mean, RMS, percent differing above a tolerance, bbox, and a brute-force best shift on the busiest crop. Writes a side-by-side with the difference shrunk by max, so a single pixel survives, and a worst-region crop at 3x.
+  ON: The goldens' heatmap idea; design lines 601 and 608.
+  OUT: A JSON file and two PNGs.
+  CATCHES: Preview and export disagreeing, a port drifting by a pixel, a truncating 8-bit cast, and a tab figure that differs from the HTML tool. It also gives Herb a difference image at checkpoint 2.
+  FEAS: Measured: a 1 px shift gives max 255, 72.99% differing, shift (1,0); +1 on 0.1% gives max 1; a 5x5 spot gets an exact bbox; about 2.2 s on a 17.8 Mpx figure. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\zf_imgdiff.py
+
+* Registration check [cost small; step Step 5, again at steps 7 and 8.; CI Synthetic pair only. Real pairs locally.]
+  Q: Does the stain in this panel sit on the nuclei, or beside them?
+  HOW: Takes a DIC plane and a stain plane, from an export or a composite. Over a grid of crops with at least 5 nuclei, it correlates smoothed gradient against smoothed stain and finds the residual shift. Verdict: ALIGNED, MISALIGNED by (x, y), or CANNOT TELL. Suggested limits from data: median residual within 2 px, each crop within 6 px, peak at least 0.3, and at least half the nuclei agreeing, or else it says it cannot tell. Judges on the residual, not the score. Writes an overlay picture for looking at.
+  ON: The idea in fl_autoalign, written separately as a second opinion; design failure line 88; the table in design section 6.
+  OUT: A JSON file with one row per crop, and an aligned against unaligned PNG.
+  CATCHES: A merged panel with the stain beside the nuclei, an offset applied with the wrong sign, an offset applied twice, and a crop origin off by a stitch margin.
+  FEAS: Measured on two real pairs: aligned 0.569 and 0.561, unaligned 0.088 and 0.021 at median; seeds tracked to the pixel; wrong well and flipped stain both say CANNOT TELL. Not tried on the refused pairs P4 F1 and D1. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\zf_register.py and C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s4d_grid.py
+
+* Memory peak [cost small; step Step 4, again at steps 5 and 9.; CI windows-latest only on synthetic files, with generous budgets, since peak_wset is a Windows field.]
+  Q: What did this job really peak at, against a stated budget?
+  HOW: Runs the job in a fresh child and reads peak_wset at its end. A 5 ms sampler thread gives the shape over time. Fails against a budget derived from the image size. Ignores peak_pagefile, which starts near 790 MB from imports.
+  ON: The rss options in gui_flows (docs/GUI_HARNESS.md:75); design lines 552-556 and 607.
+  OUT: One JSON line per job.
+  CATCHES: A whole-image read for a preview, an unbounded pyramid, pinned planes.
+  FEAS: Measured: 1 GiB job 1056 MB; stream 46 MB against whole 759 MB on the real DIC; a 50 ms sampler missed a 30 ms spike, the OS peak did not. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s5_memory.py
+
+* Handle guard [cost small; step Step 4, with the save-running check tested at step 7.; CI windows-latest only. On Linux, os.replace succeeds regardless, so the test proves nothing there.]
+  Q: Does the tab hold a file open while idle, during a read, or when a save starts?
+  HOW: Works on a temporary copy. Tries os.replace while the tab shows the image, during a read, and with the save-running state set. Measures how long the reader takes to let go. A read-only DELETE-access open gives the same answer without replacing anything, so it can be used as a quick check after every job, and psutil open_files names the file.
+  ON: Design lines 96, 549-550, 603; witec_folder.replace_retrying.
+  OUT: One row per case: replace result, probe result, listed or not.
+  CATCHES: WinError 5 on a well save or re-export, a lazy PIL or QImageReader left open, a reader that ignores a save.
+  FEAS: Measured: probe matched os.replace in 20 of 20 states; a holding reader 0 of 145, a re-opening reader 11 of 72, with 2 PermissionErrors on open, so the reader needs a retry too. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s5_handles.py
+
+* Cold read bench [cost small; step Step 4.; CI No. CI has no USB drive and timings would mean nothing.]
+  Q: What does a first read cost on the USB drive, and was this run actually cold?
+  HOW: Evicts one file with a read-only NO_BUFFERING open and close, runs the reader, and certifies the run from the physical disk's read counter as COLD, WARM or MIXED. Reports seconds, MB/s and device MB. Also runs drag frames during a cold read.
+  ON: Design lines 482 and 554 and the design's USB figures.
+  OUT: One JSON line per read, with its verdict.
+  CATCHES: Timings reported as cold that were really warm, a first refine that blocks, and a queue that reads too much at once.
+  FEAS: Measured: 3 of 3 cycles on E: at 2.7 to 4.5 s against 0.075 s; a real window 0.32 to 0.49 s against 0.011 s. One try on NTFS. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\s6b_evict.py
+
+* Mutation check [cost small; step Step 2 for the core, grows at each step, and runs in full at step 12.; CI Not on every push because of cost. Locally before each checkpoint, and possibly on a schedule.]
+  Q: Would the guards actually fail if the thing they guard broke?
+  HOW: A table of named one-line mutants, each saying which test must catch it: js_round to round, the inverse orientation table, Screen to additive, Aligning no longer refusing export, a typed scale reaching a well key, a held handle, and so on. Baseline must pass first. Each mutant runs against an overlay of one module, or a temp copy for guards that scan source text. Exits non-zero on an unexpected survivor. Automatic AST mutants on the Qt-free core are an optional extra.
+  ON: Design line 609.
+  OUT: KILLED or SURVIVED per mutant, with the test that caught it, and a list of survivors.
+  CATCHES: A test that passes whatever the code does, which is how a passing suite can hide an unusable feature (docs/GUI_HARNESS.md:29-36).
+  FEAS: Measured on a throwaway module: 7 of 7 expected kills plus 1 expected survivor; 36 automatic mutants, 32 killed; about 2.3 s each; overlay route failed the right test. Real-suite cost not measured. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\harness_study\mutcheck.py
+
+* Real-app flow with a settings tripwire [cost medium; step Step 12, with a small boot check from step 3.; CI No, needs a desktop and GL.]
+  Q: Does the whole thing work from the real menu in the real app, with real files, and did the run leave Herb's settings alone?
+  HOW: The gui_flows flow and gui_capture scenario the design already requires, run from the worktree. Adds a tripwire: hash each napari settings.yaml before and after, and fail loudly on any change. Never closes a viewer. A search found no NAPARI_CONFIG override in napari's Python sources or in src, so this is a check, not a redirect.
+  ON: gui_flows.boot, FLOWS, menu_switch; design lines 606 and 611.
+  OUT: PASS or FAIL per step, shots, and the tripwire result.
+  CATCHES: Wiring that only breaks inside the real window, the tab swapping wells or opening a dialog, and a harness run damaging Herb's settings.
+  FEAS: Read, not tried, by rule: gui_flows.py:486-527. Listed the paths only: two settings.yaml files exist under C:\Users\herbe\AppData\Local\napari.
+
+* Evaluation runner [cost small; step Step 1 in small form, growing each step.; CI The parts marked for CI above.]
+  Q: At this build step, what passed, what failed, and what should Herb look at?
+  HOW: Runs the tools that apply to a step, runs each self-test first (a seeded stall, a seeded defect, a 1 px shift, a seeded 5 px misalignment), and writes one report with numbers and links to pictures. Marks each line as measured or not run, and lists what is still waiting on Herb. No line says PASS if its self-test failed.
+  ON: gui_capture's report.md shape; the build order in design section 9.
+  OUT: One markdown report plus the PNG files beside it.
+  CATCHES: A harness that has silently stopped being able to see, and a green result that nobody can trace to a number.
+  FEAS: Inferred from the parts working separately. Each self-test seed was measured working. The runner itself was not built.
+
+SAFETY:
+ - Hidden windows only: WA_DontShowOnScreen, and check IsWindowVisible is 0. A visible window only with Herb's say.
+ - Never call QTest.mouseMove(widget) with no button held on the windows platform. It moved the real cursor by 2 physical px and delivered nothing. Use QTest on windowHandle() or sendEvent for hover and drags.
+ - Never use QTest.qWait or gui_probe.settle while a worker runs: 8 to 11 s against 0.02 s for the same job. Use qt_wait.wait_for in tests and QEventLoop.exec inside a timed run.
+ - Before any timed run, set IGNORE_TIMER_RESOLUTION on the harness process and measure the heartbeat floor. Do not report times finer than the floor.
+ - Run each timing tool's seeded self-test first, and refuse to report if a seed reads wrong.
+ - Never make a time a pass or fail in CI. Report the numbers. Assert counts and state.
+ - Take frame budgets from the windows platform at the real 150% scale, and also at 100%. Offscreen read 4.5 times cheaper for the same logical size.
+ - Text-fit checks only when the font facts pass: families above 0, and advance not equal to size times characters. Otherwise skip and say so.
+ - Read-only on E:, on data/targeting/sessions and on saved experiments. Copy to a temp folder before any os.replace. Open real files read-only.
+ - Eviction is per file only, and it slows the next read of that file for anything using it, Herb's app included. Never purge the standby list. It is system-wide and needs privileges.
+ - No napari in the panel rig. Real-app flows only from a worktree, never against Herb's running copy, with the settings hash tripwire on. Never close a napari viewer in a scratch script, and never name a QtWebEngine profile (design line 611).
+ - Set the same isolation in the rig that gui_flows.boot sets: os.startfile, REVEAL_DISABLED, RAMAN_RECENT_FILE, and the new recovery path override (design line 473).
+ - Mutants only ever touch a temp copy or an in-memory overlay, and each mutant target must match exactly once.
+ - Python runs with -B, scripts write only to their own output folder, and no git changes come from a harness.
+HERB ONLY:
+ - Whether dragging feels as good as the HTML tool. The harness gives GUI-thread cost only. Design checkpoint 1 stays with Herb's hand on a real display.
+ - Anything about real screen presentation: smoothness, tearing, lag between hand and box. Measured here: a hidden window presents nothing.
+ - Whether the side-by-side with the HTML tool looks the same to him. A difference image can show where pixels differ, but not whether that difference matters.
+ - Whether a Merged picture is scientifically right and readable: blend choice, colors, how dim P4 A1 and P9 A2 Hoechst open (design line 423), and Screen hiding a stain over bright DIC (design line 658).
+ - Square against the 24 Oct crop, and whether saved-well orientation matches what he expects in Targeting Setup, beyond the numeric check.
+ - Whether he can find a control. The audit proves it is on screen and reachable, not that its name and place make sense to him. This is his most repeated catch (design line 93).
+ - Wording, labels, and whether a note or refusal reads right.
+ - Real file pickers, dragging files in from Explorer, and pulling the USB drive during a read (design line 481). These need real hands, or at least a real desktop.
+ - The Keyence pixel size on the lyophilized wells, and so whether a typed scale bar is right. Still unconfirmed (design line 655).
+ - Whether the tab fits how he works on his real window layout, including any second monitor. Only one screen was attached when measured.
+NOTCHECKED:
+ - The real panel: it does not exist. All numbers come from sample widgets and a throwaway module.
+ - Any visible window, or real flush and presentation, by rule. My off-desktop window painted 0 frames, so that route gives nothing.
+ - Real pointer input against the synthetic driver, including how Windows and Qt coalesce real moves.
+ - The real app's styling. Napari was not imported, so the napari stylesheet over windows11 was not seen. Sample controls may size differently in the real window.
+ - gui_flows, gui_capture and the test suite: read only, not run, by rule.
+ - Mutation cost on the real suite, and the overlay route on the real package. Only the throwaway was run.
+ - Registration beyond the B1 and B2 pairs: not on refused pairs, lower-resolution stains, non-nuclear stains, or real export panels (only area-reduced planes). It shares its idea with the app's aligner, so it is a second opinion and not independent proof. The overlay picture is the more independent check.
+ - Whether the file-scoped eviction holds on other drives or Windows versions: measured on E: exFAT 3 of 3 and C: NTFS once, not found documented. The USB drive's own cache cannot be flushed, so some cold reads may come from drive memory.
+ - The cause of the timer drop to 15.6 ms: inferred. Only the fix is measured. Why one early run held 2.0 ms throughout was not established. Herb's cursor was moving during that run, which may or may not be related.
+ - The hidden route on a locked screen, during sleep, or with the display off.
+ - QTest.qWait under heavy load: the load mode of the script was not run, because the effect showed without load.
+ - Smooth drawImage holding the GIL on a worker: it was only timed inside paint, 2 to 3 ms here.
+ - Fonts on windows-latest and ubuntu-latest CI machines: not checked.
+ - Timings on an idle machine: Herb's real app and other sessions were running throughout. All timings are for this 24-thread, 68 GB machine, which is also Herb's.
+

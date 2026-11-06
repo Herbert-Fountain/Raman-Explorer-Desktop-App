@@ -155,8 +155,8 @@ def _reveal_folder(path):
         _logger.debug("folder reveal in file manager failed", exc_info=True)
 
 
-#: True under the test suite, the GUI flows and the golden capture (set in src/conftest.py, gui_flows.boot and
-#: gui_capture.run_capture): no file-manager window opens there. Read at call time, so a test can turn it off.
+#: True under the test suite, the GUI flows and the golden capture (set in src/conftest.py and gui_env.isolate):
+#: no file-manager window opens there. Read at call time, so a test can turn it off.
 REVEAL_DISABLED = False
 
 

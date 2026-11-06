@@ -2,6 +2,7 @@ import builtins
 import hashlib
 import json
 import os
+import time
 import zipfile
 
 import pytest
@@ -168,6 +169,38 @@ def test_write_zip_incremental_allows_a_non_stale_write(tmp_path):
     si.write_zip_incremental(out, {"revision": 1}, [])
     si.write_zip_incremental(out, {"revision": 2}, [], expected_revision=1)   # on-disk still 1 → ok
     assert si.read_manifest_revision(out) == 2
+
+
+def test_a_save_refused_for_a_moment_still_lands(tmp_path, monkeypatch):
+    """A reader holding the session for one batch refuses the replace on Windows. The save waits it out, for longer
+    than a hand-off to WITec would."""
+    out = str(tmp_path / "sess.zip")
+    si.write_zip_incremental(out, {"revision": 1}, [])
+    real, gives_way = os.replace, time.monotonic() + 0.3
+
+    def held(a, b):
+        if time.monotonic() < gives_way:
+            raise PermissionError(5, "Access is denied", a)
+        return real(a, b)
+
+    monkeypatch.setattr(os, "replace", held)
+    si.write_zip_incremental(out, {"revision": 2}, [])
+    assert si.read_manifest_revision(out) == 2 and not os.path.exists(out + ".tmp")
+
+
+def test_a_well_save_tries_often_enough_to_find_a_readers_gap(tmp_path, monkeypatch):
+    """A reader that decodes while it holds the file lets go only for the copy of a batch, a few ms. At every 50 ms the
+    save missed that for all of its 5 s on 2 of 6 whole planes at USB speed, and at every 10 ms it landed on 6 of 6. What
+    it finds is timing and no use in CI, so what is pinned here is what it asks for, with the budget left as it was."""
+    calls, real = [], si.replace_retrying
+
+    def spy(src, dst, **kw):
+        calls.append(kw)
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(si, "replace_retrying", spy)
+    si.write_zip_incremental(str(tmp_path / "sess.zip"), {"revision": 1}, [])
+    assert calls == [{"wait": 0.01}]
 
 
 # ---- file-backed (streamed) entries: the bright field and every fluorescence color ----------

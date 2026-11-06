@@ -16,34 +16,41 @@ Two things are captured that a normal test cannot see:
   "the click popped a warning and did nothing" is a visible, assertable outcome rather than silence.
 * **A modal ``exec()`` can be driven.** ``ModalDriver`` replaces a dialog class's blocking ``exec()``
   / ``exec_()`` with a scripted interaction, so a flow can assert what a modal actually did;
-  ``MessageBoxDriver`` answers confirmations and ``FileDialogAnswer`` answers file pickers, each while
-  the app's own dialog code (owner resolution, box construction) still runs.
+  ``MessageBoxDriver`` answers confirmations and ``FileDialogAnswer``, ``ColorDialogAnswer`` and
+  ``InputDialogAnswer`` answer Qt's static pickers, each while the app's own dialog code (owner
+  resolution, box construction) still runs. ``RealDialogGuard`` fails a picker or a static message
+  box nobody answers.
 
 Where a label is ambiguous — every fluorescence row and the bright-field group all say "Add Tiff File"
 and "Remove" — a flow presses the one widget with that ``objectName`` inside the right group
 (``click_named``/``group``), never the first label match.
 
-Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``):
+Run one flow (from the repo root, with ``src`` on ``PYTHONPATH``, under the repo's venv and not plain ``python``,
+which is the operator's own interpreter; see docs/GUI_HARNESS.md):
 
-    python -m raman.app.gui_flows --flow slide_regions
-    python -m raman.app.gui_flows --flow slide_wells --save-wells --wells 18 --slide <slide.tif>
-    python -m raman.app.gui_flows --flow fl_channels
-    python -m raman.app.gui_flows --flow cell_spectra_figure --session <well.zip>
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow slide_regions
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow slide_wells --save-wells --wells 18 --slide <slide.tif>
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow fl_channels
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_flows --flow cell_spectra_figure --session <well.zip>
 
 Every flow is called as ``flow(objs, workdir, **options)`` with the same option set (``slide``, ``bf``,
 ``fl``, ``save_wells``, ``segment``, ``wells``, ``shot``, ``rss``), so a flow takes the ones it uses and
 ``**_unused``.
 
-Exit code is non-zero if any step fails, so this is usable as a validation gate.
+Exit code is 1 if any step fails and 2 if none failed but a step was NOT RUN (its input is missing), so this
+is usable as a validation gate and a missing file never reads as a pass.
 """
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 import os
 import re
 import shutil
 import sys
 import tempfile
+import threading
 import traceback
 from pathlib import Path
 
@@ -59,17 +66,43 @@ def step(name, ok, detail=""):
     return ok
 
 
+def step_not_run(name, reason):
+    """A step that could not run, because its input is missing. ``ok`` is False, so nothing can read it as a
+    pass, and :func:`report` exits 2 rather than 0."""
+    _STEPS.append({"name": name, "ok": False, "not_run": True, "detail": str(reason)})
+    print(f"  [NOT RUN] {name} — {reason}", flush=True)
+
+
 def report():
-    bad = [s for s in _STEPS if not s["ok"]]
+    not_run = [s for s in _STEPS if s.get("not_run")]
+    bad = [s for s in _STEPS if not s["ok"] and not s.get("not_run")]
     print("\n" + "=" * 78)
-    print(f"{len(_STEPS) - len(bad)}/{len(_STEPS)} steps passed")
+    print(f"{len(_STEPS) - len(bad) - len(not_run)}/{len(_STEPS)} steps passed"
+          + (f", {len(not_run)} NOT RUN" if not_run else ""))
     for s in bad:
         print(f"  FAILED: {s['name']} — {s['detail']}")
+    for s in not_run:
+        print(f"  NOT RUN: {s['name']} — {s['detail']}")
     print("=" * 78, flush=True)
-    return 0 if not bad else 1
+    return 1 if bad else 2 if not_run else 0
 
 
 # --- widget lookup, the way an operator finds things -------------------------------------------
+
+def _visible_label(w):
+    """The words on ``w``: its text, or its title if it has none."""
+    label = ""
+    for getter in ("text", "title", "windowTitle"):
+        fn = getattr(w, getter, None)
+        if callable(fn):
+            try:
+                label = fn() or ""
+            except Exception:
+                label = ""
+        if label:
+            break
+    return str(label)
+
 
 def find_widgets(root, cls, text=None, visible_only=False):
     """Every ``cls`` under ``root``, optionally whose visible text contains ``text``."""
@@ -80,17 +113,7 @@ def find_widgets(root, cls, text=None, visible_only=False):
         if text is None:
             out.append(w)
             continue
-        label = ""
-        for getter in ("text", "title", "windowTitle"):
-            fn = getattr(w, getter, None)
-            if callable(fn):
-                try:
-                    label = fn() or ""
-                except Exception:
-                    label = ""
-            if label:
-                break
-        if text.lower() in str(label).lower():
+        if text.lower() in _visible_label(w).lower():
             out.append(w)
     return out
 
@@ -150,6 +173,206 @@ def click_text(root, text):
         raise AssertionError(f"expected exactly one button labelled {text!r} under "
                              f"{type(root).__name__}, found {len(hits)}")
     return _press(hits[0], root, repr(text))
+
+
+class NotPressable(AssertionError):
+    """An operator could not do this, and the message says what stopped them."""
+
+
+def _read_by_the_operator(label):
+    """``label`` as Qt draws it: a single ``&`` is a shortcut mark and is not drawn, and ``&&`` draws one ``&``."""
+    return label.replace("&&", "\0").replace("&", "").replace("\0", "&")
+
+
+def _widget_name(w):
+    """``w`` as a refusal names it: its class, and its words or its objectName."""
+    return f"{type(w).__name__} {_visible_label(w) or w.objectName()!r}"
+
+
+def _with_holders(w):
+    """``w`` and every widget holding it, across windows too, which ``isAncestorOf`` does not go."""
+    chain = []
+    while w is not None:
+        chain.append(w)
+        w = w.parentWidget()
+    return chain
+
+
+def _modal_in_front_of(w):
+    """The modal window that stops a hand reaching ``w``, or None, by Qt's own rule: nothing blocks the modal or a
+    window opened from it, an application-modal window blocks all the rest, and a window-modal one blocks the windows
+    that share a holder with it. A driven dialog is never shown, so it is never in front. Qt offers only the top of
+    its modal stack, so that is the one read."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QApplication
+    modal = QApplication.activeModalWidget()
+    if modal is None:
+        return None
+    holders = _with_holders(w)
+    if modal in holders:
+        return None
+    if modal.windowModality() == Qt.WindowModality.ApplicationModal:
+        return modal
+    return modal if any(holder in holders for holder in _with_holders(modal)) else None
+
+
+def _refuse_out_of_reach(w, what):
+    if _hidden_from_the_operator(w):
+        raise NotPressable(f"{what} is hidden, so an operator cannot reach it ({_why_not_pressable(w)})")
+    if not w.isEnabled():
+        raise NotPressable(f"{what} is disabled, so an operator cannot use it (tooltip: {w.toolTip()!r})")
+    modal = _modal_in_front_of(w)
+    if modal is not None:
+        raise NotPressable(f"{what} is behind {_widget_name(modal)}, a modal window, so an operator cannot reach it")
+
+
+def _scroll_into_view(w):
+    """Set the bars of every scroll area holding ``w``, innermost first, so that its centre is in view.
+
+    Not ``ensureWidgetVisible``: on a ``QLineEdit`` it only brings the cursor rectangle into view (first run of
+    the placement probe: 12 false alarms). Only a ``QScrollArea`` is scrolled. A widget in a table cell or list
+    row that is out of view stays there, and :func:`press` refuses it."""
+    from qtpy.QtCore import QPoint
+    from qtpy.QtWidgets import QScrollArea
+    area = w.parentWidget()
+    while area is not None and not area.isWindow():
+        content = area.widget() if isinstance(area, QScrollArea) else None
+        if content is not None and content.isAncestorOf(w):
+            at = w.mapTo(content, QPoint(0, 0))
+            room = area.viewport().size()
+            area.verticalScrollBar().setValue(at.y() + (w.height() - room.height()) // 2)
+            area.horizontalScrollBar().setValue(at.x() + (w.width() - room.width()) // 2)
+        area = area.parentWidget()
+
+
+def _clipped_by(w, point):
+    """The first widget holding ``w`` whose rectangle leaves out ``point`` (in ``w``'s coordinates), or None."""
+    holder = w.parentWidget()
+    while holder is not None:
+        if not holder.rect().contains(w.mapTo(holder, point)):
+            return holder
+        if holder.isWindow():
+            return None
+        holder = holder.parentWidget()
+    return None
+
+
+def _aim_point(w):
+    """Where a hand lands on ``w``: its centre, or on a check box or radio button the centre of the part that
+    takes a click. A layout stretches those far past their words, and on some styles only the box and the words
+    take a click: measured on offscreen, a press at the centre of a 578 px check box did nothing and said nothing."""
+    from qtpy.QtWidgets import QCheckBox, QRadioButton, QStyle, QStyleOptionButton
+    for kind, element in ((QCheckBox, QStyle.SubElement.SE_CheckBoxClickRect),
+                          (QRadioButton, QStyle.SubElement.SE_RadioButtonClickRect)):
+        if isinstance(w, kind):
+            opt = QStyleOptionButton()
+            opt.initFrom(w)
+            opt.text = w.text()
+            return w.style().subElementRect(element, opt, w).center()
+    return w.rect().center()
+
+
+def _send_mouse(w, kind, point, button, buttons):
+    """One real ``QMouseEvent`` to ``w`` through ``sendEvent``, which goes through Qt's own delivery and moves no
+    real cursor. Never ``QTest.mouseMove(widget)`` with no button held: on the native platform that moved the
+    operator's cursor and delivered nothing."""
+    from qtpy.QtCore import QPointF, Qt
+    from qtpy.QtGui import QMouseEvent
+    from qtpy.QtWidgets import QApplication
+    QApplication.sendEvent(w, QMouseEvent(kind, QPointF(point), QPointF(w.mapToGlobal(point)), button, buttons,
+                                          Qt.KeyboardModifier.NoModifier))
+
+
+def press(root, label, cls=None):
+    """Press the one ``cls`` (default ``QAbstractButton``) under ``root`` that reads exactly ``label``, by the
+    route an operator's hand takes, and return it. Raises :class:`NotPressable` naming what stopped it.
+
+    ``click()`` only asks the button, and a button says yes while it is scrolled away or covered, so ``press``
+    asks the window: nothing hidden above it, enabled, no modal window in front of it, scrolled into view, and
+    ``window.childAt`` at the aim point is this widget. It looks after running the event queue, since a queued change
+    can disable or hide the button. Then it sends a real press and release to what ``childAt`` found, so a child the
+    mouse really lands on gets them first and Qt passes them up as it does for a real click. A slot that raises does
+    not stop ``press``, or any Qt click: wrap the step in :class:`SlotErrorGuard`.
+
+    ``visibleRegion`` is not the test, because an opaque cover empties it just as scrolling away does (measured),
+    and the refusal has to say which. The window must be shown (under ``WA_DontShowOnScreen``), or its layout is
+    not real; ``press`` will not show it, since that is how a window would reach the operator's screen.
+
+    One thing a hidden window cannot do: it is never the active window, so no widget in it has focus, and a click
+    moves none (measured on both platforms). A field whose edit is committed only when it loses focus is NOT
+    committed by this press, so type Return there."""
+    from qtpy.QtWidgets import QAbstractButton, QApplication
+    QApplication.processEvents()                  # a queued change, or a layout still to run, would change the answer
+    cls = cls or QAbstractButton
+    hits = [w for w in root.findChildren(cls) if _read_by_the_operator(_visible_label(w)) == label]
+    if len(hits) != 1:
+        raise NotPressable(f"expected exactly one {cls.__name__} reading {label!r} under {type(root).__name__}, "
+                           f"found {len(hits)}")
+    return press_widget(hits[0], repr(label))
+
+
+def press_widget(w, what=None):
+    """:func:`press`, for a widget already found: one with no words to find it by, as a swatch has, or one of several that
+    read alike. Everything else about the press is the same, and so are its refusals."""
+    from qtpy.QtCore import QEvent, Qt
+    what = what or _widget_name(w)
+    _refuse_out_of_reach(w, what)
+    window = w.window()
+    if not window.isVisible():
+        raise NotPressable(f"{what} is in a window that is not shown, so nothing in it has a real position: flag "
+                           f"{type(window).__name__} WA_DontShowOnScreen and show it")
+    _scroll_into_view(w)
+    aim = _aim_point(w)
+    clip = _clipped_by(w, aim)
+    if clip is not None:
+        raise NotPressable(f"{what} is out of view: {_widget_name(clip)} leaves out the point to click, and no "
+                           f"scroll area brings it in")
+    at = w.mapTo(window, aim)
+    hit = window.childAt(at)
+    if hit is None or not (hit is w or w.isAncestorOf(hit)):
+        raise NotPressable(f"{what} is covered: a click there lands on "
+                           f"{_widget_name(hit) if hit is not None else 'the bare window'}")
+    left, spot = Qt.MouseButton.LeftButton, hit.mapFrom(window, at)
+    _send_mouse(hit, QEvent.Type.MouseButtonPress, spot, left, left)
+    _send_mouse(hit, QEvent.Type.MouseButtonRelease, spot, left, Qt.MouseButton.NoButton)
+    return w
+
+
+def drag_on(widget, points, button=None):
+    """Hold ``button`` (default left) and drag through ``points`` (``(x, y)`` in ``widget``'s coordinates):
+    press at the first, a move with the button held to each one after it, release at the last, all through
+    ``sendEvent``. Only ``widget`` is checked: a child covering the first point is not refused."""
+    from qtpy.QtCore import QEvent, QPoint, Qt
+    if not points:
+        raise ValueError("a drag needs at least one point")
+    _refuse_out_of_reach(widget, _widget_name(widget))
+    button = Qt.MouseButton.LeftButton if button is None else button
+    _send_mouse(widget, QEvent.Type.MouseButtonPress, QPoint(*points[0]), button, button)
+    for point in points[1:]:
+        _send_mouse(widget, QEvent.Type.MouseMove, QPoint(*point), Qt.MouseButton.NoButton, button)
+    _send_mouse(widget, QEvent.Type.MouseButtonRelease, QPoint(*points[-1]), button, Qt.MouseButton.NoButton)
+
+
+def drop_files(widget, paths):
+    """Drop ``paths`` on the centre of ``widget`` as a drag from Explorer arrives: DragEnter, then Drop.
+
+    Qt hands a Drop only to the widget that took the DragEnter, walking up from ``widget`` to the first that
+    accepts, so a Drop alone reaches nothing (measured). A drag nothing accepts raises :class:`NotPressable`
+    rather than reading as a drop that quietly did nothing."""
+    from qtpy.QtCore import QMimeData, QPointF, Qt, QUrl
+    from qtpy.QtGui import QDragEnterEvent, QDropEvent
+    from qtpy.QtWidgets import QApplication
+    _refuse_out_of_reach(widget, _widget_name(widget))
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    centre = widget.rect().center()
+    copy, left, plain = Qt.DropAction.CopyAction, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    enter = QDragEnterEvent(centre, copy, mime, left, plain)
+    QApplication.sendEvent(widget, enter)
+    if not enter.isAccepted():
+        raise NotPressable(f"{_widget_name(widget)} refused the drag of {[str(p) for p in paths]}: an operator's "
+                           f"drop would not land")
+    QApplication.sendEvent(widget, QDropEvent(QPointF(centre), copy, mime, left, plain))
 
 
 def group(root, title):
@@ -346,6 +569,9 @@ class MessageBoxDriver:
     owner resolution through ``dialogs.main_parent`` and the box construction all still run, so a confirm
     that could not be SHOWN still fails the flow (the lesson ``DialogRecorder`` records). A box offering
     Yes is answered Yes (or No when ``answer_yes`` is False); any other box is answered Ok.
+
+    "Every" is every box built in Python. ``QMessageBox.warning`` and the other statics build theirs in
+    C++, out of this patch's reach, so ``RealDialogGuard`` refuses those.
     """
 
     def __init__(self, answer_yes=True, three_way=None):
@@ -404,14 +630,21 @@ class UndrivenModalGuard:
     load made ``--flow slide_regions`` and ``--flow slide_wells`` hang forever inside ``gui_probe.settle``
     — no failure, no timeout, no further output. A hang READS AS PROGRESS. Both flows were the slide
     operator's own verification route, so the regression was invisible in exactly the place it mattered.
+
+    ``open`` is refused too. It returns at once, so it cannot hang, but it brings up the real dialog, visible and never
+    flagged ``WA_DontShowOnScreen`` (measured offscreen 2026-11-03), and no driver here answers it. The dialog is
+    rejected, so a flow waiting on ``finished`` goes on down the cancel path. Most Qt dialog classes hold an ``open``
+    of their own, measured the same day, so a patch on ``QDialog`` alone would reach only ``QDialog`` and what
+    inherits from it, like ``QWizard`` and a dialog written in Python.
     """
 
     def __init__(self):
         self.seen = []
-        self._saved = {}
+        self._saved = []
 
     def __enter__(self):
-        from qtpy.QtWidgets import QDialog
+        from qtpy.QtWidgets import (QColorDialog, QDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox,
+                                    QProgressDialog)
 
         def _exec(dlg, *a, **k):
             what = f"{type(dlg).__name__}({dlg.windowTitle()!r})"
@@ -421,17 +654,113 @@ class UndrivenModalGuard:
                  "ModalDriver/MessageBoxDriver, or set the module's ask-disabled flag.")
             return QDialog.DialogCode.Rejected
 
-        self._saved = _patch_class_attrs(QDialog, ("exec", "exec_"), _exec)
+        def _open(dlg, *a, **k):
+            what = f"{type(dlg).__name__}({dlg.windowTitle()!r}).open"
+            self.seen.append(what)
+            step(f"a modal dialog opened with nobody driving it: {what}", False,
+                 "it would have sat on the screen with the flow going on behind it; it was rejected instead. The "
+                 "drivers answer exec and not open, so have the app call exec, or set the module's ask-disabled flag.")
+            dlg.reject()
+
+        self._saved = [(QDialog, _patch_class_attrs(QDialog, ("exec", "exec_"), _exec))]
+        self._saved += [(cls, _patch_class_attrs(cls, ("open",), _open))
+                        for cls in (QDialog, QColorDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox,
+                                    QProgressDialog)]
         return self
 
     def __exit__(self, *exc):
-        from qtpy.QtWidgets import QDialog
-        _restore_class_attrs(QDialog, self._saved)
+        for cls, saved in self._saved:
+            _restore_class_attrs(cls, saved)
         return False
 
 
+def _qt_pickers():
+    """Qt's static dialogs, each as ``(class, name, where its caption is among the arguments, the caption's keyword,
+    what makes the answer Qt gives for a cancel)``.
+
+    A message box answers Cancel whatever it offers. A real one closed with no press says Ok, or No for a question
+    (measured), and a box offering Ok and Cancel must not read as Ok. So ``== Yes``, ``!= Yes`` and ``== Ok`` all go
+    down the cancel path, and only an app testing for ``== No`` on its own would not."""
+    from qtpy.QtCore import QUrl
+    from qtpy.QtGui import QColor, QFont
+    from qtpy.QtWidgets import QColorDialog, QFileDialog, QFontDialog, QInputDialog, QMessageBox
+    return [(QFileDialog, "getOpenFileName", 1, "caption", lambda: ("", "")),
+            (QFileDialog, "getSaveFileName", 1, "caption", lambda: ("", "")),
+            (QFileDialog, "getOpenFileNames", 1, "caption", lambda: ([], "")),
+            (QFileDialog, "getExistingDirectory", 1, "caption", str),
+            (QFileDialog, "getOpenFileUrl", 1, "caption", lambda: (QUrl(), "")),
+            (QFileDialog, "getOpenFileUrls", 1, "caption", lambda: ([], "")),
+            (QFileDialog, "getSaveFileUrl", 1, "caption", lambda: (QUrl(), "")),
+            (QFileDialog, "getExistingDirectoryUrl", 1, "caption", QUrl),
+            (QFileDialog, "saveFileContent", 1, "fileNameHint", lambda: None),
+            (QColorDialog, "getColor", 2, "title", QColor),
+            (QFontDialog, "getFont", 2, "title", lambda: (False, QFont())),
+            (QInputDialog, "getText", 1, "title", lambda: ("", False)),
+            (QInputDialog, "getMultiLineText", 1, "title", lambda: ("", False)),
+            (QInputDialog, "getItem", 1, "title", lambda: ("", False)),
+            (QInputDialog, "getInt", 1, "title", lambda: (0, False)),
+            (QInputDialog, "getDouble", 1, "title", lambda: (0.0, False)),
+            (QMessageBox, "warning", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "information", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "question", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "critical", 1, "title", lambda: QMessageBox.StandardButton.Cancel),
+            (QMessageBox, "about", 1, "title", lambda: None),
+            (QMessageBox, "aboutQt", 1, "title", lambda: None)]
+
+
+class RealDialogGuard:
+    """Turn "a Qt static dialog nobody is answering" into a failed step, before a real dialog can open.
+
+    :class:`UndrivenModalGuard` cannot see these: they build their dialog and call its ``exec`` in C++, where a patch
+    on the Python class never reaches, and that dialog is never flagged ``WA_DontShowOnScreen``. Measured offscreen
+    2026-11-03: under that guard ``getOpenFileNames``, ``getColor``, ``getText``, ``getFont`` and ``QMessageBox.warning``
+    each opened a real nested dialog, visible, and the guard saw nothing. On the native platform that would be a picker
+    on the operator's screen with the flow stopped behind it (inferred, and deliberately not run).
+
+    Each static records a failed step naming the dialog and its caption, then gives Qt's own answer for a cancel (a
+    message box's is in :func:`_qt_pickers`), so the flow goes on down the app's cancel path. :class:`FileDialogAnswer`,
+    :class:`ColorDialogAnswer` and :class:`InputDialogAnswer` nest inside this and shadow it while they are on, since
+    ``_patch_class_attrs`` and ``_restore_class_attrs`` save and put back whatever the class holds, so a picker a flow
+    answers never gets here. A message box a flow answers is one built in Python, through ``raman.app.dialogs``, so
+    :class:`MessageBoxDriver` has it and a static never reaches that driver.
+    """
+
+    def __init__(self):
+        self.seen = []
+        self._saved = []
+
+    def __enter__(self):
+        def _refuser(cls, name, at, keyword, cancelled):
+            def _refuse(*a, **k):
+                what = f"{cls.__name__}.{name}({a[at] if len(a) > at else k.get(keyword, '')!r})"
+                self.seen.append(what)
+                step(f"a real dialog would have opened with nobody to answer it: {what}", False,
+                     "it was cancelled instead of opening. A picker takes a FileDialogAnswer, ColorDialogAnswer or "
+                     "InputDialogAnswer, and a message box goes through raman.app.dialogs, where a MessageBoxDriver "
+                     "answers it.")
+                return cancelled()
+            return staticmethod(_refuse)
+
+        self._saved = [(cls, _patch_class_attrs(cls, (name,), _refuser(cls, name, at, keyword, cancelled)))
+                       for cls, name, at, keyword, cancelled in _qt_pickers()]
+        return self
+
+    def __exit__(self, *exc):
+        for cls, saved in self._saved:
+            _restore_class_attrs(cls, saved)
+        return False
+
+
+def _bad_parents(calls):
+    """Of ``(kind, caption, parent)`` calls, those whose parent was not a widget (or None): each one would have raised
+    in the real app."""
+    from qtpy.QtWidgets import QWidget
+    return [(kind, caption, type(parent).__name__) for kind, caption, parent in calls
+            if parent is not None and not isinstance(parent, QWidget)]
+
+
 class FileDialogAnswer:
-    """Answers ``QFileDialog.getOpenFileName`` / ``getSaveFileName`` from queues of paths.
+    """Answers ``QFileDialog.getOpenFileName`` / ``getSaveFileName`` / ``getOpenFileNames`` from queues of paths.
 
     Deliberately patches the Qt static, NOT ``dialogs.get_open_file``: the app's own picker, its filter
     policy and its ``dialogs.main_parent`` owner resolution still run, and the parent each dialog was given
@@ -443,27 +772,36 @@ class FileDialogAnswer:
     def __init__(self, open_paths=(), save_paths=()):
         self.open_paths = [str(p) for p in open_paths]
         self.save_paths = [str(p) for p in save_paths]
+        self.open_many_answers = []  # each one a whole answer to the multi-file picker: a list of paths
         self.calls = []             # (kind, caption, parent)
         self.starts = []            # the path each dialog was opened at — a save dialog's default name
         self.unexpected = []
         self._saved = []
 
+    def open_many(self, paths):
+        """Queue one answer to the multi-file picker: all of ``paths``, chosen at once. Returns this object, so
+        ``with FileDialogAnswer().open_many([a, b]) as ans:`` reads as one line."""
+        self.open_many_answers.append([str(p) for p in paths])
+        return self
+
     def __enter__(self):
         from qtpy.QtWidgets import QFileDialog
 
-        def _answerer(kind, queue):
+        def _answerer(kind, queue, cancelled=str):
             def _answer(parent=None, caption="", *a, **k):
                 self.calls.append((kind, caption, parent))
                 self.starts.append(str(a[0]) if a else str(k.get("dir", "") or ""))
                 if not queue:
                     self.unexpected.append(f"{kind}: {caption!r}")
-                    return "", ""
+                    return cancelled(), ""
                 return queue.pop(0), ""
             return staticmethod(_answer)
 
         self._saved = [
             _patch_class_attrs(QFileDialog, ("getOpenFileName",), _answerer("open", self.open_paths)),
             _patch_class_attrs(QFileDialog, ("getSaveFileName",), _answerer("save", self.save_paths)),
+            _patch_class_attrs(QFileDialog, ("getOpenFileNames",),
+                               _answerer("open_many", self.open_many_answers, cancelled=list)),
         ]
         return self
 
@@ -476,15 +814,192 @@ class FileDialogAnswer:
     @property
     def bad_parents(self):
         """Dialogs whose parent was not a widget (or None) — each one would have raised in the real app."""
-        from qtpy.QtWidgets import QWidget
-        return [(kind, caption, type(parent).__name__) for kind, caption, parent in self.calls
-                if parent is not None and not isinstance(parent, QWidget)]
+        return _bad_parents(self.calls)
+
+
+class ColorDialogAnswer:
+    """Answers ``QColorDialog.getColor`` from a queue of colors, as :class:`FileDialogAnswer` answers a file picker:
+    ``dialogs.pick_color`` and its owner resolution still run, and each dialog's parent is recorded. ``None`` in the
+    queue is the operator pressing Cancel. A dialog requested with nothing queued answers "cancelled" and is recorded
+    in ``unexpected``."""
+
+    def __init__(self, colors=()):
+        self.colors = list(colors)
+        self.calls = []             # ("color", title, parent)
+        self.unexpected = []
+        self._saved = {}
+
+    def __enter__(self):
+        from qtpy.QtGui import QColor
+        from qtpy.QtWidgets import QColorDialog
+
+        def _answer(initial=None, parent=None, title="", *a, **k):
+            self.calls.append(("color", title, parent))
+            if not self.colors:
+                self.unexpected.append(f"color: {title!r}")
+                return QColor()
+            chosen = self.colors.pop(0)
+            return QColor() if chosen is None else QColor(chosen)
+
+        self._saved = _patch_class_attrs(QColorDialog, ("getColor",), staticmethod(_answer))
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtWidgets import QColorDialog
+        _restore_class_attrs(QColorDialog, self._saved)
+        return False
+
+    @property
+    def bad_parents(self):
+        """Dialogs whose parent was not a widget (or None) — each one would have raised in the real app."""
+        return _bad_parents(self.calls)
+
+
+def _list_offers(answer, items=(), _current=0, editable=True, *_a, **_k):
+    """Could an operator get ``answer`` from ``QInputDialog.getItem``, called with these arguments after its label?"""
+    return editable or answer in items
+
+
+class InputDialogAnswer:
+    """Answers the ``QInputDialog`` statics from one queue, in the order the app asks, as :class:`FileDialogAnswer`
+    answers a file picker: ``dialogs.text_input``, ``dialogs.choose_item`` and their owner resolution still run, and
+    each dialog's parent is recorded. ``None`` in the queue is the operator pressing Cancel. A question with nothing
+    queued answers "cancelled" and is recorded in ``unexpected``, and so is a fixed list that does not hold the answer,
+    since an operator could not pick it."""
+
+    def __init__(self, answers=()):
+        self.answers = list(answers)
+        self.calls = []             # (the static's name, title, parent)
+        self.unexpected = []
+        self._saved = {}
+
+    def __enter__(self):
+        from qtpy.QtWidgets import QInputDialog
+
+        def _answerer(name, cancelled):
+            def _answer(parent=None, title="", label="", *a, **k):
+                self.calls.append((name, title, parent))
+                if not self.answers:
+                    self.unexpected.append(f"{name}: {title!r}")
+                    return cancelled()
+                answer = self.answers.pop(0)
+                if answer is None:
+                    return cancelled()
+                if name == "getItem" and not _list_offers(answer, *a, **k):
+                    self.unexpected.append(f"{name}: {title!r} has no {answer!r}")
+                    return cancelled()
+                return type(cancelled()[0])(answer), True
+            return staticmethod(_answer)
+
+        for cls, name, _at, _keyword, cancelled in _qt_pickers():
+            if cls is QInputDialog:
+                self._saved.update(_patch_class_attrs(cls, (name,), _answerer(name, cancelled)))
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtWidgets import QInputDialog
+        _restore_class_attrs(QInputDialog, self._saved)
+        return False
+
+    @property
+    def bad_parents(self):
+        """Dialogs whose parent was not a widget (or None) — each one would have raised in the real app."""
+        return _bad_parents(self.calls)
+
+
+class SlotErrorGuard:
+    """Keeps every exception that escapes a Qt slot or a thread while it is on, as full tracebacks in ``.errors``.
+
+    A slot that raises does not stop anything: ``click()`` and :func:`press` return normally, and the only trace
+    is a call to ``sys.excepthook`` (measured), so a flow would go on past a button that had just failed. A step
+    reads ``.errors``, and any entry fails it.
+
+    The hooks are replaced for the duration, not chained. Under the real app the hook below is napari's GUI
+    notifier, whose popup could reach the real screen (``WA_DontShowOnScreen`` does not inherit; see
+    ``napari_explorer.hide_in_capture``). The traceback still goes to stderr.
+    """
+
+    def __init__(self):
+        self.errors = []
+        self._saved = None
+
+    def _keep(self, exc_type, exc, tb):
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        self.errors.append(text)
+        print(text, file=sys.stderr, flush=True)
+
+    def __enter__(self):
+        self._saved = sys.excepthook, threading.excepthook
+        sys.excepthook = self._keep
+        threading.excepthook = lambda a: self._keep(a.exc_type, a.exc_value, a.exc_traceback)
+        return self
+
+    def __exit__(self, *exc):
+        sys.excepthook, threading.excepthook = self._saved
+        return False
+
+
+class LogGuard:
+    """Keeps what the ``raman`` logger emits while it is on, as ``.records``.
+
+    ``caplog`` sees nothing here, because ``app_logging`` turns the logger's propagation off. No level is
+    changed, so this sees what the app's own log would."""
+
+    def __init__(self):
+        self.records = []
+        self._handler = None
+
+    def __enter__(self):
+        guard = self
+
+        class _Keep(logging.Handler):
+            def emit(self, record):
+                guard.records.append(record)
+
+        self._handler = _Keep()
+        logging.getLogger("raman").addHandler(self._handler)
+        return self
+
+    def __exit__(self, *exc):
+        logging.getLogger("raman").removeHandler(self._handler)
+        return False
+
+
+class ClipboardGuard:
+    """Records what the app copies instead of writing it: on the native platform the clipboard is the operator's
+    own. ``.texts`` is what ``setText`` was given, ``.writes`` every write as ``(method, value)``."""
+
+    def __init__(self):
+        self.writes = []
+        self._saved = {}
+
+    def __enter__(self):
+        from qtpy.QtGui import QClipboard
+
+        def _recorder(name):
+            def _write(_clipboard, value=None, *a, **k):
+                self.writes.append((name, value))
+            return _write
+
+        for name in ("setText", "setMimeData", "setImage", "setPixmap", "clear"):
+            self._saved.update(_patch_class_attrs(QClipboard, (name,), _recorder(name)))
+        return self
+
+    def __exit__(self, *exc):
+        from qtpy.QtGui import QClipboard
+        _restore_class_attrs(QClipboard, self._saved)
+        return False
+
+    @property
+    def texts(self):
+        return [value for name, value in self.writes if name == "setText"]
 
 
 # --- boot --------------------------------------------------------------------------------------
 
-def boot(on_ready):
-    """Start the real application headless and hand ``on_ready`` the seam objects.
+def boot(on_ready, *, run_dir=None, argv=()):
+    """Start the real application headless and hand ``on_ready`` the seam objects. ``run_dir`` is ``gui_env.isolate``'s, a new
+    folder if not given, and ``argv`` what the command line would hold.
 
     The NATIVE Qt platform is used, not ``offscreen``: napari's vispy canvas asks for a real GL
     context at construction and dies with ``GLError(invalid operation)`` without one. The window
@@ -496,30 +1011,20 @@ def boot(on_ready):
     let qtpy pick PyQt5, so every flow before 2026-09-14 drove the app on a binding the operator never
     uses (measured: ``QSize`` printed as ``PyQt5.QtCore.QSize`` inside a flow). ``setdefault`` keeps an
     explicit ``QT_API=pyqt5`` available for checking the other binding on purpose.
+
+    ``gui_env.isolate`` comes first of all: it keeps the run off the operator's napari settings, Open Recent
+    list and crash log, and opens no file manager (see that module).
     """
+    from raman.app import gui_env
+    gui_env.isolate(run_dir=run_dir)
     os.environ.pop("QT_QPA_PLATFORM", None)
     os.environ.setdefault("QT_API", "pyside6")
-    # NO FILE-MANAGER WINDOWS. After an export the app opens the point list's folder for the operator
-    # (targeting_common._reveal_folder -> os.startfile). The Qt windows stay invisible here, but Explorer
-    # is another program and its windows are real: on 2026-10-16 Herb came back to a desktop covered in
-    # Explorer windows on emptied raman_flow_* temp folders. src/conftest.py has silenced this for the
-    # test suite all along; a flow runs outside pytest, so it is silenced here too.
-    if hasattr(os, "startfile"):
-        os.startfile = lambda *a, **k: None
-    from raman.targeting import targeting_common as _tc_reveal
-    _tc_reveal.REVEAL_DISABLED = True         # the selecting reveal (explorer /select) too, 2026-10-20
-    # NOR THE OPERATOR'S OPEN RECENT LIST. A flow opens and saves throwaway experiments; pointing the
-    # per-user store at a temp file keeps them out of Herb's File ▸ Open Recent (src/conftest.py does the
-    # same for the test suite).
-    import tempfile
-    os.environ["RAMAN_RECENT_FILE"] = os.path.join(tempfile.mkdtemp(prefix="raman_flow_recent_"),
-                                                   "recent.json")
     import napari
     napari.run = lambda *a, **k: None
     from raman.app import napari_explorer
     napari_explorer._CAPTURE_READY = on_ready
     saved = sys.argv
-    sys.argv = [sys.argv[0]]
+    sys.argv = [sys.argv[0], *argv]
     try:
         napari_explorer.main()
     finally:
@@ -5705,6 +6210,390 @@ def flow_scale_bar_refusal(objs, workdir, session=None, shot=None, **_unused):
     return True
 
 
+#: The P5 B1 pair the design measured: 29, 23 px, on the Zoom Figure tab's morning route.
+DEFAULT_B1_DIC = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_Positive_Control.tif"
+DEFAULT_B1_STAIN = r"E:\11_2_26 Date\P5_10_27_26_B1_Actin_PC_Hoechst.tif"
+DEFAULT_B2_DIC = r"E:\11_2_26 Date\P5_10_27_26_B2_P21_PC_DIC.tif"
+DEFAULT_B2_STAIN = r"E:\11_2_26 Date\P5_10_27_26_B2_P21_PC_Hoechst.tif"
+#: Flows whose end checks the operator's own files, the tripwire. It reads the whole of ~/.raman_cell_explorer, so one of Herb's own
+#: saves trips it too: read what it names before blaming the code.
+_TRIPWIRED_FLOWS = frozenset({"zoom_figure"})
+_ZOOM_READ_S = 300
+
+
+class _ZoomFlowRecord:
+    """What ``flow_zoom_figure`` leaves to read, in the run's own folder: ``NN_<step>.png``, a tree and the state per step, with
+    ``steps.jsonl`` and ``index.md`` over them."""
+
+    def __init__(self, folder, window):
+        self.folder, self.window = folder, window
+        self.rows = []
+        os.makedirs(folder, exist_ok=True)
+
+    def shot(self, name, ok, detail="", panel=None):
+        """One step and its picture, tree and state: the panel's if it is up, else the window's."""
+        from raman.app.zoom_eval import rig
+        step(name, ok, detail)
+        stem = f"{len(self.rows):02d}_{re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_')[:60]}"
+        root = panel if panel is not None else self.window
+        root.grab().save(os.path.join(self.folder, f"{stem}.png"))
+        Path(self.folder, f"{stem}.tree.txt").write_text(rig._tree(root), encoding="utf-8")
+        if panel is not None:
+            Path(self.folder, f"{stem}.state.json").write_text(panel.state_json(), encoding="ascii")
+        self.rows.append({"step": name, "ok": bool(ok), "detail": str(detail), "stem": stem})
+
+    def write(self):
+        with open(os.path.join(self.folder, "steps.jsonl"), "w", encoding="utf-8") as fh:
+            for row in self.rows:
+                fh.write(json.dumps(row) + "\n")
+        lines = ["# Zoom Figure flow", "", "| Step | | Picture |", "|---|---|---|"]
+        lines += [f"| {row['step']} | {'PASS' if row['ok'] else 'FAIL'} | {row['stem']}.png |" for row in self.rows]
+        Path(self.folder, "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _zoom_wait(panel):
+    from raman.core.qt_wait import wait_for
+    return wait_for(panel.when_idle, timeout_s=_ZOOM_READ_S)
+
+
+def _zoom_add(panel, paths):
+    """Add Files through the operator's picker and the panel's real worker. Says what the picker's owner was."""
+    with FileDialogAnswer().open_many(paths) as answers:
+        press(panel, "Add Files")
+        landed = _zoom_wait(panel)
+    return landed, answers.bad_parents
+
+
+def _zoom_press_saving(panel, label, path):
+    """A press whose picker answers ``path``, and the captions it was asked under."""
+    with FileDialogAnswer(save_paths=[str(path)]) as picker:
+        press(panel, label)
+        _zoom_wait(panel)
+    return [call[1] for call in picker.calls]
+
+
+def _zoom_export(panel, label, path):
+    """An export pressed, to its end, as a hand would wait for it."""
+    from raman.core.qt_wait import wait_for
+    with FileDialogAnswer(save_paths=[str(path)]):
+        press(panel, label)
+        wait_for(lambda: panel.exports.view().running, timeout_s=5)
+        return wait_for(lambda: not panel.exports.view().running, timeout_s=_ZOOM_READ_S)
+
+
+def _zoom_edit(panel):
+    """A hand's edit: a box a little to the right, as the arrow key moves it, one undo step."""
+    from qtpy.QtCore import QEvent, Qt
+    from qtpy.QtGui import QKeyEvent
+    from qtpy.QtWidgets import QApplication
+    before = panel.state_json()
+    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        QApplication.sendEvent(panel.canvas, QKeyEvent(kind, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
+    QApplication.processEvents()
+    return panel.state_json() != before
+
+
+def _zoom_pick_box_edit(panel):
+    """The selected box of the first row, then one edit, so an arrow has something to move."""
+    panel.select_box(1)
+    return _zoom_edit(panel)
+
+
+def flow_zoom_figure(objs, workdir, b1_dic=None, b1_stain=None, **_unused):
+    """The whole job on the Zoom Figure tab, in the real app, on the real P5 B1 pair (design section 9.2, Real-app flow):
+
+        python -m raman.app.gui_flows --flow zoom_figure
+
+    1. Zoom Figure through the menu bar: the router really changes, with no swap, no dialog, no veto and no experiment.
+    2. Add Files on the pair, through the picker: one well, ``Aligned: 29, 23``, with Merged, DIC and Hoechst drawn.
+    3. Export TIFF: a file that says what it is. Save: a project that opens.
+    4. Leave and come back, with nothing running, with an export running and with a reading running: the work stays.
+    5. The floppy, Ctrl+S and Ctrl+Shift+S on the tab save the figure and never the well, and on another tab the well and never
+       the figure, with a real well's bundle read to the byte each way.
+    6. New, then Open on the project: the same figure back.
+    7. An edit, then the X: Save / Close Without Saving / Cancel, and Cancel keeps the window.
+
+    A hidden window never holds focus and has no active window, so Ctrl+S reaches the app's ``QShortcut`` here by its own
+    signal: Qt's key routing to it is not tried, and neither is a real picker. ``main`` holds the guards and the tripwire. A file
+    that is not there is NOT RUN, which exits 2."""
+    from qtpy.QtWidgets import QApplication
+    from raman.app import gui_probe
+    from raman.app.zoom_eval import audit, rig
+    from raman.app.zoom_figure_panel import ZoomFigurePanel
+    from raman.core.qt_wait import wait_for
+    from raman.session import zoom_project as zp
+    b1_dic, b1_stain = b1_dic or DEFAULT_B1_DIC, b1_stain or DEFAULT_B1_STAIN
+    window, hwnd = the_main_window(objs)
+    router, controller, tw = objs["mode_router"], objs["experiment_controller"], objs["targeting_window"]
+    state = tw._state
+    out = os.path.join(os.path.dirname(os.environ["NAPARI_CONFIG"]), "zoom_figure_flow")
+    record = _ZoomFlowRecord(out, window)
+    guard = SlotErrorGuard()
+    guard.__enter__()
+    menubar = window.menuBar()
+    try:
+        # --- 1. the tab ---------------------------------------------------------------------------------------------------
+        visible = rig._visible_windows()
+        before = (router.current, state.get("active_well_id"), controller.experiment_folder())
+        current = menu_switch(objs, "Zoom Figure")
+        panel = window.centralWidget()
+        record.shot("[1] Zoom Figure Opens The Real Panel, The Router Really Changed",
+                    current == "Zoom Figure" and before[0] != "Zoom Figure" and isinstance(panel, ZoomFigurePanel) and not visible,
+                    f"router {before[0]} to {current}; central {type(panel).__name__}; visible {visible}")
+        if not isinstance(panel, ZoomFigurePanel):
+            return False
+        record.shot("[1] No Well Was Swapped And No Experiment Appeared",
+                    (state.get("active_well_id"), controller.experiment_folder()) == before[1:],
+                    f"well {state.get('active_well_id')}, experiment {controller.experiment_folder()}", panel)
+        tip = menubar._save_button.toolTip()
+        record.shot("[1] The Floppy's Tooltip Says It Saves The Figure", "Zoom Figure" in tip, tip, panel)
+
+        if not (os.path.isfile(b1_dic) and os.path.isfile(b1_stain)):
+            step_not_run("The real P5 B1 pair", f"{b1_dic} or {b1_stain} is not there. Is E: connected?")
+            return False
+
+        # --- 2. the figure ------------------------------------------------------------------------------------------------
+        landed, bad_parents = _zoom_add(panel, [b1_dic, b1_stain])
+        S = panel.state()
+        channels = [c for well in S["wells"] for c in well["channels"]]
+        stain = next((c for c in channels if c["name"] == "Hoechst"), None)
+        words = _zoom_state_words(panel, stain)
+        record.shot("[2] Add Files Lands The Pair As One Well, Aligned At 29, 23",
+                    landed and not bad_parents and len(S["wells"]) == 1 and stain is not None and stain["offset"] == [29, 23]
+                    and words.startswith("Aligned: 29, 23"),
+                    f"wells {len(S['wells'])}; state {words!r}; owner problems {bad_parents}", panel)
+        drawn_at_first = {row["view"] for row in panel.layout_rects()}
+        for row in panel.table._rows.values():            # Merged is ticked already, as the design has it
+            if not row.show.isChecked():
+                row.show.click()
+        ticked = _zoom_wait(panel)
+        views = {row["view"] for row in panel.layout_rects()}
+        qualities = {row["quality"] for row in panel.panel_quality()}
+        record.shot("[2] Merged, DIC And Hoechst Ticked, Three Rows, With No Panel Still Waiting For Its Pixels",
+                    drawn_at_first == {"Merged"} and ticked and len(views) == 3 and "waiting" not in qualities,
+                    f"at first {sorted(map(str, drawn_at_first))}; views {sorted(map(str, views))}; quality {sorted(qualities)}", panel)
+
+        # --- 3. export and save -------------------------------------------------------------------------------------------
+        tiff = os.path.join(out, "b1.tif")
+        ended = _zoom_export(panel, "Export TIFF", tiff)
+        facts = audit.check_file(tiff) if os.path.isfile(tiff) else {}
+        record.shot("[3] Export TIFF Lands 8-Bit RGB, LZW, With Its Record",
+                    ended and facts.get("compression") == "LZW" and facts.get("bits") == 8 and facts.get("record_id"),
+                    {key: facts.get(key) for key in ("compression", "bits", "samples", "dpi", "icc", "record_id")}, panel)
+        project = os.path.join(out, "b1.zoomfigure.json")
+        captions = _zoom_press_saving(panel, "Save", project)
+        opened = zp.load_project(project)[0] if os.path.isfile(project) else None
+        record.shot("[3] Save Lands A Project That Opens, And The Figure Is Saved",
+                    opened is not None and not panel.is_unsaved() and captions == ["Save The Zoom Figure"],
+                    f"captions {captions}; unsaved {panel.is_unsaved()}", panel)
+
+        # --- 4. leaving and coming back -----------------------------------------------------------------------------------
+        document = panel.state_json()
+        menu_switch(objs, "Experiment")
+        back = menu_switch(objs, "Zoom Figure")
+        record.shot("[4] Leaving And Coming Back Keeps The Panel And The Figure",
+                    back == "Zoom Figure" and window.centralWidget() is panel and panel.state_json() == document, "", panel)
+
+        again = os.path.join(out, "b1_while_away.tif")
+        with FileDialogAnswer(save_paths=[again]):
+            press(panel, "Export TIFF")
+            wait_for(lambda: panel.exports.view().running, timeout_s=5)
+        was_running = panel.exports.view().running
+        menu_switch(objs, "Experiment")
+        wait_for(lambda: not panel.exports.view().running, timeout_s=_ZOOM_READ_S)
+        menu_switch(objs, "Zoom Figure")
+        facts = audit.check_file(again) if os.path.isfile(again) else {}
+        record.shot("[4] An Export Left Running Lands While Away, And Its Line Is There On Return",
+                    was_running and facts.get("compression") == "LZW" and window.centralWidget() is panel
+                    and panel.exports.view().last_name == os.path.basename(again), f"ran {was_running}; {panel.exports.view().last_name}", panel)
+
+        if os.path.isfile(DEFAULT_B2_DIC) and os.path.isfile(DEFAULT_B2_STAIN):
+            with FileDialogAnswer().open_many([DEFAULT_B2_DIC, DEFAULT_B2_STAIN]):
+                press(panel, "Add Files")
+                wait_for(lambda: panel.jobs.engine.status().reading is not None, timeout_s=30)
+            reading = panel.jobs.engine.status().reading is not None
+            menu_switch(objs, "Experiment")
+            landed = _zoom_wait(panel)
+            menu_switch(objs, "Zoom Figure")
+            S = panel.state()
+            wells = [c["offset"] for well in S["wells"] for c in well["channels"] if c["name"] == "Hoechst"]
+            record.shot("[4] A Reading Left Running Lands While Away, As A Second Well",
+                        reading and landed and len(S["wells"]) == 2 and [51, 49] in wells, f"read {reading}; Hoechst {wells}", panel)
+            press(panel, "Undo")
+            _zoom_wait(panel)
+        else:
+            step_not_run("[4] A reading left running", "the P5 B2 pair is not there")
+
+        # --- 5. whose save it is, both ways, on a real well's bundle --------------------------------------------------------
+        figure_saved = _zoom_routing(objs, panel, project, out, record)
+        if not figure_saved:
+            return False
+
+        # --- 6. reopen ----------------------------------------------------------------------------------------------------
+        menu_switch(objs, "Zoom Figure")
+        saved_text = json.dumps(zp.load_project(project)[0], sort_keys=True)
+        press(panel, "New")
+        emptied = not panel.state()["wells"]
+        with FileDialogAnswer(open_paths=[project]):
+            press(panel, "Open")
+            _zoom_wait(panel)
+        qualities = {row["quality"] for row in panel.panel_quality()}
+        record.shot("[6] New, Then Open On The Project, Brings The Same Figure Back",
+                    emptied and panel.state_json() == saved_text and not panel.is_unsaved() and "waiting" not in qualities,
+                    f"emptied {emptied}; same {panel.state_json() == saved_text}; quality {sorted(qualities)}", panel)
+
+        # --- 7. the close asks --------------------------------------------------------------------------------------------
+        edited = _zoom_pick_box_edit(panel)
+        with MessageBoxDriver(three_way="cancel") as boxes:
+            press_close(hwnd, "x")
+            wait_for(lambda: bool(boxes.texts), timeout_s=30)
+            gui_probe.settle(300)
+        three = ["Cancel", "Close Without Saving", "Save"]
+        record.shot("[7] The X Asks About The Unsaved Figure, And Cancel Keeps The Window",
+                    edited and panel.is_unsaved() and boxes.texts[:1] == ["The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"]
+                    and boxes.buttons[:1] == [three] and not window_is_closed(window), f"{boxes.texts} {boxes.buttons}", panel)
+        step("No Slot Raised", not guard.errors, [str(error) for error in guard.errors])
+        QApplication.processEvents()
+        return True
+    finally:
+        guard.__exit__(None, None, None)
+        record.write()
+        print(f"  pictures, trees and state: {out}", flush=True)
+
+
+def _zoom_typed_scale_reaches_no_well(objs, panel, bundle, out, record):
+    """A sentinel typed on the figure, looked for where a well keeps what it knows, then taken back (design section 9.1)."""
+    import zipfile
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QLineEdit
+    from raman.app.zoom_eval import scale_audit
+    from raman.session import experiment_store as _store
+    tw, ctrl = objs["targeting_window"], objs["experiment_controller"]
+    before = bundle.read_bytes()
+    dirty = bool(tw._state.get("_dirty"))
+    panel.folds["Scale Bar"].set_open(True)
+    field = panel.findChild(QLineEdit, "field_pixel_size")
+    type_text(field, str(scale_audit.SENTINEL))
+    QTest.keyClick(field, Qt.Key.Key_Return)              # a hidden window never holds focus, so Return commits it
+    _zoom_settle()
+    with zipfile.ZipFile(bundle) as bundled:
+        manifest = json.loads(bundled.read("manifest.json"))
+    with open(_store.index_path(str(ctrl.get_experiment().folder)), encoding="utf-8") as fh:
+        index = json.load(fh)
+    report = scale_audit.leak_report(os.path.join(out, "leak"), app_state=dict(tw._state), manifest=manifest, index=index)
+    typed = panel.state()["wells"][0]["scale"]["um_per_px"]
+    record.shot("[5] A Typed Pixel Size Stays In The Figure, And No Well Changes",
+                typed == scale_audit.SENTINEL and not report["found_outside_the_figure"] and bundle.read_bytes() == before
+                and bool(tw._state.get("_dirty")) == dirty, report, panel)
+    press(panel, "Undo")
+    _zoom_wait(panel)
+
+
+def _zoom_state_words(panel, c) -> str:
+    from raman.session import zoom_model as zm
+    return zm.figure_status(panel.state()).channel_states[c["id"]]["text"] if c else ""
+
+
+def _zoom_routing(objs, panel, project, out, record) -> bool:
+    """Item 10 of the design, both ways, on a well of a real experiment: read to the byte, since a flag could lie."""
+    from raman.core.qt_wait import wait_for
+    from raman.session import image_layout as _il
+    window = objs["viewer"].window._qt_window
+    tw = objs["targeting_window"]
+    menubar = window.menuBar()
+    with DialogRecorder():
+        ctrl, root = fresh_experiment(objs, out, "Routing Plate")
+        with MessageBoxDriver(answer_yes=True):
+            ctrl.on_open_well("B3")
+        menu_switch(objs, "Targeting Setup")
+        tiff = make_cropped_well(os.path.join(out, "B3 cropped well 10x.tif"))
+        add_the_tiff(tw, root, tiff, _il.ONE_WELL)
+        with MessageBoxDriver(answer_yes=True):
+            press_the_floppy(objs)
+            wait_saved(tw)
+    bundle = Path(out) / "Routing Plate.rexp" / "wells" / "B3.zip"
+    if not bundle.is_file():
+        step("[5] A well to save against", False, f"{bundle} did not land")
+        return False
+    tw._state["blank_px"] = [[3.0, 3.0]]                 # a savable edit
+    well_bytes, project_bytes = bundle.read_bytes(), Path(project).read_bytes()
+
+    menu_switch(objs, "Zoom Figure")
+    _zoom_typed_scale_reaches_no_well(objs, panel, bundle, out, record)
+    edited = _zoom_pick_box_edit(panel)
+    menubar._save_button.click()
+    wait_for(lambda: not panel.is_unsaved(), timeout_s=30)
+    floppy_figure = Path(project).read_bytes() != project_bytes
+    _zoom_settle()
+    record.shot("[5] The Floppy On The Tab Saves The Figure, And The Well's Bundle Does Not Move",
+                edited and floppy_figure and not panel.is_unsaved() and bundle.read_bytes() == well_bytes
+                and bool(tw._state.get("_dirty")) and not tw._state.get("_saving"), f"figure moved {floppy_figure}", panel)
+
+    project_bytes = Path(project).read_bytes()
+    edited = _zoom_edit(panel)
+    menubar._save_shortcut.activated.emit()
+    wait_for(lambda: not panel.is_unsaved(), timeout_s=30)
+    ctrl_s_figure = Path(project).read_bytes() != project_bytes
+    _zoom_settle()
+    record.shot("[5] Ctrl+S On The Tab Saves The Figure, And The Well's Bundle Does Not Move",
+                edited and ctrl_s_figure and bundle.read_bytes() == well_bytes and bool(tw._state.get("_dirty")),
+                f"figure moved {ctrl_s_figure}", panel)
+
+    project_as = Path(out) / "b1_save_as.zoomfigure.json"
+    with FileDialogAnswer(save_paths=[str(project_as)]) as picker:
+        menubar._save_as_shortcut.activated.emit()
+        _zoom_settle()
+    record.shot("[5] Ctrl+Shift+S On The Tab Is The Figure's Save As, And The Well's Bundle Does Not Move",
+                project_as.is_file() and [call[1] for call in picker.calls] == ["Save The Zoom Figure"]
+                and bundle.read_bytes() == well_bytes, [call[1] for call in picker.calls], panel)
+
+    # Back to the first name, as the rest of the flow reads it. A press, and nothing of the well.
+    panel.files.path = str(project)
+    project_bytes = Path(project).read_bytes()
+    edited = _zoom_edit(panel)
+    figure_text = panel.state_json()
+    menu_switch(objs, "Targeting Setup")
+    with MessageBoxDriver(answer_yes=True):
+        menubar._save_shortcut.activated.emit()
+        wait_saved(tw)
+    record.shot("[5] Ctrl+S On Another Tab Saves The Well, And The Figure's Project Does Not Move",
+                edited and bundle.read_bytes() != well_bytes and not tw._state.get("_dirty")
+                and Path(project).read_bytes() == project_bytes and panel.is_unsaved() and panel.state_json() == figure_text,
+                f"dirty {tw._state.get('_dirty')}", None)
+
+    tw._state["blank_px"] = [[4.0, 4.0]]
+    well_bytes = bundle.read_bytes()
+    with MessageBoxDriver(answer_yes=True):
+        menubar._save_button.click()
+        wait_saved(tw)
+    record.shot("[5] The Floppy On Another Tab Saves The Well, And The Figure's Project Does Not Move",
+                bundle.read_bytes() != well_bytes and Path(project).read_bytes() == project_bytes and panel.is_unsaved(),
+                f"tip {menubar._save_button.toolTip()!r}", None)
+    tip = menubar._save_button.toolTip()
+    step("[5] The Floppy's Tooltip Is The Well's Again On Another Tab", tip == "Save session (Ctrl+S)", tip)
+
+    with FileDialogAnswer() as picker:                   # answered Cancel: only its caption is wanted
+        menubar._save_as_shortcut.activated.emit()
+        _zoom_settle()
+    captions = [call[1] for call in picker.calls]
+    record.shot("[5] Ctrl+Shift+S On Another Tab Is The Session's Save As, And Never The Figure's",
+                bool(captions) and "Save The Zoom Figure" not in captions and Path(project).read_bytes() == project_bytes,
+                captions, None)
+
+    # The figure's last edit, kept, so the flow's reopen reads what was saved.
+    menu_switch(objs, "Zoom Figure")
+    menubar._save_button.click()
+    wait_for(lambda: not panel.is_unsaved(), timeout_s=30)
+    return True
+
+
+def _zoom_settle():
+    """What a hand's next look is: everything queued has happened."""
+    from raman.app import gui_probe
+    gui_probe.settle(200)
+
+
 def flow_no_scale_readers(objs, workdir, session=None, shot=None, **_unused):
     """What the window states in µm on an image with no scale, in the real app (2026-11-03):
 
@@ -5826,7 +6715,7 @@ FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "file_new_experiment": flow_file_new_experiment,
          "close_with_unsaved_work": flow_close_with_unsaved_work,
          "close_a_clean_session": flow_close_a_clean_session, "plate_layout": flow_plate_layout,
-         "scale_bar_refusal": flow_scale_bar_refusal,
+         "scale_bar_refusal": flow_scale_bar_refusal, "zoom_figure": flow_zoom_figure,
          "no_scale_readers": flow_no_scale_readers}
 
 
@@ -5841,6 +6730,8 @@ def main(argv=None):
     ap.add_argument("--fl-blue", default=DEFAULT_FL["blue"], help="tiff to add in the Blue row")
     ap.add_argument("--fl-green", default=DEFAULT_FL["green"], help="tiff to add in the Green row")
     ap.add_argument("--fl-red", default=DEFAULT_FL["red"], help="tiff to add in the Red row")
+    ap.add_argument("--b1-dic", default=DEFAULT_B1_DIC, help="zoom_figure: the bright field or DIC of the pair")
+    ap.add_argument("--b1-stain", default=DEFAULT_B1_STAIN, help="zoom_figure: the stain of the pair")
     ap.add_argument("--save-wells", action="store_true",
                     help="also press 'Save Slide Wells' (re-reads the slide to cut each coverslip)")
     ap.add_argument("--segment", action="store_true",
@@ -5873,33 +6764,37 @@ def main(argv=None):
     if args.workdir:
         os.makedirs(args.workdir, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="raman_flow_", dir=args.workdir or None)
-    rc = {"code": 1}
     print(f"\nFLOW: {args.flow}   (workdir {workdir})\n" + "-" * 78, flush=True)
+    from raman.app import gui_env
+    tripwire = gui_env.snapshot(gui_env.profile_paths()) if args.flow in _TRIPWIRED_FLOWS else None
 
     def on_ready(objs):
         # EVERY flow runs inside the undriven-modal guard, so a modal nobody answers fails the flow
         # instead of hanging it. See UndrivenModalGuard: a hang reads as progress, and two slide flows
         # sat silently for minutes when this build added a question to the bright-field load.
+        # RealDialogGuard does the same for the Qt static pickers, which that guard cannot see.
         try:
-            with UndrivenModalGuard():
+            with UndrivenModalGuard(), RealDialogGuard():
                 FLOWS[args.flow](objs, workdir, slide=args.slide, bf=args.bf,
                                  fl={"blue": args.fl_blue, "green": args.fl_green,
                                      "red": args.fl_red},
                                  save_wells=args.save_wells, segment=args.segment, wells=args.wells,
-                                 session=args.session, shot=args.shot,
+                                 session=args.session, shot=args.shot, b1_dic=args.b1_dic, b1_stain=args.b1_stain,
                                  rss={"steady": args.rss_steady_mb, "peak": args.rss_peak_mb,
                                       "release_slack": args.rss_release_slack_mb,
                                       "reopen_peak": args.rss_reopen_peak_mb})
         except Exception as exc:
             step(f"flow {args.flow} ran to completion", False, f"{type(exc).__name__}: {exc}")
             traceback.print_exc()
-        finally:
-            rc["code"] = report()
 
     boot(on_ready)
+    if tripwire is not None:
+        touched = gui_env.changes(tripwire, gui_env.snapshot(gui_env.profile_paths()))
+        step("The Operator's Own Files Were Left Alone", not touched, touched)
+    code = report()
     if not args.keep:
         shutil.rmtree(workdir, ignore_errors=True)
-    return rc["code"]
+    return code
 
 
 if __name__ == "__main__":

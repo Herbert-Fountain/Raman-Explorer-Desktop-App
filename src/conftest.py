@@ -34,6 +34,10 @@ os.environ.setdefault("RAMAN_SYNC_COMPUTE", "1")
 import tempfile  # noqa: E402
 _RECENT_ROOT = tempfile.mkdtemp(prefix="raman-recent-")
 os.environ["RAMAN_RECENT_FILE"] = os.path.join(_RECENT_ROOT, "recent.json")
+# The same for napari's own settings file, which it reads at import and rewrites when a window closes, and for
+# Zoom Figure's recovery files. Subprocess tests inherit these too.
+os.environ["NAPARI_CONFIG"] = os.path.join(_RECENT_ROOT, "settings.yaml")
+os.environ["RAMAN_ZOOM_RECOVERY_DIR"] = os.path.join(_RECENT_ROOT, "zoom_recovery")
 
 import pytest  # noqa: E402  (after the env above, which must precede any Qt import)
 
@@ -145,6 +149,34 @@ def _never_block_on_a_file_dialog():
             "Monkeypatch raman.app.dialogs.get_experiment_or_session, or drive it with ModalDriver.")
     for name in ("exec", "exec_"):
         mp.setattr(open_picker.dialog_class(), name, _refuse_picker)
+    try:
+        yield
+    finally:
+        mp.undo()
+
+
+class UnexpectedDialog(AssertionError):
+    """A test reached a REAL color or input dialog — see :func:`_never_block_on_a_color_or_input_dialog`."""
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _never_block_on_a_color_or_input_dialog():
+    """The file dialogs' rule for ``QColorDialog.getColor`` and the ``QInputDialog`` statics: reaching one FAILS
+    the test at once, naming it, because each runs a nested event loop and with nobody to answer it never returns.
+    A test that means to answer one monkeypatches that static, which overrides this for that test only.
+    """
+    from qtpy.QtWidgets import QColorDialog, QInputDialog
+
+    def _refuse(cls, name):
+        def _raise(*_a, **_k):
+            raise UnexpectedDialog(
+                f"{cls.__name__}.{name} was opened in a test with nobody to answer it (it would hang the suite). "
+                f"Monkeypatch {cls.__name__}.{name} for this test.")
+        return _raise
+    mp = pytest.MonkeyPatch()
+    mp.setattr(QColorDialog, "getColor", staticmethod(_refuse(QColorDialog, "getColor")))
+    for name in ("getText", "getMultiLineText", "getItem", "getInt", "getDouble"):
+        mp.setattr(QInputDialog, name, staticmethod(_refuse(QInputDialog, name)))
     try:
         yield
     finally:

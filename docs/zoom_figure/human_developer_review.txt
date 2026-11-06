@@ -1,0 +1,602 @@
+===== software
+VERDICT: I would sign off on the goal, the native route and the spike-first check, but not on this build order or on two of its mechanisms. My main concern is that one 12-step branch reaches Herb's running app only at the end, and the model carries rules one scientist cannot keep in his head, mainly the alignment precedence list and the orientation mapping at every geometry call. Ship a files-only Merged figure to main first, and write alignment and orientation once into the figure so those rules go away.
+
+KEEP:
+ - Native rebuild with a stop-and-come-back feel spike before real code, and embedding named as the fallback.
+ - Qt-free model and one drawing list driving preview, PNG, TIFF and SVG. This is what makes 'preview equals export' true by construction.
+ - A single hand-painted canvas widget for the figure. I would do the same. pg.RectROI (src/raman/app/capture_split_dialog.py:168, :369) is the app's rectangle tool, but its handles do not match the tool's hit rules, each panel would need a ViewBox, and the drawing list would be lost. src/raman/app/experiment_panel.py:734 is the precedent for painting. Keep pointer decisions in a pure hit_test function, and use one paint_ops call for preview and export.
+ - Not bound to a well, Help's build-once lifetime, figure state out of SAVABLE_KEYS, and a typed scale that can never reach a well.
+ - A scale bar that always names its source, with None as a real state.
+ - Export refusal as a sentence from one predicate, not a disabled button.
+ - The coverage plane instead of the tool's read clamp, so a stain never smears at a file edge.
+ - Never holding a file between jobs, reading a well's last save from disk, never calling read_session.
+ - Export from disk at final size, on a worker, temp file then replace, from a deep copy taken in the same tick. Also the GIL findings: cv2 resize and paint at 1:1.
+ - Aligning a crop well on the well's window, not the whole capture.
+ - The In One Page section, the section 4 failure list, the non-goals (especially no quantification), and the [M] [R] [I] evidence tags.
+ - Herb's hands at checkpoints, and a gui_flows flow that presses controls by visible label on real files.
+
+[change_before_building] cost=saves_work herb=True AREA: Build order and what ships when
+  SEE: Twelve steps on one branch. Herb gets no real multichannel figure until step 7, no TIFF until step 9, no project save, close question or recovery until step 10, and nothing in the app he runs until step 12. Step 3 builds a gray parity tab with a minimal reader and R, G, B contrast tabs, which steps 4 and 5 then replace.
+  WHY: His new need is DIC, stain and Merged from separate files. The HTML already makes gray zoom figures, so parity gives him nothing new. At checkpoint 3 he would make a real figure he cannot save and could lose in a crash. He first meets the calls that shape the model (5, 6, 11) after three steps are built on them. One large merge at the end also has to meet whatever main has become.
+  DO: Reorder. (1) Feel spike. (2) Core port on the channel-shaped model from the start, with project save, load and recovery, no Qt. (3) Reader, blend, aligner. (4) Tab, files only: Add Files, Zoom arrangement with Row Shows, shared boxes, per-channel contrast, Typed scale, PNG, TIFF, SVG. Checkpoint: A2, B2, C2 against the HTML plus a real P5 B1 DIC and Hoechst figure, then merge to main. (5) Channels Left To Right, merge. (6) Saved wells, orientation, Measured scale, merge. (7) Finished Overlays and the rest, merge. Run the full suite at each merge. The HTML covers whatever is not there yet. I estimate 8k to 11k production lines in total, so plan three deliveries.
+  EVID: Design L619-628 (steps), L630 (merge at the end), L569-574 (lazy import, no well state, so an early merge is low risk). critic.md gap 17: TIFF export took 0.04 s, so it costs little to do first. design_last_pass.txt L32-36 on calls 5, 6, 11. git worktree list shows fix/saved-well-reader-defects and fix/targeting-bar-refuses open from 7d08626. Line estimate is my judgement.
+
+[change_before_building] cost=saves_work herb=False AREA: Alignment state
+  SEE: Alignment results live outside the undo snapshots, keyed by file pair, with a six-step precedence order, a chosen-result marker, re-queue on load, and a Merged panel that drops a stain while Aligning. The review history shows how it grew: a stranded Aligning state led to moving results outside the snapshots, which left five sources for one number, which led to the order.
+  WHY: The offset decides whether the stain sits on the nuclei, which is failure number one in section 4. A rule set this subtle is where a wrong number will get through, and nobody will be able to reason about it in a year.
+  DO: Treat the offset as the design already treats role, plane and color. Extend the group-hold rule: nothing is placed until the pass and the aligner have both ended. The channel then holds offset, how it was set, and the identity of both files, all inside the snapshots. Aligning is shown on the Reading line and is never model state. Align Again, Move To Image and Treat As Same Field run a job and deliver one history step on return, or drop the result if the file pair no longer matches. This deletes the results store, the precedence list, re-queue on load and the Aligning export branch. The cost is that an image appears about 4 s later per stain when warm, on top of the 15 to 40 s a cold well already takes.
+  EVID: Design L351-358, L525, L361-363. design_last_pass.txt L131-154. House pattern: src/raman/targeting/targeting_display.py:1536-1540 measures inside the load job, and :1036 applies it 'before the draw: the overlay reads the offset'. Herb preferred one longer load over a stall per tab (history_and_preferences.md L250). Design L285 already does this for role, plane and color.
+
+[change_before_building] cost=saves_work herb=True AREA: Orientation
+  SEE: Boxes are stored in the unflipped well frame and the ported geometry runs on screen, so every geometry call must pass through a mapping: layout, hit-testing, arrows, changeAspect, Panels +, Panel 1 mode, Copy Box Sizes, relink, box editor, bar length. Orientation sits outside the snapshots and follows Targeting Setup live, with a quarter-turn own-shape rule and a skip during saves.
+  WHY: This rule rots. The next person who adds a geometry feature forgets the mapping, and the box moves the wrong way or takes the wrong shape on exactly his P4 wells. Skipping it on changeAspect alone already gives 0.667 where 1.5 was asked. A figure that changes its picture because a well's view changed also contradicts the design's own reproducibility rule, and the design calls it the exception.
+  DO: Take the orientation when the well joins the figure and store it on the image, inside the snapshots. Store boxes in the on-screen frame. All ported geometry then runs unchanged, and the section 7.4 table is used in one function: on-screen rectangle to file window. If the well's saved orientation later differs, show one note with a Use Current View button that converts the boxes as one history step. Herb's decision was 'matches Targeting Setup', not 'follows it later', but tell him in one line.
+  EVID: Design L308, L325-327, L110. design_last_pass.txt L196-199 (the caller list was found too short, 0.667 against 1.500). The inverse test at L319 and the real canvas comparison at L594 stay as they are.
+
+[change_before_building] cost=small herb=False AREA: Sidebar layout (UX)
+  SEE: The order is fixed so controls can be found, but Export TIFF is item 6 after a list of unknown height. Each channel line must hold color, name, role, a state like 'Aligned: 29, 23 px (27 Of 28 Regions Agree)', Move To Image and Remove, in a 316 px sidebar. The 24 Oct P4 set is 9 images and 18 channel lines, which needs more than one screen before Arrange, Merged or Export appear.
+  WHY: A control he cannot find is his most repeated catch. Slide Regions sat below the fold and 'appeared missing for five weeks'. This layout recreates that on the figure he has already asked for.
+  DO: Pin the header (New, Open, Save, saved state, Add Files, Add Saved Wells) and a footer (Export TIFF and its state) outside the scroll, as the Figure Board does. Make the image list collapsible with its own bounded height, and give each channel one compact line: swatch, name, short state. Clicking a channel opens one Selected Channel section holding role, offset and nudge, contrast, Move and Remove. Clicking a panel on the figure selects its channel too, so contrast follows what he clicked. Test it: with a 9-well figure at his real resolution, Export TIFF, Arrange and Merged are visible with no scrolling.
+  EVID: Design L222-234, L226, L231. zoomfigure_contract.md L187 (316 px). history_and_preferences.md L199-203. src/raman/app/figure_board_panel.py:546-547 (footer outside the scroll).
+
+[change_before_building] cost=small herb=False AREA: File identity
+  SEE: The design keys pass results and aligner results on path and size, and relinks on size. The HTML's own key also has lastModified, so this drops a check the tool has today. The reader also re-opens a stored member per batch, and the design does not say the file must be checked as unchanged on each re-open.
+  WHY: All his files are uncompressed, so a re-export at the same dimensions has exactly the same byte size. The design itself suspects an export setting behind the Hoechst values, so a re-export is plausible. The figure would keep the old overview and read Aligned on a file that was never measured, while the export reads the new pixels, so preview and export disagree silently. A bundle re-saved mid-job can also move its members, and a reader using old offsets would return wrong bytes into a panel.
+  DO: Use (path, size, mtime_ns) as the identity everywhere: cache keys, stored measurements, the project file. On each batch re-open, compare it and restart the job if it changed. On project open, a changed mtime on a same-size file means 'changed, re-check' with one note, not a refusal, since a copy can change it.
+  EVID: ZoomFigure.html:1424 (fileKey includes lastModified). Design L285, L351, L474, L550, L656 (export setting guess). Design has no mention of mtime (grep).
+
+[change_before_building] cost=small herb=False AREA: Floppy and Ctrl+S on the tab
+  SEE: The design says no Ctrl+S on the tab, to avoid an ambiguous shortcut, and stops there. The floppy and Ctrl+S are window-wide and still fire on the tab.
+  WHY: On the Zoom Figure tab he presses Ctrl+S to save his figure. The app saves the resident well instead, possibly rewriting a large bundle, or offers an experiment if none is open. The figure stays Not Saved. That is a surprise dialog and an unasked well write from the tab that promises neither.
+  DO: Route it instead of avoiding it. When the router's current mode is Zoom Figure, the floppy and Ctrl+S call the figure's Save Project, and Ctrl+Shift+S calls Save As. Wrap the two callables in the controller factory and pass the wrapped ones at the existing call, so main() gains no line. Add one flow step: press Ctrl+S on the tab, the figure reads Saved and the well's bundle is unchanged.
+  EVID: Design L461, L550. src/raman/app/napari_explorer.py:702, :710-711, :3664-3665. src/raman/app/floppy_save.py:7 ('the one control an operator presses without reading'). src/raman/app/app_shell.py:105 (current). tab_integration.md section 2 raised this but no design rule followed.
+
+[change_before_building] cost=small herb=True AREA: Where the tool and its spec live
+  SEE: The design makes zoomfigure_contract.md normative ('carries over', sections 5 to 9), and that file, the HTML, its 2,683-line tests and the probes sit on an exFAT USB drive in a dated folder with no version control. The HTML stays 'as it is' with no stated end, and version 2 projects cannot go back to it.
+  WHY: If that drive fails or the folder is tidied, the spec for his figure tool and the means to regenerate its goldens are gone. Two tools with no end date means he must always remember which one does what, and a bug reported in one will be asked about in the other.
+  DO: Before step 2, commit the HTML, README, test file, contract and probes to the repo (no images, about 300 KB), for example under tools/zoomfigure_html and docs/zoom_figure. Put the goldens in src/raman/session/testdata so tests need neither Node nor E:. Say that once merged, the code and its tests are the spec. Agree one exit line with Herb: after he has made real figures in the tab for a month, the HTML is frozen and gets no fixes.
+  EVID: git rev-parse in E:\11_2_26 Date\Zoom_Figure_Tool: not a repository. Get-Volume: E: exFAT. Design L7, L79, L379, L490, L670. ZoomFigure.html is 146 KB, the tests 107 KB. CLAUDE.md:25-35.
+
+[change_before_building] cost=small herb=False AREA: Panel size and module shape
+  SEE: One 'thin' panel file and one model file holding state, geometry, both layouts, drawing list, contrast rules, scale states, orientation, project and caption. The design estimates 1,500 to 2,000 Qt lines before multichannel.
+  WHY: figure_board_panel.py is 1,545 lines with 15 input widget constructors. This tab starts from 117 element ids in the HTML, then adds per-row and per-channel controls. I expect 5k to 8k Qt lines, which as one class would be the largest window class in the app. The repo's own health note names this exact disease: god-objects with about 120 implicit attributes. A future scientist could not safely change one section.
+  DO: Split now. Pure: session/zoom_geometry.py (the port, frozen, goldens), zoom_model.py (state and mutations, plus one figure_status function returning every note, refusal and channel state), zoom_project.py (save, load, v1 upgrade), zoom_caption.py. Widgets: zoom_figure_canvas.py, one small class per sidebar section with sync(view), and a panel under about 500 lines that assembles them. Keep one data flow: a control calls a model op, the op commits, everything syncs from state. Pin it with a per-file line ceiling for zoom modules in test_codebase_metrics.
+  EVID: Design L507, L515-518. grep counts: figure_board_panel.py 15, experiment_panel.py 29 (3,603 lines). explore_window.py is 4,085 lines. docs/CODEBASE_HEALTH.md:141-147. ZoomFigure.html app script 81.6 KB. Line estimate is my judgement.
+
+[should_change] cost=small herb=False AREA: Recovery and project save
+  SEE: One recovery copy, overwritten after each change and cleared on save or clean close. Atomic writing is stated for exports but not for Save Project. Opening a version 1 project and pressing Save is not addressed.
+  WHY: If he ignores the recovery line after a crash and starts a new figure, the next autosave destroys the only copy. A misclick on Close Without Saving loses an afternoon of hand-placed boxes. The worktree copy used at checkpoints and the app from main share one recovery folder. Save on a version 1 file turns it into a file the HTML refuses, while the HTML is his fallback.
+  DO: Write recovery files with a timestamp and process id, temp then replace, keep the last 10 for 14 days, and never delete on a clean close. Keep the recovery line until answered. Use temp then replace for Save Project, as experiment_store.write_index does. A project opened from version 1 always goes to Save As with a new name. About 40 lines in zoom_project.py.
+  EVID: Design L473, L461-463, L452, L630, L137. src/raman/session/experiment_store.py:268-271. The app has crashed before (700 MB dumps, design L473).
+
+[should_change] cost=saves_work herb=False AREA: Job scheduling
+  SEE: Three mechanisms: an ungrouped aligner with the panel's own queue, a device read queue of the panel's own, and tokens per panel and per channel, plus dedupe by cache key. All of it would live in the panel.
+  WHY: Stale-result bugs show up as a panel with the wrong pixels or one that never sharpens. Three interacting schedulers inside a widget class is the part nobody will dare touch.
+  DO: One small engine class, no widgets, in its own file: one named run_task worker draining a priority list (visible refine, then pass and aligner, then off-screen refine), delivering through task.report((key, result)). Each request has one key, a result whose key is no longer wanted is dropped, and cancel means clear the list and set the event. Export stays its own job in JOB_NAMES. Under RAMAN_SYNC_COMPUTE it runs inline, so tests stay deterministic and can use a fake reader.
+  EVID: Design L394, L541-544. src/raman/core/qt_worker.py report at about L252 and run_task at L363 (on_progress on the main thread, on_quit).
+
+[should_change] cost=saves_work herb=False AREA: Reader route
+  SEE: The design leaves the read route to the builder, and its numbers and wording (between tiles, decode threads, device limits) lean toward the spike's hand-rolled reader.
+  WHY: A hand-rolled TIFF reader is the kind of code a scientist cannot maintain. It also buys little he can see. Drag frames come from the pyramid, and exact pixels arrive after release, where 49 ms against 15 ms is invisible. On a cold USB file the device sets the speed either way.
+  DO: Decide now: tifffile plus its zarr view as the one window primitive, for loose files and stored members, with a tifffile segment loop for the pass. Compressed files then come free, so step 4 shrinks. If Herb notices the warm pass (3.3 s against 1.2 s on 761 MB) or an 8000 px Deflate release (1.5 s against 0.6 s), add a fast path for uncompressed tiles only, about 60 lines. Name zarr in pyproject.
+  EVID: large_image_spike.md L62, L66-69, L95-99, L109-112, L171-172. figure_board_reuse.md L415 (stored member through FileHandle, bytes equal). Precedent: src/raman/app/capture_split_dialog.py:116-121. Design L557, L634.
+
+[should_change] cost=small herb=False AREA: Saved-well reader home
+  SEE: Saved-well code goes 'beside read_full_panel' in figure_board.py, with a third pixel route and its own crop, origin, schema 3 and plane rules. It reads offset and canvas_confirmed from raw manifests as a workaround for defects that another session is fixing now on fix/saved-well-reader-defects.
+  WHY: A wrong crop rule puts the wrong cells under a well's name. The code already warns that a second copy of this sequence would drift. It would be built on a workaround that may be stale before step 7, and in a file another session is editing.
+  DO: New session/saved_well.py following well_source's pattern: a pure plan for a well (frame, origin, per-channel source, plane, offset, canvas_confirmed, rot, scale, orientation), no pixels. The zoom reader uses it, and read_full_panel can move to it later. Do this step after the other session lands, and drop the raw-manifest read if its fix covers it. Add one agreement test: the window route equals _bundle_channel_plane wherever no edge data is involved.
+  EVID: Design L293, L296-298, L519, L661-663. src/raman/session/figure_board.py:1096-1101, :1112-1114. src/raman/session/well_source.py:14-19. That worktree showed no commits or diff when I looked.
+
+[should_change] cost=small herb=False AREA: Reads against saves
+  SEE: Stored-member reads hold off for the whole of any save, for all bundles, using _saving plus a live session-save task read through a getter. Exports wait and say Waiting For Save.
+  WHY: A save can run for minutes, so his figure stops sharpening for that time, even when the save is a different well. It also ties the tab to Targeting's state and to a flag known to stick.
+  DO: Keep the per-batch re-open, then fix the collision where it happens: change session_incremental.py:228 to a retrying replace with a budget of about 5 s, moving replace_retrying to core. A reader then holds a handle for one batch only, and needs nothing but the identity check above. It is still one atomic os.replace, and it also covers antivirus and the indexer. Add a test with a reader loop and a save on threads. Do not try FILE_SHARE_DELETE instead: I tested it on NTFS and os.replace still fails with WinError 5.
+  EVID: Design L550. src/raman/app/exit_guard.py:131. src/raman/session/session_incremental.py:228. src/raman/targeting/witec_folder.py:249-260. design_last_pass.txt L15-21 weighed a short retry against a held handle, which does not apply once handles are per batch. My probe: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\share_delete_check2.py
+
+[should_change] cost=saves_work herb=False AREA: Testing strategy
+  SEE: A plan to re-express 155 browser test cases (72 plain, 64 through real input), plus mutation-checking the guards, plus a long checklist. Suite is about 7,400 tests and 30 minutes, CI jobs take close to an hour against a 75 minute limit, and 51,008 leaked windows already slow the exit.
+  WHY: The repo has already shown that thousands of green tests can sit behind an unusable feature. He has also said fewer goldens, real files, simple tests. Time spent porting tests one by one is time he waits for a figure.
+  DO: Set a budget: the feature adds under 60 s and about 250 tests to the fast suite. Test the real risks: a synthetic pair with a known offset through all 8 distinct orientations, on a non-square frame, compared to an independently computed array; crop-well refusal; typed scale leak; handles during a save; one file-identity test. Run the golden vectors from probe_out.json as one data-driven test, and extend the probe once to the RGB branch. Most mouse tests become pure hit_test tests, with about 10 QTest cases through the canvas including high DPI. One real-file flow, run at each merge. Do not pin every message string, port the 64 one by one, or mutation-check every guard: do it for the five that protect the science.
+  EVID: zoomfigure_contract.md L728-737. Design L592, L599, L609. .github/workflows/ci.yml timeout comments. src/conftest.py:185-196. docs/GUI_HARNESS.md:29-36. history_and_preferences.md L188, L336.
+
+[should_change] cost=saves_work herb=True AREA: What to cut or defer
+  SEE: Several parts serve files or habits that are not present on his current data: the MakerNote reader, PNG and JPEG intake with EXIF rules, Stain to Finished Overlay role edits, dragging the zoom box inside Channels Left To Right, pyramid eviction on a 68 GB machine, full-fidelity version 1 keys when I found one real version 1 project, and lower-resolution stains.
+  WHY: Each is small, but together they are weeks and many rules between him and a figure. None helps with the E: wells he has today.
+  DO: Defer the MakerNote reader (0 of 40 current files have one, and Typed covers the rest). Defer PNG and JPEG, since the HTML still reads them. Defer role edits to and from Finished Overlay. In Channels Left To Right, place boxes in the other arrangement, one click away, and add dragging if he asks. Use one fixed cache cap and no eviction logic until a measured number hurts. Make version 1 a small one-way upgrade inside zoom_project.py, and do not tie the version 2 gray key to the old string. Ask him whether Doxo figures are needed now. If not, lower-resolution stains leave this build entirely.
+  EVID: Design L432, L438, L283, L287, L387, L556, L416, L465, L291, L627. Glob by name: the only ZoomFigure project in E:\11_2_26 Date, Downloads and the OneDrive Desktop is examples\P5_wells_A2_B2_C2_example.zoomfigure.json. The other hit is a primer design file. large_image_spike.md L8 (68 GB).
+
+[should_change] cost=saves_work herb=False AREA: Rules that rot
+  SEE: About 13,000 words, 24 'my calls', the word refuse in some form 38 times and never 31 times, HTML line lists, and a v2 key defined by a v1 string. Three review rounds found contradictions, and each fix added a rule.
+  WHY: He will own this alone. A design that only grows under review ends up correct on paper and impossible to hold in the head.
+  DO: Require the next revision to delete more than it adds: the alignment and orientation changes above remove the worst two. Move data rules such as the crop-well origin rule into single functions with the reason in the docstring, as the repo does elsewhere. Treat line lists as build notes that die at merge. Add one page in the repo (docs/ZOOM_FIGURE.md): the data model, the one pixel path (file window, raw float, contrast, blend, drawing list, output) and three invariants. A scientist should be able to read that and find the code.
+  EVID: Design L524, L416, L308, L352-358. grep counts on the design file. design_review.txt, design_final_check.txt and design_last_pass.txt sequence. Herb's words on complexity: history_and_preferences.md L410.
+
+[should_change] cost=saves_work herb=False AREA: What the feel spike checks
+  SEE: The spike tests drags on real files in the real window, which is right. Keyboard clashes, Herb's scale factor and screen presentation are left as later checks. The design calls Screen speed the real risk from a naive float timing of 176 to 184 ms, and says to decide the blend route before step 1.
+  WHY: A false fail at checkpoint 1 would send him to embedding for the wrong reason, with +418 MB in his app. Key clashes found at step 12 are expensive, and found at step 1 they are cheap.
+  DO: Add to the spike: Ctrl+Z, arrows and Alt inside napari's window, reading the real devicePixelRatio, and a first drag on a cold E: file beside the HTML. Use this blend route in it: product form per color plane, contrast through a 16-bit table, cv2 for the arithmetic, 3 threads, and cached product of the other channels during a contrast drag. I timed 247 ms for naive numpy, 60 ms for all channels, 23 ms for one contrast tick at 2 Mpx with 4 layers and gamma. The largest difference from the float formula was 1 level on 0.12% of samples, and a product does not depend on stain order. It meets the L408 rule if one function serves preview and export and a test on real panels bounds the difference.
+  EVID: Design L408, L503, L509, L578-580, L617, L657. My probe, synthetic data on a shared machine: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\screen_speed2.py
+
+[should_change] cost=small herb=False AREA: When a saved well changes, and hidden failures
+  SEE: A figure keeps its stored offset and stores the hash, but acting on a change was cut, so nothing tells him. Separately, any job failure while the tab is hidden raises a dialog.
+  WHY: He fixes a bad alignment in Targeting Setup, comes back, and the figure quietly uses the old number. That is the case he would least expect. And a pulled USB drive while he works in Targeting could raise dialogs for preview reads he does not care about at that moment, and he has rejected pop-ups.
+  DO: On tab entry, compare each saved channel's stored offset with the manifest and show one note with both numbers, no button. The design already reads manifests on entry, so this is a few lines. Do that read off the GUI thread, since the tab promises never to block. Limit the hidden dialog to export failures. Read and aligner failures wait as a note for the next visit.
+  EVID: Design L475, L640, L218, L485, L97.
+
+[worth_considering] cost=small herb=False AREA: A quick way to check alignment by eye
+  SEE: Alignment is reported as a number and region count, and the design says plainly that tile scatter is not proof of accuracy. To see a stain with and without its overlay, he has to change a figure-wide tick that also marks the figure unsaved.
+  WHY: He judges by looking, and 'stain beside the nuclei' is the top failure. The quickest check is flipping the stain on and off on a zoomed panel.
+  DO: A Hold To Hide button on the channel line: while pressed, Merged previews leave that stain out. No state, no history, no unsaved mark. A few lines, because the blend already takes a list of channels.
+  EVID: Design L88, L166, L400. The app already has a per-color Show control in Targeting Setup (docs/GUI_HARNESS.md:72).
+
+[worth_considering] cost=small herb=False AREA: Wording
+  SEE: Saved carries many meanings on one tab: Save Project, Figure Saved, Figure Not Saved, Saved Wells, Saved In Experiment, Keep Files As Saved, A2's Saved View Changed.
+  WHY: Keep Files As Saved reads like a save action, and it actually means apply no shift. He will press the wrong thing or skip the right one, and he reads labels closely.
+  DO: Use Saved only for the project. Keep Files As Saved becomes Use No Shift. Saved In Experiment becomes From Experiment. The note becomes A2's View Changed In Targeting Setup. Show him the list at the first checkpoint.
+  EVID: Design L340-347, L326, L360.
+
+[worth_considering] cost=small herb=False AREA: Relinking many files
+  SEE: Relink works file by file by choosing matching names. A stored path that moves means re-selecting.
+  WHY: E: is a USB drive. If its letter changes, a 9-well figure has 18 or more missing files at once.
+  DO: Add Look In Folder to the relink line: he picks one folder, and every missing file matching by name and size under it is filled, with one line saying how many were found.
+  EVID: Design L265, L474. large_image_spike.md L8.
+
+[worth_considering] cost=small herb=False AREA: Cold reopen
+  SEE: Pass results are recomputed at every open. The design estimates 15 to 40 s per 3-file well on cold USB, so a 9-well figure could take 2 to 6 minutes after a reboot.
+  WHY: Reopening yesterday's figure is a daily action. It may be fine, since the OS cache makes it warm for the rest of a Windows session, but nobody has measured a real large figure.
+  DO: Do not build this yet. Measure a real 9-well reopen at the first checkpoint that has projects. If he notices, save the overview, histogram and classification as .npz under the app's folder, keyed by the file identity above, with a size cap. About 60 lines, and the figure opens at once.
+  EVID: Design L285, L482, L553. large_image_spike.md L49-53, L62.
+
+[worth_considering] cost=small herb=True AREA: Figure Board after this
+  SEE: The app will have three figure surfaces: Figure Board, Cell Spectra Figure and Zoom Figure, with another contrast rule. Herb has not mentioned the Figure Board since it was built. His earlier panel app saw one burst of use.
+  WHY: 2,700 lines and 177 tests are worth keeping only if he uses them. This is absence of evidence, so it should be a question and not an assumption.
+  DO: After the tab has been used on real figures, ask him one question: do you use the Figure Board? If not, plan its retirement, or a single Open In Zoom Figure route. Change nothing in this build.
+  EVID: history_and_preferences.md L238. figure_board_reuse.md L106, L460. prior_art_figure_panel_app.md section 1.
+
+NOTCHECKED:
+ - I did not run the app, napari, any Qt window or the test suite, so nothing here is evidence about how a drag feels.
+ - Screen blend timings use synthetic random data at 2 Mpx on a machine shared with other agents. They do not use real panels and stop before painting. The 1-level bound needs repeating on real data.
+ - The FILE_SHARE_DELETE probe ran only on NTFS on C:. E: is exFAT, and I could not write there. The proposed 5 s retry was not tested against a real save.
+ - Code size figures (5k to 8k Qt lines, 8k to 11k production lines) are my judgement from comparing with figure_board_panel.py and the HTML. I did not build anything to check them.
+ - I did not re-measure the design's [M] numbers. I used the spike and research figures as stated.
+ - The fix/saved-well-reader-defects and fix/targeting-bar-refuses worktrees showed no commits or diffs when I looked, so what they will change is inferred from their names and my brief.
+ - The search for version 1 projects was by name, in E:\11_2_26 Date, Downloads and the top of the OneDrive Desktop only. Others may exist elsewhere.
+ - Whether Herb uses the Figure Board, and his Windows scale factor, are unknown.
+ - How long a real save blocks reads, and a real cold 9-well reopen, were not measured.
+ - I read overlays_on_disk.md and app_overlays.md only through other documents, and design_review.txt and design_final_check.txt only in part. Some points may overlap with findings there, though I searched them for the main ones. I did not open any images.
+
+===== ux
+VERDICT: I would sign off on the data rules, alignment states, scale rules and export behaviour, but not on sections 7.2 and 7.5 as they would appear on screen. The screen is designed around one well that aligns: at 6 wells, Export and Contrast sit more than a screen down, and a refused alignment gets number fields with no way to see the answer, though the refused best match looks right by eye on both refused P4 wells I checked. Fix the sidebar, add an eye check and a best-match button, show Herb mock screens and the Screen-over-bright-cells sheet, then build.
+
+KEEP:
+ - Checkpoint 1 first: Herb drags a box before anything else is built, with a stop if it feels worse. The A2 side by side with a difference image at checkpoint 2.
+ - A tab that keeps its work, never blocks, never swaps wells and needs no experiment.
+ - Add Files replacing Open image and Add row, plus drop on the tab. It is simpler than today.
+ - Merged as the default row for a multichannel image, and one figure-wide definition of Merged.
+ - Contrast owned by the channel, so a stain's Merged and single views always agree.
+ - The alignment state words with numbers in them, and refusing to export an unaligned channel through one predicate. Keep the enabled button with a sentence, not a greyed-out button.
+ - The stain name rule. P4 A3's blank name resolves, because its stored file is P4_10_16_26_A3_Hoechst.tif (inspect_members_output.txt:243).
+ - Left To Right as the idea behind the arrangements. These are Herb's own words from 24 Oct.
+ - Scale bar states with no default number, and the source saved with the figure.
+ - One blend function for preview and export, and pixels read from disk at final size.
+ - Caption inside the file with no companion file, Show In Folder, a real Cancel, and inline Recover Figure.
+ - Native rebuild with embedding as the stated fallback. Figure Board and the HTML left alone.
+
+[change_before_building] cost=small herb=False AREA: Question 2: sidebar order
+  SEE: Section 7.2 fixes this order: file buttons, Add buttons, an image list of any length, Arrange Panels, Merged, Export TIFF, then Contrast, Panels And Frames, Label, Scale Bar. It pins nothing and does not place Undo or Redo. The HTML pins Export PNG and SVG outside the scrolling body and keeps Undo and Redo in a fixed head.
+My arithmetic at the app's roughly 26 px row with 2 lines per channel:
+1 well, 2 channels: Arrange 206 px, Export 436, Contrast 486.
+6 wells, 2 channels: Arrange 856, Merged 1114, Export 1216, Contrast 1266.
+The captured app window is 923 px tall. So the fixed order only keeps controls findable for one well. It also puts Export above Contrast, Boxes and Scale Bar, the reverse of the order the work is done.
+  WHY: A control he cannot find is his most repeated catch, and his 24 Oct figures held 6 and 4 wells. He has also asked for the left column in the order the work is done. Contrast is step 3 of his 5 steps today and is visible without scrolling.
+  DO: Pin the top and bottom, fold the list, and keep the HTML's section names in work order:
+
+Zoom Figure                    Undo  Redo
+New Figure  Open  Save        Not Saved
+Add Files   Add Saved Wells
+----------------------------------------
+Wells
+ > B1  DIC, Hoechst       Aligned
+ > B2  DIC, Hoechst       Saved 68, 31
+ v F1  DIC, Hoechst       Could Not Align
+     DIC      [gray]  Reference
+     Hoechst  [blue]  Could Not Align
+     Try 41, -3   Check By Eye   Use No Offset
+----------------------------------------
+Left To Right   [Zoom Levels] [Channels]
+Zoom Level      [Whole Image v]  (Channels only)
+            Show   In Merged
+DIC          [ ]      [x]
+Hoechst      [ ]      [x]
+Merged       [x]
+Blend           [Screen v]
+----------------------------------------
+v Boxes
+v Contrast     Hoechst 1 To 65535, Shared By 6
+> Scale Bar    None On 6 Wells
+> Style
+> Export Options
+===== pinned, never scrolls =====
+Not Ready: F1 Alignment         [Show F1]
+Scale Bar: None
+Last Export 14:32, Changed Since   [Show In Folder]
+[Export TIFF]   [PNG]   [SVG]
+
+One line per well. Only the selected well opens, and a well in trouble opens by itself. Export stays pinned, so it never has to be a scrolling section item. This replaces an earlier review's fix, which solved placement for one well only.
+  EVID: Design L222-234. ZoomFigure.html:89, 116-120, 290-293. targeting_window.py:1094-1095 ("in the order the work is done (Herb, 2026-10-16)"). RESEARCH_NOTEBOOK.md entry 2026-10-16. design_review.txt finding "Finding controls". Arithmetic script: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\sidebar_arith.py
+
+[change_before_building] cost=medium herb=False AREA: Question 4: seeing whether alignment is right
+  SEE: The design gives numbers and amber words, and nothing built for looking. At about 230 px per preview panel, B1's 29 px offset is 0.6 screen px on Panel 1, 1.8 on Panel 2, 4.4 on Panel 3 and 10.9 on Panel 4. A 1 px nudge is 0.4 screen px even on Panel 4. The HTML has no enlarge. Arrow keys stay on the box, so nudging is 4 on-screen buttons with Shift for 10, and nothing on screen shows the Shift. Merged itself is a poor check, because Screen hides nuclei over bright cells (next item).
+I rendered Screen, Stain On Top and a stain outline over DIC on real wells at 1:2. The outline was the easiest to judge. It stayed visible on bright cells where Screen showed nothing, though plain yellow goes weak on near-white.
+  WHY: He judges by looking, and for wrong-picture faults he is the only detector. A stain beside the nuclei is failure 1 on the design's own list. A number he cannot look at does not give him that check.
+  DO: Three additions, all on screen only, never exported, no pop-up:
+1. Flicker Stain in the Merged block: ticked stains blink at about 2 Hz on every Merged panel, or while a key is held. Raw buffers per channel are already cached, so this is a re-composite.
+2. Check By Eye on each stain line: the canvas shows that well's 4 windows at 1:2 or 1:1, picked where the stain has signal, with the stain as an outline with a dark edge.
+3. In that view, drag moves the stain and arrow keys nudge it, 1 px or 10 with Shift. Done returns. This replaces the 4 arrow buttons and the arrow-key clash. Keep the two number fields.
+The design already allows hand-set offsets, so this adds no new state.
+  EVID: Design L343, L360-361, L534. ZoomFigure.html has no dblclick handler (grep). history_and_preferences.md section 6 items 3 and 6, and section 5 "Red dots leading nowhere". My sheets: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\F1_design_contrast.png and C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\D1_design_contrast.png
+
+[change_before_building] cost=small herb=True AREA: Questions 4 and 5: Screen hides stain on real wells
+  SEE: Section 12 says Screen over a bright DIC nearly hides the stain and "No such well has a stain on disk." That is not what I measured. Share of stained pixels sitting on near-white DIC (at least 0.9 of an approximated Auto range):
+P5 B1 1.1%
+P5 B2 2.2%
+P4 A1 6.0%
+P9 A2 12.8%
+P4 F1 26.9%
+These are sampled on a 7x7 window grid, and some of it is debris. On F1 at x 2602, y 4056 and x 1601, y 6360, nuclei vanish under Screen and Stain On Top shows them. Herb chose Screen from sheet 2, a P5 B1 crop, which is the best case of these five.
+  WHY: A cell whose nucleus is hidden reads as a cell with no nucleus, with nothing saying so. "Display that hides the biology" is already on his list of catches.
+  DO: Keep Screen as the default, because it is his decision. Show him the F1 sheet before he approves. Add a hint in the same pattern as the tool's label hint, computed from the blended panel: "Some Stain Is Hidden Under Bright DIC On F1" with one button, Use Stain On Top. Correct section 12.
+  EVID: Design L179, L658. ZoomFigure.html:131. history_and_preferences.md section 6 item 7. Script: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\screen_hidden.py. Picture: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\F1_design_contrast.png, rows 2 and 3.
+
+[change_before_building] cost=small herb=False AREA: Walk (a): Merged figure from DIC and Hoechst on USB, 14 clicks and 3 drags
+  SEE: Clicks as written:
+1 Zoom Figure.
+2 Add Files.
+3-5 walk the dialog to the USB folder (assumed 3).
+6-8 click DIC, Ctrl+click Hoechst, Open.
+Wait about 8 to 21 s cold (277 MB plus 761 MB at 50 to 120 MB/s) with nothing placed.
+Merged appears as gray only. Aligning takes about 4 s or more. Blue arrives.
+3 drags for the boxes.
+9-11 scroll to Scale Bar, click, type, Tab, because E: wells start at None.
+12-13 Export TIFF, Save.
+14 Show In Folder.
+The HTML with one gray file is about 9 clicks and the same drags.
+Moments of doubt:
+A. Do I pick both files at once? Nothing says so. THIS IS WHERE IT FALLS DOWN. Targeting has one Add Tiff File per channel, and he asked for exactly that. Two presses give two images, two rows, Hoechst at Not Checked and no Merged. The way out is Move To Image, with reference rules that can refuse.
+B. Is it stuck? Two lines say Reading.
+C. A row with no blue: did the merge fail?
+D. Is it right? A number only.
+E. Why is it blurry? Refine takes about 1 s cold with no sign, and pixelation is a repeated complaint.
+F. Where is my scale bar? The reason sits near the bottom of the sidebar.
+  WHY: This is his first experience of the tab. If his habit of adding one file at a time produces no Merged, the headline feature looks broken in the first minute.
+  DO: After placement, when a stain-only image and a DIC-only image share a folder and a well token or name prefix, show one line at that well: "Hoechst Belongs With B1 DIC?" and a Combine button. It picks the direction itself, moving stains onto the DIC's image, so he never meets the reference rules. It only offers, so before-Raman and after-Raman sets stay apart as he decided. Also accept a file dropped on a well line. For B, C, E and F, see the next-to-last trust item (Question 4: what the screen says).
+  EVID: Design L260-268, L250-252, L361, L482, L553-554. targeting_window.py:340, 2709. history_and_preferences.md section 3.1 ("seperate add tiff button for each channel", 1dd19963, 2026-09-14), section 5 (Ctrl-click). Click counts are from the design, not a stopwatch.
+
+[change_before_building] cost=small herb=False AREA: Walk (d): alignment refused on a well
+  SEE: P4 F1 as written. Amber line reads Could Not Align with its reason, and Merged shows the stain at 0, 0. Nudge is open with no starting value. To reach 41, -3: 4 Shift+clicks and 1 click across, 3 clicks up, so 8 clicks, but he does not know the target, so really many more, each followed by a refine. D1's 63, 150 would be 24 clicks after Treat As Same Field.
+Doubts: How far off is it? Which panel do I watch? Reopening Nudge means clicking a state line that does not look clickable. If he presses Export first, the refusal sentence offers Keep Files As Saved, the quickest route to shipping the stain beside the nuclei, recorded only in the caption.
+The aligner returns its best offset even when it refuses. By my eye that offset looks right on both refused wells: at 0, 0 nuclei float in empty background or sit beside cells, and at the best match they sit inside cells, in most of the 4 windows per well. A few windows are unclear, such as D1's near debris.
+  WHY: 2 of the 18 stitched pairs reach this path, and 5 of 15 Doxo well windows are refused too, so he will meet it. Today's design makes the easy choice the wrong one and throws away the answer.
+  DO: On Could Not Align show three buttons in this order: Try 41, -3 / Check By Eye / Use No Offset. Try sets the offset as hand-set, and the caption says it was the aligner's refused best match. Offer it only when offset is not None and at_limit is false. Do not change the aligner's thresholds. Give the export refusal a primary Show F1 button that moves the list and canvas to that well, with the no-offset choice second. Put a small visible Adjust button on every stain line, in place of clicking the state text.
+  EVID: fl_autoalign.py:157-160 (offset returned with ok False). Design L161-162, L346, L360, L362, L545. Sheets: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\F1_design_contrast.png and C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\D1_design_contrast.png
+
+[change_before_building] cost=saves_work herb=True AREA: Question 2: is two arrangements the right concept
+  SEE: The two layouts are right. The machinery around them is too much: an image list, a row list, a column list and In Merged ticks, plus Row Shows, which needs selecting a row first, plus Add Row For This Image. Six wells each showing DIC, Hoechst and Merged takes 6 selections and 12 presses, 18 clicks. The model also needs rules for rows left at default, rows whose view has gone, and duplicates. Per-row choice was the designer's reading (call 4), not something Herb asked for. He said "either merged or single channel" and answered from sheets that are uniform across a figure.
+  WHY: Image, row, column and channel are four words for one picture. A biologist thinks: these wells, these stains, this zoom.
+  DO: Use one mental model: a figure is wells by channels by zoom levels. You tick what to show and choose what runs left to right. One small table of kinds, as sketched in the sidebar item, with Show and In Merged ticks. Zoom Levels: one row per well per ticked view. Channels: one column per ticked view, with titles and order edited in the same table. Ticks are remembered per layout, defaulting to Merged only for Zoom Levels and everything for Channels. This removes the row list, Row Shows, Add Row For This Image and the separate column list, with their rules. The 18 clicks become 2.
+What is lost: A2 as Merged and B2 as DIC alone in one figure. Ask Herb with one picture. A second region of a well stays as today, adding the file again.
+  EVID: Design L120, L228-230, L374-376, L383, L400, L524. history_and_preferences.md section 5 (Buttons that repeat a route). sheet_1_layouts.png.
+
+[change_before_building] cost=small herb=False AREA: Question 4: what the screen says at each stage
+  SEE: Progress is "in the panel" with no stated place. States live on list lines that can be off screen. "An amber note on the row" could mean the sidebar or the canvas. Nothing says whether the figure is ready, or whether the file on disk still matches the screen. Figure Saved can be read as "the image is written".
+Is amber plus text enough? For color, yes: the words carry the meaning, and contrast is 5.5:1 with the tool's amber and 6.1:1 with the app's. For place, no.
+  WHY: "Where is the output?" is on his list of repeated catches, and so is silence that reads as lost work. He should not have to scroll to know whether a figure is safe.
+  DO: Reading: one strip above the canvas, where the tool has it: "Reading B1 Hoechst, 340 Of 761 MB, About 5 s Left, File 2 Of 4" with Cancel, and a gray placeholder where the row will land.
+Aligning: a chip on each affected Merged panel, on screen only, "Aligning Hoechst". Never an unlabelled gray Merged.
+Not aligned: an amber chip on the panels, "Hoechst Not Aligned". Pressing it jumps to the well.
+Sharpening: a word in the status bar while a panel on screen has only overview pixels.
+Ready: the pinned footer says Ready To Export, or Not Ready: F1 Alignment with Show F1. A line that does not block: Scale Bar: None On 6 Wells.
+Exporting: strip with progress and Cancel. Pressing Export during Aligning waits and says Waiting For Alignment, as the design already waits for a save, rather than refusing.
+Done: footer shows Last Export 14:32, the name and Show In Folder. Any later edit turns it to Changed Since Export.
+Rename the saved state Project Saved or Project Not Saved, so it is not confused with export.
+  EVID: Design L224, L361-362, L456, L482, L550. ZoomFigure.html:27-30, 38-39, 297, 312. figure_board_panel.py:90-91. critic.md claim 24 (short, specific text and a progress surface are acceptable). history_and_preferences.md section 6 items 5 and 9.
+
+[change_before_building] cost=small herb=False AREA: Process: show the screens before building them
+  SEE: Herb's four try-it points cover drag feel, an HTML side by side, a real figure and the whole app. The new sidebar first reaches him at checkpoint 3, step 7 of 12, after the row and channel model is built. Yet his decisions so far came quickly from picture sheets.
+  WHY: He judges by looking and has rejected layouts on sight before. Finding out at step 7 that the list or the wording is wrong is the most expensive time to learn it.
+  DO: Before step 1, make a third sheet: static mock screens using real thumbnails, about half a day and no code. Show empty, one well aligned, six wells, a refused well, and Channels at two zoom levels. Include the Show table against Row Shows. Let him mark it up.
+  EVID: Design L35, L619-623. sheet_1_layouts.png, sheet_2_merges.png, make_sheets.py. history_and_preferences.md section 12.
+
+[should_change] cost=small herb=True AREA: Question 6: two saves on one screen
+  SEE: The floppy sits in the menu bar corner with the tooltip "Save session (Ctrl+S)", and it and Ctrl+S are window-wide with no knowledge of the current tab. The design rightly does not bind a second Ctrl+S in the panel, which leaves pressing either on this tab saving the well or experiment while the panel still says Figure Not Saved. The code itself calls the floppy the control an operator presses without reading.
+  WHY: He presses it from habit, a bundle may be rewritten, an export may wait on that save, and his figure is still unsaved.
+  DO: One handler, no ambiguity: on this tab the floppy and Ctrl+S run Save Project, and the tooltip changes to say so. Wrap on_save by current mode where main passes it in. It is Herb's call, since this changes what that button means on one tab.
+  EVID: napari_explorer.py:695-702, 710-711. new_experiment.py:123. image_layout_dialog.py:17. tab_integration.md:123-125. Design L461, L550.
+
+[should_change] cost=small herb=False AREA: Walk (b): 6 saved wells with one Hoechst range, 13 to 15 clicks and 18 drags
+  SEE: Clicks:
+1 Zoom Figure.
+2 Add Saved Wells.
+0-2 experiment chooser.
+6 well presses.
+1 to close the list, though no closing control is named.
+3 drags on the first well, 1 Copy Box Sizes after a scroll, 15 drags for the other five.
+2 to confirm the range: scroll to Contrast at about 1266 px, press the Hoechst tab.
+2 Export TIFF, Save.
+That is at least 3 long scrolls.
+Doubts: The inline list sits above the image list, so wells land out of sight. Does a second press remove a well? Nothing visible says one Hoechst range is in force. D3 may turn out rotated against its neighbours.
+  WHY: He thinks in plate positions, and the app already solved this after he rejected Ctrl-click: Choose Wells on the plate, click to toggle, ringed in violet. A list here teaches a second way to do the same job.
+  DO: Show the plate in place of the inline list: `_PlateWidget` in its compare mode, with the experiment chooser above it. Press toggles a well, and pressing Add Saved Wells again folds it away. Empty wells stay gray with the reason in a tooltip. Its minimum width of 380 px must be loosened to fit the sidebar. Put the range in the Contrast header, as in the sketch: Hoechst 1 To 65535, Shared By 6.
+  EVID: Design L270, L415. experiment_panel.py:445-460, 511, 527, 1189-1194. history_and_preferences.md section 4.1 (plate layout), section 5 (Ctrl-click).
+
+[should_change] cost=small herb=False AREA: Walk (e): reopen last week's figure with a moved file, 10 to 13 clicks plus the wait
+  SEE: Clicks:
+1 Zoom Figure.
+1 Open Project.
+3-5 in the dialog.
+Wait for every file's pass, which on the design's own estimate is 15 to 40 s per well on USB, so 1.5 to 4 min for 6 wells.
+Image Needed appears on the panels.
+1 relink, then 3-5 in the dialog per file.
+Doubts: Where did it expect the file? If the USB letter changed, every file reads as missing and nothing mentions the drive. After plugging the drive in, nothing retries. If a whole folder moved, is it one pick per file?
+As written, a measurement is keyed by path and size, so a moved file with the same size finds no result and re-queues. Merged then drops the stain again for several seconds on the figure he came back for.
+  WHY: He works from a USB drive and keeps many figures. Drive letters and moved folders are the normal way this fails, not the edge case.
+  DO: 1. On open, try the stored path on other drive letters, matching name and size, and say so in one line.
+2. When he picks one missing file, look in that folder for the others by name and size, and fill them all.
+3. If the stored drive is absent: "Drive E: Not Connected" with Look Again.
+4. On a relink matching name and size, re-key the stored result, so no aligner re-run and no gray Merged.
+5. Show the old folder on the relink line.
+  EVID: Design L351, L474, L482. ZoomFigure.html:130. overlays_on_disk.md (E: is USB, per critic.md claim 19). history_and_preferences.md section 8 (hoarding).
+
+[should_change] cost=small herb=False AREA: Question 3: progressive disclosure
+  SEE: The HTML sidebar has 59 static controls by my count of its markup, plus row items and swatches. Style is already closed. The design adds about 31 fixed controls, 6 per channel and 2 per kind. Estimated totals:
+1 well, 2 channels: about 108.
+6 wells, 2 channels: about 168.
+6 wells, 3 channels: about 206.
+The design says only that the panel scrolls. Section 10 leaves the order below the fold to the builder, and folding is not mentioned, though the HTML's sections fold.
+  WHY: He has rejected crowding, pop-ups and on-screen explanation. But hiding things too far recreates his top catch: Slide Regions "appeared missing for five weeks".
+  DO: Always visible: Undo, Redo, New, Open, Save with state, Add buttons, one line per well with its state, Left To Right, the Show table, Blend, the pinned readiness lines and Export.
+Shown only when needed: Role, Name, Move To and Remove in the selected well's opened block; Treat As Same Field when offered; Zoom Level and titles in Channels; Relink when something is missing; Recover after a crash.
+Folded but named: Boxes, Contrast, Scale Bar, Style, Export Options. Every header carries its state, so a folded section still tells him the answer. Remember fold state. Never use a generic Advanced box. Follow Targeting's rule that a fold opens when it holds something he must act on.
+Explanations go in tooltips, as the app already does. That keeps standing text to state lines and fits crowding, pop-ups and explanations together.
+  EVID: Script: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\count_controls.py. Design L232-234, L634. ZoomFigure.html:122, 237. targeting_window.py:2698-2701, 2770-2771. history_and_preferences.md section 6 item 1.
+
+[should_change] cost=small herb=False AREA: Question 2: wording
+  SEE: Several labels describe the program rather than the task. The word saved is used for 5 things: Figure Saved, Saved In Experiment, Keep Files As Saved, Add Saved Wells and Saved View. New Figure, Open Project and Figure Saved use two nouns for one thing. Herb calls each file an image, so Move To Image reads oddly. Panel 2 means nothing in a layout that shows one level. Panels And Frames and Label drop the tool's section names, Boxes and Style.
+  WHY: He has corrected wording often and judges labels directly. Words he has to translate slow every use.
+  DO: Arrange Panels -> Left To Right, with buttons Zoom Levels and Channels.
+Row Shows and Add Row For This Image -> the Show column.
+In Merged -> keep it, as a column head.
+Zoom Level To Show -> Zoom Level, with values Whole Image, Box 1, Box 2 and each swatch in its frame color.
+Show Zoom Box -> Show Next Box.
+Move To Image -> Move To, listing wells and New Well.
+Keep Files As Saved -> Use No Offset. Offset is already the app's word.
+Blend value Screen -> Screen (Keyence).
+New Figure, Open Project, Save Project -> New, Open, Save under the Zoom Figure heading, with Project Saved or Not Saved, and a tooltip saying a project holds no images.
+Panels And Frames, Label -> Boxes and Style, as he knows them.
+Keep: Reference, Not Checked, Treat As Same Field, Finished Overlay, Column Titles, Bright Field Or DIC.
+  EVID: Design L224-231, L268, L343-347, L360, L386-387. ZoomFigure.html:134, 237. targeting_window.py:2756. history_and_preferences.md section 5.
+
+[should_change] cost=small herb=False AREA: Walk (c): 24 Oct form at Panel 1 and zoomed, 7 to 9 clicks and 6 drags
+  SEE: From walk (b):
+1 scroll and press Channels Left To Right.
+0-2 Panel 1 Square.
+6 box drags, if not already placed.
+2 scroll down, Export TIFF, Save.
+2 scroll up, Zoom Level To Show, Panel 2.
+2 scroll down, Export TIFF, Save.
+It works and the concept holds. Doubts: Which zoom is Panel 2? The box on Whole Image is red where 24 Oct used yellow. A press on the Merged cell does nothing, though Merged is where he can see nuclei. A 6 by 3 figure cannot be seen whole, because the tool fits height only for one row. File suffix level1 is not his word. On 24 Oct's own P9 whole-well preview and on sheet 1's whole-well panel, Hoechst is nearly black, so expect him to ask why.
+  WHY: This is a figure he has actually asked for, and the two exports are the point of it. Each export costs two trips along a long sidebar.
+  DO: Put Zoom Level beside Left To Right and pin Export, which removes the scrolls. Name files _whole and _box1. Add a canvas-only Fit Whole Figure tick. Let a drag start from any cell in the row, drawing the box only on the first cell in the export. At checkpoint 3, have an answer ready on whole-well Hoechst: lowering Max changes every level, because contrast belongs to the channel.
+  EVID: Design L386-391, L447, L451. ZoomFigure.html:1542. C:\Code\All Raman Data Analysis\2026-10-21 pHDF P4 vs P9\analyses\f5_image_panels\previews\fig_images_Passage9_whole_well_preview.png. design_final_check.txt on box color.
+
+[should_change] cost=small herb=False AREA: Contrast and selection
+  SEE: Section 7.8 acts on "the selected channel", but nothing says how a channel gets selected. A press in the figure selects a row and box. With a list row, a channel tab and a box all selected, he may drag the histogram for the wrong channel.
+  WHY: Contrast is his second most frequent action. The direct thing is to click the picture he wants to change.
+  DO: Pressing a single-channel panel or column selects that channel's contrast tab. Pressing Merged leaves the tab where it was. State it in 7.8 and test it through real clicks.
+  EVID: Design L388, L412, L415. zoomfigure_contract.md section 7 (pressing selects row and box).
+
+[should_change] cost=medium herb=False AREA: Question 4: long reads on USB every session
+  SEE: A pass's result is "not saved, and recomputed at open". Pyramids are held in memory with eviction. So every reopen re-reads every file, and an evicted image re-reads during the session.
+  WHY: His images live on USB. Minutes of waiting each time a figure opens is the cost he will feel most after the first week, and goal 8 says large files stay usable.
+  DO: Cache overview, histogram and classification per file on the local disk, keyed by name, size and modified time, so a moved file still hits. Bound it at a few GB in the app's own folder. Nothing appears beside his data. The figure opens in seconds and refines as usual. He has said larger saved files are fine when they avoid recalculation.
+  EVID: Design L285, L482, L553-556. history_and_preferences.md section 8 (9889b6a5, 2026-07-20).
+
+[should_change] cost=small herb=False AREA: Question 5: figure text and frames on bright or dark panels
+  SEE: White label on bright DIC is 1.33:1 at gray 223 and 1.86:1 at gray 190. In his own A2 reference the label almost disappears. Outline defaults on only for the bar in Channels. Yet sheet 1, which he answered from, draws DIC, Merged and B1 with an outline. Yellow frame on the white page is 1.07:1. Yellow box on bright DIC is 1.24:1, where red is 3.0:1. On dark DIC red is 4.2:1, where yellow is 15.5:1. The hint covers labels and bars, not boxes.
+  WHY: A label or box he cannot read is a figure he has to redo. But black, red and yellow frames are his own look and must not change by default.
+  DO: Keep the frame defaults. Turn Outline on for label and bar in new figures with a stain, in both arrangements, leaving old projects exactly as they were. Extend the existing one-click hint to boxes: "The Yellow Box Is Hard To See On A2" with one button, using the tool's swatches. Also fire it when a red frame sits over a red stain.
+  EVID: Script: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\color_checks.py. Design L391, L422. examples/A2_reference_side_by_side.png. sheet_1_layouts.png. ZoomFigure.html:131, 217. zoomfigure_contract.md section 4 (palette L2550), section 19.
+
+[should_change] cost=small herb=False AREA: Question 6: where the tool and the app conflict
+  SEE: Will it feel like the HTML? Only if density survives. The app has two looks: Targeting's gray napari panels at about 26 to 30 px a row, and Experiment and ML's white hairline cards with 12 px text and about 24 px inputs. The tool has 12 px text, 22 px controls and fold headers. Sidebar widths are 316 in the tool and 390 in Targeting. The design names group-box house style but no width. The design's labels are long, and Title Case strings like Zoom Levels Left To Right do not fit side by side in 316.
+  WHY: He loves the tool, and that feel is a stated requirement. He also knows this app's words. Each needs a clear domain, or it will feel like neither.
+  DO: The tool wins where the hands and eyes are: canvas, drag, hover overlay, section names and order, density and fold headers. The app wins on words and furniture: Title Case, no dots, Color spelling, Segoe UI in the sidebar, dialogs, `_ACCENT`, the green primary button for Export TIFF and the amber tokens. Figure text stays Arial. Base the QSS on `#exp_root`, not Targeting's look, and replace QGroupBox margins with fold headers, which saves about 30 px per section. Start at about 360 px wide and check at checkpoint 2 on his display.
+  EVID: ZoomFigure.html:13, 16, 40-47, 52. targeting_window.py:248. experiment_panel.py:389-419. ml_panel.py:105-117. figure_board_panel.py:90-91. Design L577, L586. docs/screenshots/targeting_setup.jpg, experiment.png. C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\zoomfigure_empty.png
+
+[worth_considering] cost=small herb=True AREA: Question 5: stain colors and color-blind readers
+  SEE: Default Blue (40, 90, 255) is a sensible blue, with 4:1 on black where pure blue would be weaker. Simulated deuteranopia (Machado 2009, full severity) maps Red to (166, 148, 25) and Green to (206, 184, 49), a color difference of 14.8 against 155.8 for normal vision. Magenta against Green under the same simulation is 120.6. Equal stain values also look unequal: luminance is Green 0.51, Red 0.23, Blue 0.15. "Free choice" does not say how the color is chosen, and a color dialog would be a pop-up.
+  WHY: Every saved color today is blue, so this does not bite yet. Slide 5 plans 3 stains after Raman, and journals and reviewers will read those figures. He names channels by color and dislikes being lectured.
+  DO: Keep Blue, Green and Red as defaults, matching how he names channels. Use inline swatches, not a dialog: Blue, Green, Red, Magenta, Cyan, Yellow, White, reusing the magenta and cyan already in the app. When Red and Green are both ticked In Merged, show one small button, Use Magenta For Red, with the reason only in its tooltip. Optional: a Single Stains In Gray tick. Ask him when real three-stain data exists.
+  EVID: Script: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\color_checks.py. Design L204, L244, L406. history_and_preferences.md sections 3.1 and 3.2 (rgba_overlay.py:34-36), section 6 item 11. ZoomFigure.html:83.
+
+[worth_considering] cost=saves_work herb=False AREA: Over-built for this build
+  SEE: Beyond the row machinery above, four things could wait. Role edits between Finished Overlay and Stain, with their refusals, cover a misclassification no measured file needs yet. Show Zoom Box is remembered per level. There are 4 arrow buttons with Shift. Typed scale has an optional where-from note.
+  WHY: Each is a control or a refusal sentence he must read past, and each adds testing to a long build.
+  DO: Move the Finished Overlay role edits to Later and keep gray between DIC and Stain. Make Show Next Box one tick, on by default at Whole Image. Replace the arrow buttons with the Check By Eye view. Cut the where-from note for now, since the state already says Typed. All can return without a project migration.
+  EVID: Design L287, L360, L387, L433, L627.
+
+[worth_considering] cost=small herb=False AREA: Walk (e): let an exported figure reopen itself
+  SEE: The design already embeds caption and settings in the exported file. Reopening still needs a separate Save Project file, and closing asks about an unsaved figure even when he just exported.
+  WHY: He will remember the TIFF, not where a project file went, and he dislikes companion files.
+  DO: Embed the full project JSON, as ASCII, in the TIFF, PNG and SVG metadata. Open accepts an exported figure. An export then counts as saved for the close question. A shared figure then carries file paths, which the caption already does.
+  EVID: Design L137-138, L457, L462, L472. history_and_preferences.md section 5 (companion files), section 8.
+
+[worth_considering] cost=small herb=True AREA: Orientation in a mixed figure
+  SEE: P9's D3 has identity while A2 and C3 have flip_h + 270 and B3 flip_v + 90, so D3 will look rotated beside the others, with a note and no fix in the tab. The only route is changing the well's saved view in Targeting Setup, for the sake of a figure.
+  WHY: He decided figures follow Targeting Setup, and that stands. But he decided it before seeing this figure.
+  DO: Show him the P9 set in the mock sheet now, not at checkpoint 3. If he dislikes it, add one figure-only button in that note, Turn D3 To Match, stored in the figure and stated in the caption.
+  EVID: inspect_members_output.txt:271-286. Design L84, L110, L331.
+
+NOTCHECKED:
+ - No tab exists, so every click count comes from the design text. File dialog clicks are assumed. Nothing was timed with a person.
+ - I did not start the Raman Explorer app or napari, as instructed. The screenshots date from July (docs/screenshots 21 Jul, gui_golden 18 to 22 Jul), so the current look of Targeting comes from code, not from a recent picture.
+ - Sidebar positions are arithmetic at about 26 px a row and 2 lines per channel. Real spacing will differ. Herb's display size and Windows scale are unknown, and 923 px is only the height of a captured screenshot.
+ - I saw the HTML tool only in its empty state in headless Chrome, plus his example images. I did not load a file or try dragging, so I have no opinion of my own on its feel.
+ - The best-match check is my own eye, on 4 windows per well at 1:2, on the two refused P4 wells only. It is not a measurement and not Herb's judgement. The five refused Doxo wells (A1, B1, B2, C1, C2) were not looked at. Some D1 windows are unclear, such as the one near debris.
+ - The Screen-hidden percentages use a 7x7 grid of windows with every second pixel, an approximated Auto range and Hoechst taken as the blue plane. Some of those pixels are debris, not nuclei. They were not run through the design's own compositor.
+ - Color-blind figures are a simulation with no human reader. Contrast ratios use flat grays, not real panels.
+ - I read `_PlateWidget`'s constructor and modes but did not build it outside the Experiment page. Whether it fits a sidebar below its 380 px minimum is untested.
+ - Flicker comfort, and whether Check By Eye's window choice works on very sparse wells, are untested.
+ - Whether a whole-file re-read for alignment is served from the OS cache on USB is unknown, so "about 4 s or more" is a lower bound.
+ - Read-only held: everything I created is in C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review. Browsers used throwaway profiles there and no stray process remains. git status shows only the entries that were already listed before my work, plus the untracked design doc.
+
+===== integrity
+VERDICT: I would sign off on the layouts, the blend, the alignment gate and the scale-state scheme, but not yet on provenance or on leaving the October Hoechst finding to the caption. A caption with no hash for loose files, no box coordinates in file pixels and no app version cannot answer a reviewer two years from now, and path plus size cannot identify a file here, because 33 of the 40 E: TIFFs share an exact byte size with another file. My main concern is figures that look right and cannot be defended, and most fixes are small because the design already takes the export snapshot they need.
+
+KEEP:
+ - Refusing export of a channel that counts as not aligned, with one predicate driving both the note and the handler (7.5).
+ - Merged as one float function for preview and export, in the order area average on raw values, then contrast, then blend, with the coverage plane (7.7, 7.10). That order is right, including at low zoom.
+ - Pixels from disk at final size, a deep copy of state per export, one drawing list, TIFF 8-bit RGB with no alpha, LZW, 600 dpi as a tag only, and no JPEG.
+ - The Measured, From File, Typed, None scheme, filtered by an explicit list. No hard-coded value, objective table excluded, typed values never reach a well, and later images do not inherit them.
+ - Contrast on the channel, Use Same Contrast on by default, dropping the README claim that a shared range makes wells comparable, and quantification as a non-goal.
+ - Free stain colors with no assumption that blue means nuclei.
+ - Frames that draw exactly the region the next panel shows. NOTES.txt:41-46 shows this already exposed a hand-placed box in Herb's reference figure.
+ - No write-back to wells, figure state outside SAVABLE_KEYS, and reading a well's last save from disk.
+ - Project files under <experiment>.rexp\figures with relative well references.
+ - Whole-pixel offsets, translation only.
+ - Herb's four checkpoints and verification on real files.
+
+[change_before_building] cost=small herb=True AREA: October Hoechst exports
+  SEE: Sections 7.10 and 12 keep this to percentages in the caption and call the cause a guess. Nothing appears on the channel line, and the design records no answer from Herb to critic question 8. I do not agree with caption only.
+  WHY: E: Hoechst is 98.7 to 99.9% exact zero with up to 64% of non-zero pixels at maximum, so nuclei are solid ovals on pure black. As general knowledge, that look is what a reviewer asks about first, because it resembles a display threshold or an over-stretched image. Herb needs to know before he builds figures, since the remedy is a re-export and no setting in the tab can undo it. The same files feed per-cell readouts.
+  DO: 1) Ask Herb now: did Keyence black balance or LUT settings change before 16 Oct, and can he re-export one well (P5 B1) with them off? 2) Show one amber line on the channel when exact zero is above 90%, numbers only: 98.9% Exact Zero, 59% Of Signal At Maximum. No cause and no advice on screen. 3) Put first in the caption that values are as exported, that this tool applied no threshold, and that brightness cannot be compared between wells, as the 24 Oct caption says. 4) Do not refuse, correct or re-window. Say black floor, not thresholded: values run continuously from 1 and the cause is inferred.
+  EVID: overlays_on_disk.md:202-215; critic.md:26 and :115; CAPTIONS.md:118-128; design lines 457, 656; fl_autoalign.py:6-7 for readouts. Re-measured today, exact zero then saturated share of non-zero: P5 B2 98.93, 63.9; P9 A2 99.60, 18.9; P4 A1 98.68, 14.5; P4 C3 99.76, 7.1; P9 C3 99.40, 3.3. From overlays_on_disk.md: Oct 1 Well A1 Hoechst 1.05% zero with .ktf LUT Off, LaminB1 Blue 18.84% zero, so a 90% test separates them.
+
+[change_before_building] cost=small herb=False AREA: Provenance: what an export carries
+  SEE: Decision 19 and 7.10 put a prose caption in the file. It covers ranges, offsets, factors and scale source, but not each panel's rectangle in file pixels, the resampling mode, the app commit or library versions. The project holds the boxes, but it can be overwritten later, and a figure can be exported without ever being saved.
+  WHY: When a reviewer asks how panel C was made, a caption lets Herb describe it but not re-make it, and a project file may no longer be the state at export. Herb's own words on 2026-08-05 were to ask how processing is recorded for scientific accountability and data tracing. A caption and metadata in prose are not enough.
+  DO: Serialize the deep copy the export already takes (line 453) as the project JSON plus a per-panel table (channel, file, rectangle in file pixels, output size, resampling, factor), every source hash, app commit with -dirty, numpy, cv2, tifffile, Pillow and Qt versions, and the time. Write the caption first, then the JSON: TIFF ImageDescription with ensure_ascii, which also settles the 7-bit rule, then PNG iTXt and SVG metadata. Let Open Project accept an exported TIFF, PNG or SVG. End the caption with a short Record id so a pasted legend points back. Add to 8.7: reopen an export, export again, decoded pixels identical. Move _git_commit_stamp into raman.core.provenance. This plus the hash item below is the minimum I would insist on.
+  EVID: Design lines 141, 453, 457, 462. targeting_export.py:1324-1328 and targeting_acquisition.py:1521-1537 already stamp commit and dirty on WITec exports. cell_spectra_figure.py:1563-1568. history_and_preferences.md:152. Tried in scratch with the app's tifffile 2026.5.15 and Pillow 12.2.0: 6.4 KB ASCII text in ImageDescription and in PNG iTXt, with LZW and 600 dpi, round tripped with identical pixels.
+
+[change_before_building] cost=small herb=False AREA: Source file identity
+  SEE: Loose files are identified by path and size. Only saved wells get a SHA-256 (line 245). Size also decides aligner results (351), pass results (285), relink (474) and filling a missing image (265).
+  WHY: On these exports size depends on the tile grid, not on the contents. If Herb re-exports a well with a different black level under the same name, which the item above asks him to try, the size is likely unchanged, the project opens looking fine, the old alignment is reused, and the figure changes with no trace.
+  DO: Compute a whole-file SHA-256 on add and on project open, off the GUI thread, for every source, and store it with path, size and modified time. Key aligner and pass results on the hash. Same path and size with a different hash gives one amber line naming the file and re-queues alignment unless hand-set. Relink compares the hash and says when it differs. Keep size as the per-job fast check, as line 301 argues.
+  EVID: Measured: 33 of 40 E: TIFFs share an exact byte size with another file. P5 B1 and P5 B2 Hoechst are both 761,274,311 bytes, 484 tiles of 1,572,864 bytes plus header, although their pixel sizes differ. Warm SHA-256: 761 MB in 0.42 s, 254 MB in 0.16 s. image_scale.py:170 says the capture id is the file's SHA-256, so identity stays consistent. overlays_on_disk.md:285-286 shows manifests already store sha256.
+
+[change_before_building] cost=small herb=False AREA: Scale source and contrast state at the moment of export
+  SEE: The scale state lives in the Scale Bar section and contrast in the Contrast section, both in item 7 below Export TIFF (lines 224-232). The source is deliberately not on the image (443). Herb can export without the scale source or any contrast state on screen.
+  WHY: A bar with nothing behind it is a catch Herb has made himself, and the A2 bar may be 1.7x long. A control below the fold is his most repeated catch. Keeping the source off the image is right for his look, so it has to be unmissable somewhere else.
+  DO: Add an Export Check block directly above Export TIFF, at most three lines, from the same model as the caption. Scale: A2 Typed 0.5895 µm/px, Whole Image 6.8 x 6.6 mm. D3 None. Contrast: Hoechst Same In All Wells, Gamma 1. Alignment: All Aligned. Amber only for Typed, None, gamma not 1, a range that differs, or Files As Saved. No pop-up and no new refusal. Repeat the lines in the done message beside Show In Folder. Add a placement test.
+  EVID: Design lines 224-232, 443, 456. figure_board_panel.py:1393-1415 says what the export will produce before it runs, and :450-458 reports at write time. history_and_preferences.md:199-206. Zoom_Figure_Tool\examples\NOTES.txt:16-20.
+
+[change_before_building] cost=small herb=False AREA: Keep Files As Saved and refused alignment
+  SEE: Keep Files As Saved sets 0, 0 as Set By Hand, which counts as aligned (lines 345, 360), and the refusal sentence names it (362). A stain nobody placed reads as placed. Nudge has no stated starting value, though the aligner holds a useful number.
+  WHY: The design's first failure case (line 88) is one click away, with the stain 41 px, about 24 µm, off on P4 F1, more than a nucleus, and the caption saying set by hand. The refusal steers him toward the worst option on the wells where it matters most.
+  DO: Give it its own state, Files As Saved: Not Aligned. Export is allowed, with amber on the channel line and in Export Check, and it comes first in the caption, except where sibling files have identical sizes, where it is usually right. On Could Not Align offer Start From Best Match 41, -3 first, recorded as by hand from the best match with its 5 of 12 regions. Keep the aligner's number beside any hand value so the caption can say hand 12, -4, aligner 10, -3.
+  EVID: fl_autoalign.py:159-161 returns the offset even when refused. Design lines 88, 345-346, 360, 362. critic.md:22. overlays_on_disk.md:122. I viewed a parallel check in this folder, C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\f1_best_match_check.png: at 0, 0 nuclei sit beside cells, at the refused 41, -3 they sit inside them.
+
+[should_change] cost=small herb=False AREA: Merged hiding stain on current wells
+  SEE: Section 12 says Screen over bright DIC nearly hides the stain and that no such well has a stain on disk. That holds for wells that are bright overall, not for bright objects inside dark wells. A new multichannel image opens as one Merged row (375), so by default no stain panel is beside it.
+  WHY: A reader of Merged alone sees a white object with no stain where the stain is strong. Brightest Wins is worse than Screen on these wells. On 24 Oct the caption had to warn about this by hand.
+  DO: Correct section 12. From the composited panel, where the legibility hint already works, compute the share of stain pixels at v >= 0.25 that read nearly gray. Above a starting value of 5%, and only when that stain's own panel is not in the figure for that image, show one line: P9 A2: 24% Of Hoechst Reads As White In Merged. Stain On Top Or A Hoechst Panel Shows It. Put the number in the caption. Keep Screen as Herb's default. Check the threshold with him at checkpoint 3.
+  EVID: Measured at native with the tool's Auto, app Blue and the offset applied. Share of stain pixels with chroma under 32 of 255, my threshold, where (227,234,255) scores 28. Screen: P5 B1 2.1%, P5 B2 3.3%, P4 A1 9.0%, P4 C3 9.7%, P9 C3 10.2%, P9 A2 23.7%. Brightest Wins: 5.6, 6.8, 19.9, 28.1, 31.7, 38.0. Stain On Top: 0. Logs: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\m2_a.log and C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\m2_b.log. CAPTIONS.md:108-112 and :191-194. defaults_on_real_wells.png top row. Design lines 375, 422, 658.
+
+[should_change] cost=small herb=False AREA: Preview brightness of sparse stains
+  SEE: The preview area-averages each panel to screen size, and the check in 8.7 compares pixels at export size (line 601). That is harmless on gray images. On a sparse stain the small on-screen panel is much dimmer than the file it exports.
+  WHY: Herb sets Max by eye on the small panel, so he will brighten a whole-well stain that looks faint and the export comes out hotter than he approved. The preview and the export disagreeing is on the design's failure list, and he asked for the previewer to match the saved DPI.
+  DO: Add Preview Size above the canvas: Fit Window or Export Pixels, using the layout code that already takes H, with the canvas scrolling. Beside Min and Max, show a number computed from the histogram and independent of the preview: Drawn At Full Color: 64% Of Signal. Put it in the caption, as 24 Oct did. Show both at checkpoint 3.
+  EVID: Median nucleus peak under the same Auto, whole well, at 1200, 400 and 300 px tall: P5 B1 1.00, 0.45, 0.30; P9 C3 0.79, 0.43, 0.34; P4 A1 1.00, 0.80, 0.59. Script: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\m4_preview_factor.py. Design lines 94, 601. zoomfigure_contract.md:323. history_and_preferences.md:65. CAPTIONS.md:181-183.
+
+[should_change] cost=small herb=False AREA: Different contrast across compared wells, gamma and export differences
+  SEE: Use Same Contrast can be unticked per group, gamma and levels are per channel, and groups depend on name spelling. Nothing reports when panels of one stain end up at different values. The Figure Board reports exactly this, and the design does not carry it over. Gamma is only in the caption.
+  WHY: As general knowledge, compared panels adjusted differently and undisclosed non-linear adjustment are the classic integrity faults. Herb's manifests hold Live/Dead, Live & Dead and Live&Dead, which would form separate groups with separate ranges and no warning. I checked the blank-named 24 Oct wells: P4 A3, P9 B3 and D3 are blank but should resolve to Hoechst through the file-name rule, so they would not split.
+  DO: Add one model predicate on resolved values, not keys: do panels of one stain shown in this figure match on min, max, gamma and invert? If not, amber in Export Check naming wells and values, and a caption disclosure. Fold punctuation and spaces in the stain key. Gamma not 1 on a stain gets one line: Hoechst Gamma 1.7 (Not Linear). Also compare pass results: if a stain's exact-zero share differs by 50 points or its bit depth differs, say These Wells' Hoechst Files Differ: A1 1% Zero, B1 99% Zero. Exposure is not in these files, so give it one caption sentence using the fl_comparability wording and no on-screen note, because Herb waved that note off.
+  EVID: figure_board.py:13-19 and :497-508. figure_board_panel.py:450-458. well_compare.py:228-234. overlays_on_disk.md:282-283. Design lines 413-419. history_and_preferences.md:161. design_final_check.txt:328. Manifests read today: P4 A3, P9 B3 and P9 D3 hold a blank name.
+
+[should_change] cost=small herb=True AREA: Unconfirmed Keyence pixel size and typed values
+  SEE: Shipping no number is right. A typed value still gets no physical check, and the only cross-check needs a fit on record.
+  WHY: 0.346 looks as plausible as 0.59 in a field, and that difference is the 1.7x on his A2 bar. Herb knows how big his well is, so the sanity check is one he can do at a glance.
+  DO: Beside every scale, show what it implies: Whole Image 6.8 x 6.6 mm. Typing 0.346 on A2 would read 4.0 x 3.9 mm. Ask Herb for one number: the Keyence software value, or one stage micrometer image at the same objective and binning, which settles 0.346, 0.566 and 0.588 together. Until then the caption names the source and does not imply more precision than the unresolved 3.8% gap between WITec fits and the Keyence calibration.
+  EVID: Zoom_Figure_Tool\examples\NOTES.txt:12-20. critic.md:12 and :102. Design lines 431-443, 655. A2 is 11576 x 11275 px (zoomfigure_contract.md:408).
+
+[should_change] cost=small herb=False AREA: Caption structure and enlargement
+  SEE: One generated text covers everything. On 10 wells and 3 channels it is long, and the sentences that limit the figure are buried. It omits the resampling mode, enlargement per panel and field width per panel.
+  WHY: Herb has said he did not understand how figures were generated. The app's own rule is that a warning never sits behind a checkbox. Zoom Levels Left To Right has a bar on the last panel only, so the caption is the only scale for the others.
+  DO: Use two parts. A Legend of 3 to 5 sentences, with disclosures first and only when true: gamma, hand or not-aligned offsets, typed scale, export floor, differing ranges, hidden stain, factor mismatch, mirrored orientation. Copy Caption copies this. Full detail goes in the record. Add resampling mode and factor per channel per panel, field width per panel when a scale exists, and Drawn At Full Color. Word the aligner honestly: agree means within 15 px, with the scatter stated. End with To Complete: exposure, filter set, as 24 Oct did.
+  EVID: cell_spectra_figure.py:3543-3555 and :3596-3602. CAPTIONS.md:50. fl_autoalign.py:41 and :143-148. history_and_preferences.md:63. Design line 457.
+
+[should_change] cost=small herb=False AREA: Reduction-factor dimming
+  SEE: The warning is under Later, pending measurement on real wells (line 642). I measured it here. On nuclei it is small. The factor follows passage, and small spots would be hit much harder.
+  WHY: At Panel 1 Whole, P4 wells are reduced 7.45 to 7.75x and P9 wells 8.55 to 9.06x, so the display difference lines up with the comparison he cares about. For spots smaller than a block, such as the gamma-H2AX planned on slide 2, brightness falls with the factor squared: (8.9/7.6)^2 = 1.37x dimmer in P9 from display alone, by arithmetic. 24 Oct used one block for all wells for this reason.
+  DO: Bring the note into this build: one amber line when rows sharing contrast differ in factor by more than 10%, using factors the caption already holds. When a spot-like marker arrives, add Same Reduction In Every Row to Channels Left To Right, as 24 Oct's common block did. Keep area averaging rather than the Figure Board's stride, which can land on or miss small objects.
+  EVID: Nuclear block median, 7.4x over 9.3x: P5 B2 1.08, P5 B1 1.07, P4 C3 1.04, P4 A1 1.03, P9 A2 1.03, P9 C3 1.00. Per-nucleus peak 1.00 to 1.04. make_image_panels.py:227-230. CAPTIONS.md:166-169. figure_board.py:943-946. overlays_on_disk.md:267.
+
+[should_change] cost=small herb=False AREA: Bar length across rows
+  SEE: Automatic length is per panel and per row, and Channels Left To Right puts a bar on every row (line 391).
+  WHY: On the 24 Oct wells at Panel 1 Whole, P4 A1, A3 and B3 get 2 mm while P4 A2, C2 and C3 get 1 mm, and P9 rows get 2 mm. A comparison figure whose bars change between rows invites misreading. 24 Oct used 1 mm on every row.
+  DO: In Channels Left To Right, use one length for all rows at the shown level, taken from the median row, unless typed. Leave the Zoom arrangement untouched so its layout goldens hold.
+  EVID: Computed with the tool's niceBarLength on real sizes and manifest fits: C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\m3_bar_lum_output.py. zoomfigure_contract.md:481-483 and :493. CAPTIONS.md:161. Design line 391.
+
+[should_change] cost=small herb=False AREA: One stain range across two figures
+  SEE: Line 647 leaves this to typing the levels, though P4 and P9 as separate sets on one brightness is the form Herb actually asked for on 24 Oct.
+  WHY: Typed levels invite a slip and leave no record that the two figures match. At Auto both are near full range, so this bites as soon as he changes one.
+  DO: Add Use Contrast From Project to the Contrast section, copying stain levels by key from a chosen project. The caption names that project and its Record id.
+  EVID: history_and_preferences.md:52-54. make_image_panels.py:15-17. CAPTIONS.md:82-84. Design line 647.
+
+[should_change] cost=small herb=False AREA: Output: color tag, SVG size, print size
+  SEE: TIFF 8-bit RGB LZW at 600 dpi, PNG and SVG are the right set. Three gaps remain: no ICC tag, a unitless SVG (width="4880" in Herb's sample), and no view of printed size.
+  WHY: As general knowledge, untagged RGB takes on the layout program's working space, and a unitless SVG arrives at that program's assumed dpi, far larger than intended, with text scaling along. Herb's default 3-row, 4-panel figure is 207 x 154 mm at 600 dpi, wider than a usual double column of about 175 mm (general knowledge, check the journal). Label and bar text are 10 and 13 pt at that size, and about 4.3 and 5.5 pt at a single column of about 88 mm.
+  DO: Tag TIFF and PNG as sRGB. Do not offer CMYK: conversion dulls saturated blue and green, so leave it to the journal if demanded. Write SVG width and height in inches or mm with the same viewBox, keep the hand-built form and live Arial, and do not try to embed fonts: SVG is the editing format and TIFF the submission file. Add a readout: Printed 207 x 154 mm, Label 10 pt, Bar Text 13 pt. Add a Figure Width field that solves for panel height, with layout arithmetic untouched. Adjust T1454 for the new SVG size.
+  EVID: Header of examples\P5_wells_A2_B2_C2_example.svg. Design lines 447-449. zoomfigure_contract.md:338, :486, :521. VISUAL_SYSTEM.md:374. Scratch test: a 588-byte sRGB profile written through tifffile iccprofile and Pillow, read back by both.
+
+[should_change] cost=saves_work herb=True AREA: Orientation following Targeting Setup (over-built)
+  SEE: Orientation follows live: outside undo, refreshed on entry, skipped during a save, last value stored, and an own-shape rule after a quarter turn (lines 325-327). Offsets are frozen so the figure stays reproducible (475). One figure has two rules.
+  WHY: A re-export of an unchanged project can come out mirrored differently from the published figure. That is a lot of machinery for a rare event, and it works against reproducing a figure.
+  DO: Freeze orientation when a well joins a figure and save it in the project. If the well's saved view differs on open or entry, show one line naming the well with Use Current View, as one undo step. Herb's decision that a figure matches Targeting Setup still holds at creation. This removes the refresh order, the save-skip rule and the shape exception.
+  EVID: Design lines 110, 325-327, 475. design_final_check.txt:347.
+
+[should_change] cost=saves_work herb=True AREA: No sidecar: decision 19
+  SEE: Decision 19 is labelled my call. The objection behind it is Herb's 2026-10-20 remark about WITec files.
+  WHY: Reading that as no records would be wrong. In that case every companion file was kept and the one he hands off was copied to a clean folder. Cell Spectra writes _figure.csv beside every export, Figure Board writes _cells.csv, and 24 Oct left CAPTIONS.md, panel_record.json and run.log, which is why it can be audited today.
+  DO: I would not insist on a visible sidecar if the record and hash items are built, since the file then carries the record. Ask Herb one question, with inside the file as the recommended answer: keep the record inside the image file, or also write a small file in a Figure Records folder? State the limit plainly: metadata is lost when a TIFF passes through Affinity, PowerPoint or a journal system (general knowledge), so the original export must be kept. If he wants a file, write one per export job in that subfolder, as For WITec does.
+  EVID: witec_folder.py:3-13. critic.md:71 and :120. cell_spectra_panel.py:886-888. figure_board_panel.py:1433. RESEARCH_NOTEBOOK.md entry 2026-09-24, Every exported cell figure now carries the parameters that made it.
+
+[worth_considering] cost=small herb=False AREA: Raw-data panel export and exact pixels
+  SEE: There is no export of the unprocessed pixels behind a panel. Even at native size an exported panel is contrast-mapped 8-bit RGB.
+  WHY: As general knowledge, journals can ask for the unprocessed image behind a panel. An 800 MB source file in another orientation is a poor answer to that request.
+  DO: In More Export Options add Export Source Crops: per panel and channel, a native 16-bit crop with no contrast, in file orientation, with rectangle, file hash and figure orientation in ImageDescription, in one folder named for the figure. Skip Panel 1 by default, since the hash identifies that whole file. It reuses the window reader and the export worker.
+  EVID: Design lines 293, 407, 447-455.
+
+[worth_considering] cost=small herb=False AREA: Smaller scale bar guards
+  SEE: Automatic bars are fine, at least 190 px at 1200 and at most 0.3% off, and a bar on a resampled channel is sound because nothing is stretched and the reference pixel size is used. Three edges remain: typed lengths at low zoom round badly, the 10% tolerance is loose for a bar, and the Keyence reader computes a cross-check it does not enforce.
+  WHY: A typed 10 µm bar on a whole-well panel is drawn 12% short with no message, and 3.8% disagreements pass a 10% test silently.
+  DO: State drawn length in the caption: 243 px = 50.0 µm. Add one message when a typed length rounds more than 2% off, including the silent max(1, ...) case. Lower the typed-against-fit amber to 2%, since honest fits agree to 1%. In From File, require Calibration and stage over saved size to agree within 1%, amber otherwise.
+  EVID: zoomfigure_contract.md:482 and :486. Design lines 440, 443. image_scale.py:116-132. figboard_keyence_reader_prototype.py:35-38. Computed at 4.4 µm per output px: 100 µm +1.2%, 50 µm -3.2%, 20 µm +10%, 10 µm -12%.
+
+[worth_considering] cost=small herb=False AREA: Stain color at low values, and invert on a stain
+  SEE: Single-stain panels always draw in the stain's color, and invert is offered on stains, with the blend using v after invert (lines 244, 402, 413).
+  WHY: Blue is dark to the eye. Against black, Blue at v 0.2 is 1.14:1 and at full value 4:1, while gray is 1.66:1 and 21:1 and Green reaches 11.2:1 at full value. So P9 A2's median stained pixel at 20% reads as nothing, and the color choice changes how strong a stain looks. Invert on a stain makes the empty background full value, so Merged turns the whole panel about (66,110,255).
+  DO: Add one tick, Show Stain Panels In Gray, off by default because Herb asked for color, stated in the caption. Merged stays in color. Remove Invert from the Stain role, except a file whose TIFF says MinIsWhite, which is corrected and noted. Gray channels keep Invert.
+  EVID: Arithmetic in C:\Users\herbe\AppData\Local\Temp\claude\C--Users-herbe--claude-spares-spare-cTTkv2\e6a5a8d2-7028-4fde-abeb-47c142a1de8c\scratchpad\human_review\m3_bar_lum_output.py. Design lines 244, 402, 413, 423. zoomfigure_contract.md:433. VISUAL_SYSTEM.md:391. history_and_preferences.md:96. sheet_1_layouts.png, first Hoechst panel.
+
+[worth_considering] cost=saves_work herb=False AREA: Rounding of offsets and sub-pixel registration
+  SEE: The design uses whole-pixel offsets. Keep that, and do not add sub-pixel registration. The state line says regions agree, but agree means within 15 px.
+  WHY: At his deepest panel, enlarged 1.96x, 1 px of rounding is 2 output px, or 0.59 µm. Tile scatter of 0.3 to 2.6 px, regional residuals up to 3 px and a possible 3 to 10 px scale term across the frame are all larger. Sub-pixel would interpolate stain pixels for precision the estimator does not have.
+  DO: Build nothing here. Record precision_px, inliers, tiles and score in the record, and state the scatter in the caption. Add a column to the Native To Output table showing what 1 native px is in output pixels.
+  EVID: fl_autoalign.py:28-32, :41 and :143-148. overlays_on_disk.md:149-153. critic.md:22. NOTES.txt:35. Design line 166.
+
+NOTCHECKED:
+ - Why the October Hoechst exports look as they do. No .ktf exists for the E: files, and the cause stays inferred until Herb answers.
+ - Whether a Keyence re-export really keeps the same tile grid and byte size. That is inferred from two different wells sharing a size, and I did not run a re-export.
+ - Journal rules. Everything about manipulation, column widths, font sizes, ICC, CMYK and raw data is general knowledge, and I cite no specific journal. Check the target journal.
+ - How Affinity Designer, Illustrator or PowerPoint treat a unitless SVG, an ICC tag or embedded metadata. General knowledge, not tested here.
+ - That ImageJ's Show Info displays the embedded ImageDescription text. General knowledge, not tested here.
+ - Herb's real preview panel size. The 300 to 400 px figures are my estimate for four panels beside a sidebar.
+ - How the hidden-stain share looks to Herb. The chroma under 32 threshold and the 5% trigger are my starting values, and I did not judge which hidden objects are cells and which are debris.
+ - Point-like signal dimming is arithmetic only. No gamma-H2AX or other spot-like stain exists on disk to test.
+ - Hash time is warm only, 761 MB in 0.42 s. A cold read is limited by the USB drive, and I did not measure it.
+ - That blank-named saved wells resolve through the file-name rule. I relied on design 7.3 and design_final_check.txt:328 and did not run it.
+ - The refused best match was judged by eye on P4 F1 only, in a parallel check's image I viewed but did not make. P4 D1 and other refused wells were not checked.
+ - No app run, no napari, no test suite, and no pixels read from saved bundles. I read manifests from 11 zips read-only and pixels from loose E: files only.
+

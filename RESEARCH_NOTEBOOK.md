@@ -19,10 +19,26 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-516 entries across 6 months, newest first — the same order as the notebook itself.
+532 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 3 entries
+### 2026-11 — 19 entries
 
+- 2026-11-04 — [The Zoom Figure's Delivery 1 evaluation: seeded defects, one runner, sharpness, and the interpreter Herb runs](#2026-11-04--the-zoom-figures-delivery-1-evaluation-seeded-defects-one-runner-sharpness-and-the-interpreter-herb-runs)
+- 2026-11-04 — [Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye](#2026-11-04--delivery-1-of-the-zoom-figure-tab-the-tab-in-the-app-its-close-and-real-wells-read-by-eye)
+- 2026-11-04 — [Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide](#2026-11-04--check-by-eye-a-stain-lined-up-on-the-nuclei-by-hand-and-hold-to-hide)
+- 2026-11-04 — [The Zoom Figure sidebar is whole, and the footer exports](#2026-11-04--the-zoom-figure-sidebar-is-whole-and-the-footer-exports)
+- 2026-11-04 — [The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels](#2026-11-04--the-zoom-figure-tab-is-the-real-panel-the-wells-the-figures-own-document-and-real-pixels)
+- 2026-11-03 — [The trial panel's frame log no longer counts a hand at rest, and its words move during the first read](#2026-11-03--the-trial-panels-frame-log-no-longer-counts-a-hand-at-rest-and-its-words-move-during-the-first-read)
+- 2026-11-03 — [A well save waits up to 5 s for a reader at its final replace](#2026-11-03--a-well-save-waits-up-to-5-s-for-a-reader-at-its-final-replace)
+- 2026-11-03 — [A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels](#2026-11-03--a-zoom-figure-tab-in-the-menu-bar-for-now-a-trial-panel-to-judge-by-hand-how-a-native-drag-feels)
+- 2026-11-03 — [The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout](#2026-11-03--the-tripwire-watches-the-whole-explorer-folder-and-any-rexp-and-the-tree-guard-refuses-a-worktree-run-from-the-main-checkout)
+- 2026-11-03 — [The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row](#2026-11-03--the-benchs-self-test-can-say-no-to-a-coarse-timer-a-moved-cursor-or-a-raising-handler-and-the-audit-gives-an-unnamed-control-a-row)
+- 2026-11-03 — [A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers](#2026-11-03--a-report-refuses-a-self-test-that-is-not-a-bool-the-rigs-guards-say-what-they-cover-and-a-16-bit-color-png-keeps-its-numbers)
+- 2026-11-03 — [A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach](#2026-11-03--a-bench-times-every-drag-frame-from-outside-the-widget-and-an-audit-says-which-controls-an-operator-can-reach)
+- 2026-11-03 — [The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing](#2026-11-03--the-evaluation-rig-refuses-a-setup-that-would-mislead-and-the-image-compare-cannot-read-a-difference-as-nothing)
+- 2026-11-03 — [No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks](#2026-11-03--no-qt-picker-can-reach-the-operators-screen-from-a-flow-and-press-refuses-what-a-modal-window-blocks)
+- 2026-11-03 — [The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass](#2026-11-03--the-harness-presses-a-button-the-way-a-hand-reaches-it-and-a-missing-input-is-not-run-never-a-pass)
+- 2026-11-03 — [A harness run keeps off the operator's napari settings, and a tripwire checks that it did](#2026-11-03--a-harness-run-keeps-off-the-operators-napari-settings-and-a-tripwire-checks-that-it-did)
 - 2026-11-03 — [The sensor grid states nothing without a scale, and what 0.363 did to the per-point FL experiment](#2026-11-03--the-sensor-grid-states-nothing-without-a-scale-and-what-0363-did-to-the-per-point-fl-experiment)
 - 2026-11-03 — [The Targeting Setup scale bar refuses without a named scale, and the 0.346 µm/px in the A2 figure turns out to be the 0.363 placeholder](#2026-11-03--the-targeting-setup-scale-bar-refuses-without-a-named-scale-and-the-0346-µmpx-in-the-a2-figure-turns-out-to-be-the-0363-placeholder)
 - 2026-11-03 — [The Figure Board draws the stain under its rings: the saved-well reader keeps a well's offset, canvas, kept files and window](#2026-11-03--the-figure-board-draws-the-stain-under-its-rings-the-saved-well-reader-keeps-a-wells-offset-canvas-kept-files-and-window)
@@ -556,6 +572,830 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-04 — The Zoom Figure's Delivery 1 evaluation: seeded defects, one runner, sharpness, and the interpreter Herb runs
+
+### Motivation
+
+Herb has caught green tests over an unusable feature before, and Task 18's first report said all its mutants were caught when 34 of a reviewer's 60 were not. So Delivery 1 is
+not put to him on the harnesses' word until each has been made to turn red on the defect it exists for, and until the same code has been run on the interpreter his app runs on.
+
+### What
+
+`zoom_eval/mutate.py` applies seeded defects in a child's memory, never in a source file, and `zoom_eval/checks.py` makes each harness one call that hands back a verdict and
+is told nothing of what was seeded. `zoom_eval/sharpness.py` asks of a settled panel what it is drawn from, whether it is in device pixels, and how its high-frequency energy
+stands against a reference made with tifffile and numpy. `zoom_eval/run_delivery.py` runs each self-test first and then every harness that applies, and writes one `report.md`.
+`docs/zoom_figure/probes/harness/s23_parity.py` compares the two interpreters. `gui_env.end_now` ends a harness's process with no DLL detach, because `os._exit` read an access
+violation over a verdict already on disk: on 6 of 45 processes in one run, all 6 offscreen after an export, and once on the census on the real platform.
+
+**What a review of the harnesses found, and what holds it now (2026-11-05).** The matrix holds 18 rows, not 16. `Draw A Scale Bar Twice Its Length` is a bar drawn at twice the
+length its number says, and the audit could not see it, since the record's length comes from the same drawing-list op that drew the pixels, so the two cannot disagree: `scale_audit._expected_px`
+now works the length out from the typed number, the tool's nice length and the panel's reduction, with nothing from that list, and a row whose pixels differ from it fails. `Write No Recovery Copy`
+is a step that leaves no copy behind, and `checks.close_check` could not see it, since it boots the app and judges in one process, so the copies carried its own pid and a time after its start and
+`recovery_offer` took them for this run's own, never offered: the judge now asks as the next launch would, with `zp._RUN_STARTED_NS` moved past the copies around it and put back after. The audit's
+leak half handed `leak_report` nothing to search and so could never fail; it is gone from the stage, now `Scale Audit: The Leak Is The Flow's Step`, since the flow's step hands in the app's
+state, a manifest and an index. `psutil`, which `zoom_eval/mem.py` and `gui_flows.py` import, is named in `requirements.txt` and `pyproject.toml` at the venv's 7.2.2 instead of arriving with napari.
+`tools\zoomfigure_html\run_checkpoint.cmd` looks for a `.venv` in the tree it sits in before borrowing the main checkout's three folders up, and names both places when it finds neither
+(`test_checkpoint_cmd.py`, through `cmd.exe` on a planted tree). `s8_feel_bench.py` says NOT RUN and exits 2 before it boots anything, since the feel check it drove went with Task 20, and the
+helpers s18 and s20 took from it are in `bench_common.py`.
+
+### Methodological decisions
+
+**Nothing here changes what the tab draws or what a figure states.** These are harnesses.
+
+**KILLED is hard to come by.** A row needs its harness green on the clean case, red with the defect in, saying what the row expects, and the defect really reached. Red for
+another reason, red with the defect never reached, and a harness that fell over are each named for what they are. A process that dies with no word has said nothing of either, so it
+is tried once more and says so.
+
+**An overview panel is held to a floor, not to the reference.** The plan says `panel_quality` is exact after idle. It is not, by the tool's own rule (contract: `crop.w / outW >= 2f`, "typically
+panel 1", which stays on the overview on screen and never in an export), so each row's whole-image panel reads `overview`. A panel that reads exact is held to the reference within 0.2 of its energy
+and an overview only to a floor of 0.2, and the runner says the softness in words for Herb. What enlarges has no reference here and is not compared.
+
+**Parity is to the byte, with a control.** Each interpreter takes its own pass of each file. The venv runs twice, so that a difference between builds is not taken for one between runs.
+
+**No flow runs under `C:\Python314` while Herb's app is open:** `NAPARI_CONFIG` does not cover napari's icon cache, and a flow would rewrite `%LOCALAPPDATA%\napari\Cache\Python314_*\_themes` under a
+running app. That check falls to Herb at checkpoint 2.
+
+### Verification
+
+Every number here comes from a hidden window, so it stops at the raster.
+
+**All 16 seeded defects were KILLED,** each on a harness green on its clean case: the plan's ten, and six that reviews on this branch showed a harness could not see at first. A full run of the runner exits 0, with 32 lines passing, none failing and none not run. Five read not built yet and count neither way: Measured, From File, the truth check in Channels and on a crop well, and the frame recorder. In that run the real close reads 20 of 20 exit 0, the census 199 rows with only its two allowed controls changing nothing, the sheets 13 rows at worst RMS 0.019, and the real flow 24 of 24. The bench reads a box drag at medians of 15.5 to 16.6 ms and p95s under 20, which is GUI work and no measure of feel. A first full run failed on two of the runner's own judgements, and a second on the crash below. Both are dealt with.
+
+**Sharpness on the real P5 B1,** Merged, DIC and Hoechst ticked. At scale 1 and at 1.5, 9 of 12 panels read exact, with high-frequency energy 1.0 of the reference on each one compared (at 1.5 the
+three deepest enlarge and are not compared), and the 3 whole-image panels read overview, at 0.34 to 0.46 of the reference at scale 1 and 0.50 to 0.61 at 1.5. On screen the whole image is softer than an
+export of it, as it is in the tool. Grabs, frames and buffers are in device pixels at both, and at least 94.9% of each panel's grab is its buffer pixel for pixel, the rest being boxes and labels.
+
+**Python parity.** `C:\Python314` holds OpenCV 4.13.0 and imagecodecs 2026.5.10, and the venv OpenCV 5.0.0 and imagecodecs 2026.6.26. The ten Qt-free test modules pass under `C:\Python314`, 1001 tests, none skipped, with
+napari, qtpy, PySide6 and pytestqt absent at the end of each process. On P5 B1, P5 B2, P4 A1, Well A1 40x, P4 F1 and P4 D1 the aligner's offset, region counts, precision and refusal are identical, and so are each
+pass's histograms, overview and pyramid, each panel's raw reads, each contrast and each hidden share. **Of 96 real panels, 92 are identical to the byte and 4 differ, each in one pixel, by one level of
+255 in one plane**: two on the preview's route (P5 B1 and P5 B2) and two on the export's (Well A1 40x Hoechst alone, levels 0 and 1). The raw reads under them are identical, so this is a rounding tie falling the other way in what
+OpenCV composes, and the venv read twice gives the same bytes, so it is the build and not the run. For Herb's figures: an export from his interpreter can differ from what was checked here by that much, which no eye and no number
+this tab states can see. It is listed in `parity.json` with each pixel named, and it is not behind a tolerance.
+
+**A finding that is no part of this branch.** In one full run a boot of the real app died with an access violation before any window: `crash.log` has thread `_prewarm_analysis_imports` "Garbage-collecting" during
+`import sklearn`, while the GUI thread built the Experiment panel's plot. So the collector ran off the GUI thread during a boot, which is how a Qt object comes to die on the wrong thread. That thread predates this branch and the tab was not yet built.
+It is 1 boot in about 100 across this task's runs. No work can be lost at that moment, and it is not fixed here: it is app-wide and Herb's to weigh. Hence the runner's line for any process that crashes.
+
+**The full suite stalled on two theme tests, and why (2026-11-05).** The first full run of the suite on this branch sat past the 400 s faulthandler timeout twice, both times in
+`test_zoom_sections.py`, in the two tests that put napari's theme over the panel. Each set the stylesheet on the application, and Qt re-polishes every widget alive in the process for that. A
+census over the ten widget-heavy modules collected before them shows `test_experiment_panel.py` alone leaving 83,116 widgets behind (6,750 top-level), at which one `app.setStyleSheet` took
+52.7 s and its restore 57.1 s, and 120,002 widgets alive after 1,150 tests of ten modules. The five Zoom Figure modules leave a net zero (119,946 before and after `test_zoom_figure_panel.py` and
+`test_zoom_sections.py`), so `make_panel`'s end holds; the leftovers are earlier modules' and are not changed here. A synthetic run shows the application's sheet linear in the widgets alive
+(32,365 plain labels: 1.74 s) while a window's sheet over one panel-sized tree stays at about 0.01 s whatever else is alive. So the two tests now put the qss on a hidden window the panel is
+reparented into (`under_the_apps_theme`), which Qt merges into the panel's descendants by the one cascade, and the cost is the panel's few hundred widgets anywhere in the suite. The catch is
+kept: stripping the panel's transparent-background rule turns the tint test red, and a label cap of the words alone turns the label test red with `assert 22 >= 24`, both seeded in memory and
+both green clean.
+
+**The fast suite's time against the design: missed.** The design's 9.3 says the feature adds under 60 s to the fast suite, and the plan 30 s more for its harness. The three widget modules
+(`test_zoom_figure_panel.py`, `test_zoom_sections.py`, `test_zoom_check_view.py`) take 102 s for 294 tests (109 s before the shared panel below), and the 35 test modules this branch added
+take 204 s for 2,205 tests, 1 skipped and the 2 that need the native platform left out, each measured offscreen on this machine while another full run of the suite was on it, so the real numbers
+are somewhat less and the budget is missed either way. Setup and teardown are two thirds of the three modules' time, a panel built and ended for each test, but almost every test edits its figure, so
+only three read-only tests share one module-scoped B1 panel (`read_only_b1`, which asserts at its teardown that the figure and its history are as it found them), and the saving is about a
+second. What would bring the time under the budget is a cheaper panel build, not a shared one.
+
+**The widget modules' time inside the full suite depended on what earlier modules left alive (2026-11-06).** The window's sheet above takes the same time anywhere, but the modules as
+a whole did not: `make_panel`'s end collects garbage after every test, on this thread, so that a dead panel's widgets never die on zarr's, and a collection walks every object the
+process tracks. `test_zoom_sections.py` alone, with `--durations=0`, took 30.2 s clean and 36.6 s with 100,000 hidden labels left alive before its first test (a pytest plugin
+outside the repo standing in for the census's leftovers), 8.6 against 12.3 s of it teardown and the rest spread over setup, so inside the full suite, after the 120,002 widgets of ten
+earlier modules, the three modules cost tens of seconds more than any targeted timing shows. The module-scoped `_app` fixture the three modules share now calls `gc.freeze()` after one
+collection, which moves everything alive at the module's start into a generation the collector does not visit, and `gc.unfreeze()` at its end; the per-test collection stays and reaches
+the module's own panels. The same two runs then read 20.6 s and 22.3 s, teardown 1.1 and 1.4 s, and the three modules together 71.8 s for 295 tests against the 102 s above, each
+offscreen on this machine with nothing else of the suite on it.
+
+**Of the two new rows, one has run.** `Draw A Scale Bar Twice Its Length` was KILLED through `mutate --only`, offscreen as its harness runs: PASS on the clean case, and with the defect in
+every typed row read `A Bar Of 80 px Where Its Number Says 40 px`, with the defect reached, in 4.3 s. `Write No Recovery Copy` boots the real app on the native platform through the close check,
+which does not run while Herb is at the machine; it is listed to run when they are away, and until then its harness is held only by `test_the_close_judges_its_copies_as_the_next_launch_would`,
+which hands the check a stand-in probe that writes one copy and asks the judge for the offer.
+
+**The full suite's one failure on this branch was a pin on the floppy's call text, not the floppy (2026-11-06).** `test_save_icon_saves_silently_when_named` grepped `napari_explorer.py` for
+`_install_save_button(..., _toolbar_save_session,`, and spec 7.11 wraps that pair in `routed_saves(_toolbar_save_session, _toolbar_save_session_as)` so that on the tab the floppy saves the figure; its
+behavioural half passed, and the routing's own tests show the wrapper's save press, off the tab, is the given handler. The pin now names the routed call with the silent handler in the SAVE slot, and
+presses the wrapper itself with no tab built to see the silent handler and nothing else run; nothing in the app changed.
+
+## 2026-11-04 — Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye
+
+### Motivation
+
+Herb's `ZoomFigure.html` makes the zoomed multi-panel figures he loves, but it takes one image per row and cannot merge channels, align a stain
+to its bright field or read a compressed overlay. Current Keyence exports are one file per channel, on canvases that do not match (18 of 18 stitched
+pairs, design section 6), so a merged figure needs the alignment the app already has. Delivery 1 is the tab in Raman Explorer that keeps what Herb
+loves in the tool, and adds Merged and single-channel views of separate channel files and of finished overlays. This entry closes that delivery on
+the branch. It reaches the app Herb runs only on his word.
+
+**No quantification comes out of this tab.** It reads files read-only and draws pictures. Nothing in it reads a number back into a well, a
+bundle, a manifest or an experiment, and no value it holds feeds any analysis. Its Legend states how each panel was made, and a blend is for looking and is no
+measure of colocalization. **The Keyence pixel size is unconfirmed.** No Keyence file on E: records one, so every well starts with no scale and no
+bar, and the tab holds no default. The 0.5895 in `s19_export.py` is a value typed for that run to exercise a bar, and is no measurement.
+
+### What was implemented
+
+A Qt-free core under `session/`: `zoom_geometry` (the tool's layout and drawing list, ported), `zoom_model` and `zoom_ops` (one document and what
+each control does to it), `zoom_contrast`, `zoom_render` (`panel_rgb`, the one route from a file window to pixels), `zoom_caption` (a Legend and a
+record inside each export), and `zoom_project` (a project, an old project's one-way upgrade, recovery). `core/channel_merge` holds the formulas and
+`imaging/zoom_sources` and `zoom_align` read files. In the app, a hand-painted canvas, a sidebar of small sections, the job engine, and the panel that
+joins them under one data flow, with the evaluation package `app/zoom_eval`. Check By Eye, built beside this step, has its own entry.
+
+The last step, this entry's commit and those just before it, wires it in. On the tab the floppy, Ctrl+S and Ctrl+Shift+S save the figure and never the
+well, and elsewhere the well and never the figure, wrapped in `_make_zoom_figure_controller` so `main()` gained no line. Only the button and its
+shortcuts are routed: the shared bus keeps the real floppy, since the well's close question and the well swap press it to save a well. The close asks about an
+unsaved figure first (`exit_guard.settle_before_closing` and `_unsaved`). Added: `gui_flows.flow_zoom_figure`, a `gui_capture` scenario with an optional
+`--session` and a non-zero exit on any error, `zoom_eval/sheets.py`, `zoom_eval/scale_audit.py`, and the harnesses
+`docs/zoom_figure/probes/harness/s22_real_close.py` and `s22_held_on_another_tab.py`. `docs/ZOOM_FIGURE.md` says how to use and maintain the tab. The aligner's reason, a
+lower-case clause, now reads in the page's words on its note and tooltip.
+
+### Methodological decisions
+
+Each number below is the design's or a module's where it says so, or names the call that gives it. One with no route back from the repo says it was reported during the build and not re-measured, since the build's journals are not in the repo. Thresholds marked as starting values have not been judged by Herb.
+
+**Blend.** Screen, `1 - (1 - a)(1 - b)`, is the default because it is what the Keyence overlay does: RMS 0.6 counts on 5 raw tiles against 739 to 2098 for
+an add (design section 6). Brightest and Stain On Top are there to choose. A single-channel panel or a Finished Overlay's three planes go through
+`brightest` with nothing to mix, so Blend does not change them and the value goes straight to 8 bits (Task 16). A stain's color name nobody defined raises rather than
+drawing a guess (Task 16). **Hidden stain:** Screen hides stain on real wells, so a legend states it. The hidden share is the largest Merged panel's at export size, on
+the composited panel. Pooling was rejected because it moved from 10.66% to 39.88% on P9 A2 with only the boxes moved (reported during the build, not re-measured; `zr.hidden_shares`'s docstring rounds them to 11% and 40%), and it mixes magnifications that a legend cannot
+state. A share falls with panel size, 0.95% at a 900 px whole well against 2.04% at native on P5 B1 (`zr.hidden_shares` on the Merged whole-well panel at `panelH` 900 and 11214, offset 29, 23, re-measured on the final code), so it is never taken on a small preview, and a panel with under 100 frame pixels of stain states nothing
+(Task 16's fix). Nearly gray means planes under 32 of 255 apart at v >= 0.25, a reviewer's starting values. A White stain is left out, since it reads white because it is white (Task 16).
+**Under Stain On Top no share is measured and no line is said (2026-11-04, from the branch review, for Herb to see):** that blend paints each stain over the gray at its own value and hides none, and each of real LaminB1's three stains reads 0 alone there. Together they read 78 to 82% nearly gray under it (`zr.hidden_shares` on the Merged panel at export size, against 96 to 100% under Screen, measured on the Downloads copies of LaminB1_BF, Blue, Green and Red), which is one stain painted over another and not the blend hiding any, so no blend on offer would change it and `Reads As White` would misname it: the In Merged ticks say which stain is seen. Use Stain On Top is offered only while another blend is in force, since pressed under its own blend it changed nothing.
+
+**Averaging order.** Pixels come from `read_window` at final size and then `panel_rgb`: area average on raw values, then contrast, then blend, never from the preview's pyramid (spec 7.10, Task 19). Contrast is done on raw floats, so a value is not
+rounded before it is stretched. Sparse stains dim when reduced (design section 6: median nucleus peak on P5 B1 1.00, 0.45, 0.30 at 1200, 400, 300 px tall), so a preview is dimmer than its export, by design.
+
+**Alignment.** The app's own `estimate_fl_offset` measures each stain against its well's reference. A **refused offset stays 0, 0 until Try**, with its best guess held only inside the aligner, and such a channel refuses to export
+beside anything else of its well until Herb chooses. **An ok result stands,** even over a hand-set offset, because someone asked for it (Task 11, as narrowed by its review: a measure asked for on one channel lands on that one). Align Again with the same answer says what it found and not a refusal (Task 20's census).
+A lower-resolution stain's window is in its own file's pixels, with the offset scaled, because the offset is in frame pixels (Task 16). A file's hash is taken after its pass, and a save landing during either restarts both, 3 tries, then Not Available. A stain whose
+measure raised is placed Not Checked, which refuses export (Task 17). When any file of an Add Files group cannot be read, its kind is unknown and it may be the gray file a stain belongs with, so every stain of that group is held back with a sentence (Task 17's fix).
+A stain past 10% on a DIC is refused, by the app's own `fl_size_fit` and `canvas_needs_confirmation` (Task 11's fixes). The stain word list, earlier beating later: Hoechst, DAPI, LaminB1, Phalloidin, Actin, P21, Ki67, Tubulin, Vimentin, Calcein, and a file-name color word beats a marker word.
+
+**How far the alignment's second opinion can and cannot see.** `register.check` shares `fl_autoalign`'s idea of what correlates, so it is a second opinion and not independent proof, and **there is no ground truth** for any offset here. It cannot detect a dropped offset
+on P4 A1, P4 A2 or P4 D1, whose true shift is past its 64 px search: those say CANNOT TELL (Task 16's fix). On the surface path, a residual under about 6 px cannot be seen (`_SURFACE_ALIGNED_PX`, on the 17 wells of `zoom_eval/register.py`'s docstring; that 14 of them go by the surface at their offsets was reported during the build, and not re-measured), so a surface ALIGNED is weaker than a votes ALIGNED,
+and each sheet says which it was. Votes are finer and still blind to a small offset: a residual within 3 px (`_ALIGNED_PX`) reads ALIGNED, so `register` says nothing about LaminB1's 2 px. `register.check` of its bright field against `sheets.placed_plane` reads ALIGNED at the measured (2, -2) and at no offset on all three colours, and Blue also at (-2, 2). Its thresholds came from those same 17 wells, with no held-out set: a right well's surface peaks at 0.18 to 0.39, a wrong one's at 0.02 at most. A hand-aligned stain and a refused well that looks right remain Herb's eye.
+
+**Scale.** A well's scale starts at None and only something with a named source fills it: no figure-wide pixel size exists. A typed value stays on its well and a later well does not inherit it, and **Use For All Wells** is recorded as such (Task 11). A version 1 pixel size stays Typed and is never made
+Measured (Task 12). Measured and From File arrive with saved wells in Delivery 3, so until then an E: well has None or what was typed. A typed value is held only in the figure.
+
+**Contrast.** Use Same Contrast stays on by default and the tool's Auto rule is unchanged. Shared contrast is first in wells order: an auto entry follows the new first channel's opening values only when that channel changes (`S.shared_from`), so a pressed Auto is not overwritten. Use Same Contrast is per key through `S.unshared`, not the tool's global `sameContrast` (Task 11). A pool sums a file once, by hash and plane (Task 20).
+
+**The figure's shape.** A well lacking a view keeps a blank row, with one note naming the wells, so the figure stays a grid. The Merged row exists when any well has 2 or more channels or a Finished Overlay, and a one-channel well's Merged panel is that channel. When Merged first arrives the Show ticks reset to Merged only, and a change leaving nothing ticked ticks everything (Task 11). An aspect already in force moves no box (Task 20's census). The notes start at 90% exact zero, 50 points of zero difference, 10% reduction difference and 5% hidden, which are starting values (the spec, by Task 11).
+
+**Export.** One refusal predicate, `export_refusal`: the alignment rule, nothing to draw, and a limit of 2**28 px on the whole figure (Task 11). The frame is `Format_RGB32`, as on the canvas, then converted to RGB. TIFF is LZW with horizontal predictor (8.6 against 10.3 MiB on B1, by writing the flow's `b1.tif` again with `tifffile` with and without it, re-measured on the final code; 14.1 against 19.9 MB on three gray wells, reported during the build, not re-measured), with lcms's built-in sRGB profile; PNG has an sRGB chunk. A file's dpi goes in its record, and the record's rectangle is the one the file's pixels were read from, so what it says and what is drawn cannot part (Tasks 16, 19). Figure text is painted with no hinting and no subpixel color, so an export carries no color fringes, which touches text pixels only (Task 18). A new stain figure's label, bar and bar text have an outline, on, 0.4% of panel height, black around a light mark and white around a dark one by Rec. 601 luma, and the bar's own rectangle stays exactly its length (Task 19's fix). A one-sample version 1 row is gray, and an old project keeps its 300 dpi and outline off (Task 12). The legibility hint is advice only, at 20 gray levels on the region mean or 40% of the region within 20 levels, a starting value Herb has not judged (Task 20).
+
+**Recovery.** After each change a copy goes down, and the last 10 are counted per run, or 10 drags of a new figure would push out all there is of a crash (Task 12). **Changed from spec 7.11 for Herb to see:** a run that ended with nothing unsaved is not offered back, since read literally the line would come up on most launches for work already saved, and a line that always appears is a line nobody reads on the day it matters. A crash or Close Without Saving is still offered, and so is an unsaved figure an Open replaced after its question. A figure dropped by New or the last Remove, which ask nothing, is offered only if the run ends with the figure still empty: another figure saved by then settles the run, and what was dropped stays on disk, unoffered. The line opens the newest copy, so where a later figure has written one, that is what it opens. Every copy stays on disk, and a settled or answered one goes at 14 days at a later run's first look at the tab.
+
+**What a save and the close take.** A save writes what a person is looking at. A number still being typed goes in first, by the path Return takes, since the floppy takes no focus and a shortcut moves none. A stain moved in Check By Eye and not yet Done has Done pressed for it, as one undo step, and the view shuts and says so. The close asks about either, and for the moved stain its question says Save presses Done and Close Without Saving drops the move. **Changed for Herb to see,** from the Check By Eye step, where a save left the move out: then the figure read saved over a hand-placed offset, and the X closed with no question, on the only hand route a refused well has. A move not Done is still in no figure, export or recovery copy, so a crash loses it. **Open and Recover Figure ask about it too,** in the words they use for an unsaved figure, since each starts a new history and no undo brings the move back, and a figure that read saved is not offered at the next launch for that, since no copy holds the move. New still asks nothing, by its own rule. **An export leaves the move out and says so:** its pixels are those of the export with the view shut, and its words and a refusal's add `Check By Eye's Move Is Not In It. Done Keeps It.`, since a save takes the move and a person who has just learned that would otherwise read the file as what is on the screen.
+
+**A statement on the harness, from Task 18's review.** Task 18's report said its 60 named mutants were all caught. That was wrong. A reviewer's own 60 in-memory patches left 34 surviving `test_zoom_figure_canvas.py`, because `grab` paints whether or not Qt was asked to, keys went straight to the canvas so focus never mattered, everything but the press ran at scale 1, and the overlay was checked for presence and not place. The tests were then rebuilt on what the event loop paints, a real focus chain and both scales. Measured after that, with the survivors the review named rebuilt from their names, since its own patches are not in the repo: 79 in-memory patches, 77 caught, and the 2 left change nothing a person can see (`WA_OpaquePaintEvent` off, the frame in ARGB32 rather than RGB32).
+
+### Verification
+
+Every number below comes from a hidden window, which stops at the raster, under the venv on Windows. How a drag feels, the real menu bar, a real file picker and Qt's key routing to Ctrl+S (a hidden window is never active, so the flow fires its `QShortcut` by its own signal) were not tried, and are Herb's checkpoint.
+
+**The real close** (`s22_real_close.py`). Each case is one process through what `main()` runs after its seam, with `main()`'s source checked for those lines: the real `napari.run`, `_quiesce_background_work`, `write_session_end`, then Python's own exit, and a WM_CLOSE posted to the real window. Seventeen states on the real P5 B1 pair, with B2 for a second figure: nothing to save, which asks nothing and is not offered at the next launch; unsaved and answered Save, whose project lands and opens; Close Without Saving, with no project, offered at the next launch; Cancel, which keeps the app with the same figure, and the next X asks again; a well also unsaved, with Cancel at the first question and at the second, each keeping the app open, the figure's project landing at the first answer and the well's bundle moving only at a later Save; an export running, refused by name with nothing at the file's name until it landed whole as LZW, alone in its folder; a close from code during an export, past what a hand can do, which left the folder empty and took 0.73 s to stop; a reading running 300 ms into a warm pass, alone and over an unsaved figure, closing in 0.11 s and 0.16 s from the X to `main()` returning, since a cold read was not tried; the aligner running, which cannot be cancelled, where the window went in 0.22 s and `main()` returned in 4.2 to 5.3 s over four runs, with the process waiting on it in `_quiesce_background_work`, bounded at 20 s; a stain moved in Check By Eye and not Done on a figure that read saved, asked about in words that say Save presses Done, where Cancel kept the app, the view and the move with the project as it was, and Save then landed the move Set By Hand; the same with Close Without Saving, which left the project as it was; the same with the floppy, which landed the move and shut the view, with nothing asked after; a number typed and not finished, landed by the floppy, and by Save at the question the X asked; and New over unsaved work with another figure then saved, which asked nothing and was not offered at the next launch, with what New dropped still on disk. **Every one exited 0, and ten further clean closes each exited 0, 0.08 to 0.10 s from the X to `main()` returning: 27 of 27 in all.** An earlier harness that used `os._exit` with a live panel crashed 2 of 12 times with exit 139 (reported during the build, not re-measured: that harness is gone), a search finds no `os._exit` on the app's route, and a normal exit here did not crash, so nothing was changed for it and `run_checkpoint.cmd`'s pause has nothing to stop on from this. The tripwire was empty. Run again on the final code, after Check By Eye landed beside it. A tripwire sees only what its own run changed: at 04:31:52 on this date, before this step's first commit, a build script with no override wrote one copy of a synthetic figure into Herb's real `~/.raman_cell_explorer/zoom_recovery`, naming files in a temp folder, and his first look at the merged tab would offer it. It is reported to him and left there, to go on his word, and `Report.real_recovery_left` lists that folder before a merge.
+
+**The first real flow through `main()` with the guards on** (`gui_flows --flow zoom_figure`). 24 of 24 steps passed, exit 0, the tripwire empty, no dialog past the guards and no slot raised. It really changes the router, with no swap, no dialog, no veto and no experiment; Add Files reads `Aligned: 29, 23 px (27 Of 28 Regions)`; Export TIFF lands 8-bit RGB, LZW, 600 dpi, sRGB, with its record; a project lands and reopens as the same figure; an export and a reading left running both land while away, with the work kept on return; and a real well's bundle read to the byte holds both directions of the floppy and Ctrl+S, with the session's and the figure's Save As told apart by their pickers' captions. A sentinel typed as a pixel size was found in the figure's document and not in `AppState`, the bundle's manifest or the experiment's index, and the bundle and dirty flag did not move. What it found: its first run read 21 of 23, both its own assumptions (the default is one Merged row, and `overview` is by the tool's rule enough). Reading its pictures found one real defect, on every well: under napari's theme a label has a 1 px margin each side that the well line's cap on its label did not count, so `B1` read `B'`. That is fixed and held by a test. A plain unit test, on the panel alone with no theme, could not have seen it.
+
+**Real-file sheets** (`zoom_eval/sheets.py`), through real Add Files, with the panel held against a reference made with `tifffile` and numpy. Its rectangle is worked out from the state's box, offset and shapes (`window_on_file`), and its area average, contrast mapping and Screen are written out. It asks the app only what the state claims: which channels a view holds, the boxes, the numbers a contrast resolves to (`zm.resolved_contrast`), a color's name (`zr._unit_color`) and whether a file of another size is a lower-resolution copy (`canvas_fit`). `align.csv` records expected and got. No offset was written into anything, and no golden was blessed. All 13 rows PASS, none NOT RUN. Every state matched section 6: P5 B1 29, 23 (27 of 28), P5 B2 51, 49 (28 of 28), P4 A1 68, 31 (17 of 21), Well A1 40x -41, -40 (28 of 36), P4 F1 refused with its best at 41, -3 (5 of 12), P4 D1 past Treat As Same Field refused with its best at 63, 150 (6 of 13), and LaminB1 at 2, -2 on Blue, Green and the uint8 Red with its one 4096 px tile (32 of 32, 28 of 38, 33 of 37). New to the sheets: HDF7_2C_26 at 0, 1 (39 of 48), with no number to be held to, on its blue plane despite the hot pixels in its others; an LZW overlay, a Deflate overlay and the 19-page stack, each a Finished Overlay and its own well, the last on its first page, with no crash. What the panel reads at file pixels equals a slice of the file on every row. At export size, on 37 panels that reduce, the export's route against the reference differs by at worst RMS 0.019 of 255 levels and by 1 level at most, and a row fails past RMS 0.1. That tolerance is set by what a 1 px error on the stain in the panel's route alone costs on the real sheets, in memory: 2.81 on P5 B1, 3.36 on LaminB1, 0.34 on P4 F1 and 0.42 on P4 D1, all of which now FAIL, where the 1.0 first set let the last two through. With `file_window`'s sign flipped or the offset dropped, also in memory, the real P5 B1 row FAILs on its file pixels and on the panel at RMS 26.14 and 26.21. It read PASS at 0.003 while the reference took its rectangle from that same function, which is the one that applies the offset. A panel that enlarges is held by its file pixels alone. `register.check` says ALIGNED on votes for P5 B1 (0, 0), P5 B2 (0, 0) and LaminB1's Blue (-1, 2), Green (1, 1) and Red (1, 1), and ALIGNED on the surface, the weaker reading, for P4 A1 (0, -1), Well A1 40x (1, 2), P4 F1 at its best match (-1, 2) and HDF7_2C_26 (-1, -1). P4 D1 at its best match reads MISALIGNED (-12, -4), as Task 16's fix reported.
+
+Each sheet was read, by a reader who is not Herb, in a hidden window's pixels. **P5 B1 and P5 B2:** the stain sits on the nuclei in all four windows, and with no offset it lands beside them; a flare of debris takes stain with it, as the design says. **P4 A1:** a cell with two nuclei in one window sits right, and the other windows are out-of-focus haze at the well's rim where no nucleus can be judged. **Well A1 40x:** one cell lines up, and its other windows are the bleed outside the well. **P4 F1, pressed Try:** three of four windows have nuclei inside their cells; in the fourth the stain is hidden under a saturated cell and cannot be judged. The no-offset row is plainly off, so the refused offset looks right by eye, and register agrees. **P4 D1, pressed Try:** two windows with nuclei look right; two show only a debris blob, with a blue rim on its lower or lower right edge, the side register's (-12, -4) would take it back from, so it stays Herb's to judge. **LaminB1:** at 2 px no window can tell by eye. Red's raised floor tints Merged brown, Red shows the blocks its survey named, and the hint says the box on Merged is hard to see. **HDF7_2C_26:** its stain draws whole cell bodies, and Screen on this pale bright field leaves a washed-out Merged, which is Blend's to change and no fault of the pixels. **LZW overlay:** one file of three coverslips is labelled A2, its first token, which is a thing to rename by hand. **The 19-page stack** shows its first page and says nothing of the other 18.
+
+**A figure on another tab** (`s22_held_on_another_tab.py`, through `mem.peak_in_child`, on P5 B1): the tab open and empty 659 MiB, the figure read 777 MiB, and 778 MiB on another tab, so about 118 MiB held; with Merged, DIC and Hoechst ticked 804 MiB on either tab, about 145 MiB. The peak while reading was 1441 MiB, and the OS's own number never falls, so that is the reading's and not what is held.
+
+**The scale audit** (`zoom_eval/scale_audit.py`). Eleven rows. No source, an objective in a file's name and tags, a `pixel_size_um` tag, a blank and an impossible typed value all give state None and no bar, read from the exported pixels against the same figure with the bar switched off on every panel (`S["style"]["scale"]["panels"] = []`), so no row is compared with itself. A white mark drawn with no source, patched in for a test, reads as a bar and fails its row; one drawn past that switch would be on both sides and is not seen. Typed, typed on one of two wells, and Use For All Wells draw a bar of 40 px by the pixels and 40 px by the record, on the right rows, named in the legend and the record. An old project stays Typed at its 0.5895, read from the drawing list since its files are not here. Measured and From File are NOT RUN, as they arrive with Delivery 3, so that command exits 2.
+
+**What a review of this step found, and what holds it now.** A sheet's reference once took its rectangle from the function it was checking, the scale audit compared a figure with itself, and neither could see the defect it was named for: both read PASS under an in-memory patch of that defect, and both are fixed as above. 31 in-memory patches of these fixes were then run against their tests, outside the repo, and all 31 turned them red once one test was rebuilt: a raised slot first propagated through `processEvents` and reached the row as a fallen well, so it now rises from a real click, as `SlotErrorGuard` describes. They include the two wires with no fast test before, the end of a run reaching `end_of_run` and the first look pruning what is settled. Nothing here tried a real focus chain or Qt's key routing to Ctrl+S, so a number being typed is tested by its field's text, in a hidden window, and that remains Herb's checkpoint.
+
+**What a whole-branch review found of the tab for a person, and what holds it now (2026-11-04, for Herb to see).** Five reviewers, each finding then re-run by a skeptic on synthetic files, and these are the ones about what the tab does for a person; each has a test that was red first. A reading that landed while another tab was on screen gave the parked, invisible canvas the focus, so letters typed on the other tab vanished and an arrow moved a box unseen: a landing on a parked tab now takes no keys. When one Add Files press held files of two groups, what the first group said of an all-zero or no-TIFF file was wiped as the second landed, since each group is its own commit: a press's sentences are now kept by its key and said again after each. A stray PNG's `Is Not A TIFF` note was filed under its file until that file read again, which is never, so it held a line of the footer until New: it now goes with its group and is said once; and since the group's sentence was then nobody else's, a Relink to a PNG said nothing and changed nothing, where a Relink to a missing file still said so, so a relink's landing now says its group's sentence before an empty group ends it (2026-11-06). **Show F1** and a chip's press scrolled the sidebar and not the canvas, so the well's panels stayed off screen: the canvas now scrolls to the row's first panel. A row's label named its kind by the figure's first channel of that kind, so a well whose gray file was called BF read DIC once a DIC well was in the figure, a wrong word over an exported panel: the row now names this well's own channel (`zm.well_view_name`). Two wells with one label read alike in every sentence, offer and Show button: a repeated label now reads `B1 (Well 2)`, as the tool's `rowName` adds the row, so the Combine offer of a DIC and its stain added in two presses reads `Hoechst Belongs With B1 (Well 1) DIC?`. **Last Export** and Show In Folder outlived their figure through New and Open: both forget it. **Use Stain On Top** was offered under Stain On Top, and the measure under it is above (**Under Stain On Top**). A hand-edited project with a wrong type in a field (`nextId` a word, `autoPct` one number, a typed scale of -1 or 0, a box of no width) opened with no word and raised at the next click or stated a false scale: `_check_document` now holds each field to its blank's kind and refuses with the damage sentence. A generator job cancelled between its steps (Check By Eye's reads, the hidden-stain job) held the cycle job, steps, frame, job, which pinned the worker's Task and its signal carrier until the collector found them on whatever thread it ran: the engine lets the generator go when a job is dropped, and the job then goes by refcount. The design's 8.4 named a cache cap that was never built; the code is as it was (no eviction until a measured number hurts) and the design and `docs/ZOOM_FIGURE.md` now say what is held.
+
+**Tests.** 2330 targeted tests pass in 170 s and 1 is skipped, which asks for a machine without the Windows platform, with the repo's lint-like tests, the notebook's table of contents among them. Against the design's budget the time is missed (9.3: the feature adds under 60 s to the fast suite, and the plan 30 s more for its harness): the three widget modules alone take 102 s for 294 tests (71.8 s for 295 once what earlier modules leave alive is frozen out of their collections, 2026-11-06), and the 35 test modules this branch added 204 s for 2,205 tests, offscreen, on a machine with another full run of the suite on it (2026-11-05; the evaluation entry above has the numbers and what was done about them). The full suite and Python parity are Task 23's, and were not run.
+
+## 2026-11-04 — Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide
+
+### Motivation
+
+When the aligner refuses a well, P4 F1 and P4 D1 among them, the Zoom Figure tab has only offered its best guess or no offset, and the
+button for looking said it was coming. This is the one place a person moves an offset by hand, and a sign wrong here would misregister a
+figure with nothing to show for it. It is still on the branch and reaches the app Herb runs only on his word.
+
+### What was implemented
+
+`zoom_check_view.py` takes the canvas's place with up to 4 windows of the well, the gray as it is and the stain over it as a yellow outline
+with a dark edge. A drag, an arrow or the two number fields move the stain, Done is one undo step, and Cancel and Esc put it back. The offset
+being tried is the view's alone, so it reaches no export, recovery copy or undo step until Done. As first built it reached no save either, and that changed with the close (the Delivery 1 entry's **What a save and the close take**): a save now presses Done first. `zoom_windows.py` picks the windows from the cell means
+of the file's pass, on a job, where the most outline would be, spread across the field as far as signal allows, and a part of signal too long
+for a window scores nothing unless there is nothing else. **Hold To Hide** on a stain's
+line takes it out of Merged, and out of the view if it is the one there, while pressed. It is a look in the preview and no state.
+
+### Methodological decisions
+
+**Done sets a channel to Set By Hand only if the offset really changed,** so a stain moved out and back, or a look with nothing moved, marks
+nothing unsaved and leaves its state. On a refused well, Done makes the figure ready to export, and the legend, record and Export Check say
+Set By Hand with the aligner's number beside it. **A step on the screen goes to the file's frame through `to_file_rect`,** so Right on a
+flip_h + 270 view is `(0, 1)` of offset, as the plan said, and on flip_h + 90 it is `(0, -1)`. That is held against a mark moved in an array
+under spec 7.5's rule, and against the stain's own marks found on screen before and after, in the view and by the export's route, on an
+unturned view and each of the three turned views saved wells use. **2:1 is one file pixel to two of the screen,** so a 100 device px
+drag is 50 file pixels. **Changed for Herb to see:** the button first read 1:2, which in the approved mock (`make_mock_sheet.py`), the design
+reviewer's sheets and tools such as Lightroom's Navigator means a reduction, and here it did the opposite. The behaviour stays and the label
+now says it. On real F1 and D1 at 1707x1067 and scale 1.5, a window at 2:1 holds 489 by 367 file pixels, nucleoli and nucleus edges can be read and an
+arrow is 2 screen pixels. The mock's reading, drawn by a reviewer's script, holds 1956 by 1468 with 6 to 15 nuclei, no nucleoli, a 3 px outline covering 6
+file pixels and an arrow of half a screen pixel, which cannot be seen. If he also wants that wide look it is a third button and not this one. The hand's moves are kept unrounded and rounded
+only for the offset, so ten drags of 5 px at 2:1 come to 25 file pixels. An arrow is 1 or 10 native pixels at either zoom, the canvas's
+constants (contract section 23). **The status line gives a move as the change of offset,** `Offset Changed By 0, 1 Px`, as the fields and the
+legend have it, since on a turned view a step right is not a change across. **The outline starts just above zero on a stain thresholded at export:** half of the peak drew a blob inside
+each nucleus on the real P4 F1 pair, and all of its signal drew the nucleus. A stain with a real floor is split by Otsu on the window. No
+pixel route changed: the view reads through `zoom_render._read`, the route an export draws by.
+
+**A connected part of signal wider or taller than a window scores nothing,** keeping it only if nothing else would be left on the gray. Windows score by outline, so stain along a well's rim
+won them where a person cannot judge. A part is measured over the whole file, so the gray's edge cannot cut a rim short enough to count. This chooses where a person looks and
+changes no offset and no pixel. Measured hidden on the seven wells the sheets use, each at its offset, before the rule: Well A1 40x window 2 was 92% white in its middle 256 px, a
+101,870 px part with no DIC edge under it and a best fit at (-40, 39), and P4 A1 window 2 a 694,081 px part with a best fit at (-56, -20). With the rule, in the code and on the real view: Well A1
+40x reads 1.4% to 3.8% white, P4 A1's best fits are within 10 px of its accepted offset, P5 B1's first window comes off a 50,464 px debris blob with its best fit at (0, 0), LaminB1 falls from 26% to 75% white
+to 11% to 51%, and P4 F1 and P4 D1 keep exactly the same boxes. These windows are not the ones on the sheets, which pick their own (`sheets.signal_windows`). By eye, in a hidden window's pixels, a reader who is not
+Herb: P5 B1 and P5 B2 show nuclei in their outlines, with one window of B2 on a string of debris; Well A1 40x shows cells and nuclei, though its first window keeps a bright wedge in one corner and outlines of whole cells;
+P4 A1 shows cells and nuclei, one window on out-of-focus haze and one with a saturated blob. **LaminB1 still looks at its rim:** its parts there are broken small, and at 2 px no window could tell anyway.
+
+### Verification
+
+Targeted tests of the windows, the view, the panel and the census pass, and 13 defects seeded at runtime, a flipped sign among them, are each
+caught. On the real pairs, hidden, on the windows platform at scale 1.5 (`s21_check_by_eye.py`): a drag in the view on P4 F1, three runs at each
+zoom, is 10.9 to 11.3 ms from input to painted at the median and 11.6 to 12.2 at p95, with none over 50 ms, and these numbers stop at the raster.
+`placement.audit` found nothing at 1366x768, 1707x1067 and 1920x1080 with the view open, and the census went in, pressed everything and came
+back. By eye, an impression only since the aligner refused both wells and there is no ground truth: at 0, 0 the outlines on P4 F1 lie beside
+the nuclei, at 41, -3 they lie round them, and P4 D1 at 63, 150 looks the same. On P5 B1, whose offset the aligner accepts at 27 of 28 regions,
+they lie round the nuclei too. How a drag feels on a real display is Herb's.
+
+**What a review of this step found, and what holds it now.** Tab or a click from one number field to the other took focus to the canvas, since the first number goes in as its field loses focus and the
+view then took the keys, so the second number's digits went nowhere with nothing said. Every test had committed with Return in a hidden window, which has no focus. It now takes the keys only from a field that
+still has them, held with the window forced active, which works on the offscreen platform. The 13 seeded defects above were not the measure they read as: of a reviewer's 18 runtime patches, outside the repo, 8 left all 110 tests
+passing. No test held where the gray is drawn, where a window lands on a turned view, a drag at a display scale other than 1, Done's end of a running measure, the numbers on the status line, the y half of the on-the-gray limit, or
+the view's claim on a key the window's shortcuts want. The code was right on all of these by the reviewer's own raw-file comparison, and tests now hold each: the gray has a mark of its own, found in the view and by the export's route on the screen's frame.
+All 18 of the reviewer's, with the one about the status line rebuilt for its new words, and 14 more for these fixes now turn the tests red, and those patches are not in the repo either. In the real app through `gui_flows.boot`, hidden and forced active, on real F1: 41, Tab, -3, Return gives 41, -3 with
+focus back on the canvas, and a refused export with a move says so. On real P5 B1 saved clean: a key before the windows land reads `Offset Changed By 1, 0 Px` with no count of windows, an export with a move is
+said to leave it out, and Open over it asks, keeps the view on No, and on Yes opens with the offset at 29, 23. The tripwire was empty, with no dialog past the guards and no slot raised. `s21_check_by_eye.py` ran again on the real pairs: a 100 CSS px drag at 2:1 at scale 1.5 is 75 file pixels, `placement.audit` found nothing at its three sizes, and the census went in and came back. Its drag timings above are from before these fixes and were not measured again. Real focus by hand on a real display remains Herb's.
+
+## 2026-11-04 — The Zoom Figure sidebar is whole, and the footer exports
+
+### Motivation
+
+The folds of the Zoom Figure tab showed their state with nothing in them, and the export buttons said so. Herb's check of a real figure
+needs them, and a contrast drag is part of his drag check. This is still on the branch and reaches the app Herb runs only on his word.
+
+### What was implemented
+
+`zoom_figure_sections.py` holds the table, Boxes, Scale Bar, Style and Export Options, and `zoom_contrast_section.py` the Contrast fold
+with its histogram. `zoom_ops.py` gained the box fields, Copy Box Sizes, Panels, aspect, panel 1 mode, Auto, Full Range, typed limits,
+percentiles, pooling, Use Same Contrast, the style fields and the figure width. `zoom_figure_export.py` is what the footer's buttons do:
+a snapshot in the tick of the press, the engine's export job, progress, a real Cancel, Last Export with Show In Folder, and Copy Caption.
+Channels and saved wells are left out, since they arrive with Deliveries 2 and 3 and a control that crashes or does nothing is worse than
+none, so Left To Right states Zoom Levels and offers no second choice.
+
+### Methodological decisions
+
+A pool sums a file once however many wells hold it, by its hash and plane, so a file added again for a second region weighs no more in
+Auto. A float file on another value range stays out of the pool, as in the tool. Auto and Full Range read the source's histogram when
+contrast is shared, the first channel's or the pool's, while Drawn At Full Color reads the selected channel's own file. A typed Min or Max
+ends Auto only if it changes the value, so passing through a field does not. Use Last Value offers only what was typed in this panel's
+life, since nothing typed may be stored outside the figure. A typed bar length more than 2% from a whole number of pixels says so once. An
+export's own hidden shares take the place of the low-priority job's if the figure has not moved on, and the Copy Caption legend uses the
+last measured shares. An export does not mark the figure saved. All this is on screen only or in the legend and record: no pixel route
+changed.
+
+### Verification
+
+Targeted tests of `zoom_ops`, the sections and the panel pass. On the real P5 B1 pair in a hidden window (`s20_sections_drive.py`): every
+fold opened and pictured, a typed scale, a contrast drag, Auto, Preview Size at Export Pixels, and a real export of each kind, with no
+slot errors, no dialogs and the profile tripwire clean. Hidden numbers stop at the raster: how a drag feels is Herb's check in the morning.
+
+## 2026-11-04 — The Zoom Figure tab is the real panel: the wells, the figure's own document, and real pixels
+
+### Motivation
+
+Step 1's trial panel only had to answer whether a native drag could feel right, on two named files. The tab now has to hold a real
+figure: any files, Add Files and Combine, each channel's alignment state and what it offers, New, Open and Save, and recovery. Herb's
+drag check in the morning runs on this panel, so Add Files has to work by then. This is still on the branch and reaches the app Herb
+runs only on his word.
+
+### What was implemented
+
+`zoom_figure_panel.py` holds the document and the one data flow: a control calls an operation, the operation commits, and everything
+syncs from the state and `figure_status`. `zoom_sections.py` is the sidebar, `zoom_preview.py` the pixels, `zoom_figure_jobs.py` what is
+asked of the one job engine, and `zoom_figure_files.py` Open, Save, Look Again and the Recover Figure line. `zoom_ops.py` holds the new
+operations, and `zoom_project.relink` a relink with its hash rule. The trial panel and its two job names are gone. Layout, Table,
+Boxes, Contrast, Scale, Style and Export Options are fold headers with their state and no contents yet, and the export buttons are not
+wired yet, so they say so.
+
+### Methodological decisions
+
+No pixel changes route: every panel still goes through `zoom_render.panel_rgb`, and only its reader differs, so a preview and an export
+cannot disagree about where a stain sits. A Merged panel stays on the overview until all its reads are exact, then swaps once. By the
+tool's rule a panel whose crop is at least twice the overview's factor per output pixel, typically panel 1, stays on the overview on
+screen, and an export never uses it. The hidden-stain number is measured at export size off the GUI thread and refuses nothing. Under one
+blend the last number stands until the next lands, so its line does not blink on every drag, which means that for a moment after a drag
+it can be the previous box's number. A relink keeps a stored alignment only when the SHA-256 matches. A different file goes back to Not
+Checked and is measured again unless the offset was set by hand, and a new reference does that to all the stains of its well.
+
+### Verification
+
+`test_zoom_figure_panel.py` presses the panel by label in a hidden window, with real small files. On the real P5 B1 pair, hidden, on the
+windows platform at 1.5, Add Files through the picker placed one Merged well aligned at 29, 23 px, 27 of 28 regions, as the design
+measured, and the real app booted hidden with the tab showing the same figure, no dialog and no change to the operator's files. Those
+numbers stop at the raster: how a drag looks on a real display is Herb's to judge.
+
+## 2026-11-03 — The trial panel's frame log no longer counts a hand at rest, and its words move during the first read
+
+### Motivation
+
+Review of the Zoom Figure trial panel found two faults a hand would meet at checkpoint 1. A tremble under the 3 px drag threshold
+started the frame log's clock and painted nothing, so the drag's first frame reported the pause as latency: 427 ms against 18 ms for
+the next. Herb's verdict is tied to that log. And the words in the middle of the canvas stayed at 0% during the first read while the
+sidebar's percentage moved, which looks stuck.
+
+### What was implemented
+
+The clock starts below the threshold's check. Each change of the reading words repaints the canvas while it has no figure, which
+also covers a press again after a missing file. With a figure drawn it asks for no paint, so a drag during a pass pays nothing.
+
+### Methodological decisions
+
+The frame log is an instrument, so this changes one number it reports and no pixel. The bench has its own clock and is not affected.
+
+### Verification
+
+Hidden on the real files at scale 1.5, entered and then shown as the tab does, with the old behaviour patched back for the same run:
+the words painted 23 times in the 1.9 s before the DIC landed, on a read that was not cold, against once, at 0%. Press, a 1 px move,
+400 ms at rest, then a drag: the first frame reads 20.2 ms with 19.7 ms of paint, against 427 ms with 20.9 ms of paint. The panel's
+tests also now hold what they let through: the pictures of every row following a drag, a stale refine arriving with the hand still
+down, and the second stain in Merged. Each was seen to fail under a runtime patch removing what it holds.
+
+## 2026-11-03 — A well save waits up to 5 s for a reader at its final replace
+
+### Motivation
+
+On Windows `os.replace` is refused while anything holds the file it would replace, and a well save ended in a bare one. The
+Zoom Figure reader holds a file for one batch at a time, yet a reader like that still let only 11 of 72 bare replaces through
+(design section 8.4). This is the one change to save code in Delivery 1.
+
+### What was implemented
+
+`write_zip_incremental` now ends in `raman.core.safe_replace.replace_retrying`, asked to try again every 10 ms for up to 5 s and
+then raise the last refusal. `witec_folder.replace_retrying` moved onto the same function and keeps its own budget of 0.2 s, tried
+every 50 ms, what its five tries took, so a list open in another program is still reported at once.
+
+It is every 10 ms and not the function's default of 50 because the reader decodes while it holds the file, so it lets go only for
+the few ms it takes to copy a batch, and a slower poll can miss that for the whole budget. A whole plane read from a copy of a
+761 MB file at 100 MB/s, about what E: gives cold, with one save arriving half a second in, refused 2 of 6 saves at 5 s at every
+50 ms. At every 10 ms all 8 of 8 landed, in 1.06 to 1.49 s, at no cost to the reader.
+
+### Methodological decisions
+
+No data changes: it is still one atomic replace of the same bytes, and the old session stays whole until it lands. A save that
+is really refused now takes up to 5 s longer to say so. The revision guard is still read once, before the replace, so if
+something holds the file, another process's save landing inside those 5 s could be overwritten, where the window was a moment
+before. It takes two writers on one session at that moment, so it is left as it is and noted here.
+
+The 5 s is a budget, and a save can still be refused. The real `write_zip_incremental` against a holder on a thread landed 5 of 5
+with holds of 0.1, 0.5 and 1 s and gaps of 5 to 10 ms (at every 50 ms the last two each refused 2 of 5). A holder of 20 ms that
+re-opens with no pause at all still refused 4 of 5, and one that never lets go refuses every time. The save then raises after 5 s
+with the old session whole, and leaves its `.tmp` for the next save to overwrite.
+
+### Verification
+
+A reader on a thread against 20 real saves passes 25 of 25 runs, and fails 3 of 3 with the retry taken out at runtime. That reader
+is a friendly one, windows of 100 x 100 px with a 10 ms sleep, so it shows the retry exists and not that it is enough. The runs
+above are what show that, and so do real reads looped with no sleep on a copy of a 453 MB file: 8 of 8 saves landed against each
+of a hash, a whole plane and windows of 2000 and 500 px, the longest wait being 0.35 s. None of this timing is a CI test. New tests
+pin the wait at the save, what the save asks for, and the short budget at the hand-off, and each goes red when its site is put back.
+The tests of both modules' users pass: `test_session_incremental.py`, `test_session_io.py`, `test_shared_capture.py`,
+`test_witec_folder.py`, `test_for_witec_exports.py`, `test_session_fl_restore.py`.
+
+## 2026-11-03 — A Zoom Figure tab in the menu bar, for now a trial panel to judge by hand how a native drag feels
+
+### Motivation
+
+Herb asked for the ZoomFigure tool as a tab of the app, and how it feels is a requirement. Whether a native panel can match the
+page is the design's real risk, so Step 1 puts a throwaway panel in the real window before anything is built on it. Herb's hands
+decide at checkpoint 1, and if it feels worse than the HTML the plan stops and comes back to embedding.
+
+### What was implemented
+
+- **The tab.** `Zoom Figure`, right of Machine Learning, not bound to a well: pressing it swaps nothing, asks nothing and works with
+  no experiment. It is built once and re-shown. A build that fails says so through `dialogs.error`. `main()` paid with 8 blank lines.
+- **`zoom_feel_spike.FeelPanel`,** deleted when the real tab comes. Three rows of four panels sharing boxes on the P5 B1 files, read
+  only from E: on a worker: DIC, Hoechst, and Merged by Screen over the DIC with gamma 1.5 on the stains and a second stain, the same
+  Hoechst in green, only to load the compositor. Box drag, a contrast slider, a streaming pass and pyramid, exact pixels on release.
+  With the files missing it says so in words. `RAMAN_ZOOM_FRAMES=<path>` logs each frame's numbers and the real scale to JSONL.
+- **`channel_merge`.** `set_channel(..., keep=True)` keeps a channel's values from its first compose, for the rows of one panel.
+  Gamma lifts exact zero off zero before `cv2.pow`, which took 1.75 ms against 0.24 ms at 0.25 Mpx with 92% exact zero.
+- **`tools/zoomfigure_html/run_checkpoint.cmd`** starts a second copy from the worktree with its settings, Open Recent list, recovery
+  folder and frame log in a temp folder. The bench and the hidden boot are in `docs/zoom_figure/probes/harness/s8_*.py`.
+
+### Methodological decisions
+
+A figure's preview only: nothing here measures a stain or writes to a well. The offset (29, 23) is this pair's measured one, in
+`shift_plane_to_bf`'s convention. The lift off zero comes out at most 2.6e-8 at the tool's highest gamma, which `1 - v` rounds away
+and no 8-bit level can see, and a test checks that at gamma 0.1, 1.5 and 5 over every gray level. Gamma 1.5 is there to load the
+compositor and does brighten the stain on screen. The reduced-size composite during a drag was not needed and is not in.
+
+### Verification
+
+Bench on the real files, hidden, `windows` platform at scale 1.5, calibrate reading 30.0 and 150.1 ms, 4 runs of each scenario at
+1 to 7% CPU, 200 moves each and all 200 composed: input to painted median and p95 of 18.0 to 18.3 and 19.8 to 21.9 ms for a box drag,
+11.2 to 11.4 and 13.3 to 14.3 ms for a contrast drag, and 18.6 to 18.8 and 23.7 to 24.8 ms for a box drag during a cold read, with
+the disk's own counter showing 208 to 224 MB read from E: during each drag. Target: median under 20 ms, p95 under 50 ms. The first
+build read 42 and 45 ms for a box drag and 30 and 32 ms for contrast. The film shows every row filled in every frame, with no flash.
+**These numbers stop at the raster.** A hidden window presents nothing, so they say what the GUI thread spends and not how a drag
+looks on a real display. Hidden real boot through the capture seam: the tab appears, the router and the bullet move, no well swap,
+no dialog, no experiment, the picture is right by eye, and the tripwire's list of changes is empty.
+
+## 2026-11-03 — The tripwire watches the whole explorer folder and any .rexp, and the tree guard refuses a worktree run from the main checkout
+
+### Motivation
+
+A review of the harness's guard found two holes. The tripwire watched only `recent.json` under `~/.raman_cell_explorer`, and
+`snapshot` could not take a folder, so a write to the model cache or the Zoom Figure recovery copies went unseen, and a `.rexp`,
+which is a folder, could not be checked at all. Design section 9.1 names both. And the tree guard compared folders, but every
+worktree sits inside the main checkout, so a run started there with `raman` from a worktree passed.
+
+### What was implemented
+
+- **`gui_env.profile_paths`** walks `~/.raman_cell_explorer` and lists every file at any depth. `recent.json` is still listed when
+  it is missing, so a snapshot sees it appear.
+- **`gui_env.snapshot`** expands a folder into the files under it. A folder it cannot list raises, as a file it cannot read
+  already did, where `os.walk` by default would pass over it without a word.
+- **`gui_env.isolate`** also compares `git rev-parse --show-toplevel` for the working directory and for `raman`'s folder, and gives
+  the same "not under" refusal when both are known and differ. Where git cannot answer for either, the folder test stands alone.
+
+### Methodological decisions
+
+Test support only: the app's normal path never calls any of this, and no measurement, analysis or saved data changes. Every file
+is hashed on every snapshot, with no shortcut for a matching size and time: with the 158 MB model checkpoint a snapshot of the real
+profile took 0.06 s, far under the second that would have called for one. The tripwire watches files, so an empty new folder is
+not named. It also cannot tell who wrote: once the tab saves recovery copies, Herb's own running app can trip it, as it already
+could through `recent.json`.
+
+### Verification
+
+- `test_gui_env.py`, 32 tests, including two nested `git init` folders and a fake home throughout. Eight defects seeded in a copy
+  of the module were each caught: the walk skipping a locked folder, only the top level of either folder, a folder not expanded,
+  the recent list dropped, the git check gone, a refusal on one unknown answer, and git's absence raising.
+- The real pair, asked read-only from the worktree: `raman` from this worktree is under the main checkout by folder, and `isolate`'s
+  test now says it is not in that working tree, while from the worktree's root and its `src` it is.
+- Every test that reaches `isolate` still passes from the tree root: `test_gui_flows.py`, `test_gui_capture_scenarios.py`,
+  `test_gui_probe.py`, `test_recent_experiments.py`, `test_rig.py` and `test_bench.py`, 284 passed and 1 skipped with `test_gui_env.py`.
+  No app was booted, and `test_gui_golden.py`, which boots one from the repo root, was not run.
+
+## 2026-11-03 — The bench's self-test can say no to a coarse timer, a moved cursor or a raising handler, and the audit gives an unnamed control a row
+
+### Motivation
+
+A review of the interaction bench and the placement audit found places where each could read better than the truth. The bench's
+self-test could pass on the very timer floor it exists to catch, and read PASS while moving the real cursor or raising on every
+move. Input to painted read a whole cadence too long for a handler that paints synchronously, and Task 8 gates on that number.
+A film or overlay that could not be written was reported as written. An unnamed button could sit fully under a label with the
+audit clean. And of 13 defects seeded in memory, 12 left all the tests green.
+
+### What was implemented
+
+- **`bench.calibrate`:** `ok` also needs the heartbeat's median at most `rig.MAX_TIMER_FLOOR_MS` (5 ms), and no real cursor
+  following either of its drags. It gives back `cursor_moved` too.
+- **`bench.selftest`:** the verdict is now `_selftest_ok`, which also needs every run free of `cursor_moved` and `errors`, and the
+  printed table shows both. A run where no move paints has no paint gap, and the worker route no longer ends the self-test on
+  `2 * None`.
+- **`bench.run_drag`:** a drag the real cursor follows stops at that move and releases there, and `cursor_moved` stays true. Input
+  to painted starts the wait before the handler runs, so a `repaint()` inside the handler is timed from its own move. A film that
+  cannot be written raises `OSError`, and a drag stopped before its first frame has no sheet and `film` None.
+- **`placement.audit`:** a button, combo box, line edit or slider with no `objectName` gets a row, judged like any other, with one
+  more problem saying so. A tab bar's scroll buttons no longer get rows. `overlay` raises `OSError` if it cannot write, and the
+  sample form holds a slider, as it claims one control of each common kind.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes. The input-to-painted change alters
+only a handler that paints inside itself: one using `update()` read 0.14 ms median after it, against 0.2 in the review's probe
+before it. The bench has not yet measured the real panel, so no earlier result is affected.
+
+The floor has to be asked apart from the stall. Through a 16 ms heartbeat the seeded 150 ms stall read about 150 in 3 of 8 runs
+and 165 to 168 in the rest, by where it fell against the timer, so the docstring's "just misses" was wrong and `ok` passed 3 times
+of 8. The floor is asked in `calibrate` only. A per-run check would be wrong, since a 30 ms paint alone puts the heartbeat's
+median at 31.5 ms (measured). So a drift that begins after `calibrate` shows only in each run's own `heartbeat`, for the reader.
+
+A drag the cursor follows releases where it stopped and not at the last point, because a release away from the last move delivers
+one more move (measured: released at the far end, 4 driven moves reached the widget as 5, and the box jumped to the last point).
+
+What counts as Qt's own was measured and not assumed. Across 26 kinds of widget, the unnamed buttons, combo boxes, edits and sliders
+that Qt builds outside a dialog are a scroll bar, an editable combo's line edit, a line edit's clear button, a tab bar's close
+buttons and a tool bar's action buttons, so `QComboBox`, `QLineEdit`, `QTabBar` and `QToolBar` are the composites. This is narrower
+than "anything inside a composite control". A bare button set into a table cell gets a row, since an app put it there, and so does
+a `QDialogButtonBox`'s button when that dialog is audited itself. A bare control in a window not open gets none, since Qt's own
+dialogs hold some that no one chose, and it waits until that window is audited. A named control always keeps its row, wherever
+it sits.
+
+Beyond the review: `calibrate`'s cursor check, since the drive it uses now stops early and could otherwise pass; the worker route's
+`None`, found by running the self-test with every move raising; and the tab bar's scroll buttons, found while measuring.
+
+### Verification
+
+- Each fix's test failed first for the right reason, among them n 9 against 10 moves for `repaint`, `DID NOT RAISE` for both saves,
+  and `TypeError` on `2 * None`.
+- The review's probes rerun on the fixed code, hidden: with a 16 ms heartbeat, `ok` False in 8 of 8 (4 offscreen, 4 native) with
+  the stall reading 150.09 to 150.13 in 3 of them and the floor 15.94 to 16.14. A `repaint()` canvas reads latency median 0.12 ms, n
+  60, against 16.22 and n 58 in the review's probe. The unnamed button under a label gives one row with both problems. Whole
+  self-test with `QCursor.pos` on a spot of every run: `ok` False, each run stopped at 40 moves of 200. With every move raising: `ok`
+  False, 200 errors in each run.
+- Bench self-test, clean, hidden: PASS on `windows` at 150% (seeds 30.0 and 150.13 ms, floor 2.0 ms) and offscreen (30.0, 150.1,
+  2.0). Placement self-test: 5 of 5 caught and nothing flagged on the clean form, on both. The film and the clean overlay were read.
+- `test_bench.py` and `test_placement.py`: 96 passed offscreen in 13.4 s, 96 passed hidden on `windows`, and with `CI=true` 95
+  passed and 1 skipped. That is 17 more tests than before in no more time: 9 tests moved to `cadence_ms=0`, and three share one
+  calibration. `test_input_to_painted...` went from 56 points to 26 and `n >= 8` to `n >= 4`, and `test_a_worker_keeps_running...`
+  from 40 points to 20 with its bound unchanged. The full suite was not run in this step.
+- 42 defects seeded in memory, one process each, offscreen: the review's 13 and 29 that undo the fixes. 41 turned a test red. The
+  survivor is the clock never being detached, which the review judged benign, as the clock dies with the call, and it has no test.
+
+## 2026-11-03 — A report refuses a self-test that is not a bool, the rig's guards say what they cover, and a 16-bit color PNG keeps its numbers
+
+### Motivation
+
+A review of the evaluation package found three places where it could read better than the truth, and two checks that could
+be broken with every test green. Each is a harness's word on whether something works, and the next steps lean on all of them.
+
+### What was implemented
+
+- **`zoom_eval.report`:** `add` refuses a `selftest` that is not True, False or None, as it already refused an unknown
+  status. The bench gives its self-test back as a dict with `ok`, and a dict with anything in it is true, so `{"ok": False}`
+  read PASS and "self-test passed". A caller now passes `result["ok"]`.
+- **`gui_flows`:** `RealDialogGuard` also refuses the six `QMessageBox` statics, `QFontDialog.getFont`, the four `Url` file
+  pickers and `saveFileContent`. `UndrivenModalGuard` also refuses `open` and rejects the dialog, so a flow waiting on
+  `finished` goes on down the cancel path.
+- **`zoom_eval.rig`:** the docstring no longer says no real dialog can open. It says what the guards cover and what they do
+  not. The self-test's exit on a failed step, its tripwire step and `_visible_windows` each have a test now.
+- **`zoom_eval.imgdiff`:** a 16-bit PNG with color or alpha is decoded by OpenCV and not Pillow, which has no such mode and
+  cut it to 8 bits with no word said.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes. No current export is a 16-bit
+color PNG, and the compare has not yet judged one, so no earlier result is affected.
+
+Three things went past what the review listed, because a measurement asked for them. `QColorDialog`, `QFileDialog`,
+`QFontDialog`, `QInputDialog`, `QMessageBox` and `QProgressDialog` each hold their own `open`, so a patch on `QDialog` alone
+reaches none of them. Pillow cuts 16-bit gray with alpha as well as RGB and RGBA. And the `Url` pickers and `saveFileContent`
+were left out earlier because nothing in `src` calls them, but that also made the rig's claim untrue, and refusing them is
+one line each.
+
+A message box answers Cancel whatever it offers. A real one closed with no press says Ok, or No for a question (measured), and
+one offering Ok and Cancel must not read as Ok. So `== Yes`, `!= Yes` and `== Ok` take the cancel path, and only an app testing
+`== No` on its own would not. The one app caller that reads the answer tests `!= Yes`.
+
+The rig's promise is narrowed, not met. A window that comes up by a plain `show` (any dialog, a `QProgressDialog` past its
+delay, a `QErrorMessage`) and a `QMenu`'s `exec` get past both guards, measured offscreen with `guard_saw` empty. The print
+dialogs hold their own `exec` and were deliberately not run, since on Windows they should be the system's own window on any
+Qt platform (recalled and not checked).
+Nothing in the app uses them. Only `show_hidden`'s look at the real screen would see a window shown this way, once it is there.
+
+### Verification
+
+- Each fix's test failed first for the right reason: no refusal in `report`, max 0 for 1000 against 1010 in `imgdiff`, and a
+  stand-in static reached in `gui_flows`. The dialog test in `test_rig.py` closes whatever really opens, so a route the guards
+  miss fails by name in seconds and does not sit out the child's timeout. The self-test and `_visible_windows` tests pass on
+  the code as it was, so they were checked by seeding defects.
+- 33 defects seeded one at a time in a throwaway copy of the tree, among them `report(); return 0`, `touched = []` and
+  `_visible_windows` returning `[]`: all 33 turned a test red. The channel order is checked against a PNG written by hand, as
+  OpenCV writing and reading its own would cancel a swap.
+- `_visible_windows` is pinned hidden on the `windows` platform. Only `IsWindowVisible` is stubbed, and no window was shown.
+- Rig self-test hidden on `windows` at 150%: 10 of 10 steps, the operator's files untouched, and the picture was read.
+- `test_report.py`, `test_imgdiff.py`, `test_rig.py`, `test_gui_flows.py`, `test_gui_env.py`, `test_bench.py` and
+  `test_placement.py`: 341 passed, 1 skipped (it is for a machine with no `windows` platform). The full suite was not run in
+  this step.
+
+## 2026-11-03 — A bench times every drag frame from outside the widget, and an audit says which controls an operator can reach
+
+### Motivation
+
+Design section 9.2 asks two things no green test answers: what a drag frame costs on the GUI thread, and whether an operator
+can reach every control at a given window size with its text whole. Step 1 needs the first, and Delivery 1's sidebar the
+second.
+
+### What was implemented
+
+- **`zoom_eval.bench`:** `run_drag` sends a real press, moves and release through `QTest` on the window's handle inside one
+  `QEventLoop.exec`. It reports handler, paint, sync, input to painted and paint gap (median, p95, max, count over 50 ms),
+  moves per second, a 2 ms heartbeat, and with `film_dir` a sheet of every tenth frame. `calibrate` is its self-test: a
+  seeded 30 ms handler and a seeded 150 ms stall, each read back within 10%, with the widget left as it was.
+- **`zoom_eval.placement`:** `audit` gives one row per named control with the scroll bars at the top: hidden, rectangle,
+  below the fold, scroll needed, reachable, what a click at its centre lands on, and text need against have. `overlay` draws
+  red and green boxes on a grab and lists under it any problem it cannot box, so a green picture cannot hide a hidden
+  control.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes.
+
+The clock delivers each event itself from inside an event filter, so it needs no help from the widget and a plain `QSlider`
+reads too. The price is that a filter already on that widget is skipped during a drag, so a scroll area's viewport is
+refused. `run_drag` gained `paint_widget`, beyond the plan, because a contrast slider takes the drag while the canvas does
+the paint.
+
+Three measurements changed the design. A before and after of the real cursor cannot show the bench moved it: with a hand on
+the mouse it read as moved in five of six runs, and a trace showed the cursor travelling before the first move and after the
+last, on no drag point. So `cursor_moved` asks whether the cursor stood on a spot just driven to. `QTest` reads a null point
+as the middle of the window: a press at (0, 0) landed at (200, 150), so a drag touching that corner lands a pixel beside it.
+And a grab sends a real paint, so a filmed run leaves the grabs out of the counts and any gap across one.
+
+The audit's first native run flagged six of eight controls on the form meant to be clean, and it was right: one long combo
+item widened the whole sidebar past its viewport, which offscreen had not shown. Fold checks stay final only on the `windows`
+platform.
+
+The design's timer drift did not reproduce today: a hidden process held 2.0 ms for 7 s with or without
+`IGNORE_TIMER_RESOLUTION`. The call is kept, Windows accepts it, and this run does not show its effect, so `calibrate`
+reports `floor_ms` for each run to read.
+
+### Verification
+
+- `test_bench.py` and `test_placement.py`: all pass offscreen and hidden on `windows`. The one assertion within a tolerance,
+  `calibrate`, is skipped on CI. Elsewhere a test asserts counts, state, or a lower bound a seeded spin cannot miss.
+- Bench self-test, hidden, 1600x1000, 200 moves at 16 ms, on `windows` at 150%: seeds read 30.01 and 150.18 ms, floor 2.01
+  ms. A plain blit reads input to painted median 2.05, p95 2.27, paint gap median 16.00, p95 16.94, 62 moves per second. A
+  worker letting the GIL go leaves the paint gap p95 at 16.99, and one holding it takes it to 125.77. At scale 1 the same
+  blit reads 0.65 hidden and 0.63 offscreen, and through the rig at 1.5 offscreen reads 1.83 against 1.76 native, so the
+  scale is what flatters.
+- Placement self-test: 5 of 5 seeded defects caught and nothing flagged on the clean form, on `windows` (0.18 s) and
+  offscreen with fonts (0.06 s). The film and the overlays were read.
+- 50 defects seeded in memory, one at a time, offscreen: 47 turned a test red at first, and the tests added for the other 3
+  turn them red too. The full suite was not run in this step.
+
+## 2026-11-03 — The evaluation rig refuses a setup that would mislead, and the image compare cannot read a difference as nothing
+
+### Motivation
+
+Each later step of the Zoom Figure tab is judged on pictures and timings taken without napari, so a wrong setup would make all
+of them quietly wrong: the offscreen platform has no fonts, a process with no visible window drifts to a 15.6 ms timer, and a
+compare that rounds or crops can call two different pictures equal. Design section 9.2 asks for a rig that refuses such a
+setup, and for a report that cannot say PASS over a failed self-test.
+
+### What was implemented
+
+- **`zoom_eval.rig`:** `start_app` goes through `gui_env.isolate`, sets the platform and scale, sets `IGNORE_TIMER_RESOLUTION`,
+  pins the color scheme, loads fonts offscreen, and enters `UndrivenModalGuard` and `RealDialogGuard` for the life of the
+  process. It prints one facts line, and refuses a timer floor over 5 ms (not on CI), a window on the real screen, or a scale
+  other than the one asked for. `capture` writes the whole picture capped at 1500 px, overlapping crops at 1:1, and a tree with
+  no depth limit that says enabled and y. `--selftest` captures a sample form and exits non-zero on any refusal.
+- **`zoom_eval.imgdiff`:** `compare` gives max, mean, rms, percent differing, bounding box and best shift, and a side by side
+  and a difference picture that shrinks by max.
+- **`zoom_eval.report`:** one page per step. A line with a failed self-test reads `FAIL (self-test)`, and the verdict is the
+  worst line, so a NOT RUN is not a pass and an empty page is not a clean one.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no app code changes.
+
+The display's own factor is turned off and `QT_SCALE_FACTOR` set alone, so the scale asked for is the scale on any display.
+Measured on the 150% display: `QT_SCALE_FACTOR=1.5` by itself reads 2.25, since it multiplies the display's factor, and with
+that factor off it reads 1.5 and a small form's grab equals the native 150% in every pixel. Offscreen behaves the same. The
+offscreen platform has no theme, so `setColorScheme` does nothing there: its pictures stay light Fusion, whatever Windows says.
+
+The compare departs from the prototype wherever the prototype read a difference as nothing. Its numbers rounded to 5 places,
+its shrink dropped the rows left over from a whole number of blocks, and it compared two sizes on their common part, which
+reads max 0 for an export one row short. It also called a flat picture shifted by (-4, -4). Pixels only one image has now count
+as differing at full scale, RGB against opaque RGBA reads equal, and against translucent RGBA does not.
+
+### Verification
+
+- `test_imgdiff.py`, `test_report.py` and `test_rig.py`: 73 pass and 1 is skipped (it applies only off Windows). Anything that
+  starts the application runs in a child process.
+- The self-test passes hidden on `windows` at 150% and 100%, and offscreen: floor 2.0 ms, no window visible, Herb's settings
+  files unchanged by the tripwire. The pictures were read, and every label is legible in the shrunk whole and in the crop.
+- 37 defects seeded in a temp copy, one at a time (no guards, no isolate, a refusal exiting zero, the prototype's four faults,
+  and so on): each turned a test red. The native test was left out of that run, because a mutant dropping the hidden flag would
+  have put a real window on Herb's screen. The full suite was not run in this step.
+
+## 2026-11-03 — No Qt picker can reach the operator's screen from a flow, and press refuses what a modal window blocks
+
+### Motivation
+
+The review of the operator helpers found three ways a flow could still mislead. `UndrivenModalGuard` patches `exec` on the
+Python class, and Qt's static pickers build their dialog and call `exec` in C++, so it cannot see them. Measured offscreen,
+under that guard, `getOpenFileNames`, `getColor` and `getText` each opened a real nested dialog, visible, with nothing
+recorded. On the native platform that dialog would land on Herb's screen with the flow stopped behind it; that is inferred,
+and was deliberately not run. Second, `press` made its checks before its own `processEvents`, so a queued disable left it
+sending events to a disabled button and returning normally, the silent no-op it exists to prevent. Third, `press` fired a
+button behind an open modal window, which a hand cannot reach, and the app's busy dialog is app-modal.
+
+### What was implemented
+
+- **`gui_flows.RealDialogGuard`:** patches the four `QFileDialog` statics, `QColorDialog.getColor` and the five `QInputDialog`
+  statics. Each records a failed step naming the dialog and caption and returns Qt's answer for a cancel, so the flow goes
+  on down the app's cancel path. `main()` enters it beside `UndrivenModalGuard` for every flow.
+- **`ColorDialogAnswer` and `InputDialogAnswer`:** queues for those pickers, as `FileDialogAnswer` is for files, with `None`
+  as a Cancel. All three nest inside the guard and shadow it. This replaces the note in the entry below that a flow had no
+  answer for these outside pytest.
+- **`press`** now runs the event queue first and looks afterwards. **`press`, `drag_on` and `drop_files`** refuse a target
+  behind a modal window and name the window.
+- The plan now has the Task 4 rig and the Task 20 census enter the same guard. Neither exists yet.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no existing flow changes. A flow that reaches a
+picker with no answer used to sit on a real dialog and now fails, so no flow that ran to its end unattended can read
+differently.
+
+The modal test is Qt's own rule rather than "the modal is this window or holds this widget". `isAncestorOf` stops at a
+window, so that simpler test would refuse a window opened from the modal, and it would refuse a window with no tie to a
+window-modal dialog, and Qt delivers clicks to both. Eleven arrangements were checked against Qt's real delivery, offscreen:
+a click sent to the window handle goes through Qt's blocked-by-modal check, and `press` gave the same verdict in all eleven.
+Qt exposes only the top of its modal stack, so a window-modal dialog sitting over an older application-modal one is judged
+by the top one alone.
+
+The cancel answers are Qt's own for the file pickers, the color picker, `getText` and `getMultiLineText` (measured offscreen by
+cancelling the real dialogs). For `getItem`, `getInt` and `getDouble` Qt hands back the starting item or value with `False`,
+and these give `""`, `0` and `0.0` with `False`. Only a caller that ignored the `False` could tell the difference.
+
+### Verification
+
+- `test_gui_flows.py`: 123 tests pass offscreen, 28 of them new. Each of the ten statics is driven through `main()` with a
+  stand-in on the class for Qt's own: exit 1, the stand-in never called, the flow handed the cancel, one failed step naming it.
+- 30 mutants applied in memory, one per rule (no guard in `main`, each of four statics unguarded, each wrong cancel shape, the
+  queue run late or not at all, the plain ancestor test, a window-modal dialog blocking everything or only its parent, and so
+  on): each turns a test red.
+- The review's probe re-run offscreen, outside pytest, with Qt's own statics on the class: under the guard none of the ten
+  opened a dialog. That was not repeated with Qt's statics on the `windows` platform: the patch is a Python class attribute,
+  which does not depend on the platform, and an error there would have put a dialog on the operator's screen.
+- On `windows`, hidden: the 28 new tests pass with stand-ins and refusals on the statics. With a flagged modal up, Qt calls it
+  the active modal, `press` refuses behind it, no window of the process reads `IsWindowVisible`, and the real cursor stays put.
+- `press` now refuses behind a modal left up by an earlier test, so 633 tests in the 13 modules that build a progress or modal
+  dialog were watched for one: none left a modal up. The full suite was not run in this step.
+
+## 2026-11-03 — The harness presses a button the way a hand reaches it, and a missing input is NOT RUN, never a pass
+
+### Motivation
+
+Herb has caught green tests over an unusable feature before. `click()` asks only the button: a button says yes while it
+is covered or scrolled away, and `click()` returns normally when the slot behind it raises. A file missing from a run had
+no state of its own. `getOpenFileNames` had no answer, so Add Files in a flow would have opened a real picker, and nothing
+in pytest stopped a `QColorDialog` or `QInputDialog`.
+
+### What was implemented
+
+- **`gui_flows.press(root, label)`:** one exact match as the operator reads it, nothing hidden above it, enabled, scrolled
+  into view by setting the bars, `window.childAt` lands on it, then a real press and release through `sendEvent`.
+  `NotPressable` names the covering widget or hidden ancestor. `drag_on` and `drop_files` also go through `sendEvent`.
+- **`FileDialogAnswer.open_many`** answers the multi-file picker. **`SlotErrorGuard`, `LogGuard` and `ClipboardGuard`** keep
+  a raising slot or thread, the `raman` logger's records, and copies that would have reached the real clipboard.
+- **`step_not_run(name, reason)`:** `report()` exits 2 if a step was NOT RUN and none failed.
+- `src/conftest.py` makes `QColorDialog.getColor` and the `QInputDialog` statics fail a test at once, as the file dialogs do.
+
+### Methodological decisions
+
+Test support only: no measurement, analysis or saved data changes, and no existing flow changes. Three things were
+measured on hidden windows and shaped `press`. An opaque cover empties `visibleRegion` just as scrolling away does, so
+the refusal is decided by `childAt` and the ancestors' rectangles. On offscreen, a press at the centre of a check box a
+layout has stretched misses, and does nothing and says nothing, so `press` aims at the style's click rectangle.
+A hidden window is never active, so no press moves focus: **a field that commits when it loses focus is not committed by
+`press`**, and a flow has to type Return there. Outside pytest a flow still has no answer for `QColorDialog` or
+`QInputDialog`, so one that reaches them has to drive them itself.
+
+### Verification
+
+- `test_gui_flows.py`: 95 tests pass offscreen, 44 of them new, and the 29 pointer and slot-guard tests also pass on the
+  `windows` platform, hidden.
+- 28 mutants applied in memory, one per helper rule (no scrolling, `ensureWidgetVisible`, no hit test, `click()`, a Drop with
+  no DragEnter, exit 0 on NOT RUN, and so on): each turns a test red.
+- On `windows`, hidden: `IsWindowVisible` 0, the Windows clipboard sequence number and the real cursor unchanged under
+  `ClipboardGuard`, `press` and `drag_on`.
+
+## 2026-11-03 — A harness run keeps off the operator's napari settings, and a tripwire checks that it did
+
+### Motivation
+
+The Zoom Figure build boots the real app hidden, again and again, while Herb's own copy may be running. napari reads its
+settings path once, at import, and rewrites the whole file when a window closes. The run command in `docs/GUI_HARNESS.md`
+was plain `python`, which from a normal shell is Herb's real interpreter, `C:\Python314`, so following it rewrote his real
+settings file.
+
+### What was implemented
+
+- **`raman.app.gui_env.isolate()`, called first in `gui_flows.boot` and `gui_capture.run_capture`.** `NAPARI_CONFIG` now
+  protects the current interpreter's real `settings.yaml`: napari gets a copy in a run folder under
+  `%TEMP%\raman_zoom_eval`, so the run starts from the same settings and only the copy can change. The Open Recent list,
+  the Zoom Figure recovery folder and the crash log go to the same folder, and no file manager opens. It prints one
+  facts line (interpreter, `raman.__file__`, git HEAD, the paths), and it refuses if napari is already imported or if
+  `raman` is not under the working directory.
+- **The tripwire:** `gui_env.profile_paths()`, `snapshot()` and `changes()` name any napari settings file or `recent.json`
+  that a run touched. They list folders rather than glob, because `*` skips the venv's `.venv_<hash>` folder.
+- `src/conftest.py` names `NAPARI_CONFIG` and `RAMAN_ZOOM_RECOVERY_DIR` under its temp folder, so a test that loads napari
+  is off the real file too. The commands in `docs/GUI_HARNESS.md` are now `.venv\Scripts\python.exe -B`.
+
+### Methodological decisions
+
+Test support only: the app's normal path never calls any of this, and no measurement, analysis or saved data changes.
+`NAPARI_CONFIG` does not cover napari's icon cache under `%LOCALAPPDATA%\napari\Cache\<environment>`, which every boot
+rewrites for its own interpreter; a run under `C:\Python314` would rewrite Herb's.
+
+### Verification
+
+- `test_gui_env.py` (24 tests), `test_gui_flows.py` and the source-scanning policy tests pass. One child process imports
+  the real napari and confirms it reads the file `isolate` named, and that `gui_env` spells napari's default path as
+  napari does.
+- A real hidden boot, `.venv\Scripts\python.exe -B -m raman.app.gui_flows --flow close_a_clean_session`: 2/2 steps in
+  7.3 s, with no visible window. `changes` was empty, and Herb's `Python314_*` file still reads 2026-11-02 16:01:03. As the
+  control, the run's copy went from 1084 x 666 to 1709 x 1047, so the close did rewrite the settings, and only the copy.
 
 ## 2026-11-03 — The sensor grid states nothing without a scale, and what 0.363 did to the per-point FL experiment
 

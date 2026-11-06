@@ -98,7 +98,7 @@ def wrap_napari_notifications(manager=None):
     manager.receive_error = _receive
 
 
-#: Tests point the log at a temp directory. Never set in the application.
+#: Tests and the GUI harness (``gui_env.isolate``) point the log at a temp directory. Never set in the application.
 _LOG_DIR_OVERRIDE = None
 
 #: The ORIGINAL stderr descriptor, kept alive after fd 2 is pointed at the crash log so Python-level

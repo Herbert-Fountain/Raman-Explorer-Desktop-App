@@ -6,7 +6,7 @@ actual ModeRouter and screenshots each panel + the napari GL canvas — writing 
 and a report.md into an output dir. Designed so one invocation captures everything the reviewer needs,
 with no window ever appearing on screen (WA_DontShowOnScreen).
 
-    python -m gui_capture --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip --out out/gui
+    .venv\\Scripts\\python.exe -B -m raman.app.gui_capture --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip --out out/gui
 
 Everything here is test-support; it never runs in the app's normal path.
 """
@@ -19,7 +19,7 @@ import traceback
 
 # Central-widget modes to capture — the four user-facing full-window modes. (The old dock modes
 # Setup/Analysis and the bare napari canvas they exposed were removed; no live mode shows the canvas.)
-CENTRAL_MODES = ["Experiment", "Targeting Setup", "Explore", "Results", "Machine Learning", "Help"]
+CENTRAL_MODES = ["Experiment", "Targeting Setup", "Explore", "Results", "Machine Learning", "Help", "Zoom Figure"]
 
 
 def _grab_and_tree(gp, widget, base_path, rec):
@@ -1372,6 +1372,38 @@ def _scenario_ml_tab(objs, out_dir, settle_ms, cap):
     cap("ml_tab", "scenario", _do)
 
 
+def _scenario_zoom_figure(objs, out_dir, settle_ms, cap):
+    """The Zoom Figure tab through the real router: empty, then with the real P5 B1 pair through Add Files if E: is connected, as
+    ``gui_flows.flow_zoom_figure`` has it. A pair that is not there is an error in the report and a non-zero exit, and never a
+    picture of an empty tab under the figure's name."""
+    from raman.app import gui_flows
+    from raman.app import gui_probe as gp
+    from raman.core import qt_wait
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+
+    def _empty(rec):
+        router.switch("Zoom Figure")
+        gp.settle(800)
+        _grab_and_tree(gp, qtw.centralWidget(), os.path.join(out_dir, "zoom_figure_empty"), rec)
+
+    def _figure(rec):
+        paths = [gui_flows.DEFAULT_B1_DIC, gui_flows.DEFAULT_B1_STAIN]
+        missing = [path for path in paths if not os.path.isfile(path)]
+        if missing:
+            raise RuntimeError(f"NOT RUN: {missing} not there. Is E: connected?")
+        panel = qtw.centralWidget()
+        with gui_flows.UndrivenModalGuard(), gui_flows.RealDialogGuard(), gui_flows.FileDialogAnswer().open_many(paths):
+            gui_flows.press(panel, "Add Files")
+            if not qt_wait.wait_for(panel.when_idle, timeout_s=300):
+                raise RuntimeError("the pair was still being read after 300 s")
+        gp.settle(settle_ms)
+        _grab_and_tree(gp, panel, os.path.join(out_dir, "zoom_figure_b1"), rec)
+
+    cap("zoom_figure_empty", "scenario", _empty)
+    cap("zoom_figure_b1", "scenario", _figure)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
     "band_assignments": _scenario_band_assignments,
@@ -1384,6 +1416,7 @@ _SCENARIOS = {
     "export_bands": _scenario_export_bands,
     "save_session": _scenario_save_session,
     "zoom_lod": _scenario_zoom_lod,
+    "zoom_figure": _scenario_zoom_figure,
     "compute_readouts": _scenario_compute_readouts,
     "exclude_cell": _scenario_exclude_cell,
     "set_band_results": _scenario_set_band_results,
@@ -1393,10 +1426,10 @@ _SCENARIOS = {
 
 
 def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):
+    from raman.app import gui_env
+    gui_env.isolate()                                # before napari: off the operator's settings, and no Explorer
     os.environ.pop("QT_QPA_PLATFORM", None)          # native platform: real fonts + real GPU
     os.makedirs(out_dir, exist_ok=True)
-    from raman.targeting import targeting_common as _tc_reveal
-    _tc_reveal.REVEAL_DISABLED = True                 # a scenario that clicks an export opens no Explorer
 
     import napari
     napari.run = lambda *a, **k: None                # don't enter the blocking loop
@@ -1426,9 +1459,11 @@ def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):
             pass
         gui_probe.settle(300)
 
-        # 1) Load the real session (non-interactive) so panels render populated.
+        # 1) Load the real session (non-interactive) so panels render populated. With none, each mode as it opens.
         load_path = objs["targeting_session_ops"].get("load_path")
-        if load_path is None:
+        if session_path is None:
+            pass
+        elif load_path is None:
             meta["load_error"] = "targeting_session_ops['load_path'] missing"
         else:
             t0 = time.time()
@@ -1498,9 +1533,16 @@ def _write_report(out_dir, meta, results):
         f.write("\n".join(lines))
 
 
+def exit_code(meta, results) -> int:
+    """0 only if every target was captured: a load or a scenario that failed, a target with an error or no picture, or nothing
+    captured at all is non-zero, so a run can gate and an empty folder is not a clean one."""
+    failed = meta.get("load_error") or meta.get("scenario_error") or not results
+    return 1 if failed or any(r.get("error") or not r.get("png") for r in results) else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Headless GUI contact-sheet capture.")
-    ap.add_argument("--session", required=True, help="path to a Save_Session_*.zip bundle")
+    ap.add_argument("--session", default=None, help="path to a Save_Session_*.zip bundle; with none, each mode as it opens")
     ap.add_argument("--out", required=True, help="output directory for PNGs + report.md")
     ap.add_argument("--settle-ms", type=int, default=2500)
     ap.add_argument("--scenario", default=None,
@@ -1513,6 +1555,10 @@ def main(argv=None):
     for r in results:
         print(f"  {'OK ' if not r.get('error') else 'ERR'} {r['name']}: "
               f"{os.path.basename(r['png']) if r.get('png') else r.get('error')}", flush=True)
+    for key in ("load_error", "scenario_error"):
+        if meta.get(key):
+            print(f"  ERR {meta[key]}", flush=True)
+    return exit_code(meta, results)
 
 
 if __name__ == "__main__":

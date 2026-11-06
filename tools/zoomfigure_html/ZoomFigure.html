@@ -1,0 +1,3020 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZoomFigure</title>
+<style>
+:root{
+  --bg:#ffffff; --side:#f5f5f4; --line:#d6d6d3; --line2:#e6e6e3; --text:#222; --mute:#6a6a66;
+  --btn:#ffffff; --btnh:#ececea; --accent:#1f5f99; --warn:#8a5a00; --warnbg:#fff6df; --err:#9c1c1c; --errbg:#fdeeee;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:12px/1.35 Arial,Helvetica,sans-serif;overflow:hidden;overflow:clip}
+/* The app is fixed to the window, so nothing can make the document itself scrollable. */
+#app{display:flex;position:fixed;inset:0}
+#side{width:316px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#sideHead{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line);flex:none}
+#sideHead b{font-size:13px;margin-right:auto}
+#sideBody{overflow-y:auto;flex:1;min-height:0;scrollbar-gutter:stable}
+#main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+#messages{flex:none}
+.msg{display:flex;gap:8px;padding:6px 12px;border-bottom:1px solid var(--line);align-items:flex-start}
+.msg span{flex:1}
+.msg.err{background:var(--errbg);color:var(--err)}
+.msg.warn{background:var(--warnbg);color:var(--warn)}
+.msg button{border:0;background:none;color:inherit;cursor:pointer;font-size:14px;line-height:1;padding:0 2px}
+#progress{flex:none;display:none;padding:5px 12px;border-bottom:1px solid var(--line);color:var(--mute)}
+#progress.on{display:block}
+#progressBar{height:3px;background:var(--line2);margin-top:4px}
+#progressBar i{display:block;height:100%;width:0;background:var(--accent)}
+#stage{flex:1;min-height:0;overflow:auto;padding:12px;scrollbar-gutter:stable;position:relative}
+#fig{display:block;outline:none;touch-action:none;user-select:none}
+#empty{position:absolute;inset:12px;display:flex;align-items:center;justify-content:center;color:var(--mute);border:1px dashed var(--line)}
+#empty.hide{display:none}
+#empty div{max-width:440px;font-size:13px;line-height:1.5}
+#empty b{color:var(--text);display:block;margin-bottom:6px;font-size:14px}
+#empty ol{margin:6px 0 0;padding-left:20px}
+#statusBar{flex:none;height:24px;line-height:23px;padding:0 12px;border-top:1px solid var(--line);color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--side)}
+#statusBar.note{color:var(--warn);background:var(--warnbg)}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:6px 10px;font-weight:bold;user-select:none;list-style-position:inside}
+summary:hover{background:var(--btnh)}
+.sec{padding:2px 10px 9px}
+.line{display:flex;align-items:center;gap:6px;margin:4px 0;min-height:22px}
+.line>label:first-child,.line>.lab{flex:0 0 88px;color:var(--mute)}
+.line .grow{flex:1;min-width:0}
+input[type=number],input[type=text],select{height:22px;font:inherit;color:inherit;border:1px solid var(--line);background:#fff;padding:0 4px;border-radius:2px;min-width:0}
+input[type=number]{width:62px}
+select{padding:0 2px}
+input:focus,select:focus,button:focus-visible{outline:1px solid var(--accent);outline-offset:0}
+input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--line);background:none;cursor:pointer}
+button,.btn{font:inherit;color:inherit;background:var(--btn);border:1px solid var(--line);border-radius:2px;height:22px;padding:0 8px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
+button:hover,.btn:hover{background:var(--btnh)}
+button:disabled{color:#aaa;cursor:default;background:#f3f3f1}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.primary:hover{background:#184e80}
+button.primary:disabled{background:#a6bdd1;border-color:#a6bdd1;color:#fff}
+button.on{background:#dfe9f2;border-color:#9db9d3}
+.hidefile{position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
+.hint{color:var(--mute);margin:4px 0}
+.warnbox{color:var(--warn);background:var(--warnbg);border:1px solid #ecd9a6;padding:4px 6px;margin:5px 0;border-radius:2px}
+.okbox{color:var(--mute);margin:5px 0}
+.chk{display:flex;align-items:center;gap:5px;margin:3px 0}
+.chk input{margin:0}
+.rowitem{display:flex;align-items:center;gap:4px;padding:3px 4px;border:1px solid transparent;border-radius:2px;margin:2px -4px}
+.rowitem.active{background:#fff;border-color:var(--line)}
+.rowitem input{width:40px;font-weight:bold}
+.rinfo{flex:1;min-width:0;cursor:pointer}
+.rinfo div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rinfo .dim{color:var(--mute);font-size:11px}
+.rowitem.missing .dim{color:var(--err);text-decoration:underline}
+.rowitem button{height:18px;width:18px;padding:0;border-color:transparent;background:none;color:var(--mute)}
+.rowitem button:hover{background:var(--btnh);color:var(--text)}
+.tabs{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}
+.tabs button{padding:0 6px;border-left-width:3px}
+.grid2{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:4px 6px;align-items:center;margin:4px 0}
+.grid2 label{color:var(--mute)}
+.grid2 input{width:100%}
+.grid2 input[type=checkbox]{width:auto}
+#hist{display:block;width:100%;height:70px;background:#fff;border:1px solid var(--line);cursor:ew-resize;touch-action:none}
+.colrow{display:flex;align-items:center;gap:3px;margin:3px 0}
+.colrow .pn{width:20px;color:var(--mute)}
+.sw{width:15px;height:15px;border:1px solid #888;padding:0;border-radius:0;cursor:pointer}
+.sw.cur{outline:2px solid var(--accent);outline-offset:0}
+table.tbl{border-collapse:collapse;width:100%;margin:4px 0;font-size:11px}
+table.tbl th,table.tbl td{border-bottom:1px solid var(--line2);padding:1px 3px;text-align:right;font-weight:normal}
+table.tbl th:first-child,table.tbl td:first-child{text-align:left;color:var(--mute)}
+table.tbl td.up{color:var(--warn);font-weight:bold}
+#exportActions{flex:none;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:7px 10px;border-top:1px solid var(--line);background:var(--side)}
+.btnrow{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.28);display:none;align-items:center;justify-content:center;z-index:10}
+#modal.on{display:flex}
+#modalBox{background:#fff;border:1px solid var(--line);padding:14px 16px;width:460px;max-width:90vw;max-height:80vh;overflow:auto}
+#modalBox h3{margin:0 0 6px;font-size:14px}
+#modalBox li{margin:2px 0;word-break:break-all}
+#modalBox li.ok{color:#2c6b2f}
+#modalBox .acts{display:flex;gap:6px;justify-content:flex-end;margin-top:10px}
+/* Editing pauses during an export so the file always matches what is on screen. */
+#busy{position:fixed;inset:0;z-index:20;display:none;align-items:flex-start;justify-content:center;padding-top:72px;cursor:progress;background:rgba(255,255,255,.3);opacity:0}
+/* It blocks input at once but only appears after a moment, so a quick export does not flash. */
+#busy.on{display:flex;animation:busyIn 0s .2s forwards}
+@keyframes busyIn{to{opacity:1}}
+#busyBox{background:#fff;border:1px solid var(--line);padding:10px 14px;width:420px;max-width:90vw;box-shadow:0 1px 6px rgba(0,0,0,.2);cursor:default}
+#busyText{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#busyBar{height:3px;background:var(--line2);margin:6px 0}
+#busyBar i{display:block;height:100%;width:0;background:var(--accent)}
+#busyBox .acts{display:flex;justify-content:space-between;align-items:center;gap:10px}
+#busyBox .hint{margin:0}
+.hintline{display:flex;align-items:center;gap:6px}
+.hintline span{flex:1;min-width:0}
+</style>
+</head>
+<body>
+<div id="app">
+<aside id="side">
+  <div id="sideHead">
+    <b>ZoomFigure</b>
+    <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="btnRedo" title="Redo (Ctrl+Y)">Redo</button>
+  </div>
+  <div id="sideBody">
+    <details open id="secImages"><summary>Images</summary><div class="sec">
+      <div class="line">
+        <label class="btn" for="fileOpen" title="Start a new figure from one or more images">Open image&hellip;</label>
+        <label class="btn" for="fileAdd" title="Add one row per image to this figure">Add row&hellip;</label>
+        <input class="hidefile" type="file" id="fileOpen" multiple accept=".tif,.tiff,.png,.jpg,.jpeg,image/*">
+        <input class="hidefile" type="file" id="fileAdd" multiple accept=".tif,.tiff,.png,.jpg,.jpeg,image/*">
+      </div>
+      <div id="rowList"></div>
+      <div class="line" id="missingLine" style="display:none"><button id="btnSelectMissing" class="grow" title="Choose the image files this project needs">Select missing images&hellip;</button></div>
+      <div class="warnbox hintline" id="labelHint" style="display:none"><span id="labelHintText"></span><button id="btnLabelFlip"></button></div>
+    </div></details>
+
+    <details open id="secBox"><summary>Boxes</summary><div class="sec">
+      <div class="tabs" id="boxTabs"></div>
+      <div id="boxEditor">
+        <div class="grid2">
+          <label for="bx">X</label><input type="number" id="bx" step="1">
+          <label for="by">Y</label><input type="number" id="by" step="1">
+          <label for="bw">Width</label><input type="number" id="bw" step="1" min="1">
+          <label for="bh">Height</label><input type="number" id="bh" step="1" min="1">
+        </div>
+        <div class="hint" id="boxInfo"></div>
+      </div>
+      <div class="line"><button id="btnCopyBoxes" class="grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;display:block" title="Give the matching box in every other row the same width and height as the selected row">Copy box sizes to all rows</button></div>
+      <div class="line"><span class="lab">Panels</span>
+        <button id="btnPanelMinus" title="Remove the last panel">&minus;</button>
+        <span id="panelCount" style="width:14px;text-align:center"></span>
+        <button id="btnPanelPlus" title="Add a panel to the chain">+</button>
+      </div>
+      <div class="line"><label for="panel1Mode">Panel 1 shows</label>
+        <select id="panel1Mode" class="grow">
+          <option value="whole">Whole image</option>
+          <option value="square">Centred square</option>
+          <option value="custom">Custom crop</option>
+        </select>
+      </div>
+      <div class="line"><label for="zoomAspect">Zoom panels</label>
+        <select id="zoomAspect" class="grow">
+          <option value="1">Square 1:1</option>
+          <option value="1.3333333333333333">4:3</option>
+          <option value="1.5">3:2</option>
+          <option value="1.7777777777777777">16:9</option>
+          <option value="0.75">3:4</option>
+          <option value="0.6666666666666666">2:3</option>
+          <option value="custom">Custom w/h</option>
+        </select>
+        <input type="number" id="zoomAspectCustom" step="0.01" min="0.2" max="5" style="width:50px;display:none">
+      </div>
+      <div class="line"><label for="interp">Upsampling</label>
+        <select id="interp" class="grow">
+          <option value="bilinear">Bilinear</option>
+          <option value="nearest">Nearest neighbour</option>
+        </select>
+      </div>
+      <div class="hint" id="interpHint">Only matters where a panel is enlarged beyond native pixels, which usually happens at export.</div>
+    </div></details>
+
+    <details open id="secContrast"><summary>Contrast</summary><div class="sec">
+      <label class="chk"><input type="checkbox" id="sameContrast"> Use same contrast for all rows</label>
+      <div class="line" id="contrastSourceLine"><label for="contrastSource">Values from</label>
+        <select id="contrastSource" class="grow">
+          <option value="first">First row</option>
+          <option value="pooled">All rows pooled</option>
+        </select>
+      </div>
+      <div class="line" id="chanLine" style="display:none">
+        <span class="lab">Channel</span>
+        <span class="tabs" id="chanTabs" style="margin:0"></span>
+        <label class="chk" style="margin-left:auto"><input type="checkbox" id="chanLink"> Link</label>
+      </div>
+      <canvas id="hist" height="70" title="Drag the handles to set minimum and maximum. Counts are on a log scale."></canvas>
+      <div class="grid2">
+        <label for="cMin">Min</label><input type="number" id="cMin">
+        <label for="cMax">Max</label><input type="number" id="cMax">
+        <label for="cGamma" title="Displayed value = t^(1/gamma). 1 is linear; above 1 brightens the mid-tones.">Gamma</label><input type="number" id="cGamma" step="0.05" min="0.1" max="5">
+        <label class="chk" style="grid-column:3 / 5;color:var(--text)"><input type="checkbox" id="cInvert"> Invert</label>
+      </div>
+      <div class="line">
+        <button id="btnAuto" title="Set min and max from histogram percentiles. Exact-zero stitching padding is ignored.">Auto</button>
+        <input type="number" id="pctLo" step="0.05" min="0" max="50" style="width:46px" title="Lower percentile">
+        <span>to</span>
+        <input type="number" id="pctHi" step="0.05" min="50" max="100" style="width:50px" title="Upper percentile">
+        <span>%</span>
+        <button id="btnFullRange" style="margin-left:auto" title="Lowest non-zero value to the image maximum. Keeps more of the image's own tones than Auto, and leaves room for a white label on bright images.">Full range</button>
+      </div>
+      <div class="hint" id="contrastNote"></div>
+    </div></details>
+
+    <details open id="secScale"><summary>Scale bar</summary><div class="sec">
+      <div class="line"><label for="pixelSize">Pixel size</label>
+        <input type="number" id="pixelSize" step="any" min="0" class="grow" placeholder="required"><span>&micro;m/px</span>
+      </div>
+      <label class="chk"><input type="checkbox" id="pixelLinked"> Same pixel size for all rows</label>
+      <div class="line" id="pixelSuggestLine" style="display:none"><button id="btnPixelSuggest" class="grow"></button></div>
+      <div id="scaleStatus"></div>
+      <div class="warnbox hintline" id="scaleHint" style="display:none"><span id="scaleHintText"></span><button id="btnBarFlip"></button></div>
+      <div class="line"><label for="scaleMode">Length</label>
+        <select id="scaleMode" class="grow">
+          <option value="auto">Auto (about 1/4 of panel)</option>
+          <option value="manual">Enter length</option>
+        </select>
+      </div>
+      <div class="line" id="scaleLenLine" style="display:none"><label for="scaleLen">Length</label><input type="number" id="scaleLen" step="any" min="0" class="grow"><span>&micro;m</span></div>
+      <div class="line"><span class="lab">Show on</span><span id="scalePanels" style="display:flex;flex-wrap:wrap;gap:6px"></span></div>
+      <div class="line"><label for="scaleColor">Colour</label>
+        <select id="scaleColor" class="grow"><option value="#ffffff">White</option><option value="#000000">Black</option></select>
+      </div>
+      <div class="grid2">
+        <label for="scaleThick" title="Percent of panel height">Bar %</label><input type="number" id="scaleThick" step="0.1" min="0.1" max="10">
+        <label for="scaleText" title="Percent of panel height">Text %</label><input type="number" id="scaleText" step="0.5" min="1" max="30">
+        <label for="scaleMargin" title="Distance from the panel edge, percent of panel height">Margin %</label><input type="number" id="scaleMargin" step="0.5" min="0" max="30">
+        <label for="scaleGap" title="Space between text and bar, percent of panel height">Gap %</label><input type="number" id="scaleGap" step="0.5" min="0" max="30">
+      </div>
+    </div></details>
+
+    <details id="secStyle"><summary>Style</summary><div class="sec">
+      <div class="hint">Frame colour of a panel is also the colour of the box that opens into it.</div>
+      <div id="frameColors"></div>
+      <div class="hint">Sizes are percent of panel height, so they stay in proportion at any export size.</div>
+      <div class="grid2">
+        <label for="frameT">Frame</label><input type="number" id="frameT" step="0.1" min="0" max="10">
+        <label for="boxT">Box line</label><input type="number" id="boxT" step="0.1" min="0.05" max="10">
+        <label for="gap">Gap</label><input type="number" id="gap" step="0.1" min="0" max="20">
+        <label for="margin">Margin</label><input type="number" id="margin" step="0.1" min="0" max="20">
+      </div>
+      <div class="line"><label for="rowAlign">Rows align</label>
+        <select id="rowAlign" class="grow" title="Panel 1 width follows each image's aspect, so rows can differ slightly in width">
+          <option value="right">Zoom panels in columns</option>
+          <option value="left">Panel 1 at left edge</option>
+        </select>
+      </div>
+      <div class="line"><label for="bg">Background</label><input type="color" id="bg"><span id="bgText" class="hint" style="margin:0"></span></div>
+      <div class="hint" style="margin-top:8px"><b>Well label</b></div>
+      <div class="grid2">
+        <label for="labelSize">Size</label><input type="number" id="labelSize" step="0.5" min="1" max="40">
+        <label for="labelInset">Inset</label><input type="number" id="labelInset" step="0.5" min="0" max="50">
+      </div>
+      <div class="line"><label for="labelCorner">Position</label>
+        <select id="labelCorner" class="grow">
+          <option value="tl">Top left</option><option value="tr">Top right</option>
+          <option value="bl">Bottom left</option><option value="br">Bottom right</option>
+        </select>
+      </div>
+      <div class="line"><label for="labelColor">Colour</label><input type="color" id="labelColor">
+        <label class="chk" style="margin-left:8px"><input type="checkbox" id="labelBold"> Bold</label>
+      </div>
+    </div></details>
+
+    <details open id="secExport"><summary>Export</summary><div class="sec">
+      <div class="grid2">
+        <label for="expH">Panel height</label><input type="number" id="expH" step="1" min="16" max="8000">
+        <label for="expDpi">DPI</label><input type="number" id="expDpi" step="1" min="1" max="4800">
+      </div>
+      <div class="okbox" id="expSize"></div>
+      <div id="expTable"></div>
+      <div id="expWarn"></div>
+      <div class="line" id="noUpLine" style="display:none"><button id="btnNoUp" class="grow">Set height so nothing is upsampled</button></div>
+      <div class="hint" style="margin-top:8px">Single panels without annotations (raw crop with contrast):</div>
+      <div class="line"><label for="expRow">Row</label><select id="expRow" class="grow"></select></div>
+      <div class="btnrow" id="panelButtons"></div>
+      <div class="hint" style="margin-top:8px">Project (boxes, contrast, style; not the images):</div>
+      <div class="line">
+        <button id="btnSave" class="grow">Save project&hellip;</button>
+        <label class="btn grow" for="fileProject">Load project&hellip;</label>
+        <input class="hidefile" type="file" id="fileProject" accept=".json,application/json">
+      </div>
+    </div></details>
+  </div>
+  <div id="exportActions">
+    <button id="btnPNG" class="primary" title="Full figure at the panel height set under Export, from raw pixels">Export PNG</button>
+    <button id="btnSVG" title="Same figure with frames, boxes, labels and scale bars as editable vector shapes">Export SVG</button>
+  </div>
+</aside>
+<main id="main">
+  <div id="messages" role="alert"></div>
+  <div id="progress"><span id="progressText"></span><div id="progressBar"><i></i></div></div>
+  <div id="stage">
+    <div id="empty"><div>
+      <b>Open a microscope image to start</b>
+      Use <i>Open image</i> on the left, or drop TIFF, PNG or JPEG files here. Large TIFFs open without loading the whole file into memory.
+      <ol>
+        <li>Open one image for each row of the figure.</li>
+        <li>Drag on the figure to place the zoom boxes.</li>
+        <li>Set contrast on the histogram.</li>
+        <li>Enter the pixel size to get a scale bar.</li>
+        <li>Export PNG or SVG.</li>
+      </ol>
+    </div></div>
+    <canvas id="fig" tabindex="0" style="display:none"></canvas>
+  </div>
+  <div id="statusBar">&nbsp;</div>
+</main>
+</div>
+<div id="busy" role="status" aria-live="polite"><div id="busyBox">
+  <div id="busyText">Exporting</div>
+  <div id="busyBar"><i></i></div>
+  <div class="acts"><div class="hint">Editing is paused until the file is ready.</div><button id="busyCancel">Cancel export</button></div>
+</div></div>
+<div id="modal"><div id="modalBox">
+  <h3 id="modalTitle">Select the images for this project</h3>
+  <div id="modalBody"></div>
+  <div class="acts">
+    <label class="btn" for="fileRelink">Select images&hellip;</label>
+    <input class="hidefile" type="file" id="fileRelink" multiple accept=".tif,.tiff,.png,.jpg,.jpeg,image/*">
+    <button id="modalClose">Close</button>
+  </div>
+</div></div>
+
+<script>
+/* ======================================================================
+   zoomCore: pure logic plus the file engine. This one function is used in
+   two places: called directly on the page, and stringified into a Blob
+   Worker. It must not touch the DOM or anything outside itself.
+   ====================================================================== */
+function zoomCore(){
+'use strict';
+
+class UserError extends Error{constructor(m){super(m);this.name='UserError';this.isUser=true;}}
+class Cancelled extends Error{constructor(){super('cancelled');this.name='Cancelled';this.isCancelled=true;}}
+
+/* ---------------- TIFF parsing (first page only) ---------------- */
+const COMPRESSION_NAMES={2:'CCITT fax',3:'CCITT fax',4:'CCITT fax',5:'LZW',6:'old-style JPEG',7:'JPEG',8:'Deflate (zip)',
+  32946:'Deflate (zip)',32773:'PackBits',34712:'JPEG 2000',34925:'LZMA',50000:'Zstandard',50001:'WebP',50002:'JPEG XL'};
+const TYPE_SIZE={1:1,2:1,3:2,4:4,5:8,6:1,7:1,8:2,9:4,10:8,11:4,12:8,13:4,16:8,17:8,18:8};
+const T={W:256,H:257,BPS:258,COMP:259,PHOTO:262,OFFS:273,SPP:277,RPS:278,BCS:279,PLANAR:284,SOFT:305,TW:322,TH:323,TOFFS:324,TBCS:325,SFMT:339};
+const NEEDED=new Set(Object.values(T));
+const HOST_LE=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
+const SPLIT_BYTES=4*1024*1024; /* long strips are read in pieces of about this size */
+
+function u64(dv,pos,le){
+  const hi=le?dv.getUint32(pos+4,true):dv.getUint32(pos,false);
+  const lo=le?dv.getUint32(pos,true):dv.getUint32(pos+4,false);
+  return hi*4294967296+lo;
+}
+function decodeTagValues(dv,pos,type,count,le){
+  const out=new Float64Array(count);
+  for(let i=0;i<count;i++){
+    switch(type){
+      case 1:case 2:case 6:case 7: out[i]=dv.getUint8(pos+i);break;
+      case 3:case 8: out[i]=dv.getUint16(pos+2*i,le);break;
+      case 4:case 9:case 13: out[i]=dv.getUint32(pos+4*i,le);break;
+      case 16:case 17:case 18: out[i]=u64(dv,pos+8*i,le);break;
+      default: out[i]=0;
+    }
+  }
+  return out;
+}
+/* read(offset,length) -> Promise<ArrayBuffer> */
+async function parseTiffHeader(read,fileSize,fileName){
+  const name=fileName||'This file';
+  const notTiff=new UserError(name+' is not a readable TIFF (the file header is not recognised).');
+  if(fileSize<16) throw notTiff;
+  const head=new DataView(await read(0,16));
+  const b0=head.getUint8(0),b1=head.getUint8(1);
+  let le;
+  if(b0===0x49&&b1===0x49) le=true; else if(b0===0x4d&&b1===0x4d) le=false; else throw notTiff;
+  const ver=head.getUint16(2,le);
+  let big=false,ifd;
+  if(ver===42){ifd=head.getUint32(4,le);}
+  else if(ver===43){
+    big=true;
+    if(head.getUint16(4,le)!==8) throw notTiff;
+    ifd=u64(head,8,le);
+  } else throw notTiff;
+  if(!ifd||ifd>=fileSize) throw new UserError(name+' looks truncated: its image directory is missing.');
+  const cntSize=big?8:2,entSize=big?20:12,inlineSize=big?8:4,nextSize=big?8:4;
+  const cntDv=new DataView(await read(ifd,cntSize));
+  const n=big?u64(cntDv,0,le):cntDv.getUint16(0,le);
+  if(n<=0||n>65535||ifd+cntSize+n*entSize>fileSize) throw new UserError(name+' looks damaged: its image directory is not valid.');
+  const dv=new DataView(await read(ifd+cntSize,n*entSize+nextSize));
+  const tags=new Map();
+  for(let i=0;i<n;i++){
+    const e=i*entSize,tag=dv.getUint16(e,le),type=dv.getUint16(e+2,le);
+    const count=big?u64(dv,e+4,le):dv.getUint32(e+4,le);
+    const vpos=e+(big?12:8);
+    if(!NEEDED.has(tag)||!TYPE_SIZE[type]) continue;
+    const bytes=count*TYPE_SIZE[type];
+    if(bytes<=inlineSize) tags.set(tag,decodeTagValues(dv,vpos,type,count,le));
+    else{
+      const off=big?u64(dv,vpos,le):dv.getUint32(vpos,le);
+      if(off+bytes>fileSize) throw new UserError(name+' looks truncated: a required tag points past the end of the file.');
+      const buf=await read(off,bytes);
+      tags.set(tag,decodeTagValues(new DataView(buf),0,type,count,le));
+    }
+  }
+  const next=big?u64(dv,n*entSize,le):dv.getUint32(n*entSize,le);
+  return buildTiffMeta(tags,{name,fileSize,le,big,multiPage:next!==0});
+}
+function buildTiffMeta(tags,info){
+  const name=info.name,first=(t,d)=>{const v=tags.get(t);return v&&v.length?v[0]:d;};
+  const reSave='Please re-save it as an uncompressed TIFF (in ImageJ/Fiji: File > Save As > Tiff).';
+  const width=first(T.W,0),height=first(T.H,0);
+  if(!width||!height) throw new UserError(name+' has no image size in its header, so it cannot be read.');
+  const comp=first(T.COMP,1);
+  if(comp!==1){
+    const cname=COMPRESSION_NAMES[comp]||('type '+comp);
+    throw new UserError(name+' uses '+cname+' compression, which ZoomFigure cannot read. '+reSave);
+  }
+  const photo=first(T.PHOTO,1);
+  if(photo===3) throw new UserError(name+' is a palette (indexed colour) TIFF, which ZoomFigure cannot read. '+reSave.replace('uncompressed TIFF','uncompressed grayscale or RGB TIFF'));
+  if(photo>2) throw new UserError(name+' uses an unsupported colour model (photometric type '+photo+'; only grayscale and RGB work). '+reSave.replace('uncompressed TIFF','uncompressed grayscale or RGB TIFF'));
+  const spp=first(T.SPP,1);
+  if(first(T.PLANAR,1)===2&&spp>1) throw new UserError(name+' stores its colour channels in separate planes (planar separate), which ZoomFigure cannot read. '+reSave);
+  if(spp<1||spp>4) throw new UserError(name+' has '+spp+' samples per pixel. ZoomFigure reads grayscale (1), RGB (3) or RGB with an extra channel (4).');
+  const bpsArr=tags.get(T.BPS)||new Float64Array([1]);
+  const bits=bpsArr[0];
+  for(let i=1;i<bpsArr.length;i++) if(bpsArr[i]!==bits) throw new UserError(name+' has a different bit depth per channel, which ZoomFigure cannot read. '+reSave);
+  const sfmtArr=tags.get(T.SFMT);
+  /* SampleFormat 4 means "undefined"; readers conventionally treat it as unsigned. */
+  const sfmt=sfmtArr&&sfmtArr.length?(sfmtArr[0]===4?1:sfmtArr[0]):1;
+  let dtype=null;
+  if(sfmt===1&&bits===8) dtype='uint8';
+  else if(sfmt===1&&bits===16) dtype='uint16';
+  else if(sfmt===3&&bits===32) dtype='float32';
+  if(!dtype){
+    const kind=sfmt===2?'signed integer':sfmt===3?'floating point':'unsigned integer';
+    throw new UserError(name+' is '+bits+'-bit '+kind+'. ZoomFigure reads 8-bit and 16-bit unsigned, and 32-bit float. '+reSave);
+  }
+  const bytesPS=bits/8,bpp=bytesPS*spp;
+  const m={format:'tiff',littleEndian:info.le,bigTiff:info.big,multiPage:info.multiPage,fileSize:info.fileSize,
+    width,height,bits,bytesPerSample:bytesPS,bytesPerPixel:bpp,spp,channels:spp>=3?3:1,dtype,photometric:photo,name};
+  const tw=first(T.TW,0),th=first(T.TH,0);
+  if(tw&&th){
+    const offs=tags.get(T.TOFFS),bcs=tags.get(T.TBCS);
+    if(!offs) throw new UserError(name+' says it is tiled but lists no tile positions, so it cannot be read.');
+    const across=Math.ceil(width/tw),down=Math.ceil(height/th);
+    if(offs.length<across*down) throw new UserError(name+' lists fewer tiles than its size requires, so it cannot be read.');
+    Object.assign(m,{tiled:true,tw,th,across,down,nBlocks:across*down,offsets:offs,
+      byteCounts:bcs&&bcs.length>=offs.length?bcs:null});
+    if(!m.byteCounts){const f=new Float64Array(offs.length);f.fill(tw*th*bpp);m.byteCounts=f;}
+    for(let i=0;i<m.nBlocks;i++) if(offs[i]&&offs[i]+m.byteCounts[i]>info.fileSize)
+      throw new UserError(name+' looks truncated: tile '+(i+1)+' of '+m.nBlocks+' lies past the end of the file.');
+  }else{
+    const offs=tags.get(T.OFFS);
+    if(!offs) throw new UserError(name+' lists no image data positions, so it cannot be read.');
+    let rps=first(T.RPS,height);
+    if(!rps||rps>height) rps=height;
+    const nStrips=Math.ceil(height/rps);
+    if(offs.length<nStrips) throw new UserError(name+' lists fewer strips than its size requires, so it cannot be read.');
+    const rowBytes=width*bpp;
+    const targetRows=Math.max(1,Math.floor(SPLIT_BYTES/rowBytes));
+    const subPer=Math.max(1,Math.ceil(rps/targetRows));
+    Object.assign(m,{tiled:false,rps,nStrips,rowBytes,subPer,subRows:Math.max(1,Math.floor(rps/subPer)),nBlocks:nStrips*subPer,offsets:offs,byteCounts:tags.get(T.BCS)||null});
+    for(let s=0;s<nStrips;s++){
+      const rows=Math.min(rps,height-s*rps);
+      if(offs[s]&&offs[s]+rows*rowBytes>info.fileSize)
+        throw new UserError(name+' looks truncated: strip '+(s+1)+' of '+nStrips+' lies past the end of the file.');
+    }
+  }
+  return m;
+}
+/* The block grid hides the difference between tiles and strips. */
+function blockRect(m,i){
+  if(m.tiled){
+    const tx=i%m.across,ty=Math.floor(i/m.across),x=tx*m.tw,y=ty*m.th;
+    return {x,y,w:Math.min(m.tw,m.width-x),h:Math.min(m.th,m.height-y)};
+  }
+  const s=Math.floor(i/m.subPer),sub=i%m.subPer,y=s*m.rps+sub*m.subRows;
+  let h=sub===m.subPer-1?m.rps-(m.subPer-1)*m.subRows:m.subRows;
+  h=Math.max(0,Math.min(h,m.height-y));
+  return {x:0,y,w:m.width,h};
+}
+/* byte range of a block. stride is pixels per stored row */
+function blockSpan(m,i,rect){
+  const r=rect||blockRect(m,i);
+  if(m.tiled){
+    const off=m.offsets[i],bc=m.byteCounts[i],full=m.tw*m.th*m.bytesPerPixel;
+    if(!off||!bc) return {sparse:true,stride:r.w};
+    if(bc>=full) return {off,len:full,stride:m.tw};
+    const tight=r.w*r.h*m.bytesPerPixel;
+    if(bc===tight) return {off,len:tight,stride:r.w};
+    const least=(r.h-1)*m.tw*m.bytesPerPixel+r.w*m.bytesPerPixel;
+    if(bc>=least) return {off,len:bc,stride:m.tw};
+    throw new UserError(m.name+' looks truncated: tile '+(i+1)+' holds less data than its size requires.');
+  }
+  const s=Math.floor(i/m.subPer);
+  if(!m.offsets[s]) return {sparse:true,stride:r.w};
+  return {off:m.offsets[s]+(r.y-s*m.rps)*m.rowBytes,len:r.h*m.rowBytes,stride:r.w};
+}
+function blocksInRect(m,x,y,w,h){
+  const out=[];
+  if(m.tiled){
+    const tx0=Math.floor(x/m.tw),tx1=Math.floor((x+w-1)/m.tw),ty0=Math.floor(y/m.th),ty1=Math.floor((y+h-1)/m.th);
+    for(let ty=ty0;ty<=ty1;ty++) for(let tx=tx0;tx<=tx1;tx++) out.push(ty*m.across+tx);
+    return out;
+  }
+  const rowBlock=r=>{const s=Math.floor(r/m.rps);return s*m.subPer+Math.min(m.subPer-1,Math.floor((r-s*m.rps)/m.subRows));};
+  const a=rowBlock(y),b=rowBlock(y+h-1);
+  for(let i=a;i<=b;i++) if(blockRect(m,i).h>0) out.push(i);
+  return out;
+}
+function typedArrayFor(dtype){return dtype==='uint8'?Uint8Array:dtype==='uint16'?Uint16Array:Float32Array;}
+function decodeBlock(buf,m){
+  if(m.bytesPerSample===1) return new Uint8Array(buf);
+  if(m.littleEndian!==HOST_LE){
+    const b=new Uint8Array(buf),k=m.bytesPerSample;
+    const n=b.length-(b.length%k);
+    if(k===2){for(let i=0;i<n;i+=2){const t=b[i];b[i]=b[i+1];b[i+1]=t;}}
+    else{for(let i=0;i<n;i+=4){let t=b[i];b[i]=b[i+3];b[i+3]=t;t=b[i+1];b[i+1]=b[i+2];b[i+2]=t;}}
+  }
+  const usable=buf.byteLength-(buf.byteLength%m.bytesPerSample);
+  if(m.bytesPerSample===2) return new Uint16Array(buf,0,usable/2);
+  const f=new Float32Array(buf,0,usable/4);
+  for(let i=0;i<f.length;i++) if(!Number.isFinite(f[i])) f[i]=0;
+  return f;
+}
+
+/* ---------------- streaming scan: overview and histogram ---------------- */
+const HIST_BINS16=65536;
+function overviewFactor(w,h,target){return Math.max(1,Math.ceil(Math.max(w,h)/(target||2048)));}
+function newScan(m,range){
+  const f=overviewFactor(m.width,m.height),ovW=Math.ceil(m.width/f),ovH=Math.ceil(m.height/f);
+  const useFloat=m.dtype==='float32'||f>=256;
+  const acc=useFloat?new Float64Array(ovW*ovH*m.channels):new Uint32Array(ovW*ovH*m.channels);
+  const bins=m.dtype==='uint8'?256:HIST_BINS16;
+  const hist=[];for(let c=0;c<m.channels;c++) hist.push(new Uint32Array(bins));
+  const lo=range?range[0]:0,hi=range?range[1]:(m.dtype==='uint8'?255:65535);
+  return {f,ovW,ovH,acc,hist,bins,range:[lo,hi]};
+}
+function scanBlock(block,m,scan){
+  const {data,x,y,w,h,stride}=block,spp=m.spp,ch=m.channels,f=scan.f,ovW=scan.ovW,acc=scan.acc;
+  const isFloat=m.dtype==='float32';
+  const lo=scan.range[0],k=isFloat?(scan.bins-1)/Math.max(1e-30,scan.range[1]-scan.range[0]):0;
+  const h0=scan.hist[0],h1=ch===3?scan.hist[1]:null,h2=ch===3?scan.hist[2]:null;
+  const lastBin=scan.bins-1;
+  for(let r=0;r<h;r++){
+    const rowOv=Math.floor((y+r)/f)*ovW;
+    let i=r*stride,px=x;
+    const xEnd=x+w;
+    while(px<xEnd){
+      const ox=Math.floor(px/f),end=Math.min(xEnd,(ox+1)*f),n=end-px;
+      if(ch===1){
+        let s=0;
+        if(isFloat){for(let q=0;q<n;q++,i+=spp){const v=data[i];s+=v;h0[Math.min(lastBin,Math.max(0,Math.round((v-lo)*k)))]++;}}
+        else{for(let q=0;q<n;q++,i+=spp){const v=data[i];s+=v;h0[v]++;}}
+        acc[rowOv+ox]+=s;
+      }else{
+        let s0=0,s1=0,s2=0;
+        if(isFloat){for(let q=0;q<n;q++,i+=spp){
+          const a=data[i],b=data[i+1],c=data[i+2];s0+=a;s1+=b;s2+=c;
+          h0[Math.min(lastBin,Math.max(0,Math.round((a-lo)*k)))]++;
+          h1[Math.min(lastBin,Math.max(0,Math.round((b-lo)*k)))]++;
+          h2[Math.min(lastBin,Math.max(0,Math.round((c-lo)*k)))]++;
+        }}else{for(let q=0;q<n;q++,i+=spp){
+          const a=data[i],b=data[i+1],c=data[i+2];s0+=a;s1+=b;s2+=c;h0[a]++;h1[b]++;h2[c]++;
+        }}
+        const o=(rowOv+ox)*3;acc[o]+=s0;acc[o+1]+=s1;acc[o+2]+=s2;
+      }
+      px=end;
+    }
+  }
+}
+function finishScan(scan,m){
+  const {f,ovW,ovH,acc}=scan,ch=m.channels;
+  const Out=m.dtype==='uint8'?Uint8Array:m.dtype==='uint16'?Uint16Array:Float32Array;
+  const out=new Out(ovW*ovH*ch),isF=m.dtype==='float32';
+  for(let oy=0;oy<ovH;oy++){
+    const ph=Math.min(m.height,(oy+1)*f)-oy*f;
+    for(let ox=0;ox<ovW;ox++){
+      const pw=Math.min(m.width,(ox+1)*f)-ox*f,area=pw*ph,o=(oy*ovW+ox)*ch;
+      for(let c=0;c<ch;c++){const v=acc[o+c]/area;out[o+c]=isF?v:Math.round(v);}
+    }
+  }
+  return out;
+}
+
+/* ---------------- resampling ---------------- */
+/* Fractional source window -> output, separable, operating on an array in memory.
+   Each axis: box filter if s>=1, otherwise bilinear or nearest. */
+function axisTable(start,len,srcN,outN,mode){
+  const s=len/outN,first=new Int32Array(outN),count=new Int32Array(outN),offs=new Int32Array(outN);
+  const wts=[];
+  const lo=Math.max(0,Math.floor(start)),hi=Math.min(srcN-1,Math.ceil(start+len)-1);
+  for(let o=0;o<outN;o++){
+    offs[o]=wts.length;
+    if(s>=1){
+      const a=start+o*s,b=a+s;
+      let i0=Math.max(0,Math.floor(a)),i1=Math.min(srcN,Math.ceil(b));
+      if(i1<=i0){i0=Math.min(srcN-1,i0);i1=i0+1;}
+      first[o]=i0;count[o]=i1-i0;
+      let sum=0;
+      for(let i=i0;i<i1;i++){const w=Math.max(0,Math.min(b,i+1)-Math.max(a,i));wts.push(w);sum+=w;}
+      if(sum<=0){wts[wts.length-1]=1;sum=1;}
+      for(let q=offs[o];q<wts.length;q++) wts[q]/=sum;
+    }else if(mode==='nearest'){
+      first[o]=Math.max(lo,Math.min(hi,Math.floor(start+(o+0.5)*s)));count[o]=1;wts.push(1);
+    }else{
+      const c=start+(o+0.5)*s-0.5;
+      let i0=Math.floor(c),t=c-i0;
+      if(i0<lo){i0=lo;t=0;}
+      if(i0>=hi){i0=hi;t=0;}
+      first[o]=i0;
+      if(t>0&&i0+1<=hi){count[o]=2;wts.push(1-t,t);}else{count[o]=1;wts.push(1);}
+    }
+  }
+  return {first,count,offs,w:Float64Array.from(wts)};
+}
+function resampleWindow(src,srcW,srcH,ch,wx,wy,ww,wh,outW,outH,mode){
+  const tx=axisTable(wx,ww,srcW,outW,mode),ty=axisTable(wy,wh,srcH,outH,mode);
+  let r0=Infinity,r1=-1;
+  for(let o=0;o<outH;o++){r0=Math.min(r0,ty.first[o]);r1=Math.max(r1,ty.first[o]+ty.count[o]);}
+  const nr=r1-r0,lineN=outW*ch,tmp=new Float32Array(nr*lineN);
+  for(let r=0;r<nr;r++){
+    const rowOff=(r+r0)*srcW*ch,tOff=r*lineN;
+    for(let ox=0;ox<outW;ox++){
+      const f=tx.first[ox],n=tx.count[ox],wo=tx.offs[ox];
+      if(ch===1){
+        let s=0;for(let k=0;k<n;k++) s+=src[rowOff+f+k]*tx.w[wo+k];
+        tmp[tOff+ox]=s;
+      }else{
+        for(let c=0;c<ch;c++){
+          let s=0;for(let k=0;k<n;k++) s+=src[rowOff+(f+k)*ch+c]*tx.w[wo+k];
+          tmp[tOff+ox*ch+c]=s;
+        }
+      }
+    }
+  }
+  const out=new Float32Array(outW*outH*ch);
+  for(let oy=0;oy<outH;oy++){
+    const f=ty.first[oy]-r0,n=ty.count[oy],wo=ty.offs[oy],base=oy*lineN;
+    for(let k=0;k<n;k++){
+      const w=ty.w[wo+k],tOff=(f+k)*lineN;
+      for(let q=0;q<lineN;q++) out[base+q]+=tmp[tOff+q]*w;
+    }
+  }
+  return out;
+}
+/* Streaming true area average for integer crops with s>=1: per source index,
+   which output cell it lands in and the fraction that goes there. */
+function boxSrcTable(len,outN){
+  const idx=new Int32Array(len),frac=new Float64Array(len);
+  for(let k=0;k<len;k++){
+    const a=k*outN,o=Math.min(outN-1,Math.floor(a/len)),edge=(o+1)*len;
+    idx[k]=o;
+    frac[k]=(k+1)*outN<=edge?1:(edge-a)/outN;
+  }
+  return {idx,frac};
+}
+function newBoxAcc(x,y,w,h,outW,outH,ch){
+  return {x,y,w,h,outW,outH,ch,tx:boxSrcTable(w,outW),ty:boxSrcTable(h,outH),
+    acc:new Float64Array(outW*outH*ch),tmp:new Float64Array((outW+1)*ch)};
+}
+function accumulateBoxBlock(block,spp,A){
+  const {data,stride}=block,{x,y,w,h,outW,outH,ch,tx,ty,acc,tmp}=A;
+  const x0=Math.max(block.x,x),x1=Math.min(block.x+block.w,x+w),y0=Math.max(block.y,y),y1=Math.min(block.y+block.h,y+h);
+  if(x1<=x0||y1<=y0) return;
+  const ixT=tx.idx,fxT=tx.frac;
+  const oxMin=ixT[x0-x],oxMax=Math.min(outW-1,ixT[x1-1-x]+1),line=outW*ch;
+  const c0=oxMin*ch,c1=(oxMax+1)*ch;
+  for(let py=y0;py<y1;py++){
+    let i=(py-block.y)*stride+(x0-block.x)*spp;
+    tmp.fill(0,c0,c1);
+    if(ch===1){
+      for(let k=x0-x,end=x1-x;k<end;k++,i+=spp){
+        const v=data[i],fr=fxT[k],o=ixT[k];
+        if(fr===1) tmp[o]+=v; else{tmp[o]+=v*fr;tmp[o+1]+=v*(1-fr);}
+      }
+    }else{
+      for(let k=x0-x,end=x1-x;k<end;k++,i+=spp){
+        const a=data[i],b=data[i+1],c=data[i+2],fr=fxT[k],o=ixT[k]*3;
+        if(fr===1){tmp[o]+=a;tmp[o+1]+=b;tmp[o+2]+=c;}
+        else{const g=1-fr;tmp[o]+=a*fr;tmp[o+1]+=b*fr;tmp[o+2]+=c*fr;tmp[o+3]+=a*g;tmp[o+4]+=b*g;tmp[o+5]+=c*g;}
+      }
+    }
+    const oy=ty.idx[py-y],fy=ty.frac[py-y],base=oy*line;
+    if(fy===1){for(let q=c0;q<c1;q++) acc[base+q]+=tmp[q];}
+    else{
+      const g=1-fy,base2=base+line;
+      for(let q=c0;q<c1;q++){acc[base+q]+=tmp[q]*fy;acc[base2+q]+=tmp[q]*g;}
+    }
+  }
+}
+function finishBoxAcc(A){
+  const k=(A.outW/A.w)*(A.outH/A.h),n=A.acc.length,out=new Float32Array(n),acc=A.acc;
+  for(let i=0;i<n;i++) out[i]=acc[i]*k;
+  return out;
+}
+
+/* ---------------- contrast ---------------- */
+/* t=(v-min)/(max-min) clipped to 0..1, then t^(1/gamma), then invert, then 8-bit */
+function mapContrast(buf,ch,contrast,out){
+  const n=buf.length/ch,g=contrast.gamma||1,ig=1/g,useG=g!==1,inv=!!contrast.invert;
+  const lo=contrast.min,hi=contrast.max;
+  if(ch===1){
+    const a=lo[0],k=255/Math.max(1e-30,hi[0]-a),k1=1/Math.max(1e-30,hi[0]-a);
+    if(!useG&&!inv){
+      for(let i=0,o=0;i<n;i++,o+=4){const v=(buf[i]-a)*k;out[o]=v;out[o+1]=v;out[o+2]=v;out[o+3]=255;}
+    }else{
+      for(let i=0,o=0;i<n;i++,o+=4){
+        let t=(buf[i]-a)*k1;t=t<0?0:t>1?1:t;
+        if(useG) t=Math.pow(t,ig);
+        if(inv) t=1-t;
+        const v=t*255;out[o]=v;out[o+1]=v;out[o+2]=v;out[o+3]=255;
+      }
+    }
+    return out;
+  }
+  const a=[0,1,2].map(c=>lo[c]),k=[0,1,2].map(c=>1/Math.max(1e-30,hi[c]-lo[c]));
+  for(let i=0,s=0,o=0;i<n;i++,s+=3,o+=4){
+    for(let c=0;c<3;c++){
+      let t=(buf[s+c]-a[c])*k[c];t=t<0?0:t>1?1:t;
+      if(useG) t=Math.pow(t,ig);
+      if(inv) t=1-t;
+      out[o+c]=t*255;
+    }
+    out[o+3]=255;
+  }
+  return out;
+}
+function binValue(bin,bins,range){return range[0]+bin*(range[1]-range[0])/(bins-1);}
+function histIgnoreZero(hist){
+  /* A big spike at exactly zero next to an empty neighbourhood is stitching padding, not signal. */
+  const h0=hist[0];
+  if(!h0) return false;
+  let total=0;for(let i=0;i<hist.length;i++) total+=hist[i];
+  if(total===h0) return false;
+  const near=Math.max(hist[1]||0,hist[2]||0,hist[3]||0);
+  return h0>20*near&&h0>0.0002*total;
+}
+function histPercentile(hist,pct,skipZero){
+  let total=0;const start=skipZero?1:0;
+  for(let i=start;i<hist.length;i++) total+=hist[i];
+  if(!total) return 0;
+  const target=total*pct/100;let acc=0;
+  for(let i=start;i<hist.length;i++){acc+=hist[i];if(acc>=target&&hist[i]>0) return i;}
+  return hist.length-1;
+}
+function autoContrastFromHists(hists,range,pLo,pHi){
+  const min=[],max=[];
+  for(const h of hists){
+    const skip=histIgnoreZero(h);
+    const a=histPercentile(h,pLo,skip),b=histPercentile(h,pHi,skip);
+    let total=0;for(let i=0;i<h.length;i++) total+=h[i];
+    let lo=binValue(a,h.length,range),hi=binValue(b,h.length,range);
+    /* A flat channel has nothing to stretch, so it is shown on the full data range: a dim
+       constant image stays dim and a bright one stays bright. */
+    if(!(hi>lo)){lo=range[0];hi=range[1];}
+    min.push(lo);max.push(hi);
+  }
+  return {min,max};
+}
+/* Lowest non-zero value to the image maximum. For floats bin 0 is the lowest real value, not zero padding. */
+function fullRangeFromHists(hists,range){
+  const min=[],max=[],start=range[0]===0?1:0;
+  for(const h of hists){
+    let a=-1,b=-1;
+    for(let i=start;i<h.length;i++) if(h[i]){if(a<0) a=i;b=i;}
+    if(a<0||a===b){min.push(range[0]);max.push(range[1]);}
+    else{min.push(binValue(a,h.length,range));max.push(binValue(b,h.length,range));}
+  }
+  return {min,max};
+}
+/* Most pixels near the top of the data, as in brightfield. Percentile contrast clips these images and
+   leaves no room for a white label, so they start on Full range. Dim and sparse images keep Auto. */
+function isBrightBackground(hists,range){
+  if(hists.length!==1||range[0]!==0) return false;
+  const h=hists[0];
+  let total=0,nonZero=0,last=0;
+  for(let i=0;i<h.length;i++){total+=h[i];if(i&&h[i]){nonZero+=h[i];last=i;}}
+  if(!last||nonZero<total/2) return false;
+  let acc=0;
+  for(let i=1;i<=last;i++){acc+=h[i];if(acc>=nonZero/2) return i>=0.6*last;}
+  return false;
+}
+
+/* ---------------- well label ---------------- */
+function detectWellLabel(fileName){
+  const base=String(fileName||'').replace(/\.[A-Za-z0-9]+$/,'');
+  const tokens=base.split(/[\s_\-.,()\[\]]+/).filter(Boolean);
+  const norm=t=>t[0].toUpperCase()+String(parseInt(t.slice(1),10));
+  const ok=t=>/^[A-Oa-o]0?[0-9]{1,2}$/.test(t)&&(n=>n>=1&&n<=24)(parseInt(t.slice(1),10));
+  /* Rows A-O are well IDs. A leading "P" is never taken: P5 and P10 are passage
+     numbers in these names and P21 is a marker, so a blank label beats a wrong one. */
+  for(const t of tokens) if(/^[A-O]/.test(t)&&ok(t)) return norm(t);
+  for(const t of tokens) if(/^[a-o]/.test(t)&&ok(t)) return norm(t);
+  return '';
+}
+
+/* ---------------- box geometry (native integer pixels) ---------------- */
+const MIN_BOX=16;
+function clamp(v,a,b){return v<a?a:v>b?b:v;}
+function cloneChain(c){return c.map(b=>({x:b.x,y:b.y,w:b.w,h:b.h}));}
+/* An aspect-locked size no wider than maxW and no taller than maxH. */
+function fitSize(wantW,aspect,maxW,maxH,minSize){
+  const min=minSize==null?MIN_BOX:minSize;
+  const minW=Math.round(aspect>=1?min*aspect:min);
+  let w=Math.max(Math.round(wantW),minW);
+  w=Math.min(w,maxW);
+  let h=Math.max(1,Math.round(w/aspect));
+  if(h>maxH){h=maxH;w=Math.max(1,Math.min(maxW,Math.round(h*aspect)));}
+  return {w:Math.max(1,w),h:Math.max(1,h)};
+}
+function clampIntoParent(b,p){
+  b.w=Math.min(b.w,p.w);b.h=Math.min(b.h,p.h);
+  b.x=clamp(b.x,p.x,p.x+p.w-b.w);b.y=clamp(b.y,p.y,p.y+p.h-b.h);
+  return b;
+}
+function panel1Crop(W,H,mode,current){
+  if(mode==='square'){const s=Math.min(W,H);return {x:Math.floor((W-s)/2),y:Math.floor((H-s)/2),w:s,h:s};}
+  if(mode==='custom'&&current) return clampIntoParent({...current},{x:0,y:0,w:W,h:H});
+  return {x:0,y:0,w:W,h:H};
+}
+function seedChild(p,aspect){
+  const want=Math.min(p.w,p.h*aspect)/3;
+  const s=fitSize(want,aspect,p.w,p.h);
+  return clampIntoParent({x:Math.round(p.x+(p.w-s.w)/2),y:Math.round(p.y+(p.h-s.h)/2),w:s.w,h:s.h},p);
+}
+function seedChain(W,H,n,aspect,mode){
+  const chain=[panel1Crop(W,H,mode||'whole')];
+  for(let i=1;i<n;i++) chain.push(seedChild(chain[i-1],aspect));
+  return chain;
+}
+function refitDescendants(chain,i,aspect){
+  for(let j=i+1;j<chain.length;j++){
+    const p=chain[j-1],c=chain[j];
+    if(c.w>p.w||c.h>p.h){
+      /* A child that no longer fits drops to the seed ratio, about 1/3 of its parent. Filling the
+         parent would make the next panel an exact copy, with a box lying on the frame. */
+      const cx=c.x+c.w/2,cy=c.y+c.h/2,s=fitSize(Math.min(p.w,p.h*aspect)/3,aspect,p.w,p.h);
+      c.w=s.w;c.h=s.h;c.x=Math.round(cx-s.w/2);c.y=Math.round(cy-s.h/2);
+    }
+    clampIntoParent(c,p);
+  }
+  return chain;
+}
+function parentBounds(chain,i,W,H){return i===0?{x:0,y:0,w:W,h:H}:chain[i-1];}
+/* Move box i by (dx,dy); clamps to its parent and carries the descendants along. */
+function moveChain(orig,i,dx,dy,W,H){
+  const chain=cloneChain(orig),p=parentBounds(chain,i,W,H),b=chain[i];
+  const nx=clamp(Math.round(b.x+dx),p.x,p.x+p.w-b.w),ny=clamp(Math.round(b.y+dy),p.y,p.y+p.h-b.h);
+  const ax=nx-b.x,ay=ny-b.y;
+  for(let j=i;j<chain.length;j++){chain[j].x+=ax;chain[j].y+=ay;}
+  return chain;
+}
+/* Aspect-locked box from a fixed anchor to the pointer, inside the parent. */
+function boxFromAnchor(ax,ay,px,py,parent,aspect){
+  const dirX=px>=ax?1:-1,dirY=py>=ay?1:-1;
+  const maxW=dirX>0?parent.x+parent.w-ax:ax-parent.x,maxH=dirY>0?parent.y+parent.h-ay:ay-parent.y;
+  const want=Math.max(Math.abs(px-ax),Math.abs(py-ay)*aspect);
+  let s=fitSize(want,aspect,Math.max(1,maxW),Math.max(1,maxH));
+  const smin=fitSize(0,aspect,parent.w,parent.h);
+  if(s.w<smin.w||s.h<smin.h) s=smin;
+  return clampIntoParent({x:Math.round(dirX>0?ax:ax-s.w),y:Math.round(dirY>0?ay:ay-s.h),w:s.w,h:s.h},parent);
+}
+/* Replace box i (position and size); descendants stay where they are if they still fit. */
+function resizeChain(orig,i,box,aspect,W,H){
+  const chain=cloneChain(orig),p=parentBounds(chain,i,W,H);
+  chain[i]=clampIntoParent({x:Math.round(box.x),y:Math.round(box.y),w:Math.max(1,Math.round(box.w)),h:Math.max(1,Math.round(box.h))},p);
+  return refitDescendants(chain,i,aspect);
+}
+/* A freshly drawn box: descendants follow its centre, then shrink or clamp to fit. */
+function drawChain(orig,i,box,aspect,W,H){
+  const chain=cloneChain(orig),old=chain[i];
+  const dx=Math.round((box.x+box.w/2)-(old.x+old.w/2)),dy=Math.round((box.y+box.h/2)-(old.y+old.h/2));
+  chain[i]={...box};
+  for(let j=i+1;j<chain.length;j++){chain[j].x+=dx;chain[j].y+=dy;}
+  return refitDescendants(chain,i,aspect);
+}
+function changeAspect(chain,aspect){
+  for(let i=1;i<chain.length;i++){
+    const b=chain[i],p=chain[i-1],cx=b.x+b.w/2,cy=b.y+b.h/2;
+    const s=fitSize(Math.sqrt(b.w*b.h*aspect),aspect,p.w,p.h);
+    chain[i]=clampIntoParent({x:Math.round(cx-s.w/2),y:Math.round(cy-s.h/2),w:s.w,h:s.h},p);
+  }
+  return chain;
+}
+
+/* ---------------- figure layout ---------------- */
+const ASPECT_TOLERANCE=0.0025;
+function pctPx(H,pct,allowZero){
+  if(!(pct>0)) return allowZero?0:1;
+  return Math.max(1,Math.round(H*pct/100));
+}
+function computeLayout(st,panelH){
+  const s=st.style,H=Math.max(1,Math.round(panelH));
+  const gap=pctPx(H,s.gap,true),margin=pctPx(H,s.margin,true);
+  const n=st.nPanels,rows=[];
+  let y=margin,maxW=0;
+  /* Zoom panels use the nominal aspect so columns line up. A small integer crop can differ from it
+     noticeably (21x16 against 4:3 is 1.6%), and then the panel follows its crop so nothing is stretched. */
+  const widthOf=(row,i)=>{
+    const c=row.chain[i],own=c.w/c.h;
+    const ratio=i===0||Math.abs(own/st.zoomAspect-1)>ASPECT_TOLERANCE?own:st.zoomAspect;
+    return Math.max(1,Math.round(H*ratio));
+  };
+  const rowWidth=row=>{let t=2*margin+(n-1)*gap;for(let i=0;i<n;i++) t+=widthOf(row,i);return t;};
+  for(const row of st.rows) maxW=Math.max(maxW,rowWidth(row));
+  for(const row of st.rows){
+    /* Right alignment keeps panels 2+ in columns when panel 1 widths differ. */
+    let x=margin+(s.rowAlign==='left'?0:maxW-rowWidth(row));
+    const panels=[];
+    for(let i=0;i<n;i++){
+      const w=widthOf(row,i);
+      panels.push({x,y,w,h:H,crop:row.chain[i]});
+      x+=w+gap;
+    }
+    rows.push({y,panels,width:x-gap+margin});
+    y+=H+gap;
+  }
+  return {W:maxW,H:rows.length?y-gap+margin:0,panelH:H,gap,margin,rows,
+    frame:pctPx(H,s.frameT,true),box:pctPx(H,s.boxT)};
+}
+function effectivePixelSize(st,row){
+  const v=st.pixelLinked?st.pixelSize:row.pixelSize;
+  return (typeof v==='number'&&v>0)?v:null;
+}
+function niceBarLength(target){
+  if(!(target>0)) return 1;
+  const e=Math.floor(Math.log10(target));
+  let best=null,bd=Infinity;
+  for(let k=e-1;k<=e+1;k++) for(const m of [1,2,5]){
+    const c=Number((m*Math.pow(10,k)).toPrecision(3)),d=Math.abs(Math.log(c/target));
+    if(d<bd){bd=d;best=c;}
+  }
+  return best;
+}
+function formatLength(L){
+  if(L>=1000&&L%1000===0) return (L/1000)+' mm';
+  return Number(L.toPrecision(6))+' µm';
+}
+function scaleBarVisibleOn(st,i){
+  const p=st.style.scale.panels;
+  if(p==='last'||!Array.isArray(p)) return i===st.nPanels-1;
+  return p.indexOf(i)>=0;
+}
+/* Length in um and exact width in output pixels; null if no bar is possible. */
+function scaleBarFor(st,row,i,panelW){
+  const px=effectivePixelSize(st,row);
+  if(px==null) return null;
+  const c=row.chain[i],sc=st.style.scale;
+  const L=sc.mode==='manual'&&sc.lengthUm>0?sc.lengthUm:niceBarLength(0.25*c.w*px);
+  return {lengthUm:L,barPx:L/px*(panelW/c.w),label:formatLength(L)};
+}
+/* Pixel geometry of one panel's bar. fits is false when it cannot be drawn inside the panel margins. */
+function scaleBarGeom(st,row,i,p,H){
+  const bar=scaleBarFor(st,row,i,p.w);
+  if(!bar) return null;
+  const sc=st.style.scale,m=pctPx(H,sc.margin),w=Math.max(1,Math.round(bar.barPx));
+  return {bar,m,w,thick:pctPx(H,sc.thick),tsize:pctPx(H,sc.textSize),gap:pctPx(H,sc.gap,true),fits:w<=p.w-2*m};
+}
+/* The drawing list, shared by canvas and SVG output so they cannot disagree. */
+function figureOps(st,L){
+  const ops=[],s=st.style,H=L.panelH;
+  L.rows.forEach((lr,ri)=>{
+    const row=st.rows[ri];
+    lr.panels.forEach((p,i)=>{
+      ops.push({k:'image',row:ri,panel:i,x:p.x,y:p.y,w:p.w,h:p.h});
+    });
+    lr.panels.forEach((p,i)=>{
+      if(i+1<st.nPanels){
+        const b=row.chain[i+1],c=p.crop,sx=p.w/c.w,sy=p.h/c.h;
+        const x0=Math.round((b.x-c.x)*sx),x1=Math.round((b.x+b.w-c.x)*sx);
+        const y0=Math.round((b.y-c.y)*sy),y1=Math.round((b.y+b.h-c.y)*sy);
+        ops.push({k:'stroke',role:'box',x:p.x+x0,y:p.y+y0,w:Math.max(1,x1-x0),h:Math.max(1,y1-y0),t:L.box,color:s.frameColors[i+1]});
+      }
+      if(L.frame>0) ops.push({k:'stroke',role:'frame',x:p.x,y:p.y,w:p.w,h:p.h,t:L.frame,color:s.frameColors[i]});
+    });
+    if(row.label){
+      const lb=s.label,p=lr.panels[0],size=pctPx(H,lb.size),ins=pctPx(H,lb.inset,true);
+      const right=lb.corner==='tr'||lb.corner==='br',bottom=lb.corner==='bl'||lb.corner==='br';
+      ops.push({k:'text',role:'label',row:ri,panel:0,text:row.label,size,bold:!!lb.bold,color:lb.color,anchor:right?'end':'start',
+        x:right?p.x+p.w-ins:p.x+ins,y:bottom?p.y+p.h-ins:p.y+ins+Math.round(size*0.72)});
+    }
+    lr.panels.forEach((p,i)=>{
+      if(!scaleBarVisibleOn(st,i)) return;
+      const g=scaleBarGeom(st,row,i,p,H);
+      if(!g||!g.fits) return;
+      const sc=s.scale,{bar,m,w,thick,tsize}=g;
+      const x1=p.x+p.w-m,x0=x1-w,y1=p.y+H-m,y0=y1-thick;
+      ops.push({k:'fill',role:'scalebar',row:ri,panel:i,x:x0,y:y0,w,h:thick,color:sc.color,lengthUm:bar.lengthUm,barPx:bar.barPx});
+      const approx=tsize*0.56*bar.label.length;
+      let cx=(x0+x1)/2;
+      cx=Math.min(cx,p.x+p.w-m-approx/2);
+      /* The gap is measured to the bottom of the text ink: the micro sign descends about 0.2 of the size. */
+      ops.push({k:'text',role:'scaletext',row:ri,panel:i,text:bar.label,size:tsize,bold:false,color:sc.color,anchor:'middle',
+        x:Math.round(cx),y:y0-g.gap-Math.round(tsize*0.2)});
+    });
+  });
+  return ops;
+}
+
+/* ---------------- PNG and ZIP helpers ---------------- */
+const CRC_TABLE=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++) c=c&1?0xedb88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
+function crc32(bytes,start,end){
+  let c=0xffffffff;
+  for(let i=start||0,e=end==null?bytes.length:end;i<e;i++) c=CRC_TABLE[(c^bytes[i])&255]^(c>>>8);
+  return (c^0xffffffff)>>>0;
+}
+function addPngPhys(bytes,dpi){
+  const src=new Uint8Array(bytes),dv=new DataView(src.buffer,src.byteOffset,src.length);
+  const ppm=Math.round(dpi/0.0254),chunk=new Uint8Array(21),cv=new DataView(chunk.buffer);
+  cv.setUint32(0,9);chunk.set([0x70,0x48,0x59,0x73],4);cv.setUint32(8,ppm);cv.setUint32(12,ppm);chunk[16]=1;
+  cv.setUint32(17,crc32(chunk,4,17));
+  const parts=[src.subarray(0,33),chunk];
+  let pos=33;
+  while(pos<src.length){
+    const len=dv.getUint32(pos),next=pos+12+len;
+    const isPhys=src[pos+4]===0x70&&src[pos+5]===0x48&&src[pos+6]===0x59&&src[pos+7]===0x73;
+    if(!isPhys) parts.push(src.subarray(pos,next));
+    pos=next;
+  }
+  let total=0;for(const p of parts) total+=p.length;
+  const out=new Uint8Array(total);let o=0;
+  for(const p of parts){out.set(p,o);o+=p.length;}
+  return out;
+}
+function makeZip(files){
+  const enc=new TextEncoder(),locals=[],centrals=[];let off=0;
+  for(const f of files){
+    const name=enc.encode(f.name),crc=crc32(f.data),sz=f.data.length;
+    const h=new DataView(new ArrayBuffer(30));
+    h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);h.setUint16(8,0,true);
+    h.setUint32(14,crc,true);h.setUint32(18,sz,true);h.setUint32(22,sz,true);h.setUint16(26,name.length,true);
+    locals.push(new Uint8Array(h.buffer),name,f.data);
+    const c=new DataView(new ArrayBuffer(46));
+    c.setUint32(0,0x02014b50,true);c.setUint16(4,20,true);c.setUint16(6,20,true);c.setUint16(8,0x0800,true);
+    c.setUint32(16,crc,true);c.setUint32(20,sz,true);c.setUint32(24,sz,true);c.setUint16(28,name.length,true);c.setUint32(42,off,true);
+    centrals.push(new Uint8Array(c.buffer),name);
+    off+=30+name.length+sz;
+  }
+  let cs=0;for(const c of centrals) cs+=c.length;
+  const e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+  return new Blob([...locals,...centrals,new Uint8Array(e.buffer)],{type:'application/zip'});
+}
+
+/* ---------------- sources and the engine ---------------- */
+class TiffSource{
+  constructor(file,meta){this.file=file;this.meta=meta;}
+  async readBlock(i){
+    const m=this.meta,r=blockRect(m,i),span=blockSpan(m,i,r),Arr=typedArrayFor(m.dtype);
+    if(span.sparse) return {data:new Arr(r.w*r.h*m.spp),x:r.x,y:r.y,w:r.w,h:r.h,stride:r.w*m.spp};
+    let buf;
+    try{buf=await this.file.slice(span.off,span.off+span.len).arrayBuffer();}
+    catch(e){throw new UserError('Could not read '+m.name+' from disk. The file may have been moved or the drive disconnected.');}
+    if(buf.byteLength<span.len) throw new UserError(m.name+' looks truncated: a read returned less data than the file header promises.');
+    return {data:decodeBlock(buf,m),x:r.x,y:r.y,w:r.w,h:r.h,stride:span.stride*m.spp};
+  }
+}
+class MemorySource{
+  constructor(meta,data){this.meta=meta;this.data=data;}
+  async readBlock(){const m=this.meta;return {data:this.data,x:0,y:0,w:m.width,h:m.height,stride:m.width*m.spp};}
+}
+async function decodeBitmapFile(file){
+  let bmp;
+  try{bmp=await createImageBitmap(file,{colorSpaceConversion:'none',premultiplyAlpha:'none'});}
+  catch(e){throw new UserError(file.name+' could not be decoded. ZoomFigure reads uncompressed TIFF, PNG and JPEG files.');}
+  const W=bmp.width,H=bmp.height;let data;
+  try{
+    const cv=new OffscreenCanvas(W,H),ctx=cv.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(bmp,0,0);
+    data=ctx.getImageData(0,0,W,H).data;
+  }catch(e){throw new UserError(file.name+' ('+W+' x '+H+') is too large for the browser to decode as PNG/JPEG. Save it as an uncompressed TIFF instead.');}
+  finally{bmp.close();}
+  let gray=true;
+  for(let i=0;i<data.length;i+=4){if(data[i]!==data[i+1]||data[i]!==data[i+2]){gray=false;break;}}
+  const ch=gray?1:3,out=new Uint8Array(W*H*ch);
+  if(gray){for(let i=0,o=0;i<data.length;i+=4,o++) out[o]=data[i];}
+  else{for(let i=0,o=0;i<data.length;i+=4,o+=3){out[o]=data[i];out[o+1]=data[i+1];out[o+2]=data[i+2];}}
+  const meta={format:'bitmap',width:W,height:H,bits:8,bytesPerSample:1,bytesPerPixel:ch,spp:ch,channels:ch,dtype:'uint8',photometric:1,
+    name:file.name,fileSize:file.size,tiled:true,tw:W,th:H,across:1,down:1,nBlocks:1,littleEndian:true,bigTiff:false,multiPage:false};
+  return new MemorySource(meta,out);
+}
+async function runPool(items,limit,fn){
+  let next=0,failed=null;
+  const worker=async()=>{
+    while(!failed&&next<items.length){
+      const it=items[next++];
+      try{await fn(it);}catch(e){failed=failed||e;}
+    }
+  };
+  const ws=[];for(let i=0;i<limit;i++) ws.push(worker());
+  await Promise.all(ws);
+  if(failed) throw failed;
+}
+const CACHE_CAP=400*1024*1024;
+function createEngine(post){
+  const sources=new Map(),cache=new Map(),inflight=new Map(),jobs=new Map();
+  let cacheBytes=0,blockReads=0,bytesRead=0;
+  const check=j=>{if(j.cancelled) throw new Cancelled();};
+  async function loadBlock(src,sid,i,useCache){
+    const key=sid+':'+i;
+    const hit=cache.get(key);
+    if(hit){cache.delete(key);cache.set(key,hit);return hit;}
+    let p=inflight.get(key);
+    if(!p){
+      blockReads++;
+      p=src.readBlock(i).finally(()=>inflight.delete(key));
+      inflight.set(key,p);
+    }
+    const b=await p;
+    bytesRead+=b.data.byteLength;
+    if(useCache&&!cache.has(key)&&src.meta.format==='tiff'){
+      cache.set(key,b);cacheBytes+=b.data.byteLength;
+      for(const k of cache.keys()){
+        if(cacheBytes<=CACHE_CAP) break;
+        cacheBytes-=cache.get(k).data.byteLength;cache.delete(k);
+      }
+    }
+    return b;
+  }
+  function spanBytes(m,n){const each=m.tiled?m.tw*m.th*m.bytesPerPixel:m.subRows*m.rowBytes;return n*each;}
+  async function readRegion(j,sid,x,y,w,h){
+    const src=sources.get(sid),m=src.meta,Arr=typedArrayFor(m.dtype),ch=m.channels,spp=m.spp,out=new Arr(w*h*ch);
+    const ids=blocksInRect(m,x,y,w,h),useCache=spanBytes(m,ids.length)<CACHE_CAP/2;
+    await runPool(ids,4,async id=>{
+      check(j);
+      const b=await loadBlock(src,sid,id,useCache);
+      check(j);
+      const x0=Math.max(b.x,x),x1=Math.min(b.x+b.w,x+w),y0=Math.max(b.y,y),y1=Math.min(b.y+b.h,y+h),d=b.data;
+      for(let py=y0;py<y1;py++){
+        let si=(py-b.y)*b.stride+(x0-b.x)*spp,oi=((py-y)*w+(x0-x))*ch;
+        if(ch===spp){const n=(x1-x0)*ch;out.set(d.subarray(si,si+n),oi);}
+        else for(let q=x0;q<x1;q++,si+=spp){for(let c=0;c<ch;c++) out[oi++]=d[si+c];}
+      }
+    });
+    return out;
+  }
+  async function resample(j,a){
+    const src=sources.get(a.srcId),m=src.meta;
+    const x=clamp(a.x,0,m.width-1),y=clamp(a.y,0,m.height-1),w=clamp(a.w,1,m.width-x),h=clamp(a.h,1,m.height-y);
+    const outW=a.outW,outH=a.outH,ch=m.channels;
+    if(w>=outW&&h>=outH){
+      const A=newBoxAcc(x,y,w,h,outW,outH,ch),ids=blocksInRect(m,x,y,w,h),useCache=spanBytes(m,ids.length)<CACHE_CAP/2;
+      let done=0;
+      await runPool(ids,4,async id=>{
+        check(j);
+        const b=await loadBlock(src,a.srcId,id,useCache);
+        check(j);
+        accumulateBoxBlock(b,m.spp,A);
+        done++;
+        if(j.progress&&done%8===0) j.progress(done/ids.length);
+      });
+      return finishBoxAcc(A);
+    }
+    const crop=await readRegion(j,a.srcId,x,y,w,h);
+    return resampleWindow(crop,w,h,ch,0,0,w,h,outW,outH,a.mode);
+  }
+  async function open(j,a){
+    const file=a.file;
+    let src;
+    const head=new Uint8Array(await file.slice(0,4).arrayBuffer());
+    const isTiff=(head[0]===0x49&&head[1]===0x49)||(head[0]===0x4d&&head[1]===0x4d);
+    if(isTiff){
+      const read=(o,l)=>file.slice(o,o+l).arrayBuffer();
+      src=new TiffSource(file,await parseTiffHeader(read,file.size,file.name));
+    }else{
+      src=await decodeBitmapFile(file);
+    }
+    const m=src.meta,ids=[];
+    for(let i=0;i<m.nBlocks;i++) if(blockRect(m,i).h>0) ids.push(i);
+    const say=(frac,msg)=>{const t=Date.now();if(t-j.last>90){j.last=t;post({reqId:j.id,type:'progress',frac,msg});}};
+    j.last=0;
+    let range=null;
+    if(m.dtype==='float32'){
+      let lo=Infinity,hi=-Infinity,done=0;
+      await runPool(ids,4,async id=>{
+        check(j);
+        const b=await src.readBlock(id);check(j);
+        const d=b.data,spp=m.spp,ch=m.channels;
+        for(let r=0;r<b.h;r++){let q=r*b.stride;for(let k=0;k<b.w;k++,q+=spp) for(let c=0;c<ch;c++){const v=d[q+c];if(v<lo)lo=v;if(v>hi)hi=v;}}
+        say(0.5*(++done)/ids.length,'Finding the value range');
+      });
+      if(!(hi>lo)){lo=lo===Infinity?0:lo;hi=lo+1;}
+      range=[lo,hi];
+    }
+    const scan=newScan(m,range),base=m.dtype==='float32'?0.5:0,span=1-base;
+    let done=0;
+    await runPool(ids,4,async id=>{
+      check(j);
+      const b=await src.readBlock(id);
+      check(j);
+      scanBlock(b,m,scan);
+      done++;
+      say(base+span*done/ids.length,'Reading '+done+' of '+ids.length+(m.tiled?' tiles':' blocks'));
+    });
+    bytesRead+=m.format==='tiff'?m.fileSize:0;
+    const overview=finishScan(scan,m);
+    const sid=a.srcId;
+    sources.set(sid,src);
+    const summary={width:m.width,height:m.height,channels:m.channels,spp:m.spp,dtype:m.dtype,bits:m.bits,photometric:m.photometric,format:m.format,
+      tiled:m.tiled,bigTiff:m.bigTiff,littleEndian:m.littleEndian,multiPage:m.multiPage,nBlocks:ids.length};
+    return {result:{meta:summary,overview,f:scan.f,ovW:scan.ovW,ovH:scan.ovH,hist:scan.hist,range:scan.range},
+      transfer:[overview.buffer,...scan.hist.map(h=>h.buffer)]};
+  }
+  async function handle(msg){
+    const id=msg.reqId,cmd=msg.cmd;
+    if(cmd==='cancel'){const j=jobs.get(msg.target);if(j) j.cancelled=true;return;}
+    const j={id,cancelled:false};
+    jobs.set(id,j);
+    try{
+      let res,transfer=[];
+      if(cmd==='ping') res='pong';
+      else if(cmd==='open'){const o=await open(j,msg);res=o.result;transfer=o.transfer;}
+      else if(cmd==='resample'){
+        if(!sources.has(msg.srcId)) throw new UserError('That image is no longer open.');
+        j.progress=f=>post({reqId:id,type:'progress',frac:f});
+        res=await resample(j,msg);transfer=[res.buffer];
+      }
+      else if(cmd==='read'){
+        if(!sources.has(msg.srcId)) throw new UserError('That image is no longer open.');
+        res=await readRegion(j,msg.srcId,msg.x,msg.y,msg.w,msg.h);transfer=[res.buffer];
+      }
+      else if(cmd==='stats') res={blockReads,bytesRead,cacheBytes,cacheCap:CACHE_CAP,cacheBlocks:cache.size};
+      else if(cmd==='close'){
+        const s=msg.srcId+':';
+        for(const k of [...cache.keys()]) if(k.startsWith(s)){cacheBytes-=cache.get(k).data.byteLength;cache.delete(k);}
+        sources.delete(msg.srcId);res=true;
+      }
+      else throw new Error('unknown engine command '+cmd);
+      post({reqId:id,type:'done',result:res},transfer);
+    }catch(e){
+      post({reqId:id,type:'error',cancelled:!!e.isCancelled,isUser:!!e.isUser,message:e.message||String(e)});
+    }finally{jobs.delete(id);}
+  }
+  return {handle};
+}
+function workerMain(scope){
+  const eng=createEngine((m,t)=>scope.postMessage(m,t||[]));
+  scope.onmessage=e=>{eng.handle(e.data);};
+}
+return {UserError,Cancelled,parseTiffHeader,blockRect,blockSpan,blocksInRect,decodeBlock,overviewFactor,newScan,scanBlock,finishScan,
+  axisTable,resampleWindow,boxSrcTable,newBoxAcc,accumulateBoxBlock,finishBoxAcc,mapContrast,binValue,histIgnoreZero,histPercentile,autoContrastFromHists,fullRangeFromHists,isBrightBackground,
+  detectWellLabel,MIN_BOX,clamp,cloneChain,fitSize,clampIntoParent,panel1Crop,seedChild,seedChain,refitDescendants,moveChain,boxFromAnchor,resizeChain,drawChain,changeAspect,
+  computeLayout,effectivePixelSize,niceBarLength,formatLength,scaleBarVisibleOn,scaleBarFor,scaleBarGeom,figureOps,crc32,addPngPhys,makeZip,createEngine,workerMain};
+}
+</script>
+
+<script>
+/* ======================================================================
+   Application: state, editing, preview, export, UI wiring
+   ====================================================================== */
+(function(){
+'use strict';
+const Core=zoomCore();
+const $=id=>document.getElementById(id);
+const clone=o=>JSON.parse(JSON.stringify(o));
+const LS_PIXEL='zoomfigure.lastPixelSize';
+const lsGet=k=>{try{return localStorage.getItem(k);}catch(e){return null;}};
+const lsSet=(k,v)=>{try{localStorage.setItem(k,v);}catch(e){/* private window or blocked storage */}};
+const DEFAULT_COLORS=['#000000','#ff0000','#ffff00','#ffff00','#ffff00','#ffff00'];
+
+function defaultState(){
+  return {
+    app:'ZoomFigure',version:1,nPanels:4,panel1Mode:'whole',zoomAspect:1,interp:'bilinear',
+    sameContrast:true,contrastSource:'first',shared:{},autoPct:[0.1,99.9],
+    pixelLinked:true,pixelSize:null,
+    style:{frameColors:DEFAULT_COLORS.slice(),frameT:0.8,boxT:0.7,gap:0.7,margin:1,bg:'#ffffff',rowAlign:'right',
+      label:{size:7,inset:5,corner:'tl',color:'#ffffff',bold:true},
+      scale:{mode:'auto',lengthUm:null,panels:'last',color:'#ffffff',thick:1.4,textSize:9,margin:5,gap:3}},
+    export:{panelH:1200,dpi:300},
+    rows:[],nextId:1
+  };
+}
+function normalizeState(input){
+  const d=defaultState(),o=input&&input.state?input.state:input;
+  const st=Object.assign(d,clone(o||{}));
+  const dd=defaultState();
+  st.style=Object.assign(dd.style,st.style||{});
+  st.style.label=Object.assign(defaultState().style.label,st.style.label||{});
+  st.style.scale=Object.assign(defaultState().style.scale,st.style.scale||{});
+  st.export=Object.assign(defaultState().export,st.export||{});
+  st.nPanels=Core.clamp(Math.round(st.nPanels)||4,2,6);
+  if(!Array.isArray(st.style.frameColors)) st.style.frameColors=DEFAULT_COLORS.slice();
+  while(st.style.frameColors.length<6) st.style.frameColors.push('#ffff00');
+  if(!Array.isArray(st.rows)) st.rows=[];
+  for(const r of st.rows){
+    if(!Array.isArray(r.chain)||!r.chain.length) r.chain=Core.seedChain(r.width,r.height,st.nPanels,st.zoomAspect,st.panel1Mode);
+    while(r.chain.length<st.nPanels) r.chain.push(Core.seedChild(r.chain[r.chain.length-1],st.zoomAspect));
+    r.chain.length=st.nPanels;
+  }
+  return st;
+}
+
+let S=defaultState();
+const ui={activeRow:0,selIdx:1,channel:0,layout:null,drag:null,hover:null,pointerOver:false,keyFlash:0,
+  refineTimer:null,inflight:0,paintPending:false,opening:0,histAxis:null,histDrag:null,pv:new Map(),paintGen:0,exporting:0,
+  exportJobs:new Set(),aspectCustom:false,boxNote:'',noteUntil:0,noteTimer:null,cleanSnap:null};
+let history=[],hIdx=-1;
+
+/* ---------------- messages and progress ---------------- */
+function showMessage(kind,text,key){
+  const box=$('messages');
+  for(const old of box.children) if(old.dataset.text===text) return;
+  const el=document.createElement('div');
+  el.className='msg '+kind;el.dataset.text=text;
+  if(key) el.dataset.key=key;
+  const sp=document.createElement('span');sp.textContent=text;
+  const x=document.createElement('button');x.textContent='×';x.title='Dismiss';x.onclick=()=>el.remove();
+  el.append(sp,x);box.append(el);
+}
+const showError=t=>showMessage('err',t);
+const showWarn=t=>showMessage('warn',t);
+/* A message whose cause can be fixed carries a key, so it goes away when the cause does. */
+function clearMessages(key){for(const el of [...$('messages').children]) if(el.dataset.key===key) el.remove();}
+function reportError(e,prefix){
+  if(e&&e.isCancelled) return;
+  const msg=e&&e.isUser?e.message:((prefix||'Something went wrong')+': '+(e&&e.message?e.message:String(e)));
+  showMessage('err',msg,e&&e.msgKey);
+}
+/* A short note in the status bar, for a typed value that was refused or changed. It does not move the figure. */
+function flash(text){
+  ui.noteUntil=Date.now()+7000;
+  const el=$('statusBar');el.textContent=text;el.classList.add('note');
+  clearTimeout(ui.noteTimer);
+  ui.noteTimer=setTimeout(()=>{ui.noteUntil=0;el.classList.remove('note');setStatusHint();},7000);
+}
+function setStatus(text){if(Date.now()>=ui.noteUntil) $('statusBar').textContent=text;}
+window.addEventListener('error',e=>{if(e.message&&!/ResizeObserver/.test(e.message)) showError('Unexpected problem: '+e.message);});
+window.addEventListener('unhandledrejection',e=>{if(e.reason&&e.reason.isCancelled){e.preventDefault();return;}showError('Unexpected problem: '+(e.reason&&e.reason.message?e.reason.message:String(e.reason)));});
+function setProgress(text,frac){
+  const p=$('progress');
+  if(text==null){p.classList.remove('on');return;}
+  /* During an export the card shows this, and the figure must not shift under it. */
+  p.classList.toggle('on',!ui.exporting);
+  $('progressText').textContent=text;
+  const pct=(frac==null?100:Math.round(frac*100))+'%';
+  $('progressBar').firstElementChild.style.width=pct;
+  $('busyText').textContent=text;
+  $('busyBar').firstElementChild.style.width=pct;
+}
+
+/* ---------------- engine client (worker with inline fallback) ---------------- */
+const Engine=(function(){
+  const reqs=new Map();let next=1,worker=null,inline=null,mode=null,readyP=null;
+  function onReply(m){
+    const r=reqs.get(m.reqId);if(!r) return;
+    if(m.type==='progress'){if(r.onProgress) r.onProgress(m.frac,m.msg);return;}
+    reqs.delete(m.reqId);
+    if(m.type==='done') r.res(m.result);
+    else{
+      const e=new Error(m.message);
+      if(m.cancelled){e.isCancelled=true;}
+      if(m.isUser) e.isUser=true;
+      r.rej(e);
+    }
+  }
+  function startInline(){
+    mode='inline';worker=null;
+    inline=Core.createEngine(m=>setTimeout(()=>onReply(m),0));
+  }
+  function tryWorker(){
+    return new Promise(resolve=>{
+      let done=false;
+      const finish=ok=>{if(!done){done=true;resolve(ok);}};
+      try{
+        const code='('+zoomCore.toString()+')().workerMain(self);';
+        const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+        const w=new Worker(url);
+        w.onmessage=e=>{
+          if(e.data&&e.data.reqId===0){worker=w;w.onmessage=ev=>onReply(ev.data);finish(true);return;}
+        };
+        w.onerror=()=>{finish(false);try{w.terminate();}catch(_){/* already gone */}};
+        w.postMessage({reqId:0,cmd:'ping'});
+        setTimeout(()=>finish(false),3000);
+      }catch(e){finish(false);}
+    });
+  }
+  function ready(){
+    if(!readyP){
+      readyP=(async()=>{
+        const forceInline=/[?&]engine=inline\b/.test(location.search);
+        if(!forceInline&&await tryWorker()){
+          mode='worker';
+          worker.onerror=ev=>{
+            showError('The background reader stopped unexpectedly'+(ev.message?(': '+ev.message):'')+'. Reload the page and try again.');
+            for(const r of reqs.values()) r.rej(new Error('background reader stopped'));
+            reqs.clear();
+          };
+        }else startInline();
+        return mode;
+      })();
+    }
+    return readyP;
+  }
+  function call(cmd,args,onProgress,transfer){
+    const reqId=next++;
+    const p=new Promise((res,rej)=>{
+      reqs.set(reqId,{res,rej,onProgress});
+      ready().then(()=>{
+        const msg=Object.assign({reqId,cmd},args);
+        if(worker) worker.postMessage(msg,transfer||[]);
+        else setTimeout(()=>inline.handle(msg),0);
+      });
+    });
+    p.reqId=reqId;
+    return p;
+  }
+  function cancel(reqId){
+    if(!reqs.has(reqId)) return;
+    ready().then(()=>{
+      const m={reqId:next++,cmd:'cancel',target:reqId};
+      if(worker) worker.postMessage(m); else inline.handle(m);
+    });
+  }
+  return {call,cancel,ready,mode:()=>mode};
+})();
+
+/* ---------------- sources ---------------- */
+const sources=new Map();   /* key -> source */
+const rowSrc=new Map();    /* row id -> source */
+let nextSrcId=1;
+const fileKey=f=>f.name+'|'+f.size+'|'+f.lastModified;
+async function openSource(file,onProgress){
+  const key=fileKey(file);
+  if(sources.has(key)) return sources.get(key);
+  const srcId=nextSrcId++;
+  const res=await Engine.call('open',{srcId,file},onProgress);
+  const src=Object.assign({key,srcId,file,fileName:file.name,fileSize:file.size},res);
+  sources.set(key,src);
+  return src;
+}
+const srcOf=row=>row?rowSrc.get(row.id):null;
+/* Rows share a contrast only if they are comparable: same channels, data type and polarity. */
+function contrastKey(row){return row.channels+':'+row.dtype+(row.minIsWhite?':white':'');}
+function newContrast(src){
+  const full=Core.isBrightBackground(src.hist,src.range);
+  const a=full?Core.fullRangeFromHists(src.hist,src.range):Core.autoContrastFromHists(src.hist,src.range,S.autoPct[0],S.autoPct[1]);
+  return {min:a.min,max:a.max,gamma:1,invert:src.meta.photometric===0,linked:false,auto:true,full};
+}
+function makeRow(src){
+  const m=src.meta;
+  const row={id:S.nextId++,fileName:src.fileName,fileSize:src.fileSize,width:m.width,height:m.height,channels:m.channels,dtype:m.dtype,bits:m.bits,
+    label:Core.detectWellLabel(src.fileName),chain:Core.seedChain(m.width,m.height,S.nPanels,S.zoomAspect,S.panel1Mode),
+    contrast:newContrast(src),pixelSize:null};
+  if(m.photometric===0) row.minIsWhite=true;
+  rowSrc.set(row.id,src);
+  if(m.multiPage) showWarn(src.fileName+' has more than one page; only the first page is used.');
+  return row;
+}
+function pooledHists(key){
+  let hists=null,range=null;
+  for(const r of S.rows){
+    if(contrastKey(r)!==key) continue;
+    const s=srcOf(r);if(!s) continue;
+    if(!hists){hists=s.hist.map(h=>new Float64Array(h));range=s.range;continue;}
+    if(s.range[0]===range[0]&&s.range[1]===range[1]&&s.hist[0].length===hists[0].length)
+      s.hist.forEach((h,c)=>{const t=hists[c];for(let i=0;i<h.length;i++) t[i]+=h[i];});
+  }
+  return hists?{hists,range}:null;
+}
+function firstRowOf(key){return S.rows.find(r=>contrastKey(r)===key);}
+/* Histograms named by "Values from" for one group, or null if an image is still missing. */
+function sharedSourceHists(key){
+  const rows=S.rows.filter(r=>contrastKey(r)===key);
+  if(S.contrastSource==='pooled'){
+    if(rows.some(r=>!srcOf(r))) return null;
+    return pooledHists(key);
+  }
+  const s=srcOf(rows[0]);
+  return s?{hists:s.hist,range:s.range}:null;
+}
+/* Shared values that are still Auto follow their source when rows change. Values the user set stay,
+   and the contrast note then says they are fixed rather than claiming a source. */
+function refreshShared(missingOnly){
+  if(!S.sameContrast) return;
+  const keys=new Set(S.rows.map(contrastKey));
+  for(const k of keys){
+    const cur=S.shared[k],first=firstRowOf(k);
+    if(cur&&(missingOnly||!cur.auto)) continue;
+    const h=sharedSourceHists(k);
+    if(!h){if(!cur) S.shared[k]=clone(first.contrast);continue;}
+    const base=cur||first.contrast;
+    const a=base.full?Core.fullRangeFromHists(h.hists,h.range):Core.autoContrastFromHists(h.hists,h.range,S.autoPct[0],S.autoPct[1]);
+    let min=a.min,max=a.max;
+    if(base.linked){const lo=Math.min(...min),hi=Math.max(...max);min=min.map(()=>lo);max=max.map(()=>hi);}
+    S.shared[k]={min,max,gamma:base.gamma,invert:base.invert,linked:base.linked,auto:true,full:!!base.full};
+  }
+}
+function effContrastOf(st,row){
+  if(st.sameContrast){const s=st.shared[contrastKey(row)];if(s) return s;}
+  return row.contrast;
+}
+function effContrast(row){return effContrastOf(S,row);}
+
+/* ---------------- history ---------------- */
+function snapshot(){return JSON.stringify(S);}
+function resetHistory(){history=[snapshot()];hIdx=0;syncUndo();}
+function commit(){
+  const s=snapshot();
+  if(history[hIdx]===s) return;
+  history.length=hIdx+1;history.push(s);
+  if(history.length>300){history.shift();}
+  hIdx=history.length-1;
+  syncUndo();
+}
+function syncUndo(){$('btnUndo').disabled=hIdx<=0;$('btnRedo').disabled=hIdx>=history.length-1;}
+function restore(i){
+  if(i<0||i>=history.length) return;
+  hIdx=i;S=JSON.parse(history[i]);
+  ui.aspectCustom=false;
+  afterStateReplaced();syncUndo();
+}
+function markClean(){ui.cleanSnap=snapshot();}
+function isDirty(){return S.rows.length>0&&ui.cleanSnap!==snapshot();}
+window.addEventListener('beforeunload',e=>{if(isDirty()){e.preventDefault();e.returnValue='';}});
+function afterStateReplaced(){
+  ui.activeRow=Math.min(ui.activeRow,Math.max(0,S.rows.length-1));
+  ui.selIdx=Core.clamp(ui.selIdx,0,S.nPanels-1);
+  for(const r of S.rows){
+    /* Row ids can recur across projects and undo, so a link only stands if the file still matches. */
+    const cur=rowSrc.get(r.id);
+    if(cur&&(cur.fileName!==r.fileName||cur.fileSize!==r.fileSize)) rowSrc.delete(r.id);
+    if(!rowSrc.has(r.id)){
+      for(const s of sources.values()) if(s.fileName===r.fileName&&s.fileSize===r.fileSize){rowSrc.set(r.id,s);break;}
+    }
+  }
+  pickChannel();
+  ui.boxNote='';
+  syncFields();requestPaint();
+}
+
+/* ---------------- preview painting ---------------- */
+const fig=$('fig'),stage=$('stage');
+const dpr=()=>window.devicePixelRatio||1;
+function previewPanelHeight(){
+  const scale=dpr(),cs=getComputedStyle(stage);
+  const pad=parseFloat(cs.paddingLeft)+parseFloat(cs.paddingRight),padV=parseFloat(cs.paddingTop)+parseFloat(cs.paddingBottom);
+  const aw=Math.max(40,(stage.clientWidth-pad))*scale,ah=Math.max(40,(stage.clientHeight-padV))*scale;
+  let lo=24,hi=6000;
+  const fits=H=>{const L=Core.computeLayout(S,H);return L.W<=aw&&(S.rows.length>1||L.H<=ah);};
+  if(!fits(lo)) return lo;
+  while(hi-lo>1){const mid=(lo+hi)>>1;if(fits(mid)) lo=mid;else hi=mid;}
+  return lo;
+}
+function needsRefine(src,crop,outW){return src.f>1&&(crop.w/outW)<2*src.f;}
+function slotFor(row,i){
+  const k=row.id+':'+i;let p=ui.pv.get(k);
+  if(!p){p={k,key:null,token:0,buf:null,ch:row.channels,quality:null,ckey:null,canvas:document.createElement('canvas'),req:null};ui.pv.set(k,p);}
+  return p;
+}
+function cancelSlot(p){if(p.req){Engine.cancel(p.req.reqId);p.req=null;}}
+function ensurePanel(row,i,lp){
+  const src=srcOf(row);if(!src) return null;
+  const p=slotFor(row,i),c=lp.crop;
+  p.gen=ui.paintGen;
+  const key=[src.srcId,c.x,c.y,c.w,c.h,lp.w,lp.h,S.interp].join(',');
+  if(p.key===key) return p;
+  cancelSlot(p);
+  p.key=key;p.token++;
+  p.params={srcId:src.srcId,x:c.x,y:c.y,w:c.w,h:c.h,outW:lp.w,outH:lp.h,mode:S.interp};
+  const f=src.f;
+  p.buf=Core.resampleWindow(src.overview,src.ovW,src.ovH,src.meta.channels,c.x/f,c.y/f,c.w/f,c.h/f,lp.w,lp.h,f===1?S.interp:'bilinear');
+  p.w=lp.w;p.h=lp.h;p.ch=src.meta.channels;p.ckey=null;
+  p.quality=needsRefine(src,c,lp.w)?'overview':'raw';
+  return p;
+}
+function colourPanel(p,contrast){
+  const ck=contrast.min.join()+'|'+contrast.max.join()+'|'+contrast.gamma+'|'+(contrast.invert?1:0);
+  if(p.ckey===ck) return;
+  p.ckey=ck;
+  if(p.canvas.width!==p.w||p.canvas.height!==p.h){p.canvas.width=p.w;p.canvas.height=p.h;p.img=null;}
+  if(!p.img||p.img.width!==p.w||p.img.height!==p.h) p.img=new ImageData(p.w,p.h);
+  Core.mapContrast(p.buf,p.ch,contrast,p.img.data);
+  p.canvas.getContext('2d').putImageData(p.img,0,0);
+}
+function drawOp(ctx,op){
+  if(op.k==='fill'){ctx.fillStyle=op.color;ctx.fillRect(op.x,op.y,op.w,op.h);}
+  else if(op.k==='stroke'){
+    const t=op.t;ctx.fillStyle=op.color;
+    if(t*2>=op.w||t*2>=op.h){ctx.fillRect(op.x,op.y,op.w,op.h);return;}
+    ctx.fillRect(op.x,op.y,op.w,t);ctx.fillRect(op.x,op.y+op.h-t,op.w,t);
+    ctx.fillRect(op.x,op.y+t,t,op.h-2*t);ctx.fillRect(op.x+op.w-t,op.y+t,t,op.h-2*t);
+  }else if(op.k==='text'){
+    ctx.fillStyle=op.color;
+    ctx.font=(op.bold?'bold ':'')+op.size+'px Arial, Helvetica, sans-serif';
+    ctx.textAlign=op.anchor==='end'?'right':op.anchor==='middle'?'center':'left';
+    ctx.textBaseline='alphabetic';
+    ctx.fillText(op.text,op.x,op.y);
+  }
+}
+function requestPaint(){
+  if(ui.paintPending) return;
+  ui.paintPending=true;
+  let done=false;
+  const run=()=>{if(done) return;done=true;ui.paintPending=false;paint();};
+  requestAnimationFrame(run);
+  setTimeout(run,250); /* hidden tabs do not fire animation frames */
+}
+function paint(){
+  const has=S.rows.length>0;
+  $('empty').classList.toggle('hide',has);
+  fig.style.display=has?'block':'none';
+  if(!has){ui.layout=null;return;}
+  const H=previewPanelHeight(),L=Core.computeLayout(S,H),scale=dpr();
+  ui.layout=L;ui.paintGen++;
+  if(fig.width!==L.W||fig.height!==L.H){fig.width=L.W;fig.height=L.H;}
+  fig.style.width=(L.W/scale)+'px';fig.style.height=(L.H/scale)+'px';
+  const ctx=fig.getContext('2d');
+  ctx.imageSmoothingEnabled=false;
+  ctx.fillStyle=S.style.bg;ctx.fillRect(0,0,L.W,L.H);
+  let refine=false;
+  const ops=Core.figureOps(S,L);
+  for(const op of ops){
+    if(op.k==='image'){
+      const row=S.rows[op.row],p=ensurePanel(row,op.panel,L.rows[op.row].panels[op.panel]);
+      if(p){
+        colourPanel(p,effContrast(row));
+        ctx.drawImage(p.canvas,op.x,op.y);
+        if(p.quality==='overview') refine=true;
+      }else{
+        ctx.fillStyle='#dcdcda';ctx.fillRect(op.x,op.y,op.w,op.h);
+        ctx.fillStyle='#666';ctx.font=(12*scale)+'px Arial, Helvetica, sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+        if(op.panel===0) ctx.fillText('Image needed',op.x+op.w/2,op.y+op.h*0.9);
+      }
+    }else drawOp(ctx,op);
+  }
+  for(const [k,p] of ui.pv) if(p.gen!==ui.paintGen){cancelSlot(p);ui.pv.delete(k);}
+  drawOverlay(ctx,L);
+  if(refine) scheduleRefine();
+  syncLegibility(L,ops);
+  syncScaleStatus();syncExport();
+}
+/* ---------------- legibility hints: annotations that nearly vanish on the image ---------------- */
+function hexGray(hex){
+  const v=parseInt(String(hex).replace('#',''),16);
+  return Number.isFinite(v)?0.299*((v>>16)&255)+0.587*((v>>8)&255)+0.114*(v&255):0;
+}
+function regionGray(p,contrast,x0,y0,x1,y1){
+  const ch=p.ch,ax=Math.max(0,Math.floor(x0)),bx=Math.min(p.w,Math.ceil(x1)),ay=Math.max(0,Math.floor(y0)),by=Math.min(p.h,Math.ceil(y1));
+  const g=contrast.gamma||1,one=(v,c)=>{
+    let t=(v-contrast.min[c])/Math.max(1e-30,contrast.max[c]-contrast.min[c]);
+    t=t<0?0:t>1?1:t;
+    if(g!==1) t=Math.pow(t,1/g);
+    if(contrast.invert) t=1-t;
+    return t*255;
+  };
+  let sum=0,n=0;
+  for(let y=ay;y<by;y++) for(let x=ax;x<bx;x++){
+    const o=(y*p.w+x)*ch;
+    sum+=ch===1?one(p.buf[o],0):0.299*one(p.buf[o],0)+0.587*one(p.buf[o+1],1)+0.114*one(p.buf[o+2],2);
+    n++;
+  }
+  return n?sum/n:null;
+}
+const FAINT_LEVELS=20;
+function syncLegibility(L,ops){
+  const faint={label:[],scalebar:[]};
+  for(const op of ops){
+    if(op.role!=='label'&&op.role!=='scalebar') continue;
+    const row=S.rows[op.row],p=ui.pv.get(row.id+':'+op.panel),lp=L.rows[op.row].panels[op.panel];
+    if(!p||!p.buf) continue;
+    let x0=op.x-lp.x,y0=op.y-lp.y,x1,y1;
+    if(op.role==='label'){
+      const w=op.size*0.62*op.text.length;
+      if(op.anchor==='end') x0-=w;
+      x1=x0+w;y1=y0;y0-=op.size*0.72;
+    }else{x1=x0+op.w;y1=y0+op.h;}
+    const g=regionGray(p,effContrast(row),x0,y0,x1,y1);
+    if(g!=null&&Math.abs(g-hexGray(op.color))<FAINT_LEVELS) faint[op.role].push(row.label||('Row '+(op.row+1)));
+  }
+  const show=(box,text,btn,names,what,color)=>{
+    $(box).style.display=names.length?'':'none';
+    if(!names.length) return;
+    $(text).textContent=what+' on '+[...new Set(names)].join(', ')+' is hard to see on this background.';
+    $(btn).textContent=hexGray(color)>127?'Use black':'Use white';
+  };
+  show('labelHint','labelHintText','btnLabelFlip',faint.label,'The label',S.style.label.color);
+  show('scaleHint','scaleHintText','btnBarFlip',faint.scalebar,'The scale bar',S.style.scale.color);
+}
+function drawOverlay(ctx,L){
+  const row=S.rows[ui.activeRow];
+  if(!row||!L.rows[ui.activeRow]) return;
+  const i=ui.selIdx;
+  const active=ui.drag||ui.pointerOver||Date.now()<ui.keyFlash||isBoxInputFocused();
+  if(!active||i<1||i>=S.nPanels) return;
+  const p=L.rows[ui.activeRow].panels[i-1],b=row.chain[i],c=p.crop,sx=p.w/c.w,sy=p.h/c.h;
+  const x=p.x+(b.x-c.x)*sx,y=p.y+(b.y-c.y)*sy,w=b.w*sx,h=b.h*sy,scale=dpr();
+  ctx.save();
+  ctx.lineWidth=1*scale;ctx.setLineDash([4*scale,3*scale]);
+  ctx.strokeStyle='#ffffff';ctx.strokeRect(x-0.5,y-0.5,w+1,h+1);
+  ctx.lineDashOffset=3.5*scale;ctx.strokeStyle='#000000';ctx.strokeRect(x-0.5,y-0.5,w+1,h+1);
+  ctx.setLineDash([]);
+  const hs=4*scale,off=(w<12*scale||h<12*scale)?hs+scale:0; /* on a tiny box the handles sit outside it */
+  for(const [cx,cy] of [[x-off,y-off],[x+w+off,y-off],[x-off,y+h+off],[x+w+off,y+h+off]]){
+    ctx.fillStyle='#ffffff';ctx.fillRect(cx-hs,cy-hs,hs*2,hs*2);
+    ctx.strokeStyle='#000000';ctx.lineWidth=1*scale;ctx.strokeRect(cx-hs,cy-hs,hs*2,hs*2);
+  }
+  ctx.restore();
+}
+function isBoxInputFocused(){const a=document.activeElement;return !!a&&(a.id==='bx'||a.id==='by'||a.id==='bw'||a.id==='bh');}
+function scheduleRefine(){
+  clearTimeout(ui.refineTimer);
+  ui.refineTimer=setTimeout(()=>{ui.refineTimer=null;refine();},110);
+}
+function refine(){
+  for(const p of ui.pv.values()){
+    if(p.quality!=='overview'||p.req) continue;
+    const token=p.token,req=Engine.call('resample',p.params);
+    p.req=req;ui.inflight++;
+    req.then(buf=>{
+      if(p.token!==token) return;
+      p.buf=buf;p.quality='raw';p.ckey=null;requestPaint();
+    }).catch(e=>{
+      if(!e.isCancelled){reportError(e,'Could not read part of the image');if(p.token===token) p.quality='raw';}
+    }).finally(()=>{
+      ui.inflight--;
+      if(p.req===req) p.req=null;
+    });
+  }
+}
+async function whenIdle(){
+  for(;;){
+    if(!ui.paintPending&&ui.refineTimer==null&&ui.inflight===0&&ui.opening===0&&ui.exporting===0){
+      let busy=false;
+      for(const p of ui.pv.values()) if(p.quality==='overview'&&!p.req) busy=true;
+      if(!busy){
+        await new Promise(r=>setTimeout(r,30));
+        if(!ui.paintPending&&ui.refineTimer==null&&ui.inflight===0) return true;
+      }
+    }
+    await new Promise(r=>setTimeout(r,30));
+  }
+}
+
+/* ---------------- figure interaction ---------------- */
+function devicePos(e){
+  const r=fig.getBoundingClientRect(),scale=dpr();
+  return {x:(e.clientX-r.left)*scale,y:(e.clientY-r.top)*scale};
+}
+function hitPanel(pos){
+  const L=ui.layout;if(!L) return null;
+  for(let r=0;r<L.rows.length;r++){
+    const ps=L.rows[r].panels;
+    for(let i=0;i<ps.length;i++){
+      const p=ps[i];
+      if(pos.x>=p.x&&pos.x<p.x+p.w&&pos.y>=p.y&&pos.y<p.y+p.h) return {rowIdx:r,panel:i,p};
+    }
+  }
+  return null;
+}
+function toNative(p,pos){
+  const c=p.crop;
+  return {x:c.x+(pos.x-p.x)*c.w/p.w,y:c.y+(pos.y-p.y)*c.h/p.h};
+}
+function hitBox(h,pos){
+  /* What the pointer is over inside panel h: a corner of its child box, the box, or empty space. */
+  if(h.panel>=S.nPanels-1) return {kind:'none'};
+  const row=S.rows[h.rowIdx],b=row.chain[h.panel+1],c=h.p.crop,sx=h.p.w/c.w,sy=h.p.h/c.h;
+  const x0=h.p.x+(b.x-c.x)*sx,y0=h.p.y+(b.y-c.y)*sy,x1=x0+b.w*sx,y1=y0+b.h*sy;
+  const scale=dpr(),side=Math.min(x1-x0,y1-y0),tiny=side<12*scale,grab=3*scale;
+  /* A tiny box is all handle otherwise, so a drag on it moves it and the handles sit just outside. */
+  if(tiny&&pos.x>=x0-grab&&pos.x<=x1+grab&&pos.y>=y0-grab&&pos.y<=y1+grab) return {kind:'inside'};
+  const tol=tiny?10*scale:Math.min(8*scale,Math.max(3*scale,side/3));
+  const corners=[['nw',x0,y0],['ne',x1,y0],['sw',x0,y1],['se',x1,y1]];
+  for(const [name,cx,cy] of corners) if(Math.abs(pos.x-cx)<=tol&&Math.abs(pos.y-cy)<=tol) return {kind:'corner',corner:name};
+  if(pos.x>=x0&&pos.x<=x1&&pos.y>=y0&&pos.y<=y1){
+    /* A box that nearly fills its panel has nowhere to go, so a drag in it draws a new one. */
+    if(x1-x0>=0.9*h.p.w&&y1-y0>=0.9*h.p.h) return {kind:'empty'};
+    return {kind:'inside'};
+  }
+  return {kind:'empty'};
+}
+function setCursor(hb){
+  fig.style.cursor=!hb||hb.kind==='none'?'default':hb.kind==='empty'?'crosshair':hb.kind==='inside'?'move':(hb.corner==='nw'||hb.corner==='se')?'nwse-resize':'nesw-resize';
+}
+function setStatusHint(){
+  setStatus(S.rows.length?'Drag in a panel to draw its box. Drag inside a box to move it, or a corner to resize. Arrow keys nudge the selected box.':'\u00a0');
+}
+fig.addEventListener('pointerdown',e=>{
+  if(e.button!==0) return;
+  const pos=devicePos(e),h=hitPanel(pos);
+  fig.focus({preventScroll:true});
+  if(!h) return;
+  const hb=hitBox(h,pos),row=S.rows[h.rowIdx];
+  setActiveRow(h.rowIdx);
+  if(hb.kind==='none'){requestPaint();return;}
+  const boxIdx=h.panel+1;
+  ui.selIdx=boxIdx;
+  ui.boxNote='';
+  const orig=Core.cloneChain(row.chain),n=toNative(h.p,pos),b=orig[boxIdx];
+  const drag={kind:hb.kind,rowIdx:h.rowIdx,panel:h.panel,boxIdx,orig,start:n,startPos:pos,moved:false};
+  if(hb.kind==='corner'){
+    drag.anchor={x:hb.corner[1]==='w'?b.x+b.w:b.x,y:hb.corner[0]==='n'?b.y+b.h:b.y};
+    drag.anchor0=true;
+  }else if(hb.kind==='empty'){
+    drag.anchor={x:Math.round(n.x),y:Math.round(n.y)};
+  }
+  ui.drag=drag;
+  try{fig.setPointerCapture(e.pointerId);}catch(_){/* synthetic pointers */}
+  syncBoxEditor();requestPaint();
+  e.preventDefault();
+});
+fig.addEventListener('pointermove',e=>{
+  if(!ui.pointerOver){ui.pointerOver=true;requestPaint();}
+  const pos=devicePos(e),d=ui.drag;
+  if(!d){
+    const h=hitPanel(pos);
+    if(h){
+      setCursor(hitBox(h,pos));
+      const n=toNative(h.p,pos),row=S.rows[h.rowIdx],ps=Core.effectivePixelSize(S,row);
+      const ratio=(h.p.crop.w/h.p.w*dpr());
+      setStatus((row.label||row.fileName)+'  |  panel '+(h.panel+1)+'  |  x '+Math.floor(n.x)+', y '+Math.floor(n.y)+' px'+
+        (ps?'  ('+(n.x*ps).toFixed(1)+', '+(n.y*ps).toFixed(1)+' µm)':'')+'  |  '+(ratio>=10?ratio.toFixed(0):ratio.toFixed(2))+' native px per screen px');
+    }else{fig.style.cursor='default';setStatusHint();}
+    return;
+  }
+  if(!d.moved&&Math.hypot(pos.x-d.startPos.x,pos.y-d.startPos.y)<3*dpr()) return;
+  d.moved=true;
+  const row=S.rows[d.rowIdx],p=ui.layout.rows[d.rowIdx].panels[d.panel],n=toNative(p,pos),a=S.zoomAspect;
+  const parent=d.orig[d.boxIdx-1];
+  if(d.kind==='inside'){
+    row.chain=Core.moveChain(d.orig,d.boxIdx,n.x-d.start.x,n.y-d.start.y,row.width,row.height);
+  }else if(d.kind==='corner'){
+    const box=Core.boxFromAnchor(d.anchor.x,d.anchor.y,n.x,n.y,parent,a);
+    row.chain=Core.resizeChain(d.orig,d.boxIdx,box,a,row.width,row.height);
+  }else{
+    const box=Core.boxFromAnchor(d.anchor.x,d.anchor.y,n.x,n.y,parent,a);
+    row.chain=Core.drawChain(d.orig,d.boxIdx,box,a,row.width,row.height);
+  }
+  syncBoxEditor();requestPaint();
+});
+function endDrag(){
+  if(!ui.drag) return;
+  ui.drag=null;
+  commit();syncAll();requestPaint();
+}
+fig.addEventListener('pointerup',endDrag);
+fig.addEventListener('pointercancel',endDrag);
+fig.addEventListener('pointerleave',()=>{ui.pointerOver=false;setStatusHint();requestPaint();});
+/* Controls that use the keyboard themselves. Checkboxes, buttons and the hidden file inputs do not. */
+function isField(el){
+  const tag=(el&&el.tagName)||'';
+  if(tag==='SELECT'||tag==='TEXTAREA') return true;
+  return tag==='INPUT'&&!['checkbox','radio','file','color','button'].includes(el.type);
+}
+document.addEventListener('keydown',e=>{
+  if(ui.exporting) return;
+  const inField=isField(e.target);
+  if((e.ctrlKey||e.metaKey)&&!e.altKey){
+    const k=e.key.toLowerCase();
+    if(k==='z'&&!e.shiftKey&&!(inField&&e.target.type==='text')){e.preventDefault();restore(hIdx-1);return;}
+    if((k==='y'||(k==='z'&&e.shiftKey))&&!(inField&&e.target.type==='text')){e.preventDefault();restore(hIdx+1);return;}
+  }
+  if(inField) return;
+  const dirs={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]},dir=dirs[e.key];
+  if(!dir) return;
+  const row=S.rows[ui.activeRow];
+  if(!row||(ui.selIdx<1&&S.panel1Mode!=='custom')) return;
+  e.preventDefault();
+  const step=e.shiftKey?10:1;
+  row.chain=Core.moveChain(row.chain,ui.selIdx,dir[0]*step,dir[1]*step,row.width,row.height);
+  ui.keyFlash=Date.now()+1500;ui.boxNote='';
+  commit();syncBoxEditor();requestPaint();
+  setTimeout(requestPaint,1600);
+});
+new ResizeObserver(()=>requestPaint()).observe(stage);
+window.addEventListener('resize',()=>requestPaint());
+
+/* ---------------- opening images ---------------- */
+/* Opens run strictly one after another, in the order they were asked for. Otherwise an Add row that
+   finished before a slower Open image would be wiped when the Open completed. */
+let openChain=Promise.resolve();
+function enqueueOpen(fn){
+  ui.opening++;
+  const p=openChain.then(fn).finally(()=>{
+    ui.opening--;
+    if(!ui.opening&&!ui.exporting) setProgress(null);
+    syncExport();
+  });
+  openChain=p.catch(()=>{});
+  return p;
+}
+function addFiles(files,replace){
+  files=[...files];
+  if(!files.length) return Promise.resolve();
+  return enqueueOpen(()=>addFilesNow(files,replace));
+}
+function focusFigureIfFree(){
+  if(isField(document.activeElement)||!S.rows.length) return;
+  fig.style.display='block';
+  fig.focus({preventScroll:true});
+}
+async function addFilesNow(files,replace){
+  /* A file a project is waiting for fills that row instead of starting over or adding a duplicate. */
+  const waiting=new Set(missingRows().map(r=>r.fileName));
+  if(replace&&files.some(f=>waiting.has(f.name))) replace=false;
+  const wasDirty=isDirty(),hadRows=S.rows.length>0;
+  let added=0,linked=0;
+  {
+    for(let fi=0;fi<files.length;fi++){
+      const f=files[fi],prefix=files.length>1?('('+(fi+1)+'/'+files.length+') '):'';
+      let src;
+      try{
+        setProgress(prefix+'Opening '+f.name,0);
+        src=await openSource(f,(frac,msg)=>setProgress(prefix+f.name+': '+(msg||'reading')+' ('+Math.round((frac||0)*100)+'%)',frac||0));
+      }catch(e){
+        reportError(e,'Could not open '+f.name);
+        if(files.length===1) throw e;
+        continue;
+      }
+      const miss=replace?[]:S.rows.filter(r=>r.fileName===f.name&&!rowSrc.has(r.id));
+      if(miss.length){
+        linkRows(f,src,miss);linked++;
+        refreshShared(true);
+        syncAll();requestPaint();
+        continue;
+      }
+      if(replace&&added===0){S.rows=[];S.shared={};S.pixelSize=null;ui.activeRow=0;} /* a new figure never inherits a pixel size */
+      S.rows.push(makeRow(src));
+      added++;
+      if(added===1&&replace) ui.selIdx=1;
+      refreshShared(false);
+      syncAll();requestPaint();
+    }
+  }
+  if(added||linked){
+    /* Adding a row leaves the selection on the row being edited, so "Copy box sizes" still copies from it. */
+    if(replace||!hadRows) ui.activeRow=0;
+    pickChannel();
+    setStatusHint();
+    commit();syncAll();requestPaint();
+    if(replace||!wasDirty) markClean();
+    focusFigureIfFree();
+    if(!missingRows().length) $('modal').classList.remove('on');
+  }
+}
+function wireFile(id,fn){
+  const el=$(id);
+  el.addEventListener('change',()=>{
+    const fs=[...el.files];
+    fn(fs);
+    el.value='';
+  });
+}
+wireFile('fileOpen',fs=>{addFiles(fs,true).catch(()=>{});});
+wireFile('fileAdd',fs=>{addFiles(fs,false).catch(()=>{});});
+wireFile('fileProject',fs=>{if(fs[0]) loadProjectFile(fs[0]);});
+wireFile('fileRelink',fs=>{relink(fs);});
+window.addEventListener('dragover',e=>{e.preventDefault();});
+window.addEventListener('drop',e=>{
+  e.preventDefault();
+  if(ui.exporting) return;
+  const fs=[...e.dataTransfer.files];
+  const pj=fs.find(f=>/\.json$/i.test(f.name));
+  if(pj){loadProjectFile(pj);return;}
+  addFiles(fs,!S.rows.length).catch(()=>{});
+});
+
+/* ---------------- sidebar sync ---------------- */
+/* While a field has focus the user may be typing, so ordinary refreshes leave it alone. As soon as an
+   entry is committed, left or undone, every field is rewritten with the value actually in effect. */
+let forceFields=false;
+function setVal(el,v){if(forceFields||document.activeElement!==el) el.value=v;}
+function syncFields(){
+  forceFields=true;
+  try{syncAll();}finally{forceFields=false;}
+}
+document.addEventListener('change',e=>{if(e.target&&e.target.type!=='file') syncFields();});
+document.addEventListener('focusout',e=>{if(isField(e.target)) syncFields();});
+function setActiveRow(i){
+  if(ui.activeRow===i) return;
+  ui.activeRow=i;pickChannel();ui.boxNote='';
+  syncAll();
+}
+function pickChannel(){
+  /* Fluorescence RGBs often hold one channel only; start on one with signal so the histogram is not empty. */
+  const src=srcOf(S.rows[ui.activeRow]);
+  ui.channel=0;ui.histAxis=null;
+  if(!src||src.hist.length<3) return;
+  for(let c=0;c<src.hist.length;c++){
+    const h=src.hist[c];let any=false;
+    for(let i=1;i<h.length;i++) if(h[i]){any=true;break;}
+    if(any){ui.channel=c;return;}
+  }
+}
+function fmtRaw(v,row){if(row&&row.dtype==='float32') return Number(v.toPrecision(5));return Math.round(v);}
+/* Similar names differ at the end (..._DIC.tif, ..._Hoechst.tif), so the middle is what gets cut. */
+function midEllipsis(name,max){
+  name=String(name);
+  if(name.length<=max) return name;
+  const tail=Math.ceil(max*0.62),head=max-tail-1;
+  return name.slice(0,head)+'…'+name.slice(-tail);
+}
+/* The longest form of the name that fits its element. A closed section measures 0, so a safe length is used. */
+function fitName(el,name){
+  el.textContent=name;
+  if(!el.clientWidth){el.textContent=midEllipsis(name,25);return;}
+  for(let max=name.length-1;max>=10&&el.scrollWidth>el.clientWidth;max--) el.textContent=midEllipsis(name,max);
+}
+function syncRows(){
+  const box=$('rowList');
+  const missing=missingRows().length;
+  $('missingLine').style.display=missing?'':'none';
+  if(!missing) clearMessages('missing');
+  const sig=JSON.stringify(S.rows.map(r=>[r.id,r.fileName,r.width,r.height,r.bits,r.channels,rowSrc.has(r.id)]));
+  if(box.dataset.sig===sig){
+    /* The list stays in place so a focused field keeps its focus when the selection changes. */
+    S.rows.forEach((r,i)=>{
+      const el=box.children[i];if(!el) return;
+      el.classList.toggle('active',i===ui.activeRow);
+      const inp=el.querySelector('input');if(inp) setVal(inp,r.label);
+    });
+    return;
+  }
+  box.dataset.sig=sig;box.textContent='';
+  if(!S.rows.length){const d=document.createElement('div');d.className='hint';d.textContent='No images open.';box.append(d);return;}
+  S.rows.forEach((r,i)=>{
+    const el=document.createElement('div');
+    el.className='rowitem'+(i===ui.activeRow?' active':'')+(rowSrc.has(r.id)?'':' missing');
+    const inp=document.createElement('input');inp.type='text';inp.value=r.label;inp.title='Well label shown on panel 1';inp.setAttribute('aria-label','Well label');
+    /* Undo replaces the state, so handlers look the row up rather than holding on to it. */
+    inp.addEventListener('input',()=>{const cur=S.rows.find(x=>x.id===r.id);if(cur){cur.label=inp.value;requestPaint();syncBoxEditor();}});
+    inp.addEventListener('change',()=>commit());
+    inp.addEventListener('focus',()=>setActiveRow(i));
+    const info=document.createElement('div');info.className='rinfo';info.title=r.fileName;
+    const fn=document.createElement('div');
+    const dim=document.createElement('div');dim.className='dim';
+    dim.textContent=rowSrc.has(r.id)?(r.width+' × '+r.height+' · '+(r.bits||'')+'-bit '+(r.channels===3?'RGB':'gray')):'Image needed: click to select';
+    info.append(fn,dim);
+    info.onclick=()=>{setActiveRow(i);if(!rowSrc.has(r.id)) showRelink();};
+    const mk=(t,title,fn2,dis)=>{const b=document.createElement('button');b.textContent=t;b.title=title;b.disabled=!!dis;b.onclick=fn2;return b;};
+    el.append(inp,info,
+      mk('↑','Move row up',()=>moveRow(i,-1),i===0),
+      mk('↓','Move row down',()=>moveRow(i,1),i===S.rows.length-1),
+      mk('×','Remove row',()=>removeRow(i)));
+    box.append(el);
+    fitName(fn,r.fileName);
+  });
+}
+function moveRow(i,d){
+  const j=i+d;if(j<0||j>=S.rows.length) return;
+  const t=S.rows[i];S.rows[i]=S.rows[j];S.rows[j]=t;
+  if(ui.activeRow===i) ui.activeRow=j;else if(ui.activeRow===j) ui.activeRow=i;
+  refreshShared(false);
+  commit();syncAll();requestPaint();
+}
+function removeRow(i){
+  S.rows.splice(i,1);
+  ui.activeRow=Math.min(ui.activeRow,Math.max(0,S.rows.length-1));
+  const used=new Set(S.rows.map(contrastKey));
+  for(const k of Object.keys(S.shared)) if(!used.has(k)) delete S.shared[k];
+  refreshShared(false);
+  commit();syncAll();requestPaint();
+}
+function syncBoxEditor(){
+  const row=S.rows[ui.activeRow],tabs=$('boxTabs');
+  const has=!!row;
+  $('boxEditor').style.display=has?'':'none';
+  $('btnCopyBoxes').disabled=S.rows.length<2;
+  $('btnCopyBoxes').textContent=has&&S.rows.length>1?('Copy '+rowName(ui.activeRow)+"'s box sizes to other rows"):'Copy box sizes to all rows';
+  /* The tabs stay in place unless they really change: a click that blurs a field must still land on them. */
+  const sig=has?S.nPanels+'|'+S.style.frameColors.slice(0,S.nPanels).join():'';
+  if(tabs.dataset.sig!==sig){
+    tabs.dataset.sig=sig;tabs.textContent='';
+    if(has) for(let i=0;i<S.nPanels;i++){
+      const b=document.createElement('button');
+      b.textContent=i===0?'Panel 1 crop':('Box '+i);
+      b.title=i===0?'The region panel 1 shows':('The box in panel '+i+' that opens into panel '+(i+1));
+      b.style.borderLeftColor=S.style.frameColors[i];
+      b.onclick=()=>{ui.selIdx=i;ui.keyFlash=Date.now()+1500;ui.boxNote='';syncBoxEditor();requestPaint();setTimeout(requestPaint,1600);};
+      tabs.append(b);
+    }
+  }
+  if(!has){$('boxInfo').textContent='';return;}
+  [...tabs.children].forEach((b,k)=>{b.className=ui.selIdx===k?'on':'';});
+  const i=ui.selIdx,b=row.chain[i],ps=Core.effectivePixelSize(S,row);
+  setVal($('bx'),b.x);setVal($('by'),b.y);setVal($('bw'),b.w);setVal($('bh'),b.h);
+  const um=v=>Number((v*ps).toPrecision(6));
+  let msg=(ui.boxNote?ui.boxNote+' ':'')+b.w+' × '+b.h+' native px';
+  if(ps) msg+=' = '+um(b.w)+' × '+um(b.h)+' µm, at x = '+um(b.x)+', y = '+um(b.y)+' µm';
+  if(i===0&&S.panel1Mode!=='custom') msg+='. Typing here switches panel 1 to a custom crop.';
+  if(i>0) msg+='. Drag on the figure, or use arrow keys (Shift = 10 px).';
+  $('boxInfo').textContent=msg;
+}
+/* A short name for row i. Two rows can share a label, so the row number is added when needed. */
+function rowName(i){
+  const r=S.rows[i];if(!r) return 'row '+(i+1);
+  if(!r.label) return 'row '+(i+1);
+  return S.rows.filter(x=>x.label===r.label).length>1?r.label+' (row '+(i+1)+')':r.label;
+}
+function onBoxField(field){
+  const row=S.rows[ui.activeRow];if(!row) return;
+  const i=ui.selIdx,raw=parseFloat($('b'+field).value);
+  if(!Number.isFinite(raw)){syncBoxEditor();return;}
+  const val=Math.round(raw),b=Object.assign({},row.chain[i]),a=S.zoomAspect,M=Core.MIN_BOX;
+  const parent=i===0?{x:0,y:0,w:row.width,h:row.height}:row.chain[i-1];
+  const before=JSON.stringify(row.chain[0]);
+  if(field==='x'||field==='y'){
+    /* The panel 1 crop keeps its far edge when moved past it, so X, Y, Width, Height can be typed in
+       tab order starting from the whole image. Other boxes are moved and clamped to their parent. */
+    const horiz=field==='x',size=horiz?b.w:b.h,total=horiz?row.width:row.height;
+    if(i===0&&val+size>total){
+      const start=Core.clamp(val,0,total-Math.min(M,total));
+      if(horiz){b.x=start;b.w=total-start;}else{b.y=start;b.h=total-start;}
+      row.chain=Core.resizeChain(row.chain,i,b,a,row.width,row.height);
+    }else{
+      const dx=horiz?val-b.x:0,dy=horiz?0:val-b.y;
+      row.chain=Core.moveChain(row.chain,i,dx,dy,row.width,row.height);
+    }
+  }else{
+    if(i===0){
+      if(field==='w') b.w=Core.clamp(val,Math.min(M,row.width),row.width-b.x);
+      else b.h=Core.clamp(val,Math.min(M,row.height),row.height-b.y);
+    }else{
+      const want=field==='w'?val:val*a,s=Core.fitSize(want,a,parent.w,parent.h);
+      b.w=s.w;b.h=s.h;
+    }
+    row.chain=Core.resizeChain(row.chain,i,b,a,row.width,row.height);
+  }
+  if(i===0&&JSON.stringify(row.chain[0])!==before) S.panel1Mode='custom';
+  const names={x:'X',y:'Y',w:'Width',h:'Height'},got=row.chain[i][field];
+  /* With a non-square aspect the other side rounds, which can move a typed value by a pixel. */
+  ui.boxNote=Math.abs(got-val)>(i>0&&a!==1?1:0)?names[field]+' '+val+' was limited to '+got+' (minimum '+M+' px, inside its parent).':'';
+  commit();syncAll();requestPaint();
+}
+for(const f of ['x','y','w','h']){
+  $('b'+f).addEventListener('change',()=>onBoxField(f));
+  $('b'+f).addEventListener('focus',()=>requestPaint());
+  $('b'+f).addEventListener('blur',()=>requestPaint());
+}
+$('btnCopyBoxes').onclick=()=>{
+  const src=S.rows[ui.activeRow];if(!src) return;
+  const name=rowName(ui.activeRow),others=S.rows.length-1;
+  S.rows.forEach((r,ri)=>{
+    if(ri===ui.activeRow) return;
+    for(let i=1;i<S.nPanels;i++){
+      const p=r.chain[i-1],c=r.chain[i],want=src.chain[i];
+      const s=Core.fitSize(want.w,S.zoomAspect,p.w,p.h);
+      const cx=c.x+c.w/2,cy=c.y+c.h/2;
+      r.chain[i]=Core.clampIntoParent({x:Math.round(cx-s.w/2),y:Math.round(cy-s.h/2),w:s.w,h:s.h},p);
+    }
+    Core.refitDescendants(r.chain,0,S.zoomAspect);
+  });
+  commit();syncAll();requestPaint();
+  flash('Copied box sizes from '+name+' to '+others+(others===1?' other row.':' other rows.'));
+};
+$('btnPanelPlus').onclick=()=>{
+  if(S.nPanels>=6) return;
+  S.nPanels++;
+  for(const r of S.rows) r.chain.push(Core.seedChild(r.chain[r.chain.length-1],S.zoomAspect));
+  commit();syncAll();requestPaint();
+};
+$('btnPanelMinus').onclick=()=>{
+  if(S.nPanels<=2) return;
+  S.nPanels--;
+  for(const r of S.rows) r.chain.length=S.nPanels;
+  ui.selIdx=Math.min(ui.selIdx,S.nPanels-1);
+  if(Array.isArray(S.style.scale.panels)) S.style.scale.panels=S.style.scale.panels.filter(i=>i<S.nPanels);
+  commit();syncAll();requestPaint();
+};
+$('panel1Mode').onchange=()=>{
+  S.panel1Mode=$('panel1Mode').value;
+  for(const r of S.rows){
+    r.chain[0]=Core.panel1Crop(r.width,r.height,S.panel1Mode,r.chain[0]);
+    Core.refitDescendants(r.chain,0,S.zoomAspect);
+  }
+  if(S.panel1Mode==='custom') ui.selIdx=0;
+  commit();syncAll();requestPaint();
+};
+function setZoomAspect(a){
+  if(!(a>0)){flash('Aspect ratio must be a positive number.');return;}
+  const lim=Core.clamp(a,0.2,5);
+  if(lim!==a) flash('Aspect ratio '+a+' was limited to '+lim+'.');
+  a=lim;
+  S.zoomAspect=a;
+  for(const r of S.rows) Core.changeAspect(r.chain,a);
+  commit();syncAll();requestPaint();
+}
+$('zoomAspect').onchange=()=>{
+  const v=$('zoomAspect').value;
+  if(v==='custom'){
+    ui.aspectCustom=true;
+    $('zoomAspectCustom').style.display='';
+    $('zoomAspectCustom').value=Number(S.zoomAspect.toFixed(3));
+    $('zoomAspectCustom').focus();
+    return;
+  }
+  ui.aspectCustom=false;
+  $('zoomAspectCustom').style.display='none';
+  setZoomAspect(parseFloat(v));
+};
+$('zoomAspectCustom').onchange=()=>setZoomAspect(parseFloat($('zoomAspectCustom').value));
+$('interp').onchange=()=>{S.interp=$('interp').value;commit();requestPaint();};
+function syncPanelsSection(){
+  $('panelCount').textContent=S.nPanels;
+  $('btnPanelMinus').disabled=S.nPanels<=2;$('btnPanelPlus').disabled=S.nPanels>=6;
+  setVal($('panel1Mode'),S.panel1Mode);
+  const opts=[...$('zoomAspect').options].map(o=>o.value);
+  const match=opts.find(v=>v!=='custom'&&Math.abs(parseFloat(v)-S.zoomAspect)<1e-6);
+  const custom=ui.aspectCustom||!match;
+  setVal($('zoomAspect'),custom?'custom':match);
+  $('zoomAspectCustom').style.display=custom?'':'none';
+  if(custom) setVal($('zoomAspectCustom'),Number(S.zoomAspect.toFixed(3)));
+  setVal($('interp'),S.interp);
+}
+
+/* ---------------- contrast UI ---------------- */
+function editableContrast(){
+  const row=S.rows[ui.activeRow];if(!row) return null;
+  return effContrast(row);
+}
+function activeHist(){
+  const row=S.rows[ui.activeRow],src=srcOf(row);
+  if(!row||!src) return null;
+  if(S.sameContrast&&S.contrastSource==='pooled'){
+    const p=pooledHists(contrastKey(row));
+    if(p) return p;
+  }
+  if(S.sameContrast&&S.contrastSource==='first'){
+    const f=firstRowOf(contrastKey(row)),fs=srcOf(f);
+    if(fs) return {hists:fs.hist,range:fs.range};
+  }
+  return {hists:src.hist,range:src.range};
+}
+function histAxisFor(h,c,ctr){
+  const hist=h.hists[c],bins=hist.length,skip=Core.histIgnoreZero(hist);
+  const lo=Core.binValue(Core.histPercentile(hist,0.01,skip),bins,h.range),hi=Core.binValue(Core.histPercentile(hist,99.99,skip),bins,h.range);
+  const pad=Math.max((hi-lo)*0.12,(h.range[1]-h.range[0])*0.0005);
+  let a=Math.max(h.range[0],lo-pad),b=Math.min(h.range[1],hi+pad);
+  a=Math.min(a,ctr.min[c]);b=Math.max(b,ctr.max[c]);
+  if(!(b>a)) b=a+1;
+  return [a,b];
+}
+const CH_COLORS=['#b23a3a','#3a8a3a','#3a5fb2'];
+function drawHist(){
+  const cv=$('hist'),scale=dpr(),W=Math.max(50,Math.round(cv.clientWidth*scale)||284),HH=Math.round(70*scale);
+  if(cv.width!==W||cv.height!==HH){cv.width=W;cv.height=HH;}
+  const ctx=cv.getContext('2d');ctx.clearRect(0,0,W,HH);
+  const row=S.rows[ui.activeRow],h=activeHist(),ctr=editableContrast();
+  if(!row||!h||!ctr) return;
+  const c=Math.min(ui.channel,row.channels-1);
+  if(!ui.histDrag) ui.histAxis=histAxisFor(h,c,ctr);
+  const ax=ui.histAxis,bins=h.hists[c].length,rng=h.range;
+  const toX=v=>(v-ax[0])/(ax[1]-ax[0])*W;
+  const draw=(hist,color,alpha)=>{
+    const col=new Float64Array(W);let mx=0;
+    for(let b=0;b<bins;b++){
+      const n=hist[b];if(!n) continue;
+      if(b===0&&Core.histIgnoreZero(hist)) continue;
+      const x=Math.floor(toX(Core.binValue(b,bins,rng)));
+      if(x>=0&&x<W){col[x]+=n;}
+    }
+    for(let x=0;x<W;x++) if(col[x]>mx) mx=col[x];
+    if(!mx) return;
+    const lm=Math.log1p(mx);
+    ctx.globalAlpha=alpha;ctx.fillStyle=color;
+    for(let x=0;x<W;x++){if(col[x]){const t=Math.log1p(col[x])/lm*(HH-2);ctx.fillRect(x,HH-t,1,t);}}
+    ctx.globalAlpha=1;
+  };
+  if(row.channels===1) draw(h.hists[0],'#8a8a86',1);
+  else if(ctr.linked){h.hists.forEach((hh,k)=>draw(hh,CH_COLORS[k],0.45));}
+  else draw(h.hists[c],CH_COLORS[c],0.9);
+  const xmin=toX(ctr.min[c]),xmax=toX(ctr.max[c]);
+  ctx.fillStyle='rgba(255,255,255,.62)';
+  if(xmin>0) ctx.fillRect(0,0,Math.min(W,xmin),HH);
+  if(xmax<W) ctx.fillRect(Math.max(0,xmax),0,W-Math.max(0,xmax),HH);
+  ctx.fillStyle='#111';
+  for(const x of [xmin,xmax]){
+    const xx=Core.clamp(Math.round(x),1,W-1);
+    ctx.fillRect(xx-Math.ceil(scale/2),0,Math.max(1,Math.round(scale)),HH);
+    ctx.beginPath();ctx.moveTo(xx-5*scale,0);ctx.lineTo(xx+5*scale,0);ctx.lineTo(xx,7*scale);ctx.closePath();ctx.fill();
+  }
+}
+function syncContrast(){
+  const row=S.rows[ui.activeRow],ctr=editableContrast();
+  $('sameContrast').checked=S.sameContrast;
+  setVal($('contrastSource'),S.contrastSource);
+  $('contrastSourceLine').style.display=S.sameContrast?'':'none';
+  const disabled=!row;
+  for(const id of ['cMin','cMax','cGamma','cInvert','btnAuto','pctLo','pctHi']) $(id).disabled=disabled;
+  setVal($('pctLo'),S.autoPct[0]);setVal($('pctHi'),S.autoPct[1]);
+  if(!row||!ctr){$('chanLine').style.display='none';drawHist();$('contrastNote').textContent='';return;}
+  const isRGB=row.channels===3;
+  $('chanLine').style.display=isRGB?'':'none';
+  ui.channel=Math.min(ui.channel,row.channels-1);
+  if(isRGB){
+    const tabs=$('chanTabs');
+    if(!tabs.children.length){
+      ['R','G','B'].forEach((n,k)=>{
+        const b=document.createElement('button');b.textContent=n;
+        b.onclick=()=>{ui.channel=k;ui.histAxis=null;syncContrast();};
+        tabs.append(b);
+      });
+    }
+    [...tabs.children].forEach((b,k)=>{b.className=ui.channel===k?'on':'';});
+    $('chanLink').checked=!!ctr.linked;
+  }
+  const c=ui.channel;
+  setVal($('cMin'),fmtRaw(ctr.min[c],row));setVal($('cMax'),fmtRaw(ctr.max[c],row));
+  setVal($('cGamma'),ctr.gamma);$('cInvert').checked=!!ctr.invert;
+  const stepAttr=row.dtype==='float32'?'any':'1';
+  $('cMin').step=stepAttr;$('cMax').step=stepAttr;
+  const shared=S.sameContrast&&S.shared[contrastKey(row)]===ctr;
+  const from=S.contrastSource==='pooled'?'all rows pooled':'the first row';
+  let note;
+  if(shared) note=(ctr.auto?(ctr.full?'Full range':'Auto')+', from '+from+'. ':'Fixed values, not from a row. Press Auto to take them from '+from+'. ')+'Applied to every panel of all rows. Raw units.';
+  else note='Applied to every panel of this row. Other rows keep their own setting. Raw units.';
+  if(S.sameContrast){
+    const keys=new Set(S.rows.map(contrastKey));
+    if(keys.size>1) note+=' Rows with a different bit depth, channel count or polarity keep a separate setting.';
+  }
+  $('contrastNote').textContent=note;
+  drawHist();
+}
+/* Only a change to min or max ends Auto; gamma and invert apply on top of whichever values are in use. */
+function contrastEdited(rangeChanged){
+  const c=editableContrast();if(c&&rangeChanged!==false){c.auto=false;c.full=false;}
+  requestPaint();drawHist();
+}
+function setChannelValue(which,c,val){
+  const ctr=editableContrast(),row=S.rows[ui.activeRow];if(!ctr) return;
+  if(row.dtype!=='float32') val=Math.round(val);
+  const apply=k=>{
+    if(which==='min') ctr.min[k]=Math.min(val,ctr.max[k]-(row.dtype==='float32'?1e-9:1));
+    else ctr.max[k]=Math.max(val,ctr.min[k]+(row.dtype==='float32'?1e-9:1));
+  };
+  if(ctr.linked) for(let k=0;k<row.channels;k++) apply(k); else apply(c);
+}
+function typedContrast(which){
+  const name=which==='min'?'Min':'Max',v=parseFloat($(which==='min'?'cMin':'cMax').value);
+  if(Number.isFinite(v)){
+    setChannelValue(which,ui.channel,v);contrastEdited();commit();
+    const c=editableContrast(),got=c&&c[which][ui.channel];
+    if(c&&Math.abs(got-v)>0.5) flash(name+' '+v+' was limited to '+fmtRaw(got,S.rows[ui.activeRow])+', because Min must stay below Max.');
+  }
+  syncContrast();
+}
+$('cMin').onchange=()=>typedContrast('min');
+$('cMax').onchange=()=>typedContrast('max');
+$('cGamma').onchange=()=>{
+  const v=parseFloat($('cGamma').value),c=editableContrast();
+  if(c&&v>0){
+    c.gamma=Core.clamp(v,0.1,5);
+    if(c.gamma!==v) flash('Gamma '+v+' was limited to '+c.gamma+'.');
+    contrastEdited(false);commit();
+  }else if(c) flash('Gamma must be a positive number.');
+  syncContrast();
+};
+$('cInvert').onchange=()=>{const c=editableContrast();if(c){c.invert=$('cInvert').checked;contrastEdited(false);commit();}};
+$('chanLink').onchange=()=>{
+  const c=editableContrast();if(!c) return;
+  c.linked=$('chanLink').checked;
+  if(c.linked){const k=ui.channel;for(let j=0;j<c.min.length;j++){c.min[j]=c.min[k];c.max[j]=c.max[k];}}
+  contrastEdited();commit();syncContrast();
+};
+/* Unticking never touches the shared setting, so ticking again brings back exactly what it was. */
+$('sameContrast').onchange=()=>{
+  S.sameContrast=$('sameContrast').checked;
+  if(S.sameContrast) refreshShared(false);
+  commit();syncContrast();requestPaint();
+};
+/* Auto values follow the new source. Values the user set are kept until Auto is pressed. */
+$('contrastSource').onchange=()=>{
+  S.contrastSource=$('contrastSource').value;
+  refreshShared(false);
+  const row=S.rows[ui.activeRow],cur=row&&S.shared[contrastKey(row)];
+  if(cur&&!cur.auto) flash('Your contrast values are kept. Press Auto to take new ones from this source.');
+  commit();syncContrast();requestPaint();
+};
+function applyRange(a,isAuto){
+  const c=editableContrast();if(!c) return;
+  if(c.linked){
+    /* linked channels share one range covering the whole result */
+    const lo=Math.min(...a.min),hi=Math.max(...a.max);
+    c.min=a.min.map(()=>lo);c.max=a.max.map(()=>hi);
+  }else{c.min=a.min;c.max=a.max;}
+  c.auto=isAuto;c.full=false;
+  ui.histAxis=null;
+  commit();syncContrast();requestPaint();
+}
+function runAuto(){
+  const h=activeHist();
+  if(h) applyRange(Core.autoContrastFromHists(h.hists,h.range,S.autoPct[0],S.autoPct[1]),true);
+}
+function runFullRange(){
+  const h=activeHist();
+  if(h) applyRange(Core.fullRangeFromHists(h.hists,h.range),false);
+}
+$('btnAuto').onclick=runAuto;
+$('btnFullRange').onclick=runFullRange;
+function typedPercentile(i,id,ok,rule){
+  const v=parseFloat($(id).value);
+  if(!ok(v)){flash('That percentile is not valid: '+rule+'.');syncContrast();return;}
+  S.autoPct[i]=v;
+  /* While the contrast is still Auto the new percentile takes effect at once. */
+  const c=editableContrast();
+  if(c&&c.auto) runAuto(); else{commit();flash('Percentile saved. Press Auto to apply it.');}
+  syncContrast();
+}
+$('pctLo').onchange=()=>typedPercentile(0,'pctLo',v=>v>=0&&v<S.autoPct[1],'it must be at least 0 and below the upper one');
+$('pctHi').onchange=()=>typedPercentile(1,'pctHi',v=>v<=100&&v>S.autoPct[0],'it must be at most 100 and above the lower one');
+(function wireHist(){
+  const cv=$('hist');
+  const valAt=e=>{const r=cv.getBoundingClientRect(),ax=ui.histAxis;return ax[0]+(e.clientX-r.left)/r.width*(ax[1]-ax[0]);};
+  cv.addEventListener('pointerdown',e=>{
+    const row=S.rows[ui.activeRow],ctr=editableContrast();
+    if(!row||!ctr||!ui.histAxis) return;
+    const v=valAt(e),c=ui.channel;
+    const which=Math.abs(v-ctr.min[c])<=Math.abs(v-ctr.max[c])?'min':'max';
+    ui.histDrag={which,c};
+    try{cv.setPointerCapture(e.pointerId);}catch(_){/* synthetic pointers */}
+    setChannelValue(which,c,v);contrastEdited();syncContrast();
+  });
+  cv.addEventListener('pointermove',e=>{
+    if(!ui.histDrag) return;
+    setChannelValue(ui.histDrag.which,ui.histDrag.c,valAt(e));contrastEdited();syncContrast();
+  });
+  const end=()=>{if(ui.histDrag){ui.histDrag=null;commit();syncContrast();}};
+  cv.addEventListener('pointerup',end);cv.addEventListener('pointercancel',end);
+})();
+
+/* ---------------- scale bar UI ---------------- */
+function syncPixelInput(){
+  const row=S.rows[ui.activeRow];
+  $('pixelLinked').checked=S.pixelLinked;
+  const val=S.pixelLinked?S.pixelSize:(row?row.pixelSize:null);
+  setVal($('pixelSize'),val==null?'':val);
+  $('pixelSize').disabled=!S.pixelLinked&&!row;
+  const last=parseFloat(lsGet(LS_PIXEL));
+  const showSug=val==null&&last>0;
+  $('pixelSuggestLine').style.display=showSug?'':'none';
+  if(showSug) $('btnPixelSuggest').textContent='Use last value: '+last+' µm/px';
+}
+function setPixelSize(v){
+  const row=S.rows[ui.activeRow];
+  if(S.pixelLinked) S.pixelSize=v; else if(row) row.pixelSize=v;
+  if(v!=null) lsSet(LS_PIXEL,String(v));
+  commit();syncAll();requestPaint();
+}
+$('pixelSize').onchange=()=>{
+  const raw=$('pixelSize').value,v=parseFloat(raw);
+  if(raw!==''&&!(v>0)) flash('Pixel size must be a positive number, so it was left blank.');
+  setPixelSize(v>0?v:null);
+};
+$('btnPixelSuggest').onclick=()=>{
+  const last=parseFloat(lsGet(LS_PIXEL));
+  if(last>0) setPixelSize(last);
+};
+$('pixelLinked').onchange=()=>{
+  S.pixelLinked=$('pixelLinked').checked;
+  const row=S.rows[ui.activeRow];
+  if(S.pixelLinked&&S.pixelSize==null&&row&&row.pixelSize!=null) S.pixelSize=row.pixelSize;
+  if(!S.pixelLinked&&S.pixelSize!=null) for(const r of S.rows) if(r.pixelSize==null) r.pixelSize=S.pixelSize;
+  commit();syncAll();requestPaint();
+};
+function syncScaleStatus(){
+  const box=$('scaleStatus'),L=ui.layout;
+  const sc=S.style.scale;
+  const rows=S.rows;
+  const missing=rows.filter(r=>Core.effectivePixelSize(S,r)==null);
+  let html='';
+  const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  if(!rows.length||missing.length===rows.length){
+    html='<div class="warnbox">No scale bar is drawn while the pixel size is blank. These TIFFs carry no calibration, so ZoomFigure will not guess: enter the value from your microscope settings.</div>';
+  }else{
+    if(missing.length) html+='<div class="warnbox">No scale bar on '+esc(missing.map(r=>r.label||r.fileName).join(', '))+': pixel size is blank for that row.</div>';
+    const expL=Core.computeLayout(S,S.export.panelH);
+    const row=rows[ui.activeRow],lr=expL.rows[ui.activeRow];
+    if(row&&lr&&Core.effectivePixelSize(S,row)!=null){
+      const parts=[];
+      lr.panels.forEach((p,i)=>{
+        if(!Core.scaleBarVisibleOn(S,i)) return;
+        const g=Core.scaleBarGeom(S,row,i,p,expL.panelH);if(!g) return;
+        parts.push('Panel '+(i+1)+': '+g.bar.label+' = '+Math.round(g.bar.barPx)+' px at export');
+      });
+      if(parts.length) html+='<div class="okbox">'+esc(parts.join('; '))+'</div>';
+    }
+    /* Every row counts here, not only the selected one: a bar that is left out must never be silent. */
+    const tooWide=[];
+    rows.forEach((r,ri)=>expL.rows[ri].panels.forEach((p,i)=>{
+      if(!Core.scaleBarVisibleOn(S,i)) return;
+      const g=Core.scaleBarGeom(S,r,i,p,expL.panelH);
+      if(g&&!g.fits) tooWide.push((r.label||('Row '+(ri+1)))+' panel '+(i+1));
+    }));
+    if(tooWide.length) html+='<div class="warnbox">A bar this long does not fit '+esc(tooWide.join(', '))+' and is not drawn there. Enter a shorter length.</div>';
+    if(sc.mode==='manual'&&!(sc.lengthUm>0)) html+='<div class="warnbox">The length is blank, so the automatic length is used.</div>';
+  }
+  if(box.dataset.html!==html){box.dataset.html=html;box.innerHTML=html;}
+}
+$('scaleMode').onchange=()=>{
+  const sc=S.style.scale,row=S.rows[ui.activeRow];
+  /* Entering a length starts from the current automatic one, so the bar does not change by itself. */
+  if($('scaleMode').value==='manual'&&!(sc.lengthUm>0)&&row){
+    const i=Array.isArray(sc.panels)&&sc.panels.length?sc.panels[sc.panels.length-1]:S.nPanels-1;
+    const b=Core.scaleBarFor(S,row,i,1);
+    if(b) sc.lengthUm=b.lengthUm;
+  }
+  sc.mode=$('scaleMode').value;commit();syncAll();requestPaint();
+};
+$('scaleLen').onchange=()=>{const v=parseFloat($('scaleLen').value);S.style.scale.lengthUm=v>0?v:null;commit();syncAll();requestPaint();};
+$('scaleColor').onchange=()=>{S.style.scale.color=$('scaleColor').value;commit();requestPaint();};
+function numWire(id,get,set,min,max){
+  $(id).onchange=()=>{
+    const v=parseFloat($(id).value);
+    if(Number.isFinite(v)&&(min==null||v>=min)&&(max==null||v<=max)){set(v);commit();requestPaint();}
+    else{
+      const lab=document.querySelector('label[for="'+id+'"]'),name=lab?lab.textContent.trim():id;
+      flash(name+' must be between '+min+' and '+max+', so it stays at '+get()+'.');
+    }
+    syncAll();
+  };
+}
+numWire('scaleThick',()=>S.style.scale.thick,v=>{S.style.scale.thick=v;},0.05,20);
+numWire('scaleText',()=>S.style.scale.textSize,v=>{S.style.scale.textSize=v;},0.5,40);
+numWire('scaleMargin',()=>S.style.scale.margin,v=>{S.style.scale.margin=v;},0,30);
+numWire('scaleGap',()=>S.style.scale.gap,v=>{S.style.scale.gap=v;},0,30);
+$('btnLabelFlip').onclick=()=>{S.style.label.color=hexGray(S.style.label.color)>127?'#000000':'#ffffff';commit();syncAll();requestPaint();};
+$('btnBarFlip').onclick=()=>{S.style.scale.color=hexGray(S.style.scale.color)>127?'#000000':'#ffffff';commit();syncAll();requestPaint();};
+function syncScaleControls(){
+  const sc=S.style.scale;
+  setVal($('scaleMode'),sc.mode);
+  $('scaleLenLine').style.display=sc.mode==='manual'?'':'none';
+  setVal($('scaleLen'),sc.lengthUm==null?'':sc.lengthUm);
+  const col=sc.color==='#000000'?'#000000':'#ffffff';
+  setVal($('scaleColor'),col);
+  setVal($('scaleThick'),sc.thick);setVal($('scaleText'),sc.textSize);
+  setVal($('scaleMargin'),sc.margin);setVal($('scaleGap'),sc.gap);
+  const box=$('scalePanels'),sig=S.nPanels+'|'+JSON.stringify(sc.panels);
+  if(box.dataset.sig!==sig){
+    box.dataset.sig=sig;box.textContent='';
+    for(let i=0;i<S.nPanels;i++){
+      const lab=document.createElement('label');lab.className='chk';lab.style.margin='0';
+      const cb=document.createElement('input');cb.type='checkbox';cb.checked=Core.scaleBarVisibleOn(S,i);
+      cb.onchange=()=>{
+        const cur=[];for(let k=0;k<S.nPanels;k++) if(Core.scaleBarVisibleOn(S,k)) cur.push(k);
+        const set=new Set(cur);if(cb.checked) set.add(i);else set.delete(i);
+        const arr=[...set].sort((a,b)=>a-b);
+        S.style.scale.panels=(arr.length===1&&arr[0]===S.nPanels-1)?'last':arr;
+        commit();syncAll();requestPaint();
+      };
+      lab.append(cb,document.createTextNode(String(i+1)));
+      box.append(lab);
+    }
+  }
+}
+
+/* ---------------- style UI ---------------- */
+const PALETTE=['#000000','#ffffff','#ff0000','#ffff00','#00ff00','#00ffff','#ff00ff','#0000ff'];
+function syncFrameColors(){
+  const box=$('frameColors'),sig=S.nPanels+'|'+S.style.frameColors.join();
+  if(box.dataset.sig===sig) return;
+  box.dataset.sig=sig;box.textContent='';
+  for(let i=0;i<S.nPanels;i++){
+    const r=document.createElement('div');r.className='colrow';
+    const n=document.createElement('span');n.className='pn';n.textContent='P'+(i+1);r.append(n);
+    for(const c of PALETTE){
+      const b=document.createElement('button');b.className='sw'+(S.style.frameColors[i].toLowerCase()===c?' cur':'');
+      b.style.background=c;b.title=c;b.setAttribute('aria-label','Panel '+(i+1)+' colour '+c);
+      b.onclick=()=>{S.style.frameColors[i]=c;commit();syncAll();requestPaint();};
+      r.append(b);
+    }
+    const inp=document.createElement('input');inp.type='color';inp.value=S.style.frameColors[i];inp.style.marginLeft='6px';inp.title='Any colour';
+    inp.oninput=()=>{S.style.frameColors[i]=inp.value;requestPaint();};
+    inp.onchange=()=>{commit();syncAll();};
+    r.append(inp);
+    box.append(r);
+  }
+}
+numWire('frameT',()=>S.style.frameT,v=>{S.style.frameT=v;},0,20);
+numWire('boxT',()=>S.style.boxT,v=>{S.style.boxT=v;},0.05,20);
+numWire('gap',()=>S.style.gap,v=>{S.style.gap=v;},0,30);
+numWire('margin',()=>S.style.margin,v=>{S.style.margin=v;},0,30);
+numWire('labelSize',()=>S.style.label.size,v=>{S.style.label.size=v;},0.5,50);
+numWire('labelInset',()=>S.style.label.inset,v=>{S.style.label.inset=v;},0,60);
+$('bg').oninput=()=>{S.style.bg=$('bg').value;requestPaint();};
+$('bg').onchange=()=>{commit();syncAll();};
+$('labelColor').oninput=()=>{S.style.label.color=$('labelColor').value;requestPaint();};
+$('labelColor').onchange=()=>commit();
+$('rowAlign').onchange=()=>{S.style.rowAlign=$('rowAlign').value;commit();requestPaint();};
+$('labelCorner').onchange=()=>{S.style.label.corner=$('labelCorner').value;commit();requestPaint();};
+$('labelBold').onchange=()=>{S.style.label.bold=$('labelBold').checked;commit();requestPaint();};
+function syncStyle(){
+  syncFrameColors();
+  const s=S.style;
+  setVal($('frameT'),s.frameT);setVal($('boxT'),s.boxT);setVal($('gap'),s.gap);setVal($('margin'),s.margin);
+  setVal($('rowAlign'),s.rowAlign);
+  setVal($('bg'),s.bg);$('bgText').textContent=s.bg;
+  setVal($('labelSize'),s.label.size);setVal($('labelInset'),s.label.inset);setVal($('labelCorner'),s.label.corner);
+  setVal($('labelColor'),s.label.color);$('labelBold').checked=!!s.label.bold;
+}
+
+/* ---------------- export UI ---------------- */
+function exportPanelInfo(L){
+  /* native px per output px, per row and panel */
+  return L.rows.map((lr,r)=>lr.panels.map((p,i)=>({row:r,panel:i,ratio:Math.min(p.crop.w/p.w,p.crop.h/p.h),w:p.w,h:p.h})));
+}
+function noUpsampleHeight(){
+  let H=Infinity;
+  for(const r of S.rows) for(let i=0;i<S.nPanels;i++) H=Math.min(H,r.chain[i].h);
+  H=Math.max(16,Math.floor(H));
+  for(;;){
+    const L=Core.computeLayout(S,H);
+    let ok=true;
+    for(const row of exportPanelInfo(L)) for(const p of row) if(p.ratio<1) ok=false;
+    if(ok||H<=1) return H;
+    H--;
+  }
+}
+function syncExport(){
+  setVal($('expH'),S.export.panelH);setVal($('expDpi'),S.export.dpi);
+  const has=S.rows.length>0,busy=ui.exporting>0||ui.opening>0;
+  $('btnPNG').disabled=!has||busy;$('btnSVG').disabled=!has||busy;$('btnSave').disabled=!has;
+  const sizeEl=$('expSize'),tbl=$('expTable'),warn=$('expWarn');
+  if(!has){sizeEl.textContent='';tbl.innerHTML='';warn.innerHTML='';$('noUpLine').style.display='none';syncPanelButtons();return;}
+  const L=Core.computeLayout(S,S.export.panelH),info=exportPanelInfo(L);
+  const inch=v=>(v/S.export.dpi).toFixed(2);
+  sizeEl.textContent='Figure: '+L.W+' × '+L.H+' px ('+inch(L.W)+' × '+inch(L.H)+' in at '+S.export.dpi+' dpi)';
+  let t='<table class="tbl"><tr><th title="Native image pixels per output pixel">Native/output</th>';
+  for(let i=0;i<S.nPanels;i++) t+='<th>P'+(i+1)+'</th>';
+  t+='</tr>';
+  const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const warnings=[];
+  info.forEach((row,r)=>{
+    const nm=S.rows[r].label||('Row '+(r+1));
+    t+='<tr><td>'+esc(nm)+'</td>';
+    row.forEach(p=>{
+      const up=p.ratio<0.9995;
+      t+='<td'+(up?' class="up"':'')+'>'+(p.ratio>=10?p.ratio.toFixed(1):p.ratio.toFixed(2))+'</td>';
+      if(up) warnings.push(esc(nm)+' panel '+(p.panel+1)+' is upsampled '+(1/p.ratio).toFixed(2)+'×');
+    });
+    t+='</tr>';
+  });
+  t+='</table>';
+  if(tbl.dataset.html!==t){tbl.dataset.html=t;tbl.innerHTML=t;}
+  let w=warnings.length?'<div class="warnbox">Beyond native resolution: '+warnings.join('; ')+'. The export still works; pixels in those panels are interpolated.</div>':'';
+  const tooBig=canvasProblem(L.W,L.H),mp=L.W*L.H/1e6;
+  if(tooBig) w='<div class="warnbox">'+esc(tooBig)+'</div>'+w;
+  else if(mp>=100) w='<div class="hint">Large figure: '+Math.round(mp)+' megapixels. Export needs about '+(mp*4/1000).toFixed(1)+' GB of memory for the canvas alone.</div>'+w;
+  if(warn.dataset.html!==w){warn.dataset.html=w;warn.innerHTML=w;}
+  $('noUpLine').style.display=warnings.length?'':'none';
+  syncPanelButtons();
+}
+function syncPanelButtons(){
+  const sel=$('expRow'),box=$('panelButtons');
+  const sig=S.rows.map(r=>r.id+':'+r.label).join();
+  if(sel.dataset.sig!==sig){
+    const cur=sel.value;
+    sel.dataset.sig=sig;sel.textContent='';
+    S.rows.forEach((r,i)=>{const o=document.createElement('option');o.value=i;o.textContent=(r.label||('Row '+(i+1)))+' - '+midEllipsis(r.fileName,21);o.title=r.fileName;sel.append(o);});
+    if(cur&&Number(cur)<S.rows.length) sel.value=cur;
+  }
+  const bs=S.nPanels+'|'+(S.rows.length>0);
+  if(box.dataset.sig!==bs){
+    box.dataset.sig=bs;box.textContent='';
+    for(let i=0;i<S.nPanels;i++){
+      const b=document.createElement('button');b.textContent='P'+(i+1);b.disabled=!S.rows.length;b.dataset.panel=i;b.title='Download panel '+(i+1)+' as PNG';
+      b.onclick=()=>runExport(()=>exportOnePanel(Number(sel.value)||0,i));
+      box.append(b);
+    }
+    const z=document.createElement('button');z.id='btnPanelsZip';z.textContent='All rows (.zip)';z.disabled=!S.rows.length;
+    z.onclick=()=>runExport(async()=>{const name=figureName(S)+'_panels.zip';download(await exportPanelsZipBlob(),name);});
+    box.append(z);
+  }
+}
+numWire('expH',()=>S.export.panelH,v=>{S.export.panelH=Math.round(v);},16,8000);
+numWire('expDpi',()=>S.export.dpi,v=>{S.export.dpi=Math.round(v);},1,4800);
+$('btnNoUp').onclick=()=>{S.export.panelH=noUpsampleHeight();$('expH').value=S.export.panelH;commit();syncAll();requestPaint();};
+
+/* ---------------- export pipeline: always from raw pixels ---------------- */
+/* An export works from a job: a deep copy of the state taken in the same tick it was asked for, with
+   the image source of each row. Nothing after that point reads the live state, so the layout, crops,
+   contrast, labels and boxes in one file always belong together, whatever happens on the page. */
+const rawCache=new Map();let rawCacheBytes=0;const RAW_CACHE_CAP=800*1024*1024;
+function userError(text,key){return Object.assign(new Error(text),{isUser:true,msgKey:key});}
+function cancelledError(){return Object.assign(new Error('cancelled'),{isCancelled:true});}
+function setBusy(on){
+  $('busy').classList.toggle('on',on);
+  $('app').inert=on;$('modal').inert=on;
+  if(!on&&!isField(document.activeElement)&&document.activeElement===document.body&&S.rows.length) fig.focus({preventScroll:true});
+}
+function beginExport(opts,onlyRow){
+  const st=clone(S);
+  const srcs=st.rows.map(r=>rowSrc.get(r.id)||null);
+  const miss=st.rows.findIndex((r,i)=>!srcs[i]&&(onlyRow==null||i===onlyRow));
+  if(miss>=0){
+    const r=st.rows[miss];
+    throw userError('Row "'+(r.label||r.fileName)+'" has no image yet. Use Select missing images under Images to choose '+r.fileName+'.','missing');
+  }
+  opts=opts||{};
+  const job={st,srcs,cancelled:false,req:null,
+    o:{panelH:Math.round(opts.panelHeight||opts.panelH||st.export.panelH),dpi:opts.dpi||st.export.dpi}};
+  ui.exportJobs.add(job);
+  if(++ui.exporting===1){setBusy(true);syncExport();}
+  return job;
+}
+function endExport(job){
+  ui.exportJobs.delete(job);
+  if(--ui.exporting===0){
+    setBusy(false);
+    if(!ui.opening) setProgress(null);
+    syncExport();
+  }
+}
+function checkJob(job){if(job.cancelled) throw cancelledError();}
+function cancelExports(){
+  if(!ui.exportJobs.size) return;
+  for(const job of ui.exportJobs){job.cancelled=true;if(job.req) Engine.cancel(job.req.reqId);}
+  flash('Export cancelled. No file was saved.');
+}
+$('busyCancel').onclick=cancelExports;
+async function rawPanel(job,r,crop,outW,outH,onProgress){
+  const src=job.srcs[r],mode=job.st.interp;
+  checkJob(job);
+  const key=[src.srcId,crop.x,crop.y,crop.w,crop.h,outW,outH,mode].join(',');
+  const hit=rawCache.get(key);
+  if(hit){rawCache.delete(key);rawCache.set(key,hit);return hit;}
+  const call=Engine.call('resample',{srcId:src.srcId,x:crop.x,y:crop.y,w:crop.w,h:crop.h,outW,outH,mode},onProgress);
+  job.req=call;
+  const buf=await call;
+  job.req=null;
+  checkJob(job);
+  rawCache.set(key,buf);rawCacheBytes+=buf.byteLength;
+  for(const k of rawCache.keys()){
+    if(rawCacheBytes<=RAW_CACHE_CAP) break;
+    if(k===key) continue;
+    rawCacheBytes-=rawCache.get(k).byteLength;rawCache.delete(k);
+  }
+  return buf;
+}
+function panelImageData(job,row,buf,w,h){
+  const img=new ImageData(w,h);
+  Core.mapContrast(buf,row.channels,effContrastOf(job.st,row),img.data);
+  return img;
+}
+/* Chrome's real canvas limits: 65535 px per side and 2^28 pixels in all. */
+const CANVAS_MAX_SIDE=65535,CANVAS_MAX_AREA=268435456;
+function canvasProblem(W,H){
+  if(W<=CANVAS_MAX_SIDE&&H<=CANVAS_MAX_SIDE&&W*H<=CANVAS_MAX_AREA) return null;
+  return 'The figure would be '+W+' × '+H+' px, too large for the browser to build (the limit is about 268 megapixels). Lower the panel height.';
+}
+/* An over-limit or out-of-memory canvas fails silently, so the far corner is checked by reading it back. */
+function makeCanvas(W,H){
+  const problem=canvasProblem(W,H);
+  if(problem) throw userError(problem);
+  const fail=()=>userError('The browser could not allocate a '+W+' × '+H+' px image (out of memory?). Lower the panel height.');
+  const cv=document.createElement('canvas');
+  let ctx=null,ok=false;
+  try{
+    cv.width=W;cv.height=H;
+    ctx=cv.getContext('2d',{willReadFrequently:true});
+    if(ctx){
+      ctx.fillStyle='#010203';ctx.fillRect(W-1,H-1,1,1);
+      const d=ctx.getImageData(W-1,H-1,1,1).data;
+      ok=d[0]===1&&d[1]===2&&d[2]===3;
+      ctx.clearRect(W-1,H-1,1,1);
+    }
+  }catch(e){ok=false;}
+  if(!ok) throw fail();
+  return {cv,ctx};
+}
+function canvasToBlob(cv){
+  return new Promise((res,rej)=>cv.toBlob(b=>b?res(b):rej(userError('The browser could not encode the image (out of memory?). Lower the panel height.')),'image/png'));
+}
+async function pngWithDpi(cv,dpi){
+  const blob=await canvasToBlob(cv);
+  const bytes=new Uint8Array(await blob.arrayBuffer());
+  return new Blob([Core.addPngPhys(bytes,dpi)],{type:'image/png'});
+}
+async function renderPanelsInto(job,L,each){
+  const st=job.st,total=L.rows.length*st.nPanels;
+  let done=0;
+  for(let r=0;r<L.rows.length;r++){
+    const row=st.rows[r];
+    for(let i=0;i<st.nPanels;i++){
+      const p=L.rows[r].panels[i];
+      const label=row.label||row.fileName,text='Exporting '+label+' panel '+(i+1)+' from raw pixels ('+(done+1)+' of '+total+')';
+      setProgress(text,done/total);
+      const buf=await rawPanel(job,r,p.crop,p.w,p.h,f=>setProgress(text,(done+(f||0))/total));
+      await each(r,i,p,buf,row);
+      checkJob(job);
+      done++;
+    }
+  }
+}
+async function exportPNGBlob(opts){
+  const job=beginExport(opts);
+  try{
+    const st=job.st,L=Core.computeLayout(st,job.o.panelH);
+    const {cv,ctx}=makeCanvas(L.W,L.H);
+    ctx.fillStyle=st.style.bg;ctx.fillRect(0,0,L.W,L.H);
+    await renderPanelsInto(job,L,(r,i,p,buf,row)=>{ctx.putImageData(panelImageData(job,row,buf,p.w,p.h),p.x,p.y);});
+    for(const op of Core.figureOps(st,L)) if(op.k!=='image') drawOp(ctx,op);
+    checkJob(job);
+    const blob=await pngWithDpi(cv,job.o.dpi);
+    checkJob(job); /* encoding can take a while, and Cancel promises that no file arrives */
+    return blob;
+  }finally{endExport(job);}
+}
+const xmlEsc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function blobToDataURL(b){return new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>rej(fr.error);fr.readAsDataURL(b);});}
+async function exportSVGString(opts){
+  const job=beginExport(opts);
+  try{
+    const st=job.st,L=Core.computeLayout(st,job.o.panelH);
+    const images={};
+    await renderPanelsInto(job,L,async(r,i,p,buf,row)=>{
+      const {cv,ctx}=makeCanvas(p.w,p.h);
+      ctx.putImageData(panelImageData(job,row,buf,p.w,p.h),0,0);
+      images[r+':'+i]=await blobToDataURL(await canvasToBlob(cv));
+    });
+    const out=[];
+    out.push('<?xml version="1.0" encoding="UTF-8"?>');
+    out.push('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="'+L.W+'" height="'+L.H+'" viewBox="0 0 '+L.W+' '+L.H+'">');
+    out.push('<title>ZoomFigure</title>');
+    out.push('<rect id="background" x="0" y="0" width="'+L.W+'" height="'+L.H+'" fill="'+xmlEsc(st.style.bg)+'"/>');
+    for(const op of Core.figureOps(st,L)){
+      if(op.k==='image'){
+        const id='row'+(op.row+1)+'_panel'+(op.panel+1);
+        out.push('<image id="'+id+'" x="'+op.x+'" y="'+op.y+'" width="'+op.w+'" height="'+op.h+'" preserveAspectRatio="none" xlink:href="'+images[op.row+':'+op.panel]+'"/>');
+      }else if(op.k==='stroke'){
+        const t=op.t;
+        if(t*2>=op.w||t*2>=op.h) out.push('<rect class="'+op.role+'" x="'+op.x+'" y="'+op.y+'" width="'+op.w+'" height="'+op.h+'" fill="'+xmlEsc(op.color)+'"/>');
+        else out.push('<rect class="'+op.role+'" x="'+(op.x+t/2)+'" y="'+(op.y+t/2)+'" width="'+(op.w-t)+'" height="'+(op.h-t)+'" fill="none" stroke="'+xmlEsc(op.color)+'" stroke-width="'+t+'"/>');
+      }else if(op.k==='fill'){
+        out.push('<rect class="'+op.role+'" x="'+op.x+'" y="'+op.y+'" width="'+op.w+'" height="'+op.h+'" fill="'+xmlEsc(op.color)+'"/>');
+      }else if(op.k==='text'){
+        out.push('<text class="'+op.role+'" x="'+op.x+'" y="'+op.y+'" font-family="Arial, Helvetica, sans-serif" font-size="'+op.size+'" font-weight="'+(op.bold?'bold':'normal')+'" text-anchor="'+op.anchor+'" fill="'+xmlEsc(op.color)+'">'+xmlEsc(op.text)+'</text>');
+      }
+    }
+    out.push('</svg>');
+    return out.join('\n');
+  }finally{endExport(job);}
+}
+async function panelBlob(job,r,i){
+  const L=Core.computeLayout(job.st,job.o.panelH),p=L.rows[r].panels[i],row=job.st.rows[r];
+  const text='Exporting '+(row.label||row.fileName)+' panel '+(i+1)+' from raw pixels';
+  setProgress(text,0);
+  const buf=await rawPanel(job,r,p.crop,p.w,p.h,f=>setProgress(text,f||0));
+  const {cv,ctx}=makeCanvas(p.w,p.h);
+  ctx.putImageData(panelImageData(job,row,buf,p.w,p.h),0,0);
+  checkJob(job);
+  const blob=await pngWithDpi(cv,job.o.dpi);
+  checkJob(job);
+  return blob;
+}
+async function exportPanelPNGBlob(r,i,opts){
+  const job=beginExport(opts,r);
+  try{return await panelBlob(job,r,i);}
+  finally{endExport(job);}
+}
+function safeName(s){return String(s||'figure').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'')||'figure';}
+function figureName(st){
+  const labs=st.rows.map(r=>r.label).filter(Boolean);
+  return 'ZoomFigure_'+safeName(labs.length?labs.slice(0,6).join('-'):'figure');
+}
+function download(blob,name){
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+async function exportOnePanel(r,i){
+  const row=S.rows[r];
+  const name=safeName(row.label||row.fileName)+'_panel'+(i+1)+'.png';
+  download(await exportPanelPNGBlob(r,i),name);
+}
+async function exportPanelsZipBlob(opts){
+  const job=beginExport(opts);
+  try{
+    const st=job.st,files=[];
+    for(let r=0;r<st.rows.length;r++) for(let i=0;i<st.nPanels;i++){
+      const b=await panelBlob(job,r,i);
+      files.push({name:safeName(st.rows[r].label||('row'+(r+1)))+'_row'+(r+1)+'_panel'+(i+1)+'.png',data:new Uint8Array(await b.arrayBuffer())});
+    }
+    checkJob(job);
+    return Core.makeZip(files);
+  }finally{endExport(job);}
+}
+let exportRunning=false;
+async function runExport(fn){
+  if(exportRunning) return;
+  if(ui.opening){flash('An image is still opening. Export when it has finished.');return;}
+  exportRunning=true;
+  try{await fn();}
+  catch(e){reportError(e,'Export failed');}
+  finally{exportRunning=false;syncExport();}
+}
+/* File names are worked out before the first await, so they come from the same state as the snapshot. */
+$('btnPNG').onclick=()=>runExport(async()=>{const name=figureName(S)+'.png';download(await exportPNGBlob(),name);});
+$('btnSVG').onclick=()=>runExport(async()=>{const name=figureName(S)+'.svg';download(new Blob([await exportSVGString()],{type:'image/svg+xml'}),name);});
+
+/* ---------------- project save and load ---------------- */
+function projectObject(){return {app:'ZoomFigure',version:1,state:clone(S)};}
+$('btnSave').onclick=()=>{download(new Blob([JSON.stringify(projectObject(),null,1)],{type:'application/json'}),figureName(S)+'_project.json');markClean();};
+function loadProjectFile(file){
+  return enqueueOpen(async()=>{
+    try{
+      const obj=JSON.parse(await file.text());
+      if(!obj||(!obj.state&&!obj.rows)||(obj.app&&obj.app!=='ZoomFigure')) throw new Error('not a ZoomFigure project');
+      S=normalizeState(obj);
+      ui.aspectCustom=false;
+      afterStateReplaced();
+      resetHistory();
+      markClean();
+      openRelinkIfNeeded();
+    }catch(e){
+      showError(file.name+' could not be loaded as a ZoomFigure project ('+e.message+').');
+    }
+  });
+}
+function missingRows(){return S.rows.filter(r=>!rowSrc.has(r.id));}
+function openRelinkIfNeeded(){
+  if(missingRows().length) showRelink();
+  else $('modal').classList.remove('on');
+}
+function showRelink(){
+  const box=$('modalBody');box.textContent='';
+  const p=document.createElement('div');p.className='hint';
+  p.textContent='A project stores boxes, contrast and style, not the images. Select these files; they are matched by name.';
+  box.append(p);
+  const ul=document.createElement('ul');
+  const names=new Map();
+  for(const r of S.rows){if(!names.has(r.fileName)) names.set(r.fileName,rowSrc.has(r.id));}
+  for(const [n,ok] of names){
+    const li=document.createElement('li');li.textContent=n+(ok?'  (loaded)':'');if(ok) li.className='ok';ul.append(li);
+  }
+  box.append(ul);
+  $('modal').classList.add('on');
+}
+function linkRows(f,src,rows){
+  const m=src.meta;
+  for(const r of rows){
+    if(r.fileSize!==f.size) showWarn(f.name+' is '+f.size+' bytes but the project was saved with a '+r.fileSize+' byte file of that name. Check that it is the same image.');
+    r.fileSize=f.size;
+    if(r.width!==m.width||r.height!==m.height||r.channels!==m.channels){
+      showWarn(f.name+' has different dimensions than when the project was saved; boxes were clamped to fit.');
+      r.width=m.width;r.height=m.height;r.channels=m.channels;r.dtype=m.dtype;
+      if(r.contrast.min.length!==r.channels) r.contrast=newContrast(src);
+      /* "Whole image" and "Centred square" follow the new size; a custom crop is only clamped. */
+      r.chain[0]=Core.panel1Crop(r.width,r.height,S.panel1Mode,r.chain[0]);
+      Core.refitDescendants(r.chain,0,S.zoomAspect);
+    }
+    if(!!r.minIsWhite!==(m.photometric===0)){
+      if(m.photometric===0) r.minIsWhite=true; else delete r.minIsWhite;
+    }
+    rowSrc.set(r.id,src);
+  }
+}
+function relink(files){
+  return enqueueOpen(async()=>{
+    const wasDirty=isDirty();
+    for(const f of files){
+      const rows=S.rows.filter(r=>r.fileName===f.name);
+      if(!rows.length){showWarn(f.name+' is not part of this project, so it was ignored.');continue;}
+      let src;
+      try{
+        setProgress('Opening '+f.name,0);
+        src=await openSource(f,(frac,msg)=>setProgress(f.name+': '+(msg||'reading')+' ('+Math.round((frac||0)*100)+'%)',frac||0));
+      }catch(e){reportError(e,'Could not open '+f.name);continue;}
+      linkRows(f,src,rows);
+      refreshShared(true);
+      syncAll();requestPaint();
+    }
+    if(missingRows().length) showRelink(); else $('modal').classList.remove('on');
+    commit();syncAll();requestPaint();
+    if(!wasDirty) markClean();
+    focusFigureIfFree();
+  });
+}
+$('btnSelectMissing').onclick=showRelink;
+$('modalClose').onclick=()=>$('modal').classList.remove('on');
+
+/* ---------------- master sync ---------------- */
+function syncAll(){
+  if(!ui.pointerOver) setStatusHint();
+  syncRows();syncBoxEditor();syncPanelsSection();syncContrast();syncPixelInput();syncScaleControls();syncScaleStatus();syncStyle();syncExport();
+}
+$('btnUndo').onclick=()=>restore(hIdx-1);
+$('btnRedo').onclick=()=>restore(hIdx+1);
+
+/* ---------------- test hooks (additive) ---------------- */
+window.ZoomFigure={
+  openFile(file){return addFiles([file],true);},
+  addRow(file){return addFiles([file],false);},
+  getState(){return clone(S);},
+  setState(obj){S=normalizeState(obj);ui.aspectCustom=false;afterStateReplaced();commit();return whenIdle();},
+  exportPNGBlob,exportSVGString,exportPanelPNGBlob,exportPanelsZipBlob,cancelExports,
+  effectiveContrast(i){return clone(effContrast(S.rows[i]));},
+  isDirty,
+  async readNative(rowIdx,x,y,w,h){
+    const src=srcOf(S.rows[rowIdx]);
+    if(!src) throw new Error('row has no open image');
+    return Engine.call('read',{srcId:src.srcId,x,y,w,h});
+  },
+  whenIdle,
+  core:Core,
+  layout(){
+    const L=ui.layout;if(!L) return null;
+    const r=fig.getBoundingClientRect(),s=dpr();
+    return {dpr:s,W:L.W,H:L.H,panelH:L.panelH,rows:L.rows.map(lr=>lr.panels.map(p=>({left:r.left+p.x/s,top:r.top+p.y/s,width:p.w/s,height:p.h/s,crop:p.crop})))};
+  },
+  stats(){return Engine.call('stats',{});},
+  engineMode(){return Engine.mode();},
+  selection(){return {row:ui.activeRow,box:ui.selIdx};},
+  panelQuality(){return [...ui.pv.values()].map(p=>({k:p.k,quality:p.quality}));},
+  projectObject,
+  noUpsampleHeight
+};
+
+/* ---------------- start ---------------- */
+Engine.ready();
+resetHistory();
+markClean();
+syncAll();
+requestPaint();
+})();
+</script>
+</body>
+</html>

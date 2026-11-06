@@ -26,6 +26,21 @@ def _touch(folder, name, text="x"):
 
 # --- where the folder is -----------------------------------------------------------------------------------
 
+def test_a_list_held_by_another_program_is_reported_within_a_moment(monkeypatch):
+    """A well save waits about 5 s for a reader to let go. A hand-off runs on the operator's click, and a list open in
+    Excel will not let go, so it keeps its few tries over a fifth of a second."""
+    calls = []
+
+    def refuse(a, b):
+        calls.append(a)
+        raise PermissionError(32, "being used by another process", str(a))
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(PermissionError):
+        wf.replace_retrying("a", "b")
+    assert 1 < len(calls) <= 6
+
+
 def test_folder_inside_an_experiment(tmp_path):
     exp = str(tmp_path / "E.rexp")
     got = wf.witec_folder_for(os.path.join(exp, "wells", "A1.zip"), experiment_of=lambda _p: exp)

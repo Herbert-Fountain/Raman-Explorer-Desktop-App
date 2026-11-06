@@ -22,6 +22,8 @@ import os
 import shutil
 import zipfile
 
+from raman.core.safe_replace import replace_retrying
+
 
 def read_manifest_hashes(zip_path) -> dict:
     """``{entry_name: source_hash}`` recorded in a session's manifest, or ``{}`` if
@@ -225,5 +227,7 @@ def write_zip_incremental(out_path, manifest, entries, prior_path=None,
             except Exception:
                 pass
             refuse_if_revision_advanced(expected_revision, _ondisk)   # raises ConcurrentWriteError
-    os.replace(tmp, out_path)             # atomic: prior session intact until here
+    # Atomic: prior session intact until here. A reader that decodes while it holds the file lets go only for a few ms
+    # between batches, so this tries every 10 ms. The 5 s is a budget: a long enough hold still refuses, and raises.
+    replace_retrying(tmp, out_path, wait=0.01)
     return result

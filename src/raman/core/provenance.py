@@ -15,8 +15,17 @@ analysis* across variants in Group-Stats, so full provenance means recording all
 * ``RAW_ARM_NOTE`` — the co-primary RAW arm uses no preprocessing; recorded on each ``raw`` block.
 * ``variant_preprocessing(...)`` — the per-variant params behind Group-Stats' sensitivity agreement, so
   that secondary analysis is reproducible too.
+
+Anything exported can also say what made it: ``git_commit_stamp()`` is the app's commit, as WITec exports and Zoom
+Figure records both stamp it, and ``versions()`` the libraries its pixels went through.
 """
 from __future__ import annotations
+
+import importlib
+import importlib.metadata
+import os
+import platform
+import subprocess
 
 import numpy as np
 
@@ -25,6 +34,48 @@ from raman.core.app_logging import get_logger as _get_logger
 _logger = _get_logger("provenance")
 
 RAW_ARM_NOTE = "none (raw intensities - no baseline, denoise, or normalization)"
+
+#: The name a record gives each library, and the module that holds its version.
+_VERSIONED_MODULES = {"numpy": "numpy", "cv2": "cv2", "tifffile": "tifffile", "Pillow": "PIL"}
+
+
+def git_commit_stamp() -> str:
+    """Short HEAD hash, suffixed '-dirty' when the tree has uncommitted changes, or 'unknown' if git isn't available.
+    Matches the analysis-side provenance style (ask_panel / group_stats_panel)."""
+    cwd = os.path.dirname(os.path.abspath(__file__))
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"],
+                                         cwd=cwd, stderr=subprocess.DEVNULL).decode().strip()
+    except Exception:   # Kept broad, as it always was: a stamp is best-effort and never stops an export.
+        return "unknown"
+    try:
+        dirty = bool(subprocess.check_output(["git", "status", "--porcelain"],
+                                             cwd=cwd, stderr=subprocess.DEVNULL).decode().strip())
+    except Exception:
+        dirty = False
+    return f"{commit}-dirty" if (commit and dirty) else (commit or "unknown")
+
+
+def _module_version(module) -> str:
+    try:
+        return str(importlib.import_module(module).__version__)
+    except (ImportError, AttributeError):
+        return "unknown"
+
+
+def _installed_version(package) -> str:
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def versions() -> dict:
+    """The libraries an export's pixels went through, as JSON. The app and the worktree's venv differ (OpenCV 4.13
+    against 5.0), so this is read each time and never assumed. Qt's comes from what is installed, since asking Qt itself
+    would load Qt into modules that have none."""
+    found = {name: _module_version(module) for name, module in _VERSIONED_MODULES.items()}
+    return {"python": platform.python_version(), **found, "Qt": _installed_version("PySide6")}
 
 
 def jsonsafe_list(arr):

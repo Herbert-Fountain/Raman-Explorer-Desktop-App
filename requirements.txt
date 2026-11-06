@@ -33,13 +33,19 @@ pyarrow==23.0.1          # pandas parquet engine for raman_io.save/load_interim 
                          # an IMPLICIT dep (pandas imports it, not the app) the direct-import
                          # scan missed — a fresh clean-room env fails without it.
 PyYAML==6.0.3
-zarr==3.2.1              # session-format migration (docs/ZARR_MIGRATION.md); src/session_zarr.py.
+zarr==3.2.1              # session-format migration (docs/ZARR_MIGRATION.md); src/session_zarr.py. Also the
+                         # Zoom Figure reader's windows (raman/imaging/zoom_sources.py), through tifffile.
 numcodecs==0.16.5        # zarr compression codecs (zstd/blosc).
 
 # ---- Imaging / segmentation ----
 scikit-image==0.26.0
 Pillow==12.2.0
 tifffile==2026.5.15
+# Two floors, not pins, because the two environments differ and both must work: C:\Python314, which runs the app, has
+# OpenCV 4.13 and imagecodecs 2026.5.10; .venv has 5.0 and 2026.6.26. The Zoom Figure reader gave identical numbers
+# under both (2026-11-03).
+opencv-python-headless>=4.13  # cv2: an area reduce on float32, 100 times faster than numpy on real crops.
+imagecodecs>=2026.5.10   # the codecs tifffile reads LZW and Deflate TIFFs with.
 cellpose==4.1.1
 torch==2.11.0            # cellpose backend; this env used the CUDA build
                         # 2.11.0+cu128 — install the CUDA wheel matching your
@@ -51,6 +57,10 @@ scikit-learn==1.8.0
 umap-learn==0.5.12
 hdbscan==0.8.43
 joblib==1.5.3
+
+# ---- The machine and this process ----
+psutil==7.2.2            # the Zoom Figure harness's memory, CPU and disk counters (raman/app/zoom_eval/mem.py, gui_flows.py,
+                         # docs/zoom_figure/probes). napari requires it too, but the app imports it itself, so it is named here.
 
 # ---- Test / dev ----
 pytest==9.0.3

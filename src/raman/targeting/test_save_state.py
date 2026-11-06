@@ -158,12 +158,24 @@ def test_save_icon_saves_silently_when_named():
     # the session was written, which is the one thing that branch must not do.
     seen = []
     loaded = {"state": {"bf_img": object()}}
-    silent, _prompting = _ne._make_session_toolbar_ops(
+    silent, prompting = _ne._make_session_toolbar_ops(
         lambda: None, {"save": lambda save_as=False: seen.append(save_as)}, targeting_shared=loaded)
     silent()
     assert seen == [False], seen
-    # the icon is wired to that silent handler, NOT an always-prompt one (the bug was save_as=True)
-    assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session," in src
+    # the icon is wired to that silent handler, NOT an always-prompt one (the bug was save_as=True).
+    # Since the Zoom Figure tab (2026-11-06) main() hands the floppy its pair through
+    # _zoom_figure_controller.routed_saves, which presses the figure's save on that tab and the given
+    # handler anywhere else (raman/app/test_napari_explorer_helpers.py holds the routing). So the pin is
+    # that the SILENT handler goes in the SAVE slot of that pair, the prompting one second, and that the
+    # wrapper's save press, off the tab, is the silent handler and nothing else.
+    flat = " ".join(src.split())
+    assert ("_install_save_button(_menubar, viewer.window._qt_window, "
+            "*_zoom_figure_controller.routed_saves(_toolbar_save_session, _toolbar_save_session_as))") in flat
+    routed_save, _routed_save_as = _ne._make_zoom_figure_controller(
+        show_central_override=None, set_active_mode_style=None, get_experiment=None,
+        experiment_folder=None, owner=None, cfg=None).routed_saves(silent, prompting)
+    routed_save()
+    assert seen == [False, False], seen
     # ...and with an experiment open it never asks which well (2026-09-22: it asked over a whole slide
     # whose wells were already named). What it saves then is pinned, on real objects, in
     # raman/app/test_floppy_saves_the_experiment.py; here only that the prompt is gone for good.

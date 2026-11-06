@@ -1519,22 +1519,8 @@ class AcquisitionMixin(_Base):
         return _dt.now().isoformat(timespec="seconds")
 
     def _git_commit_stamp(self):
-        """Short HEAD hash, suffixed '-dirty' when the tree has uncommitted
-        changes, or 'unknown' if git isn't available. Matches the analysis-side
-        provenance style (ask_panel / group_stats_panel)."""
-        import subprocess as _sp, os as _os
-        cwd = _os.path.dirname(_os.path.abspath(__file__))
-        try:
-            commit = _sp.check_output(["git", "rev-parse", "--short", "HEAD"],
-                                      cwd=cwd, stderr=_sp.DEVNULL).decode().strip()
-        except Exception:
-            return "unknown"
-        try:
-            dirty = bool(_sp.check_output(["git", "status", "--porcelain"],
-                                          cwd=cwd, stderr=_sp.DEVNULL).decode().strip())
-        except Exception:
-            dirty = False
-        return f"{commit}-dirty" if (commit and dirty) else (commit or "unknown")
+        from raman.core import provenance as _prov
+        return _prov.git_commit_stamp()
 
     def _fiducial_labels(self):
         from raman.core import landmarks as _lmk

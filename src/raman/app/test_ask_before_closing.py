@@ -38,11 +38,15 @@ import types
 import numpy as np
 import pytest
 import tifffile
+from qtpy import QtCore
 from qtpy.QtGui import QCloseEvent
-from qtpy.QtWidgets import QApplication, QMainWindow
+from qtpy.QtWidgets import QApplication, QLineEdit, QMainWindow
 
 from raman.app import napari_explorer as ne
 from raman.app import new_experiment as _new_exp
+from raman.app import zoom_check_view, zoom_figure_panel
+from raman.app.test_zoom_figure_panel import _a_folder_of_its_own, _no_hidden_stain_unless_asked, add, b1_pair, channel, fake_align, folder, make_panel, settled  # noqa: F401
+from raman.session import zoom_project as zp
 
 _HW = (96, 128)
 
@@ -578,6 +582,222 @@ def test_every_background_job_is_named_or_known_to_lose_nothing():
     undecided = {n: where for n, where in names.items()
                  if n not in exit_guard.JOB_NAMES and n not in exit_guard.LEAVES_NOTHING}
     assert not undecided, f"background jobs the close guard does not know about: {undecided}"
+
+
+# --------------------------------------------------------------------------------------------------------------
+# The Zoom Figure: its own unsaved flag, asked about first, outside AppState and the well's bundle
+# --------------------------------------------------------------------------------------------------------------
+def state_saved():
+    """A window with nothing of its own to ask about: an experiment open and nothing edited."""
+    return types.SimpleNamespace(_state={})
+
+
+class _Record:
+    """The three-way question, answered and remembered."""
+
+    def __init__(self, answer="discard"):
+        self.answer, self.asked = answer, []
+
+    def __call__(self, owner, text, *, save_label, discard_label):
+        self.asked.append((text, save_label, discard_label))
+        return self.answer
+
+
+def _figure_on(ctrl, *, unsaved=True, saves=True):
+    """``ctrl`` as ``_make_zoom_figure_controller`` leaves it, with the presses of Save counted."""
+    pressed = []
+    ctrl.zoom_figure_unsaved = lambda: unsaved
+    ctrl.zoom_figure_save = lambda: pressed.append(True) or saves
+    return pressed
+
+
+def test_close_asks_about_an_unsaved_figure():
+    from raman.app import exit_guard
+    record = _Record()
+    ctrl = types.SimpleNamespace(zoom_figure_unsaved=lambda: True, experiment_folder=lambda: "Plate.rexp")
+    assert exit_guard.settle_before_closing(state_saved(), ctrl, ask=record) and record.asked
+    assert record.asked[0][1:] == (exit_guard.SAVE, exit_guard.CLOSE_WITHOUT_SAVING)
+
+
+def test_the_figures_question_is_in_title_case_and_says_what_is_unsaved():
+    from raman.app import exit_guard
+    record = _Record()
+    ctrl = types.SimpleNamespace(zoom_figure_unsaved=lambda: True, experiment_folder=lambda: "Plate.rexp")
+    exit_guard.settle_before_closing(state_saved(), ctrl, ask=record)
+    assert record.asked[0][0] == "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"
+
+
+@pytest.mark.parametrize("answer, saves, closes, pressed", [("save", True, True, 1), ("save", False, False, 1),
+                                                            ("discard", True, True, 0), ("cancel", True, False, 0)])
+def test_each_answer_about_the_figure(answer, saves, closes, pressed):
+    from raman.app import exit_guard
+    ctrl = types.SimpleNamespace(experiment_folder=lambda: "Plate.rexp")
+    saved = _figure_on(ctrl, saves=saves)
+    assert exit_guard.settle_before_closing(state_saved(), ctrl, ask=_Record(answer)) is closes
+    assert len(saved) == pressed
+
+
+def test_a_controller_with_no_figure_asks_nothing_about_one():
+    from raman.app import exit_guard
+    record = _Record()
+    ctrl = types.SimpleNamespace(experiment_folder=lambda: "Plate.rexp")
+    assert exit_guard.settle_before_closing(state_saved(), ctrl, ask=record) and not record.asked
+
+
+def test_a_clean_figure_closes_without_a_question(rig):
+    _figure_on(rig.ctrl, unsaved=False)
+    press_the_x(rig.main)
+    assert not rig.main.isVisible() and rig.asked == []
+
+
+def test_an_unsaved_figure_is_asked_about_and_cancel_keeps_the_window(rig):
+    saved = _figure_on(rig.ctrl)
+    rig.answers.append("cancel")
+    press_the_x(rig.main)
+    assert rig.main.isVisible() and len(_three_way_questions(rig)) == 1 and "Zoom Figure" in rig.asked[0].text and not saved
+
+
+def test_two_questions_figure_first_and_cancel_at_the_second_keeps_the_window(rig):
+    saved = _figure_on(rig.ctrl)
+    _a_modified_well(rig)
+    rig.answers.extend(["save", "cancel"])
+    press_the_x(rig.main)
+    asked = [a.text for a in _three_way_questions(rig)]
+    assert len(asked) == 2 and "Zoom Figure" in asked[0] and "Well B3" in asked[1], asked
+    assert saved and rig.main.isVisible() and rig.st.get("_dirty")
+
+
+def test_cancel_at_the_first_of_two_questions_asks_no_more(rig):
+    saved = _figure_on(rig.ctrl)
+    _a_modified_well(rig)
+    rig.answers.append("cancel")
+    press_the_x(rig.main)
+    assert len(_three_way_questions(rig)) == 1 and not saved and rig.main.isVisible()
+
+
+def test_closing_without_saving_either_closes_and_presses_no_save(rig):
+    saved = _figure_on(rig.ctrl)
+    zip_path = _a_modified_well(rig)
+    before = zip_path.read_bytes()
+    rig.answers.extend(["discard", "discard"])
+    press_the_x(rig.main)
+    assert not rig.main.isVisible() and not saved and zip_path.read_bytes() == before
+
+
+def test_save_at_the_second_question_saves_the_well_and_not_the_figure_again(rig):
+    """The well's question presses the bus's floppy, which is never the tab's: on the tab that would save the figure twice and
+    the well not at all."""
+    from raman.core.qt_wait import wait_for
+    saved = _figure_on(rig.ctrl)
+    _a_modified_well(rig)
+    rig.answers.extend(["discard", "save"])
+    press_the_x(rig.main)
+    assert wait_for(lambda: not rig.main.isVisible(), timeout_s=60), rig.said
+    assert not saved and not rig.st.get("_dirty")
+
+
+def test_an_unsaved_figure_blocks_windows_ending_the_session(rig):
+    _figure_on(rig.ctrl)
+    rig.answers.append("cancel")
+    manager = _Manager()
+    rig.guard.commit_data(manager)
+    assert manager.cancelled
+    _pump()
+    assert len(_three_way_questions(rig)) == 1
+
+
+def test_a_figure_exporting_refuses_the_close_by_name_ahead_of_any_question(rig):
+    saved = _figure_on(rig.ctrl)
+    with _a_worker_running("zoom-figure-export"):
+        press_the_x(rig.main)
+    assert rig.main.isVisible() and not rig.asked and not saved
+    assert any("Exporting the zoom figure" in text for _kind, text in rig.said), rig.said
+
+
+def test_a_figure_reading_does_not_hold_the_window(rig):
+    """A reading only reads, and a file joins the figure once it has ended, so one cut off has placed nothing."""
+    with _a_worker_running("zoom-figure-read"):
+        press_the_x(rig.main)
+    assert not rig.main.isVisible() and not rig.said
+
+
+@pytest.fixture
+def real_figure(_app, make_panel, fake_align, b1_pair, tmp_path, monkeypatch):
+    """A real panel behind the real controller, read and saved, so that only what comes after can count as unsaved."""
+    monkeypatch.setattr(zoom_check_view, "_SHOWN_PX", 440)      # These files are small, and a window of the real size is 12 MB of nothing.
+    monkeypatch.setattr(zoom_check_view, "_STAIN_ROOM_PX", 128)
+    project = tmp_path / "b1.zoomfigure.json"
+    panel = add(make_panel(pick_save_path=lambda _suggested: str(project)), *b1_pair)
+    assert panel.save_project() and not panel.is_unsaved()
+    monkeypatch.setattr(zoom_figure_panel, "build_zoom_figure_panel", lambda **_kw: panel)
+    exits = types.SimpleNamespace(experiment_folder=lambda: "Plate.rexp")
+    controller = ne._make_zoom_figure_controller(show_central_override=lambda _widget: None, set_active_mode_style=lambda _name: None,
+                                                 get_experiment=pytest.fail, experiment_folder=lambda: None, owner=None, cfg={},
+                                                 exit_controller=exits)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(QtCore, "QCoreApplication", types.SimpleNamespace(instance=lambda: None))   # no connection to outlive this panel
+        controller.switch()
+    return types.SimpleNamespace(panel=panel, exits=exits, project=project)
+
+
+def _moved_in_check_by_eye(figure, by=(20, 20)):
+    stain = channel(figure.panel, "Hoechst")
+    figure.panel.check.open(stain["id"])
+    settled(figure.panel)
+    moved = [stain["offset"][0] + by[0], stain["offset"][1] + by[1]]
+    figure.panel.check.return_to((stain["id"], moved))
+    return stain["offset"], moved
+
+
+def _offset_in_the_project(figure):
+    S, _notes = zp.load_project(figure.project)
+    return next(c for c in S["wells"][0]["channels"] if c["name"] == "Hoechst")
+
+
+def test_a_stain_moved_and_not_done_is_asked_about_though_the_figure_reads_saved(real_figure):
+    from raman.app import exit_guard
+    _moved_in_check_by_eye(real_figure)
+    assert not real_figure.panel.is_unsaved() and real_figure.exits.zoom_figure_unsaved()
+    record = _Record("cancel")
+    assert not exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=record)
+    asked = record.asked[0][0]
+    assert "Check By Eye" in asked and "Save Presses Done" in asked and "Drops The Move" in asked and "Zoom Figure" in asked
+
+
+def test_save_at_the_close_presses_done_so_a_moved_stain_lands(real_figure):
+    from raman.app import exit_guard
+    _start, moved = _moved_in_check_by_eye(real_figure)
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=_Record("save"))
+    stain = _offset_in_the_project(real_figure)
+    assert stain["offset"] == moved and stain["how"] == "Set By Hand"
+    assert not real_figure.panel.check.is_open() and not real_figure.exits.zoom_figure_unsaved()
+
+
+@pytest.mark.parametrize("answer, closes", [("cancel", False), ("discard", True)])
+def test_the_other_answers_leave_the_project_and_the_view_as_they_were(real_figure, answer, closes):
+    from raman.app import exit_guard
+    start, moved = _moved_in_check_by_eye(real_figure)
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=_Record(answer)) is closes
+    assert _offset_in_the_project(real_figure)["offset"] == start
+    assert real_figure.panel.check.opened()[1] == moved and channel(real_figure.panel, "Hoechst")["offset"] == start
+
+
+def test_a_stain_moved_out_and_back_is_asked_nothing_about(real_figure):
+    from raman.app import exit_guard
+    start, _moved = _moved_in_check_by_eye(real_figure)
+    real_figure.panel.check.return_to((channel(real_figure.panel, "Hoechst")["id"], start))
+    record = _Record()
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=record) and not record.asked
+
+
+def test_a_number_being_typed_is_in_what_the_close_asks_about_and_saves(real_figure):
+    from raman.app import exit_guard
+    real_figure.panel.folds["Scale Bar"].set_open(True)
+    real_figure.panel.findChild(QLineEdit, "field_pixel_size").setText("0.59")     # no Return and no focus out
+    record = _Record("save")
+    assert exit_guard.settle_before_closing(state_saved(), real_figure.exits, ask=record)
+    assert record.asked[0][0] == "The Zoom Figure Has Unsaved Changes. Save Them Before Closing?"
+    assert zp.load_project(real_figure.project)[0]["wells"][0]["scale"]["um_per_px"] == 0.59
 
 
 # --------------------------------------------------------------------------------------------------------------
