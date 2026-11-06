@@ -10,8 +10,9 @@ per-cell nominal).
 Frame: all pixel coordinates are the cell's own ``overview*fac`` pixel frame — the
 same frame ``targeting_export.plan_gated_targets`` consumes (it divides by ``fac``
 and applies the pixel→stage transform). The µm→px conversion is done by the caller
-with the **landmark-fit** scale, not ``state['um_per_px']`` (which is ``None`` on a
-reopened committed well).
+with the **landmark-fit** scale when it has one, not ``state['um_per_px']`` (which is
+``None`` on a reopened committed well); a preview may use the scale in force, and an
+export never does.
 """
 from __future__ import annotations
 

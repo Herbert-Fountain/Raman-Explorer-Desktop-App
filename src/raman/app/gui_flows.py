@@ -6594,6 +6594,117 @@ def _zoom_settle():
     gui_probe.settle(200)
 
 
+def flow_no_scale_readers(objs, workdir, session=None, shot=None, **_unused):
+    """What the window states in µm on an image with no scale, in the real app (2026-11-03):
+
+        python -m raman.app.gui_flows --flow no_scale_readers --session <a saved well with no scale>.zip
+
+    Opens the well and opens Optimal Sensor Placement by its label. With no scale it has to say so before any
+    cell is chosen, then select cells through the real click dispatcher and draw no grid and state no budget.
+    Then it picks the 10x objective in the box and checks the grid arrives by itself, at the count that scale
+    gives, which is also the control that this way of reading the panel can see a grid. It saves nothing, so a
+    copy of a real well stays as it was. The well is real data and is not tracked, so ``--session`` is required."""
+    from qtpy.QtCore import QPoint
+    from qtpy.QtWidgets import QCheckBox, QGroupBox
+    from raman.app import gui_probe
+    from raman.imaging.image_scale import KEYENCE_S11_K, measurement_scale
+    from raman.targeting import sensor_placement as _sp
+    if not session or not os.path.exists(session):
+        step("the well this flow reads exists", False,
+             f"{session!r} is not here. It is real data and is not tracked by the repository; pass --session "
+             f"<well.zip> with a saved well that holds no pixel size.")
+        return
+    tw = objs["targeting_window"]
+    root = objs["open_targeting_setup_window"]()
+    objs["mode_router"].switch("Targeting Setup")
+    with DialogRecorder() as rec_load:
+        objs["targeting_session_ops"].get("load_path")(session)
+        gui_probe.settle(1500)
+    step("the well opens", bool(tw._state.get("bf_path")) and not rec_load.errors,
+         f"{os.path.basename(session)}; messages={rec_load.texts}")
+    step("  ...and it has no scale in force", measurement_scale(tw._state) == (None, None),
+         f"measurement_scale={measurement_scale(tw._state)}; hidden widget={tw._pxsz_spin.value()}")
+
+    def _bring_into_view(widget):
+        """Scroll to ``widget`` and say whether its full height now lies inside its scroll area. A flow's window is
+        never shown, so the column below the fold keeps Qt's unset 640x480 until a grab lays it out, and a size read
+        before that would pass any check. ``visibleRegion()`` is empty here for the same reason. Height only: this
+        column runs a few pixels wider than its viewport for every widget in it, at the flow's window size."""
+        root.grab()
+        area = _scroll_area_of(widget)
+        area.ensureWidgetVisible(widget, 0, 120)
+        gui_probe.settle(200)
+        top = widget.mapTo(area.viewport(), QPoint(0, 0)).y()
+        return 0 <= top and top + widget.height() <= area.viewport().height()
+
+    def _grid_points():
+        return sum(len(pts) for pts in tw._sensor_grids.values())
+
+    groups = find_widgets(root, QGroupBox, "Optimal Sensor Placement", visible_only=True)
+    step("an operator can see Optimal Sensor Placement", len(groups) == 1, f"found {len(groups)}")
+    if len(groups) != 1:
+        return
+    groups[0].setChecked(True)
+    gui_probe.settle(200)
+    counts = tw._lbl_sensor_counts
+    in_view = _bring_into_view(counts)
+    step("before any cell is chosen it says there is no pixel size, where the operator is looking",
+         in_view and counts.isVisibleTo(root) and "no pixel size" in counts.text()
+         and counts.height() >= counts.heightForWidth(counts.width()),
+         f"{counts.width()}x{counts.height()} needs {counts.heightForWidth(counts.width())} tall: {counts.text()!r}")
+
+    ticks = find_widgets(root, QCheckBox, "Select cells (click on the image)", visible_only=True)
+    step("an operator can see the Select cells tick box", len(ticks) == 1, f"found {len(ticks)}")
+    if len(ticks) != 1:
+        return
+    ticks[0].click()
+    gui_probe.settle(120)
+    fac = (tw._state.get("stitch") or {}).get("overview_factor", 1) or 1
+    cells = [c for c in (tw._state.get("mosaic_cells") or []) if c.get("outline") and not c.get("excluded")]
+    step("the well has cells to choose", len(cells) >= 6, f"{len(cells)} outlined cells")
+    if len(cells) < 6:
+        return
+    for c in cells[:6]:
+        canvas_click(tw, float(c["x"]) / fac, float(c["y"]) / fac)
+    gui_probe.settle(400)
+    chosen = list(tw._sensor_selected_ids or [])
+    step("clicking on the image selects cells", bool(chosen), f"selected ids {chosen}")
+    step("  ...and draws no grid on an image with no scale",
+         _grid_points() == 0 and len(tw._sensor_grid_item.getData()[0]) == 0,
+         f"{_grid_points()} points at spacing {tw._sensor_spacing_spin.value()} µm")
+    step("  ...and states no count and no time budget",
+         "spectra total" not in counts.text() and not tw._lbl_sensor_budget.text()
+         and not tw._lbl_sensor_power.text() and not tw._lbl_sensor_warn.text(),
+         f"counts {counts.text()!r}; budget {tw._lbl_sensor_budget.text()!r}")
+    if shot:
+        _bring_into_view(counts)
+        root.grab().save(str(shot))
+        step("a screenshot of the refusal was written", os.path.isfile(str(shot)), str(shot))
+
+    combo = tw._imaging_obj_combo
+    combo.setCurrentIndex(next(i for i in range(combo.count())
+                               if combo.itemData(i) and float(combo.itemData(i)) == 10.0))
+    gui_probe.settle(500)
+    upp = KEYENCE_S11_K / 10.0
+    want = _sp.generate_grids(tw._selected_sensor_cells(),
+                              spacing_px=_sp.resolve_px(tw._sensor_spacing_spin.value(), upp),
+                              edge_margin_px=tw._sensor_margin_spin.value() / upp)
+    n_want = sum(len(pts) for pts in want.values())
+    step("picking the 10x objective brings the grid, by itself, at that scale's count",
+         n_want > 0 and _grid_points() == n_want and len(tw._sensor_grid_item.getData()[0]) == n_want,
+         f"{_grid_points()} points drawn, {n_want} worked out here at {upp:.4f} µm/px; "
+         f"scale in force {measurement_scale(tw._state)}")
+    step("  ...with its count and its time budget",
+         f"{n_want} spectra total" in counts.text() and bool(tw._lbl_sensor_budget.text()),
+         f"counts {counts.text()!r}; budget {tw._lbl_sensor_budget.text()!r}")
+    step("  ...and the refusal is gone", "no pixel size" not in counts.text(), repr(counts.text()))
+    if shot:
+        _bring_into_view(counts)
+        stem, ext = os.path.splitext(str(shot))
+        root.grab().save(f"{stem}_with_a_scale{ext}")
+    return True
+
+
 FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "fl_channels": flow_fl_channels, "new_experiment": flow_new_experiment,
          "cell_spectra_figure": flow_cell_spectra_figure,
@@ -6604,7 +6715,8 @@ FLOWS = {"slide_regions": flow_slide_regions, "slide_wells": flow_slide_wells,
          "file_new_experiment": flow_file_new_experiment,
          "close_with_unsaved_work": flow_close_with_unsaved_work,
          "close_a_clean_session": flow_close_a_clean_session, "plate_layout": flow_plate_layout,
-         "scale_bar_refusal": flow_scale_bar_refusal, "zoom_figure": flow_zoom_figure}
+         "scale_bar_refusal": flow_scale_bar_refusal, "zoom_figure": flow_zoom_figure,
+         "no_scale_readers": flow_no_scale_readers}
 
 
 def main(argv=None):
@@ -6632,7 +6744,7 @@ def main(argv=None):
     ap.add_argument("--session", default=None,
                     help="cell_spectra_figure: the well bundle / saved session to open "
                          "(default: the A5 well this tab was built and measured against); "
-                         "scale_bar_refusal: a saved well with no pixel size (required)")
+                         "scale_bar_refusal, no_scale_readers: a saved well with no pixel size (required)")
     ap.add_argument("--shot", default=None,
                     help="save a screenshot of the window at the flow's main checkpoint")
     ap.add_argument("--rss-steady-mb", type=float, default=None,

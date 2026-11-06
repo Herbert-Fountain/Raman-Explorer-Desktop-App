@@ -181,3 +181,58 @@ def _never_block_on_a_color_or_input_dialog():
         yield
     finally:
         mp.undo()
+
+
+_IN_CI = os.environ.get("CI", "").lower() == "true"
+_FINISHED_SESSION = []      # the session, once pytest has reported it (read by the fast exit below)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    _FINISHED_SESSION[:] = [session]
+
+
+def _end_process_now(status):
+    """End this process at once with ``status``, running no more code of any kind.
+
+    On Linux ``os._exit`` is the ``_exit`` system call and is enough. On Windows it is not: the C runtime's ``_exit``
+    calls ``ExitProcess``, which still runs every loaded DLL's shutdown code (Qt's, PySide6's, torch's static
+    destructors) over the live widgets. On the full suite that crashed the process after all 7,437 tests had passed
+    (Git Bash: "Segmentation fault", exit 139), which would turn a green Windows job red. ``TerminateProcess`` runs no
+    DLL code.
+    """
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k32.TerminateProcess(k32.GetCurrentProcess(), status)
+    os._exit(status)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config):
+    """On CI, the process ends as soon as pytest has reported: interpreter shutdown is skipped.
+
+    Every GitHub job printed its summary and then sat 8-15 minutes before the step ended (2026-10-29: ubuntu 3.12
+    15 min, ubuntu 3.14 8, Windows 9), which left the Windows job 8 minutes inside the 75-minute limit. Measured on
+    the full suite with CI's own command and a probe timing each exit stage: at the summary 51,008 top-level Qt
+    widgets and 5.3 M Python objects were still alive (windows that tests build and never close, kept alive by the
+    lambdas their signals hold in C++); the atexit stage then took 3 min, every thread dump in C with no Python
+    frame (PySide6's own shutdown hook deleting every live Qt object, then the QApplication), and finalization
+    1.5 min more. 4 min 39 s locally in all.
+
+    Nothing on CI reads anything after the summary (no coverage, no report files, a throw-away runner), so the
+    process is ended there (:func:`_end_process_now`) with the session's own exit status, and a failing suite still
+    fails. Local runs keep the normal exit: the session scratch and pytest's temp-folder lock are cleaned up by their
+    atexit hooks. The leaked windows themselves are the root cause and a separate fix.
+    """
+    if not (_IN_CI and _FINISHED_SESSION):
+        return
+    status = int(_FINISHED_SESSION[0].exitstatus)
+    for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001 — a closed or detached stream must not stop the exit
+            pass
+    _end_process_now(status)
