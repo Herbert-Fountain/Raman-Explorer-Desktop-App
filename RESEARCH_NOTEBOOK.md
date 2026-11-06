@@ -668,6 +668,11 @@ every typed row read `A Bar Of 80 px Where Its Number Says 40 px`, with the defe
 which does not run while Herb is at the machine; it is listed to run when they are away, and until then its harness is held only by `test_the_close_judges_its_copies_as_the_next_launch_would`,
 which hands the check a stand-in probe that writes one copy and asks the judge for the offer.
 
+**The full suite's one failure on this branch was a pin on the floppy's call text, not the floppy (2026-11-06).** `test_save_icon_saves_silently_when_named` grepped `napari_explorer.py` for
+`_install_save_button(..., _toolbar_save_session,`, and spec 7.11 wraps that pair in `routed_saves(_toolbar_save_session, _toolbar_save_session_as)` so that on the tab the floppy saves the figure; its
+behavioural half passed, and the routing's own tests show the wrapper's save press, off the tab, is the given handler. The pin now names the routed call with the silent handler in the SAVE slot, and
+presses the wrapper itself with no tab built to see the silent handler and nothing else run; nothing in the app changed.
+
 ## 2026-11-04 — Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye
 
 ### Motivation
