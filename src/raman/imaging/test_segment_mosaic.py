@@ -744,7 +744,8 @@ def test_releasing_the_model_lets_the_next_run_rebuild_it(monkeypatch):
 
 # --- sparse-invariant checks --------------------------------------------------------------------
 
-def test_segmentation_enables_torch_sparse_invariant_checks():
+@pytest.mark.parametrize("api", ["v3", "v4"])
+def test_segmentation_enables_torch_sparse_invariant_checks(monkeypatch, api):
     """Cellpose reconstructs masks through a torch sparse COO tensor built with invariant checks
     DISABLED — it warns on every single run that this causes memory errors and SEGFAULTs when an
     invariant is violated. On GPU a bad index is an illegal memory access inside a kernel: it is
@@ -755,21 +756,72 @@ def test_segmentation_enables_torch_sparse_invariant_checks():
     Enabling the checks converts that native death into a catchable Python error. MEASURED cost on
     the operator's real A5 brightfield: 34.6s -> 35.8s (3.5%), with identical output (6059 cells
     either way). Cheap enough that the trade is not close.
+
+    Real torch, stand-in Cellpose. The stand-in records the state of the checks at the two moments
+    that matter, when the model is BUILT and when it SEGMENTS, because checks switched on only after
+    the build, or switched back off before ``eval`` (``check_sparse_tensor_invariants`` is also a
+    context manager that restores the old state on exit), would pass a test that looks only at the
+    end. A runner segments many blocks, so it is called twice. A second run, which reuses the cached
+    model and builds nothing, must turn the checks on too. Both API shapes are covered: cellpose 4
+    (``CellposeModel`` only) and cellpose 3 (``Cellpose`` as well), which the cyto3 side environment
+    runs through this same function.
+
+    Until 2026-11-09 this test built the REAL model. Wherever the ``cpsam`` weights are not already in
+    cellpose's model folder (``~/.cellpose/models`` or ``CELLPOSE_LOCAL_MODELS_PATH``; every CI runner),
+    that fetched all 1.23 GB from huggingface.co, and on 2026-11-05 and 2026-11-09 the download
+    outran the 120 s per-test limit in all three CI jobs and turned main red. What is under test is
+    this module's ordering, not Cellpose.
     """
     torch = pytest.importorskip("torch")
-    pytest.importorskip("cellpose")
-    from raman.imaging.segment_mosaic import make_cellpose_runner
-    was = torch.sparse.check_sparse_tensor_invariants.is_enabled()
+    import sys, types
+    import numpy as _np
+    from raman.imaging import segment_mosaic as sm
+    checks = torch.sparse.check_sparse_tensor_invariants
+    seen = {"build": [], "eval": []}
+
+    class _M:
+        def eval(self, img, **kw):
+            seen["eval"].append(checks.is_enabled())
+            return (_np.zeros((4, 4), dtype=_np.int32),)
+
+    def _build(**kw):
+        seen["build"].append(checks.is_enabled())
+        return _M()
+
+    models = types.ModuleType("cellpose.models")
+    models.CellposeModel = _build
+    if api == "v3":
+        models.Cellpose = _build                       # cellpose 3 has both; 4 has no `Cellpose`
+    core = types.ModuleType("cellpose.core")
+    core.use_gpu = lambda: False                       # the same CPU path on every machine
+    pkg = types.ModuleType("cellpose")
+    pkg.models, pkg.core = models, core
+    for name, mod in (("cellpose", pkg), ("cellpose.models", models), ("cellpose.core", core)):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    tile = _np.zeros((4, 4), dtype=_np.uint16)
+    was = checks.is_enabled()
+    sm.release_cellpose_model()                        # empty cache, so the first run BUILDS
     try:
-        if was:
-            torch.sparse.check_sparse_tensor_invariants.disable()
-        make_cellpose_runner(0.0)
-        assert torch.sparse.check_sparse_tensor_invariants.is_enabled(), (
-            "segmentation must not run with sparse invariant checks off — that is the documented "
-            "SEGFAULT path")
+        checks.disable()
+        run_seg, _gpu = sm.make_cellpose_runner(0.0)
+        assert seen["build"] == [True], (
+            "the Cellpose model was built with sparse invariant checks off; they must be on before "
+            "any Cellpose work, since off is the documented SEGFAULT path")
+        run_seg(tile)
+        run_seg(tile)
+        assert seen["eval"] == [True, True], (
+            "segmentation ran with sparse invariant checks off; that is the documented SEGFAULT path")
+
+        checks.disable()
+        run_again, _gpu = sm.make_cellpose_runner(0.0)
+        run_again(tile)
+        assert seen == {"build": [True], "eval": [True, True, True]}, (
+            f"a run on the cached model must turn the checks on too, not only the run that builds "
+            f"it: {seen}")
     finally:
-        if was:
-            torch.sparse.check_sparse_tensor_invariants.enable()
+        sm.release_cellpose_model()
+        (checks.enable if was else checks.disable)()
 
 
 # --- run_segmentation_job: the whole off-thread body, Qt-free ------------------------------------

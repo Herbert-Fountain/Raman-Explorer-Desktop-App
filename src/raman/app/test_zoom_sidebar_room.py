@@ -1,9 +1,15 @@
 """Does the sidebar keep to its width, whatever a figure's channels and wells are called? Its scroll area has no horizontal bar, so a
 control past the edge cannot be reached at all. On real fonts, since it is words that take the room: offscreen's own letters are
 empty boxes of one width, so these load the font files as the placement audit's tests do. The sizes are the windows style's only
-on the real platform, which the rig measures on real files."""
+on the real platform, which the rig measures on real files.
+
+Whether ANY text is cut off is judged only in Segoe UI, the sidebar's own font, in which its fixed widths were measured. A Linux
+runner has none: there fontconfig's fonts are already loaded, so ``load_real_fonts`` adds nothing and the sidebar draws in a
+fallback. In DejaVu Sans (offscreen on Windows with only its files, 2026-11-09) Export Options needs 133 px of the fold title's
+116, against 112 in Segoe UI, and Project Not Saved 107 of 106. That says nothing of the app, a Windows one, so there the rest of
+the audit is still asserted and the test then skips, naming the font."""
 import pytest
-from qtpy.QtGui import QFontDatabase
+from qtpy.QtGui import QFontDatabase, QFontInfo
 from qtpy.QtWidgets import QAbstractButton, QApplication, QComboBox, QLineEdit, QWidget
 
 from raman.app.test_zoom_figure_panel import (_a_folder_of_its_own, _app, _gray, _no_hidden_stain_unless_asked, _stain,  # noqa: F401
@@ -13,6 +19,7 @@ from raman.session import zoom_ops as zo
 
 _REAL_NAMES = ("Bright Field", "Hoechst 33342", "gamma-H2AX", "Lamin B1")
 _LONG_LABEL = "P5 10_27_26 B1 Actin Positive Control Lyophilized"
+_SIDEBAR_FONT = "Segoe UI"     # zoom_sections.ROOT_QSS's family; _FOLD_TITLE_W and the rest were measured in it
 
 
 @pytest.fixture(scope="module")
@@ -64,9 +71,21 @@ def _assert_it_fits(panel):
     assert not _past_the_edge(panel)
 
 
-def _problems(panel) -> list:
-    return [(r["name"], r["text"], r["problems"]) for r in placement.audit(panel)
-            if r["problems"] and r["problems"] != ["hidden by the app"]]
+def _text_cut(row) -> str:
+    """The one problem placement's ``_row`` words for a control whose text is clipped, exactly, so nothing else is left out."""
+    return f"{row['text_what']} clipped: needs {row['text_need']}, has {row['text_have']}"
+
+
+def _assert_the_audit_finds_nothing(panel):
+    """No control the app shows is out of reach, covered, or, in Segoe UI, cut off. Without Segoe UI the text problems are
+    left out, the rest asserted, and the test skipped, so text that was never judged cannot read as a pass."""
+    rows = [r for r in placement.audit(panel) if r["problems"] and r["problems"] != ["hidden by the app"]]
+    if _SIDEBAR_FONT in QFontDatabase.families():     # the list itself: hasFamily first resolves the name as an alias
+        assert not [(r["name"], r["text"], r["problems"]) for r in rows]
+        return
+    assert not [(r["name"], r["text"], rest) for r in rows if (rest := [p for p in r["problems"] if p != _text_cut(r)])]
+    pytest.skip(f"text fit not judged: no {_SIDEBAR_FONT} on this machine, the font the sidebar's widths are sized for; "
+                f"it drew in {QFontInfo(panel.font()).family()}")
 
 
 @pytest.fixture
@@ -82,7 +101,7 @@ def test_three_or_four_channels_under_real_names_keep_to_the_sidebar(room_panel,
     _assert_it_fits(room_panel)
     _everything_open(room_panel, well_id)
     _assert_it_fits(room_panel)
-    assert not _problems(room_panel)
+    _assert_the_audit_finds_nothing(room_panel)
 
 
 def test_a_long_well_label_keeps_to_the_sidebar_and_is_whole_in_its_tooltip(room_panel, folder):  # noqa: F811
@@ -173,4 +192,4 @@ def test_a_figure_at_its_widest_comes_through_the_audit_on_every_tab(room_panel,
         tab.click()
         QApplication.processEvents()
         _assert_it_fits(room_panel)
-    assert not _problems(room_panel)
+    _assert_the_audit_finds_nothing(room_panel)
