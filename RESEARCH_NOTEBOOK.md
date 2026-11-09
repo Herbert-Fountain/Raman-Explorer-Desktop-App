@@ -19,10 +19,11 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-532 entries across 6 months, newest first — the same order as the notebook itself.
+533 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 19 entries
+### 2026-11 — 20 entries
 
+- 2026-11-06 — [Why the app crashed once at boot: Python 3.14.3's collector ran on the scikit-learn pre-warm thread, and a guard keeps it off there](#2026-11-06--why-the-app-crashed-once-at-boot-python-3143s-collector-ran-on-the-scikit-learn-pre-warm-thread-and-a-guard-keeps-it-off-there)
 - 2026-11-04 — [The Zoom Figure's Delivery 1 evaluation: seeded defects, one runner, sharpness, and the interpreter Herb runs](#2026-11-04--the-zoom-figures-delivery-1-evaluation-seeded-defects-one-runner-sharpness-and-the-interpreter-herb-runs)
 - 2026-11-04 — [Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye](#2026-11-04--delivery-1-of-the-zoom-figure-tab-the-tab-in-the-app-its-close-and-real-wells-read-by-eye)
 - 2026-11-04 — [Check By Eye: a stain lined up on the nuclei by hand, and Hold To Hide](#2026-11-04--check-by-eye-a-stain-lined-up-on-the-nuclei-by-hand-and-hold-to-hide)
@@ -572,6 +573,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-06 — Why the app crashed once at boot: Python 3.14.3's collector ran on the scikit-learn pre-warm thread, and a guard keeps it off there
+
+### Motivation
+
+Raman Explorer has died at boot with an access violation at `python314.dll+0xf9f99`, rarely: 3 of 812 hidden harness boots, and none of Herb's own 112+ launches in the record. Herb asked on 2026-11-05 why.
+
+### What
+
+**The cause.** CPython 3.14.0 to 3.14.4 shipped an incremental cycle collector. There every automatic collection is an increment, and every increment runs `mark_stacks()` (Python/gc.c), which walks the live frames of every thread. The boot pre-warms scikit-learn on a daemon thread (`_prewarm_analysis_imports`) while the GUI thread builds the plate and Targeting Setup panels, shows the window and handles its first events, and an increment run on the importing thread read a dead object pointer out of the GUI thread's frame. 3.14.5 (2026-05-10, gh-142516) went back to the 3.13 generational collector, and `mark_stacks` went with it; 3.14.10 is current. `C:\Python314`, which the app and the venv both run on, is 3.14.3.
+
+**The guard** (on `fix/boot-prewarm-crash`, from `7ec9878`). `raman.core.collector_hold.start_import_thread` starts the pre-warm. On CPython 3.14.0 to 3.14.4 with the GIL it turns automatic collection off just before the start (`CollectorHold`, a counted `gc.disable()`), and a 200 ms timer on the GUI thread turns it back on once the thread has finished, or after 120 s. Everywhere else it is a plain daemon thread, as before. `main()` is three lines shorter.
+
+### Methodological decisions
+
+**Nothing here touches the data.** No analysis, export or figure changes.
+
+**Back on from the GUI thread, not from the import thread as it ends.** A release on the import thread leaves a moment in which an increment can run there while the GUI thread is still painting, which is the pairing that crashed. A collection the GUI thread runs itself is safe. `Thread.is_alive()` turns False only after the thread's state is unlinked from the interpreter (Modules/_threadmodule.c at v3.14.3), so once the timer sees the thread gone, no later increment can walk its frames.
+
+**`gc.disable()` is enough; `gc.freeze()` is not a remedy.** In 3.14.3 the automatic path checks the enabled flag where a collection is scheduled and again where it runs, so turning it off stops every automatic increment in the process, one already scheduled on another thread included. `gc.collect()` and `gc.collect(0)` never run `mark_stacks`; only `gc.collect(1)` does, and nothing on the boot path calls it.
+
+**Boot only.** On an affected interpreter the same crash can come whenever another thread's allocations trigger an automatic collection while the GUI thread is in Python code that has called into Qt, threads a library starts for itself included. One such case is measured: a run of the core and app test folders died at `python314.dll+0xf9f99` in a Zoom Figure export test (`test_zoom_sections.py`), with zarr's own IO thread collecting while the GUI thread updated the sections panel from the export's progress. The app's own export runs the same code. A session load, whose panel warm-up runs beside the embedding pre-compute (umap, numba), is likely another case, and the 2026-07-05 numba crash noted in `napari_explorer.py` was probably this. The hold cannot reach these. Upgrading `C:\Python314` to 3.14.5 or later removes the hazard everywhere and makes the guard do nothing. That is Herb's call. It also means a full suite run on 3.14.3 is one draw: the 9,903-passed run below did not hit the fault, and the folder run did.
+
+### Verification
+
+**Stand-alone reproduction** (`%TEMP%\raman_boot_crash\discriminate`), collector threshold 10: with pyqtgraph widgets built beside the import, 116 of 310 runs crashed (48 of 311 at threshold 100, 3 of 300 at the default). 0 of 310 crashed with each of: no Qt, a bare QApplication, plain QWidgets, the collector held around the import, the import on the main thread before Qt.
+
+**The real app, before and after** (`%TEMP%\raman_boot_crash\verify\ab`), hidden offscreen boots at threshold 10, arms interleaved. Without the guard (main, `e8bccf4`), 20 of 248 boots crashed, 8.1% (Wilson 95% 5.3-12.1%). Every one was at `python314.dll+0xf9f99` on the pre-warm thread while it collected, after the window was ready, with the GUI thread handling its first events: 7 of the 20 inside the window's first full repaint (1 of them painting the plate), 3 in a pyqtgraph resize, and 10 with nothing above the harness's event pump on that thread's Python stack. With it (`7ec9878`), 0 of 247 crashed (0-1.5%); Fisher p = 1.3e-6. With the guard, no collection ran on the pre-warm thread in 247 of 247 boots, none ran anywhere while the hold was on in 60 of 60 instrumented boots, and the hold was released by the end of every boot. The rate at the natural threshold was not measured at scale; the record's 3 of 812 is that rate.
+
+**Cost** (`verify\cost`), 20 boots per arm at the default threshold:
+- boot to ready took 4.626 s without the guard and 4.619 s with it (difference -7 ms, 95% interval -40 to +23 ms);
+- the hold was on for a median 1.45 s and came off 0.2 s after the import ended;
+- there was no new GUI pause, and memory was within 0.3 MB.
+
+**Tests.** `test_collector_hold.py` and `test_boot_collector_hold.py` hold 38 tests (34 + 4). Mutation testing took three rounds.
+- **On `7ec9878`:** 26 seeded defects found 9 that its first 21 tests let through. Two of them would have turned the guard off on 3.14.3 unnoticed: its no-argument interpreter check was never called by a test, and `main()` calls it with no arguments. A cap cut to 1 s also passed.
+- **On `fc6c83b`:** it added a test for each of the nine, and all 26 were killed. But 6 of 14 fresh defects got through. The worst was a seconds-for-milliseconds slip that cut the cap actually in force to 0.12 s, while the cap test read only the number written down.
+- **On `b0d58a7`:** it added a fake-clock test of the cap in force and tests for the other five. 39 of the 40 defects are killed in every run (88 runs), each former survivor by the test written for it. The one survivor resolves the cap's default at call time, which behaves the same. Ten unmutated runs passed 38 of 38.
+
+The full suite on `7ec9878` gave 9,903 passed, 0 failed and 39 skipped; the collector was on at the session's end, and no test left it off.
 
 ## 2026-11-04 — The Zoom Figure's Delivery 1 evaluation: seeded defects, one runner, sharpness, and the interpreter Herb runs
 

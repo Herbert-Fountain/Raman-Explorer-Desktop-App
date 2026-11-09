@@ -3348,19 +3348,16 @@ def main():
         ("Help", _help_action, "&Help"),
     ])
 
-    # Pre-warm the analysis imports (scikit-learn) in a background thread at
-    # startup. The first time these are imported, Python does a few seconds of
-    # work; doing it lazily during the first switch to Analysis / Results froze
-    # the UI mid-build and flashed a brief stray window. Warming the import
-    # cache now means the first build is instant and there's no flash. Daemon
-    # thread so it never blocks shutdown; failures are harmless (the builders
-    # still import lazily as a fallback).
-    # Intentional exception to the unified qt_worker.run_task scheme: pure fire-and-forget with no
-    # result, progress, cancel, or main-thread callback — a Task would add only ceremony here.
-    import threading as _threading
+    # Pre-warm the analysis imports (scikit-learn) in a background thread at startup: done lazily, the first
+    # switch to Analysis / Results froze mid-build and flashed a stray window. A daemon thread never blocks
+    # shutdown, and failures are harmless (the builders still import lazily). Not a qt_worker.run_task: pure
+    # fire-and-forget, with no result, progress, cancel or callback. On CPython 3.14.0-3.14.4 the collector
+    # stays off while it imports, since a collection on that thread while the window was being built and shown
+    # crashed the boot (python314.dll+0xf9f99, 3 of 812 hidden boots; see raman.core.collector_hold).
+    from raman.core import collector_hold as _collector_hold
 
     try:
-        _threading.Thread(target=_prewarm_analysis_imports, daemon=True).start()
+        _collector_hold.start_import_thread(_prewarm_analysis_imports, name="prewarm-analysis-imports")
     except Exception as _exc:
         _logger.debug(f"[analysis] import pre-warm skipped: {_exc}")
 
