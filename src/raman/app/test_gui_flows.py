@@ -8,8 +8,10 @@ flow built on it wrong in the same silent way. So each one is pinned here, headl
 """
 import copy
 import inspect
+import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import zipfile
@@ -573,15 +575,44 @@ def test_a_freed_second_copy_is_invisible_to_a_sampled_rss_and_visible_in_the_pe
     """Why the Find Wells memory step is read off the PEAK working set: a second copy of the frame that
     is freed before the pass returns leaves a before/after ``rss_mb()`` where it started, so that
     difference cannot rule out the very allocation the step exists to rule out. One GB is committed and
-    released here; the peak has to have seen it and the sampled figure must not."""
+    released here; the peak has to have seen it and the sampled figure must not.
+
+    The GB is taken in a FRESH interpreter, not in the pytest process. Both figures are per process and the
+    peak only ever rises, and a full run reaches this test with the pytest process holding about 6 GB
+    resident AT its own high-water mark (measured on the dev machine on 2026-11-09, after the 2,139 tests CI
+    runs first: 6,152 MB resident, peak 6,152 MB, 7.9 GB committed). Whether that working set can grow by
+    another GB at once is then a fact about the machine's free memory, not about these helpers, and
+    windows-latest went red here in CI run 42695738948. Earlier in a run the opposite holds: for the 900-odd
+    tests from the cell-spectra figure's to the experiment panel's, the peak sits 0.9 to 1.9 GB above the
+    resident figure, and there the first assertion would pass without the peak seeing anything. A child
+    starts both figures at a few tens of MB, and the peak is read before the GB as well as after it, so what
+    is asserted is that the copy MOVED the peak, the same before/after difference the flow's verdict reads.
+    If even the child cannot commit the GB or keep it resident, the machine is short of memory and this test
+    cannot show anything there, so it skips and says so."""
     if not gui_flows.peak_rss_mb() > 0:
         pytest.skip("the peak working set is a Windows figure (psutil peak_wset)")
-    before = gui_flows.rss_mb()
-    big = np.full(1_000_000_000, 1, dtype=np.uint8)     # np.full writes, so the pages are really committed
-    assert big[-1] == 1
-    del big
-    assert gui_flows.peak_rss_mb() >= before + 900.0    # a high-water mark: it cannot unsee the copy
-    assert gui_flows.rss_mb() - before < 500.0          # ...while the sampled figure barely moved
+    code = ("import json, numpy as np\n"
+            "from raman.app import gui_flows\n"
+            "peak0, before = gui_flows.peak_rss_mb(), gui_flows.rss_mb()\n"
+            "big = np.full(1_000_000_000, 1, dtype=np.uint8)\n"     # np.full writes, so the pages are really committed
+            "assert big[-1] == 1\n"
+            "held = gui_flows.rss_mb()\n"
+            "del big\n"
+            "print(json.dumps([peak0, before, held, gui_flows.peak_rss_mb(), gui_flows.rss_mb()]))\n")
+    src = os.path.abspath(os.path.join(os.path.dirname(gui_flows.__file__), "..", ".."))
+    path = os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH")) if p)
+    done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ, PYTHONPATH=path), timeout=60)
+    if done.returncode and ("MemoryError" in done.stderr or "paging file is too small" in done.stderr):
+        pytest.skip("this machine could not commit another GB: " + done.stderr.strip().splitlines()[-1])
+    assert done.returncode == 0, done.stderr[-2000:]
+    peak0, before, held, peak, after = json.loads(done.stdout.splitlines()[-1])
+    seen = (f"resident {before:.0f} -> {held:.0f} (holding) -> {after:.0f} MB, "
+            f"peak {peak0:.0f} -> {peak:.0f} MB")
+    if held - before < 900.0:
+        pytest.skip(f"this machine did not keep the GB resident even in a fresh process ({seen})")
+    assert peak - peak0 >= 900.0, seen      # a high-water mark: the copy moved it, and it cannot unsee it
+    assert after - before < 500.0, seen     # ...while the sampled figure barely moved
 
 
 def test_the_find_wells_copy_guard_is_measured_on_the_peak_not_the_resident_figure():
@@ -1208,7 +1239,12 @@ def test_a_drop_with_no_drag_enter_never_arrives(drop_target):
 
 
 def test_drop_carries_many_paths_with_spaces_ampersands_and_non_ascii(drop_target):
-    paths = ["C:/a b & c/P5 B1 DIC.tif", "C:/a b & c/Hoechst µ 40×.tif"]
+    """Absolute paths as this platform's file manager sends them. A drive letter is Windows-only:
+    ``QUrl.fromLocalFile`` turns ``C:/x`` into the URL path ``/C:/x`` everywhere, and only Qt's Windows
+    build strips that ``/`` again in ``toLocalFile``, so on Linux the same drop read back as ``/C:/x``
+    and both ubuntu jobs of CI run 42695738948 failed here."""
+    root = "C:/a b & c" if sys.platform == "win32" else "/a b & c"
+    paths = [f"{root}/P5 B1 DIC.tif", f"{root}/Hoechst µ 40×.tif"]
     gui_flows.drop_files(drop_target, paths)
     assert drop_target.dropped == paths
 

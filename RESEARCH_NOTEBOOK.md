@@ -19,10 +19,12 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## Contents
 
-533 entries across 6 months, newest first — the same order as the notebook itself.
+535 entries across 6 months, newest first — the same order as the notebook itself.
 
-### 2026-11 — 20 entries
+### 2026-11 — 22 entries
 
+- 2026-11-10 — [The command line's Cellpose now runs with torch's sparse checks on, as the app's has since July, and so does the real-image test that held a copy of it](#2026-11-10--the-command-lines-cellpose-now-runs-with-torchs-sparse-checks-on-as-the-apps-has-since-july-and-so-does-the-real-image-test-that-held-a-copy-of-it)
+- 2026-11-09 — [GitHub's test runs went red: a test that downloaded cellpose's 1.23 GB model timed out, and five failures hidden behind it came from tests that assumed the developer's machine](#2026-11-09--githubs-test-runs-went-red-a-test-that-downloaded-cellposes-123-gb-model-timed-out-and-five-failures-hidden-behind-it-came-from-tests-that-assumed-the-developers-machine)
 - 2026-11-06 — [Why the app crashed once at boot: Python 3.14.3's collector ran on the scikit-learn pre-warm thread, and a guard keeps it off there](#2026-11-06--why-the-app-crashed-once-at-boot-python-3143s-collector-ran-on-the-scikit-learn-pre-warm-thread-and-a-guard-keeps-it-off-there)
 - 2026-11-04 — [The Zoom Figure's Delivery 1 evaluation: seeded defects, one runner, sharpness, and the interpreter Herb runs](#2026-11-04--the-zoom-figures-delivery-1-evaluation-seeded-defects-one-runner-sharpness-and-the-interpreter-herb-runs)
 - 2026-11-04 — [Delivery 1 of the Zoom Figure tab: the tab in the app, its close, and real wells read by eye](#2026-11-04--delivery-1-of-the-zoom-figure-tab-the-tab-in-the-app-its-close-and-real-wells-read-by-eye)
@@ -573,6 +575,149 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 - 2026-06-23 — [Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes](#2026-06-23--single-stain-fl-collapse-in-explore-intensity-gating-fl-persistence-ui-fixes)
 
 <!-- TOC:END -->
+
+## 2026-11-10 — The command line's Cellpose now runs with torch's sparse checks on, as the app's has since July, and so does the real-image test that held a copy of it
+
+### Motivation
+
+Since 2026-07-27 the app turns on torch's sparse invariant checks before any Cellpose work (`segment_mosaic._enable_sparse_invariant_checks`, called from `make_cellpose_runner`). Cellpose builds each image's masks from a `torch.sparse_coo_tensor`, and it builds it with the checks off. With the checks off, a bad index in that tensor goes unnoticed until the tensor is used, and then it is a memory error or a SEGFAULT with no traceback, which is the signature of the 2026-07-27 crash. With the checks on, building the tensor raises a Python `RuntimeError` that says which index is out of range for which dimension.
+
+The independent review of the 2026-11-09 CI fix found one place outside that path. `targeted_acquisition._run_cellpose` is the Cellpose step of the command line that turns a bright-field mosaic and a landmarks file into a WITec point list without the app, and it built its own Cellpose model with the checks off. Four independent reviewers of this change then found a second place: `src/test_targeting_integration.py`, the test that runs the targeting pipeline on a real bright field, held a line-for-line copy of the command line's Cellpose code. So it too ran Cellpose with the checks off, and it tested a copy instead of the command line. Its image is not in the repository, so it is skipped on CI. It runs on the machine that holds the image, whenever the suite does.
+
+### What
+
+- `targeted_acquisition._run_cellpose` calls `_enable_sparse_invariant_checks()` first, before either of its branches, cellpose-SAM's `CellposeModel` or cyto3's `Cellpose`. It calls the same function the app does, so any later change to how the checks are turned on reaches both.
+- `test_targeting_integration.py` runs Cellpose through `_run_cellpose` instead of through its own copy.
+- New test file `raman/targeting/test_targeted_acquisition.py`. Real torch and a stand-in Cellpose, starting with the checks off. The stand-in records the checks when the model is built and when it segments, and both must be on.
+- The stand-in Cellpose from the 2026-11-09 test moved into a shared helper, `_stand_in_cellpose`, which now also fixes the device (see below). The `make_cellpose_runner` test uses it as before.
+- A static tripwire in `test_segment_mosaic.py`, `test_every_cellpose_build_under_src_turns_on_the_sparse_checks_first`, with a registry `_CELLPOSE_BUILDERS` of the two functions under `src` that build a Cellpose model.
+- The docstring of `_enable_sparse_invariant_checks` said torch's error names the bad tensor. It names the index and the dimension, and the docstring now says so.
+
+### Methodological decisions
+
+**No segmentation result changes.** The checks only validate the indices of the tensor Cellpose already builds; they do not change the tensor. On the real A1 bright field below, the labels with and without the checks are identical pixel for pixel. The cost measured on 2026-07-27 on the A5 bright field was 3.5%.
+
+**The command line keeps its own model build.** Routing it through `make_cellpose_runner` would also have turned the checks on. But that function uses the GPU when one is available, caches the model, and on the automatic diameter raises cellpose-SAM's `niter` (2026-09-28). Each of those would change what the command line computes. So the build stays as it was, and only the call that turns the checks on is added.
+
+**The device is fixed in the tests, both ways.** The stand-in already told Cellpose "no GPU", but torch still asked the real driver. A seeded defect that turned the checks on only when torch saw a GPU passed on this machine, which has one; it would have failed only on CI, which has none. `_stand_in_cellpose` now gives the same answer to `cellpose.core.use_gpu()` and to `torch.cuda.is_available()`, and every case runs once with a GPU and once without. Fixing the answer only to "no GPU" would have caught that defect everywhere but missed its mirror, checks that come on only when there is no GPU.
+
+**Behavioural tests and a tripwire.** The behavioural tests are the proof for the two known builders. The command line's test runs three stand-in shapes: cellpose 4 (`CellposeModel` only), cellpose 3 (both classes), and `Cellpose` alone, which no released cellpose has but which is the only shape that reaches `_run_cellpose`'s cyto3 branch. The tripwire is there so that a third builder cannot arrive unseen. It scans every `.py` under `src`, tests included, and requires a call to `_enable_sparse_invariant_checks()` earlier in the same function as the build.
+- In app code any read of a model class's name counts as a build, so a class held in a variable and called later is seen (`cls = models.Cellpose if v3 else models.CellposeModel`).
+- In a test only a call counts, because tests assign these names to stand-ins all the time.
+- The classes are `Cellpose`, `CellposeModel`, `CellposeDenoiseModel` and `SizeModel`. Cellpose 3's `SizeModel.eval` segments in order to measure the diameter.
+- Every builder must be recorded in the registry, and an added builder and a missing one are reported separately, so a stale entry is not mistaken for a new builder.
+- It does not see a class reached through `getattr` or a string, a name imported under an alias, code outside `src`, or control flow: a guard under a condition that is false at run time satisfies it once the function is recorded. Its docstring says so.
+
+**Found in passing, left as it was.** `_run_cellpose` takes its cyto3 branch only when `models.CellposeModel` is missing, but cellpose 3 has `CellposeModel` too. Under cellpose 3 the command line therefore runs `CellposeModel()`, which in cellpose 3.1.1.2 loads the cyto3 weights by default, without cyto3's size model. So `diameter=None` uses the model's trained mean diameter instead of an estimate. Under cellpose 4, which the app's environment has, the branch is right. Changing how the branch is chosen would change what the command line computes under cellpose 3, so it is left for a decision of its own.
+
+### Verification
+
+Every test run below used CI's conditions: offscreen Qt, a napari settings file in scratch, an empty `CELLPOSE_LOCAL_MODELS_PATH`, and a pytest plugin that refuses every connection that is not loopback. No run made a connection, the model folder stayed empty, and a watcher saw no Python window take the foreground.
+
+**Before the fix.** The command line's test failed in all three shapes, recording `{'build': [False], 'eval': [False]}`. The tripwire failed naming exactly `targeting/targeted_acquisition.py:49 in _run_cellpose`. The `make_cellpose_runner` test, moved onto the shared helper, still passed.
+
+**After.** The changed files and their neighbours passed together: 170 passed, plus 1 skip for the integration test, whose image is not in the worktree, as on CI. The neighbours were the crop-frame tripwire, the print and code-metric ratchets, both cyto3 side-environment files and the large-cell `niter` tests. The tripwire takes about 6 s over the whole of `src`.
+
+**Seeded defects.** They were run in a copy of `src`, so the worktree was never edited, and the copy was identical to it afterwards.
+- **24 defects, all caught by at least one test.** In the command line, the call:
+  - removed;
+  - moved after the build;
+  - moved to just before the return;
+  - put on one branch only (either branch);
+  - made to run only when torch sees a GPU, or only when it sees none.
+
+  Also caught:
+  - an `eval` run inside `check_sparse_tensor_invariants(enable=False)`, on either branch;
+  - the build wrapped in the context manager instead;
+  - the checks turned off after the build;
+  - the shared helper made to do nothing;
+  - `make_cellpose_runner`'s call moved after its build;
+  - new unguarded builders shaped as a plain call, a bare name, a class method, a module-level build, a class held in a variable, `functools.partial`, a dict of classes, and a `SizeModel`;
+  - a new guarded builder that is not recorded;
+  - a test that builds a real model;
+  - the integration test put back to its own copy.
+- **2 legitimate changes, both passed:** a test assigning a stand-in class, and a recorded, guarded builder that holds the class in a variable.
+- **3 stated blind spots:**
+  - a build through `getattr` passed, as documented;
+  - so did an aliased import;
+  - a guard under a false condition failed while its builder was unrecorded, and passed once it was recorded, as documented.
+
+The first run of this table hid the GPU with an empty `CUDA_VISIBLE_DEVICES`, which on this Windows machine does not hide it (`-1` does). That is how the GPU-only defect came to pass here, and it led to fixing the device in the stand-in.
+
+**The real model on the real image.** Cellpose-SAM (`cpsam`, from the cached weights, on the CPU) ran twice on the A1 20X bright field (1992×1992). A spy on `torch.sparse_coo_tensor` recorded the checks each time Cellpose built its sparse tensor.
+- The integration test's old copy, with the checks off: one tensor built, checks off, 710 cells.
+- The edited integration test, through `_run_cellpose`: one tensor built, checks on, 710 cells, and the test's own assertions passed (cells found, five blanks, the point-list CSV read back).
+- The two label images are identical: 0 of 3,968,064 pixels differ.
+- No connection was attempted.
+
+The two run times (78 s and 104 s, the second including target building and the CSV) were taken at low priority on a machine in use, and they are not a measure of the checks' cost.
+
+**Independent review.** Four reviewers each took one lens (the fix, the tests, the tripwire, and a sweep for every other route to Cellpose or torch sparse work), and each finding then went to skeptics who tried to refute it.
+- All four found the integration test's copy. The skeptics set it aside only as outside the diff.
+- Four findings survived, all small. Two were wording: the error naming the tensor, and the reason for leaving `SizeModel` out. Two were about the tripwire: it saw only calls, so a class held in a variable was missed, and its registry message could not tell a new builder from a vanished one. All four are addressed above.
+- The sweep found nothing else that builds a model or a sparse tensor with the checks off. The cyto3 side environment reaches `make_cellpose_runner` through `run_segmentation_job`. `scripts/tune_segmentation.py` and `segment_mosaic._cli` go through it too. Nothing in `tools/`, no notebook and no plugin manifest builds a model. Nothing anywhere turns the checks off. Torch keeps the flag process-wide, not per thread (checked here as well: turned on in one thread it is on in another, and turned off in one it is off in all).
+- Neither import mode of the command line (`python src/raman/targeting/targeted_acquisition.py` and `python -m raman.targeting.targeted_acquisition`) was broken by the new import, and its output was unchanged.
+
+## 2026-11-09 — GitHub's test runs went red: a test that downloaded cellpose's 1.23 GB model timed out, and five failures hidden behind it came from tests that assumed the developer's machine
+
+### Motivation
+
+The GitHub test run on main `5328cb1` (run 42695738948) failed in all three jobs (ubuntu 3.12, ubuntu 3.14.10, windows 3.14.10), and so had the run on `3fa808b` on 2026-11-05 (run 42112553507). Each job stopped at 54 to 55% of the suite when the 120 s per-test limit fired. The 2026-11-09 log keeps the stack dumped at the timeout. In all three jobs, `test_segment_mosaic.py::test_segmentation_enables_torch_sparse_invariant_checks` was inside `cellpose.utils.download_url_to_file`, fetching the `cpsam` weights from huggingface.co. (The 2026-11-05 log is cut off at the timeout, so its test is not named, but it stopped at the same point.) The test built a real `CellposeModel`, and a CI runner has no `~/.cellpose/models`, so every run downloaded all 1,233,587,898 bytes. The runs on 2026-10-29 and 2026-11-03 passed with the same test, cellpose 4.1.1 and torch 2.11.0, and `ci.yml` has changed only in comments since, so the download had simply grown slower than the limit. Because a timeout ends the whole job, the remaining 45% of the suite has not run on CI since 2026-11-03.
+
+A timeout also ends the job before pytest prints its list of failures, so fixing the download alone would not have shown whether the first 55% was clean. It was not. With `-q`, pytest prints one character per test in collection order, and the local `pytest --collect-only -q` order (9,960 tests) lines up with CI's progress lines: the skip of `zoom_eval/test_bench.py` falls at test 3,589 in all three jobs and locally. Counting characters this way put five `F`s in the part of the run that did happen:
+- both ubuntu jobs: `test_gui_flows.py::test_drop_carries_many_paths_with_spaces_ampersands_and_non_ascii` (test 2,178);
+- both ubuntu jobs: `test_zoom_sidebar_room.py::test_three_or_four_channels_under_real_names_keep_to_the_sidebar[3]` and `[4]`, and `::test_a_figure_at_its_widest_comes_through_the_audit_on_every_tab` (tests 3,578, 3,579 and 3,588);
+- windows: `test_gui_flows.py::test_a_freed_second_copy_is_invisible_to_a_sampled_rss_and_visible_in_the_peak` (test 2,140; ubuntu skips it).
+
+The drop test and the three sidebar tests were added after the last green run. The memory test was already in the suite then. CI never printed an error message for any of the five, so each cause below was worked out from the code and reproduced here, not read off CI.
+
+### What
+
+Only tests changed. No file under `src/` that the app runs was touched.
+
+**The download.** The sparse-checks test keeps real torch and replaces Cellpose with a stand-in, as the four tests above it already do. Stand-ins are put in `sys.modules` for `cellpose`, `cellpose.models` and `cellpose.core`, the last so that `use_gpu()` gives the same CPU path on every machine. The stand-in model records whether `torch.sparse.check_sparse_tensor_invariants` is on at the moment it is built and at the moment it segments. The test checks both, segments twice, and then checks a second run on the cached model, which builds nothing and must turn the checks on as well. It runs once for each API shape: cellpose 4 (`CellposeModel` only) and cellpose 3 (`Cellpose` as well), which the cyto3 side environment drives through the same function. At the end it puts torch's flag back as it found it and empties the model cache. The old test turned the flag on and left it on for every later test whenever it started off.
+
+**The drop test (Linux only).** The test dropped `C:/a b & c/...` paths and expected them back unchanged. `QUrl.fromLocalFile` turns `C:/x` into the URL path `/C:/x` on every platform, and only Qt's Windows build strips that `/` again in `toLocalFile`, so on Linux the paths came back as `/C:/a b & c/...`. A Linux file manager never sends a drive letter. The test now uses `C:/a b & c` on Windows, the very same strings as before, and `/a b & c` elsewhere. The spaces, `&`, `µ` and `×` are kept on both.
+
+**The sidebar tests (Linux only).** These measure the Zoom Figure sidebar in real fonts. On Windows offscreen Qt starts with no fonts, so the fixture loads Segoe UI, the sidebar's own font, from `C:\Windows\Fonts`. On Linux fontconfig has already loaded the system fonts, so nothing is loaded and the sidebar draws in a substitute. The fixed widths were measured in Segoe UI (`_FOLD_TITLE_W = 116` is "Export Options" in bold Segoe UI), so in a wider font the placement audit reports clipped text. The three tests that assert the whole audit now judge text fit only when Segoe UI is among the loaded fonts. Without it, every other problem the audit can report (a control out of reach, or covered) is still asserted, and then the test skips with a message naming the font it drew in, so text that was never judged cannot read as a pass. The other eight tests in the file, which check that the sidebar keeps to its width, run unchanged on Linux.
+
+**The memory test (Windows only).** It checks that `gui_flows.peak_rss_mb()` (the peak working set) sees a 1 GB copy that is freed again, while `rss_mb()` (the current figure) does not. It took that GB inside the pytest process, and in CI order the test comes 2,140 tests in, when that process is already about 6.1 GB resident and at its own peak (6,152 MB resident, 6,152 MB peak and 7.9 GB committed, measured here on 3.14.3). Whether one process may then grow to about 7.1 GB at once depends on how much free memory the runner has, not on the two helpers. The GB is now taken in a fresh Python child, which starts both figures at a few tens of MB. The child reads the peak before and after, and the test asserts the copy moved the peak by at least 900 MB, the same before/after difference the Find Wells verdict reads. If even the child cannot commit the GB or keep it resident, the test skips and says why.
+
+### Methodological decisions
+
+**Nothing here touches the data.** Only tests changed, and every guarantee they stand for is still checked on the machine where the app runs. Segmentation still turns the sparse checks on before any Cellpose work.
+
+**The stand-in tests more of the sparse-checks guarantee than the real model did.** The guarantee, from 2026-07-27, is that no Cellpose work runs with the checks off. The old test looked only at the flag after `make_cellpose_runner` returned. So it passed when the checks came on after the model was built, when only the run that builds the model turned them on, and when they were off during `eval`. `eval` is where the sparse tensor is built. The new test looks at the flag at the moments the work happens. `pytest.importorskip("cellpose")` is gone, since the test now needs only torch.
+
+**Each Linux and runner fix skips on the missing condition, not the platform.** The sidebar tests skip only when Segoe UI is missing, and only after everything else has been checked. A Windows machine with Segoe UI still judges every text, and a stylesheet change that stopped using it would still fail. The memory test skips only when a fresh process cannot commit or keep the GB. A whole-file skip on Linux would have been smaller and would have thrown away checks that are valid there.
+
+**Two assumptions about Linux are inferred, not run.** No Linux machine was available, and CI printed no error text. The drop test's diagnosis rests on Qt's source (the `/` strip in `QUrlPrivate::toLocalFile` sits inside `#ifdef Q_OS_WIN`) and on `test_drop_needs_drag_enter_first`, which passes on ubuntu with the same fixture, helper and assert form but a relative name. The sidebar's diagnosis rests on the code and on a reproduction with only DejaVu Sans available, so the runner's exact substitute font and pixel counts are unknown. Either way the fixed tests hold: `/a b & c/...` round-trips whether or not Linux Qt strips a drive letter, and the skip condition does not depend on which font fontconfig chose.
+
+### Verification
+
+CI's conditions were rebuilt locally for every run below: offscreen Qt, an empty `CELLPOSE_LOCAL_MODELS_PATH`, napari pointed at a scratch settings file, and a pytest plugin that refuses every outbound connection that is not loopback. No run attempted a connection, the model folder stayed empty, and a watcher saw no Python window take the foreground.
+
+**The download, reproduced and fixed.** Under those conditions the old test failed in 17.7 s, trying to open huggingface.co at the same `download_url_to_file` frame the CI dumps show. The new test passed in 1.5 s.
+
+**The sparse-checks test, seeded defects.** Nine defects were put into `segment_mosaic.py` one at a time, the file was restored after each, and it was identical to git at the end. The new test failed on all 9 and passed on the unbroken file. The old test's one check, run on the same stand-in for comparison, caught 4. The five it missed were:
+- the checks turned on after the model was built;
+- the model's `eval` run inside `check_sparse_tensor_invariants(enable=False)`;
+- the checks turned on only by the run that builds the model;
+- the checks turned off after each `eval`, so every block after the first ran unchecked;
+- the checks turned on only on the cellpose 4 path. Only the new cellpose 3 case catches this one.
+
+The four it caught were: the call removed, the helper made to do nothing, the checks turned back off before the runner returns, and the build wrapped in the context manager so they were off again afterwards. The cellpose 3 case, the second call per runner and the docstring's corrected wording came from an independent review of the first version of the rewrite, which found no blocker. It also noted that `targeted_acquisition._run_cellpose`, reached only from that module's command line, builds a Cellpose model without turning the checks on; that was left as it was here, and is fixed in the 2026-11-10 entry above. A comparison against the real model could not be run here: hiding the GPU so nothing landed on it left cellpose's own GPU check saying yes while torch saw no device, so the weights failed to load onto `cuda:0`. That is an artefact of the setup and does not happen on a CPU-only runner. All 71 tests in `test_segment_mosaic.py` passed with the new test run first, and again with the real `cellpose`, `cellpose.core` and `cellpose.models` imported before any test ran, as an earlier test in a full run may do. The whole `src/raman/imaging` folder gave 1,382 passed and 7 skipped in 136 s.
+
+**The drop test.** Qt's Windows build was measured turning `C:/a b & c/P5 B1 DIC.tif` into `file:///C:/a%20b%20&%20c/P5%20B1%20DIC.tif` (URL path `/C:/a b & c/...`) and back. The real test function was then run with `QUrl.toLocalFile` replaced by the non-Windows logic (the decoded URL path for a URL with no host). HEAD's test failed with `['/C:/a b & c/P5 B1 DIC.tif', '/C:/a b & c/Hoechst µ 40×.tif']`, the CI pattern, and passed with Windows Qt. The fixed test passed on the Windows branch with Windows Qt and on the Linux branch with the Linux logic. Two independent checks broke `drop_files` four ways in all (`QUrl(p)` in place of `QUrl.fromLocalFile(p)`, only the first path sent, names mangled through latin-1, spaces sent as a literal `%20`), and the fixed test failed on every one, on both branches.
+
+**The sidebar tests.** HEAD with only DejaVu Sans available (offscreen on Windows, `QT_QPA_FONTDIR` pointed at matplotlib's DejaVu files) failed exactly the three CI tests and no others, each with `('zoom_project_state', 'Project Not Saved', ['label text clipped: needs 107, has 106'])` and `('zoom_fold', 'Export Options', ['button text clipped: needs 133, has 116'])`. In Segoe UI the same two need 94 of 94 and 112 of 116. The offscreen style is Fusion on both platforms and nothing in the app sets another, so the font is the difference. With the fix, Windows fonts gave 11 passed, and DejaVu only gave 8 passed and 3 skipped, the skip naming DejaVu Sans. With `_FOLD_TITLE_W` cut to 104, all three still fail in Segoe UI ("needs 112, has 104"). With a "covered" problem injected on the same row as a text clip, all three fail in DejaVu, listing only the covered control.
+
+**The memory test.** Run here in CI order (all 88 earlier files in one process, then this test, about 20 minutes), HEAD's test passed on this 63 GB machine, so the failure was reproduced instead by capping the pytest process's working set at its current size plus 500 MB, which stands in for a runner that cannot give it another GB. Under the cap HEAD's test failed on its first assertion (peak 660 MB against the 1,060 MB it needs) and the fixed test passed. With `peak_rss_mb` made to read the current figure, the fixed test failed ("resident 42 -> 1042 (holding) -> 42 MB, peak 42 -> 42 MB"); with `rss_mb` made to read the peak, it failed too; `gui_flows.py` was identical to git afterwards. Each skip branch was driven once (a child that cannot commit, one that reports the paging file too small, one that never makes the GB resident), and any other error in the child fails the test with its output. On Linux `peak_rss_mb()` is NaN and the test skips before any child starts, as before.
+
+**The changed files together.** The three changed files (`test_gui_flows.py`, `test_zoom_sidebar_room.py`, `test_segment_mosaic.py`) and the placement audit's own tests (`zoom_eval/test_placement.py`), run together with Windows fonts: 278 passed in 12 s.
+
+**The rest of the suite.** Before the fixes, four independent searches looked for other reasons the suite might fail on a runner but not here. They found no other test that reaches the network: the only other real `CellposeModel` and the aiSEGcell checkpoint download are behind skips or stand-ins. They found no unbounded wait or hang in the 45% after the download, no code that breaks on Python 3.12 (CI's oldest job), and one real hazard, the sidebar fonts, which CI had in fact already hit. They did not predict the drop or memory failures; only counting CI's progress characters found those. Linting could not be run: ruff, mypy and flake8 are not installed in the project environment. So the 45% of the suite that has not run on CI since 2026-11-03 may still hold a failure that only a runner shows. The next CI run on this branch is the check.
+
 
 ## 2026-11-06 — Why the app crashed once at boot: Python 3.14.3's collector ran on the scikit-learn pre-warm thread, and a guard keeps it off there
 

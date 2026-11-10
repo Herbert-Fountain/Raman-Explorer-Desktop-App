@@ -744,7 +744,52 @@ def test_releasing_the_model_lets_the_next_run_rebuild_it(monkeypatch):
 
 # --- sparse-invariant checks --------------------------------------------------------------------
 
-def test_segmentation_enables_torch_sparse_invariant_checks():
+def _stand_in_cellpose(monkeypatch, api, gpu=False):
+    """Put a stand-in ``cellpose`` package in ``sys.modules`` and return what it records.
+
+    The stand-in model notes whether torch's sparse invariant checks are on at the two moments that
+    matter: when it is BUILT (``seen["build"]``) and each time it SEGMENTS (``seen["eval"]``). ``api``
+    picks the shape: ``"v4"`` has ``CellposeModel`` only, as cellpose 4 does, and ``"v3"`` has
+    ``Cellpose`` as well, as cellpose 3 does. Each mask is a 4x4 block of zeros.
+
+    ``gpu`` is the answer that both ``cellpose.core.use_gpu()`` and ``torch.cuda.is_available()`` give,
+    so the device is the same on every machine. Without the second, checks that came on only when torch
+    saw a GPU (or only when it saw none) would pass on one kind of machine and fail only on the other;
+    a seeded defect of the first kind passed here, on a machine with a GPU, and would have failed only
+    on CI, which has none. Shared with the test of the command line's own Cellpose build in
+    ``raman/targeting/test_targeted_acquisition.py``."""
+    import sys, types
+    import numpy as _np
+    import torch
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: gpu)
+    checks = torch.sparse.check_sparse_tensor_invariants
+    seen = {"build": [], "eval": []}
+
+    class _M:
+        def eval(self, img, **kw):
+            seen["eval"].append(checks.is_enabled())
+            return (_np.zeros((4, 4), dtype=_np.int32),)
+
+    def _build(**kw):
+        seen["build"].append(checks.is_enabled())
+        return _M()
+
+    models = types.ModuleType("cellpose.models")
+    models.CellposeModel = _build
+    if api == "v3":
+        models.Cellpose = _build                       # cellpose 3 has both; 4 has no `Cellpose`
+    core = types.ModuleType("cellpose.core")
+    core.use_gpu = lambda: gpu                         # the same device on every machine
+    pkg = types.ModuleType("cellpose")
+    pkg.models, pkg.core = models, core
+    for name, mod in (("cellpose", pkg), ("cellpose.models", models), ("cellpose.core", core)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    return seen
+
+
+@pytest.mark.parametrize("gpu", [False, True], ids=["no GPU", "GPU"])
+@pytest.mark.parametrize("api", ["v3", "v4"])
+def test_segmentation_enables_torch_sparse_invariant_checks(monkeypatch, api, gpu):
     """Cellpose reconstructs masks through a torch sparse COO tensor built with invariant checks
     DISABLED — it warns on every single run that this causes memory errors and SEGFAULTs when an
     invariant is violated. On GPU a bad index is an illegal memory access inside a kernel: it is
@@ -755,21 +800,158 @@ def test_segmentation_enables_torch_sparse_invariant_checks():
     Enabling the checks converts that native death into a catchable Python error. MEASURED cost on
     the operator's real A5 brightfield: 34.6s -> 35.8s (3.5%), with identical output (6059 cells
     either way). Cheap enough that the trade is not close.
+
+    Real torch, stand-in Cellpose. The stand-in records the state of the checks at the two moments
+    that matter, when the model is BUILT and when it SEGMENTS, because checks switched on only after
+    the build, or switched back off before ``eval`` (``check_sparse_tensor_invariants`` is also a
+    context manager that restores the old state on exit), would pass a test that looks only at the
+    end. A runner segments many blocks, so it is called twice. A second run, which reuses the cached
+    model and builds nothing, must turn the checks on too. Both API shapes are covered: cellpose 4
+    (``CellposeModel`` only) and cellpose 3 (``Cellpose`` as well), which the cyto3 side environment
+    runs through this same function. So are both devices, as ``_stand_in_cellpose`` explains.
+
+    Until 2026-11-09 this test built the REAL model. Wherever the ``cpsam`` weights are not already in
+    cellpose's model folder (``~/.cellpose/models`` or ``CELLPOSE_LOCAL_MODELS_PATH``; every CI runner),
+    that fetched all 1.23 GB from huggingface.co, and on 2026-11-05 and 2026-11-09 the download
+    outran the 120 s per-test limit in all three CI jobs and turned main red. What is under test is
+    this module's ordering, not Cellpose.
     """
     torch = pytest.importorskip("torch")
-    pytest.importorskip("cellpose")
-    from raman.imaging.segment_mosaic import make_cellpose_runner
-    was = torch.sparse.check_sparse_tensor_invariants.is_enabled()
+    import numpy as _np
+    from raman.imaging import segment_mosaic as sm
+    checks = torch.sparse.check_sparse_tensor_invariants
+    seen = _stand_in_cellpose(monkeypatch, api, gpu)
+
+    tile = _np.zeros((4, 4), dtype=_np.uint16)
+    was = checks.is_enabled()
+    sm.release_cellpose_model()                        # empty cache, so the first run BUILDS
     try:
-        if was:
-            torch.sparse.check_sparse_tensor_invariants.disable()
-        make_cellpose_runner(0.0)
-        assert torch.sparse.check_sparse_tensor_invariants.is_enabled(), (
-            "segmentation must not run with sparse invariant checks off — that is the documented "
-            "SEGFAULT path")
+        checks.disable()
+        run_seg, _gpu = sm.make_cellpose_runner(0.0)
+        assert seen["build"] == [True], (
+            "the Cellpose model was built with sparse invariant checks off; they must be on before "
+            "any Cellpose work, since off is the documented SEGFAULT path")
+        run_seg(tile)
+        run_seg(tile)
+        assert seen["eval"] == [True, True], (
+            "segmentation ran with sparse invariant checks off; that is the documented SEGFAULT path")
+
+        checks.disable()
+        run_again, _gpu = sm.make_cellpose_runner(0.0)
+        run_again(tile)
+        assert seen == {"build": [True], "eval": [True, True, True]}, (
+            f"a run on the cached model must turn the checks on too, not only the run that builds "
+            f"it: {seen}")
     finally:
-        if was:
-            torch.sparse.check_sparse_tensor_invariants.enable()
+        sm.release_cellpose_model()
+        (checks.enable if was else checks.disable)()
+
+
+#: Every function under ``src`` that builds a Cellpose model, as (path under src, function). The test
+#: below finds them and holds each to turning the sparse checks on first.
+_CELLPOSE_BUILDERS = {
+    # The app's segmentation, and the cyto3 side environment, which runs this same function.
+    ("raman/imaging/segment_mosaic.py", "make_cellpose_runner"),
+    # The command line (`python -m raman.targeting.targeted_acquisition`), which builds its own; the
+    # real-image test in src/test_targeting_integration.py runs Cellpose through it.
+    ("raman/targeting/targeted_acquisition.py", "_run_cellpose"),
+}
+
+#: Cellpose's model classes in cellpose 3 and 4 whose ``eval`` can make masks, which is where the sparse
+#: tensor is built. That includes cellpose 3's ``SizeModel``, whose ``eval`` segments in order to
+#: measure the diameter.
+_CELLPOSE_MODEL_CLASSES = {"Cellpose", "CellposeModel", "CellposeDenoiseModel", "SizeModel"}
+
+
+def _name_of(node):
+    """``CellposeModel`` for ``models.CellposeModel`` and for a bare ``CellposeModel``, else None."""
+    import ast
+    return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
+
+
+def _called_name(call):
+    """``CellposeModel`` for ``models.CellposeModel(...)`` and for a bare ``CellposeModel(...)``."""
+    return _name_of(call.func)
+
+
+def _uses_a_model_class(node, calls_only):
+    """Whether ``node`` uses one of Cellpose's model classes. In app code any read of the name counts:
+    ``cls = models.Cellpose if v3 else models.CellposeModel`` builds through ``cls(...)``, a call the
+    class name is not part of. In a test only a call counts, because tests assign the names to
+    stand-ins all the time (``fake.CellposeModel = _FakeModels.CellposeModel``)."""
+    import ast
+    if calls_only:
+        return isinstance(node, ast.Call) and _called_name(node) in _CELLPOSE_MODEL_CLASSES
+    return _name_of(node) in _CELLPOSE_MODEL_CLASSES and isinstance(node.ctx, ast.Load)
+
+
+def _own_nodes(scope):
+    """Every node in ``scope``'s own body: the functions and classes defined inside it are scopes of
+    their own and are not entered."""
+    import ast
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def test_every_cellpose_build_under_src_turns_on_the_sparse_checks_first():
+    """A static tripwire for the guarantee above: every function under ``src`` that builds a Cellpose
+    model calls ``_enable_sparse_invariant_checks()`` earlier in its own body.
+
+    The behavioural test above covers ``make_cellpose_runner`` only. Until 2026-11-10 two other places
+    built a model with the checks off: the command line in ``targeted_acquisition``, and the real-image
+    test ``src/test_targeting_integration.py``, which held a copy of the command line's code. Both were
+    found by reading, not by any test. This scans every ``.py`` under ``src``, tests included. In app
+    code any read of a model class's name counts as a build, so a class held in a variable and called
+    later is seen; in a test only a call to one counts, since tests assign them to stand-ins.
+
+    It does not see a class reached through ``getattr`` or a string, a name imported under an alias
+    (``from cellpose.models import CellposeModel as CM``), or code outside ``src``. It reads line order,
+    not control flow, so a guard under a condition that is false at run time still satisfies it. So it is
+    a tripwire and not a proof; the behavioural tests (above, and in
+    ``raman/targeting/test_targeted_acquisition.py``) are the proof. If it goes red, call
+    ``segment_mosaic._enable_sparse_invariant_checks()`` before the build, record the function in
+    ``_CELLPOSE_BUILDERS``, and give it a behavioural test with ``_stand_in_cellpose``."""
+    import ast
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))    # src
+    found, unguarded = set(), []
+    for dirpath, _dirs, files in os.walk(root):
+        for name in sorted(files):
+            if not name.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            in_a_test = name.startswith("test_")
+            for scope in ast.walk(tree):
+                if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                own = list(_own_nodes(scope))
+                builds = [n.lineno for n in own if _uses_a_model_class(n, calls_only=in_a_test)]
+                if not builds:
+                    continue
+                where = getattr(scope, "name", "<module>")
+                found.add((rel, where))
+                guards = [n.lineno for n in own
+                          if isinstance(n, ast.Call) and _called_name(n) == "_enable_sparse_invariant_checks"]
+                if not guards or min(guards) >= min(builds):
+                    unguarded.append(f"{rel}:{min(builds)} in {where}")
+
+    assert not unguarded, (
+        "a Cellpose model is built before _enable_sparse_invariant_checks() has run in the same "
+        f"function, which is the documented SEGFAULT path: {unguarded}")
+    new, gone = sorted(found - _CELLPOSE_BUILDERS), sorted(_CELLPOSE_BUILDERS - found)
+    assert not new, (
+        f"new Cellpose builders, not yet recorded: {new}. Each turns the sparse checks on first (the "
+        "assert above holds); record it in _CELLPOSE_BUILDERS and give it a behavioural test")
+    assert not gone, (
+        f"recorded Cellpose builders that no longer build one where recorded: {gone}. If one was "
+        "renamed or moved, update its entry; delete an entry only if that code no longer builds a model")
 
 
 # --- run_segmentation_job: the whole off-thread body, Qt-free ------------------------------------
