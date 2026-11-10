@@ -41,9 +41,17 @@ from raman.targeting.pointlist_export import write_point_list_csv
 
 
 def _run_cellpose(bf: np.ndarray) -> np.ndarray:
-    """Run cellpose on the BF image; return integer label mask."""
+    """Run cellpose on the BF image; return integer label mask.
+
+    torch's sparse invariant checks go on first, before either branch, as they do on the app's path
+    (``segment_mosaic.make_cellpose_runner``). Cellpose builds its masks from a sparse tensor with the
+    checks off, where a bad index is a memory error or a SEGFAULT with no traceback; with them on,
+    building the tensor raises a Python ``RuntimeError`` saying which index is out of range for which
+    dimension. See ``segment_mosaic._enable_sparse_invariant_checks``."""
     # Lazy import — cellpose is heavy
     from cellpose import models as cellpose_models
+    from raman.imaging.segment_mosaic import _enable_sparse_invariant_checks
+    _enable_sparse_invariant_checks()
     if hasattr(cellpose_models, "CellposeModel"):
         # cellpose v4 (cellpose-SAM)
         model = cellpose_models.CellposeModel(gpu=False)

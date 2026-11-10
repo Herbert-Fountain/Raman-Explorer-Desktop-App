@@ -46,15 +46,11 @@ def test_end_to_end_on_real_bf(tmp_path):
         f"Synthetic landmarks should fit perfectly, got {cal.rms_residual_um}"
     )
 
-    # Run cellpose (slow — only in this integration test)
-    from cellpose import models as cellpose_models
-    if hasattr(cellpose_models, "CellposeModel"):
-        model = cellpose_models.CellposeModel(gpu=False)
-        masks, *_ = model.eval(bf, diameter=None)
-    else:
-        model = cellpose_models.Cellpose(model_type="cyto3", gpu=False)
-        masks, *_ = model.eval(bf, channels=[0, 0], diameter=None)
-    labels = masks.astype(np.int32)
+    # Run cellpose (slow — only in this integration test) through the command line's own function, not
+    # a copy of it: until 2026-11-10 this was a copy, so it tested code the command line did not run and
+    # ran Cellpose with torch's sparse invariant checks off, which the command line's version now turns on.
+    from raman.targeting.targeted_acquisition import _run_cellpose
+    labels = _run_cellpose(bf)
     assert labels.max() > 0, "Cellpose found no cells in BF"
 
     # Build targets + write CSV

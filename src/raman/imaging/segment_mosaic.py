@@ -738,8 +738,8 @@ def _enable_sparse_invariant_checks():
     process with no Python traceback and no faulthandler dump.
 
     That is precisely the crash reported 2026-07-27, which left a breadcrumb and nothing else. With
-    checks on, the same condition raises a catchable ``RuntimeError`` naming the bad tensor, so the
-    run fails with a message instead of taking the application down.
+    checks on, building such a tensor raises a catchable ``RuntimeError`` saying which index is out of
+    range for which dimension, so the run fails with a message instead of taking the application down.
 
     MEASURED cost on the operator's real A5 brightfield (3526x3553, block 3072, flow 0.5,
     cellprob -1.0): 34.6s -> 35.8s, a 3.5% overhead, for an identical 6059 cells. Idempotent, and a
